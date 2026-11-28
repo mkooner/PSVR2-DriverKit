@@ -50,6 +50,15 @@ pssense_create(struct xrt_prober *xp,
                struct t_timing_event_sink **out_timing_sink);
 
 /*!
+ * Create a controller that isn't connected yet: untracked and without input until @ref pssense_reconnect. OpenXR
+ * clients get their device list once, when they connect, so a controller turned on later must already be in it.
+ *
+ * @ingroup drv_pssense
+ */
+struct xrt_device *
+pssense_create_unconnected(bool left, struct xrt_frame_context *xfctx, struct t_timing_event_sink **out_timing_sink);
+
+/*!
  * Add a PlayStation Sense controller device to the constellation tracker.
  *
  * @param xdev The PlayStation Sense controller device.
