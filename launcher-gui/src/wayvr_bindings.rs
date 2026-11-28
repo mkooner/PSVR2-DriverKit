@@ -10,6 +10,11 @@
 //! WayVR enables when the runtime has it) with every action on the same Sense button as through that rebinding,
 //! except show/hide: a single press of Options (right controller) or Create (left controller, in the same place).
 //!
+//! It also adds a block for bare hands (`/interaction_profiles/ext/hand_interaction_ext`): each hand points (aim), a
+//! pinch clicks, a fist grabs, and the left hand's system gesture (`system/click`, XR_MNDX_system_buttons, which WayVR
+//! enables too) shows or hides. WayVR's own block for that profile points with the head instead; its entries are kept for
+//! when no hand is tracked. Not added when the file has the user's own block for it.
+//!
 //! Only the block between the two marker lines is ever written; the rest of the file (other profiles, comments) is
 //! kept as it is. A file that doesn't parse, isn't a list, or already has the user's own PS VR2 block is left alone.
 
@@ -17,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const PROFILE: &str = "/interaction_profiles/mndx/pssense_controller_mndx";
+pub const HAND_PROFILE: &str = "/interaction_profiles/ext/hand_interaction_ext";
 const BEGIN: &str = "// >>> PSVR2-DriverKit: PS VR2 Sense controllers (written by the DriverKit launcher; anything outside these markers is yours)";
 const END: &str = "// <<< PSVR2-DriverKit";
 pub const BACKUP_SUFFIX: &str = ".driverkit-backup";
@@ -24,7 +30,22 @@ pub const BACKUP_SUFFIX: &str = ".driverkit-backup";
 /// The block: WayVR's own Oculus Touch actions moved onto the Sense buttons as Monado's Touch -> PS VR2 rebinding
 /// does (Y -> Triangle, X -> Square, A -> Cross, B -> Circle, left menu -> left PS button, squeeze value -> squeeze
 /// click), show/hide on Options.
-pub fn block() -> String {
+pub fn block(hands: bool) -> String {
+    let hands = if hands {
+        format!(
+            r#"  {{
+    profile: "{HAND_PROFILE}",
+    pose: {{ left: "/user/hand/left/input/aim/pose", right: "/user/hand/right/input/aim/pose" }},
+    click: {{ left: "/user/hand/left/input/pinch_ext/value", right: "/user/hand/right/input/pinch_ext/value", handsfree: "/user/hand/right/input/pinch_ext/value" }},
+    grab: {{ left: "/user/hand/left/input/grasp_ext/value", right: "/user/hand/right/input/grasp_ext/value", handsfree: "/user/hand/left/input/pinch_ext/value" }},
+    // Show / hide WayVR: the left palm toward your face, open and raised for a second, or pinching.
+    show_hide: {{ left: "/user/hand/left/input/system/click" }},
+  }},
+"#
+        )
+    } else {
+        String::new()
+    };
     format!(
         r#"  {BEGIN}
   {{
@@ -42,7 +63,7 @@ pub fn block() -> String {
     click_modifier_middle: {{ left: "/user/hand/left/input/square_mndx/touch", right: "/user/hand/right/input/cross_mndx/touch" }},
     move_mouse: {{ left: "/user/hand/left/input/trigger/touch", right: "/user/hand/right/input/trigger/touch" }},
   }},
-  {END}
+{hands}  {END}
 "#
     )
 }
@@ -71,8 +92,8 @@ fn parse(text: &str) -> Result<serde_json::Value, String> {
     json5::from_str::<serde_json::Value>(text).map_err(|e| e.to_string())
 }
 
-fn has_profile(v: &serde_json::Value) -> bool {
-    v.as_array().map_or(false, |a| a.iter().any(|p| p.get("profile").and_then(|x| x.as_str()) == Some(PROFILE)))
+fn has_profile(v: &serde_json::Value, profile: &str) -> bool {
+    v.as_array().map_or(false, |a| a.iter().any(|p| p.get("profile").and_then(|x| x.as_str()) == Some(profile)))
 }
 
 /// Where the top-level list opens (the `[` after leading whitespace and comments), if the file is one.
@@ -103,18 +124,30 @@ fn list_start(text: &str) -> Option<usize> {
 
 /// The new text for `existing` (None: no file) with our block in it, or why the file is left alone.
 pub fn updated_text(existing: Option<&str>) -> Result<Option<String>, String> {
-    let ours = block();
     let Some(old) = existing else {
-        return Ok(Some(format!("[\n{ours}]\n")));
+        return Ok(Some(format!("[\n{}]\n", block(true))));
     };
     let parsed = parse(old).map_err(|e| format!("it doesn't parse as JSON5 ({e}); WayVR would ignore it too"))?;
     if !parsed.is_array() {
         return Err("it isn't a list of profiles (WayVR's format)".into());
     }
+    let profiles = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|p| p.get("profile").and_then(|x| x.as_str())).map(String::from).collect())
+            .unwrap_or_default()
+    };
+    let mut user_profiles = profiles(&parsed);
     let new = if let (Some(b), Some(e)) = (old.find(BEGIN), old.find(END)) {
         if e < b {
             return Err("its DriverKit markers are out of order".into());
         }
+        // What is outside our block: the other profiles there are the user's.
+        let before = old[..b].rfind('\n').map_or("", |i| &old[..i]);
+        let after = old[e..].find('\n').map_or("", |i| &old[e + i..]);
+        let outside = parse(&format!("{before}\n{after}"))
+            .map_err(|e| format!("it doesn't parse without DriverKit's block ({e})"))?;
+        let ours = block(!has_profile(&outside, HAND_PROFILE));
+        user_profiles = profiles(&outside);
         // Our block: from the start of the BEGIN line to the end of the END line.
         let line_start = old[..b].rfind('\n').map_or(0, |i| i + 1);
         let line_end = old[e..].find('\n').map_or(old.len(), |i| e + i + 1);
@@ -124,9 +157,10 @@ pub fn updated_text(existing: Option<&str>) -> Result<Option<String>, String> {
         n.push_str(&old[line_end..]);
         n
     } else {
-        if has_profile(&parsed) {
+        if has_profile(&parsed, PROFILE) {
             return Err(format!("it already has your own {PROFILE} block (kept as it is)"));
         }
+        let ours = block(!has_profile(&parsed, HAND_PROFILE));
         let at = list_start(old).ok_or("its list couldn't be found")?;
         let mut n = String::with_capacity(old.len() + ours.len() + 1);
         n.push_str(&old[..=at]);
@@ -140,18 +174,15 @@ pub fn updated_text(existing: Option<&str>) -> Result<Option<String>, String> {
     }
     // Validate: still JSON5, still a list, our block in it, every other profile kept.
     let check = parse(&new).map_err(|e| format!("the update didn't validate ({e}); nothing written"))?;
-    let others = |v: &serde_json::Value| -> Vec<String> {
-        v.as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|p| p.get("profile").and_then(|x| x.as_str()))
-                    .filter(|p| *p != PROFILE)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    if !has_profile(&check) || others(&check) != others(&parsed) {
+    let mut expect = user_profiles.clone();
+    expect.push(PROFILE.into());
+    if !user_profiles.iter().any(|p| p == HAND_PROFILE) {
+        expect.push(HAND_PROFILE.into());
+    }
+    let mut got = profiles(&check);
+    expect.sort();
+    got.sort();
+    if got != expect {
         return Err("the update didn't keep the file's other profiles; nothing written".into());
     }
     Ok(Some(new))
@@ -216,8 +247,12 @@ mod tests {
         assert_eq!(apply(&d), Outcome::Written { created: true, backup: None });
         let v = parse(&fs::read_to_string(d.join("openxr_actions.json5")).unwrap()).unwrap();
         let a = v.as_array().unwrap();
-        assert_eq!(a.len(), 1);
+        assert_eq!(a.len(), 2);
         assert_eq!(a[0]["profile"], PROFILE);
+        assert_eq!(a[1]["profile"], HAND_PROFILE);
+        assert_eq!(a[1]["pose"]["left"], "/user/hand/left/input/aim/pose");
+        assert_eq!(a[1]["click"]["right"], "/user/hand/right/input/pinch_ext/value");
+        assert_eq!(a[1]["show_hide"]["left"], "/user/hand/left/input/system/click");
         assert_eq!(a[0]["show_hide"]["right"], "/user/hand/right/input/options_mndx/click");
         assert_eq!(a[0]["show_hide"]["left"], "/user/hand/left/input/share_mndx/click");
         assert!(a[0]["show_hide"].get("double_click").is_none());
@@ -239,7 +274,7 @@ mod tests {
         assert!(text.starts_with("// my bindings\n["));
         assert!(text.contains("/* index */") && text.contains("valve/index_controller"));
         let v = parse(&text).unwrap();
-        assert_eq!(v.as_array().unwrap().len(), 2);
+        assert_eq!(v.as_array().unwrap().len(), 3);
         assert_eq!(fs::read_to_string(d.join(format!("openxr_actions.json5{BACKUP_SUFFIX}"))).unwrap(), user);
         // restarts: unchanged; the backup isn't replaced
         assert_eq!(apply(&d), Outcome::Unchanged);
@@ -256,9 +291,32 @@ mod tests {
         assert_eq!(text.matches(BEGIN).count(), 1);
         let v = parse(&text).unwrap();
         let a = v.as_array().unwrap();
-        assert_eq!(a.len(), 2);
+        assert_eq!(a.len(), 3);
         assert_eq!(a[0]["profile"], "/interaction_profiles/khr/generic_controller");
         assert_eq!(a[1]["show_hide"]["right"], "/user/hand/right/input/options_mndx/click");
+    }
+
+    /// The user's own hand block is kept and ours left out, before and after our markers are in the file.
+    #[test]
+    fn the_users_own_hand_block_wins() {
+        let d = tmpdir("hands");
+        let own = format!("[ {{ profile: \"{HAND_PROFILE}\", click: {{ left: \"/user/hand/left/input/pinch_ext/value\" }} }} ]\n");
+        fs::write(d.join("openxr_actions.json5"), &own).unwrap();
+        assert!(matches!(apply(&d), Outcome::Written { .. }));
+        let text = fs::read_to_string(d.join("openxr_actions.json5")).unwrap();
+        assert_eq!(text.matches(HAND_PROFILE).count(), 1);
+        assert!(text.contains(PROFILE));
+        assert_eq!(apply(&d), Outcome::Unchanged);
+        // Added by the user after our block was written: theirs stays, ours goes.
+        let d = tmpdir("hands-later");
+        apply(&d);
+        let p = d.join("openxr_actions.json5");
+        let text = fs::read_to_string(&p).unwrap();
+        let end = text.rfind(']').unwrap();
+        fs::write(&p, format!("{}  {{ profile: \"{HAND_PROFILE}\" }},\n]\n", &text[..end])).unwrap();
+        assert!(matches!(apply(&d), Outcome::Written { .. }));
+        assert_eq!(fs::read_to_string(&p).unwrap().matches(HAND_PROFILE).count(), 1);
+        assert_eq!(apply(&d), Outcome::Unchanged);
     }
 
     #[test]
