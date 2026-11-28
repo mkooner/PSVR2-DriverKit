@@ -281,9 +281,18 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	target_include_directories(drv_psvr2 PRIVATE ${LIBUSB1_INCLUDE_DIRS})
 	if(XRT_BUILD_DRIVER_HANDTRACKING)
 		target_sources(
-			drv_psvr2 PRIVATE psvr2/psvr2_hand_tracking.c psvr2/psvr2_hand_tracking.h
+			drv_psvr2
+			PRIVATE psvr2/psvr2_hand_tracking.c psvr2/psvr2_hand_tracking.h
+				psvr2/psvr2_hand_interaction.cpp psvr2/psvr2_hand_interaction.h
 			)
-		target_link_libraries(drv_psvr2 PRIVATE t_ht_mercury hand_async drv_cemu)
+		# The hands' gesture code (header only) is shared with the SteamVR driver.
+		set_source_files_properties(
+			psvr2/psvr2_hand_interaction.cpp
+			PROPERTIES
+				INCLUDE_DIRECTORIES
+				"${CMAKE_CURRENT_SOURCE_DIR}/../state_trackers/steamvr_psvr2;${CMAKE_CURRENT_SOURCE_DIR}/../tracking/hand/mercury"
+			)
+		target_link_libraries(drv_psvr2 PRIVATE t_ht_mercury hand_async drv_cemu xrt-external-cjson)
 	endif()
 	list(APPEND ENABLED_HEADSET_DRIVERS psvr2)
 endif()

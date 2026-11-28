@@ -1,0 +1,619 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief The bare hands' OpenXR devices (psvr2_hand_interaction) on a fake hand tracker: gestures, poses, lost hands.
+ */
+#include "catch_amalgamated.hpp"
+
+#include "xrt/xrt_config_build.h"
+#include "xrt/xrt_device.h"
+#include "os/os_time.h"
+#include "util/u_device.h"
+#include "ht_ctrl_emu/ht_ctrl_emu_interface.h"
+#include "psvr2/psvr2_hand_interaction.h"
+#include "ovrn_gesture_state.hpp"
+#include "hg_gesture_geometry.hpp"
+
+#ifdef XRT_FEATURE_OPENXR
+#include "xrt/xrt_instance.h"
+#include "xrt/xrt_system.h"
+#include "xrt/xrt_compositor.h"
+#include "b_app_policy.h"
+#include "b_space_overseer.h"
+#include "b_system.h"
+#include "b_system_devices.h"
+#include "oxr/oxr_api_funcs.h"
+#endif
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace geo = xrt::tracking::hand::mercury::gesture;
+
+namespace {
+
+struct World
+{
+	bool tracked[2] = {true, true};
+	bool have_gestures = true;
+	bool palm_to_face = false;
+	float tip_gap_m = 0.08f;       // the joints' thumb to index tip
+	float thumb_index = 1.2f;      // MediaPipe's, over the palm width
+	float reach = 1.9f;            // every finger: 1.9 straight, 1.0 curled
+	float bend = 0.1f;             // every finger joint's angle (rad)
+	int category = 0;
+	int destroyed = 0;
+} w;
+
+struct xrt_device *
+device(enum xrt_device_type type)
+{
+	struct xrt_device *d = U_DEVICE_ALLOCATE(
+	    struct xrt_device,
+	    (enum u_device_alloc_flags)(U_DEVICE_ALLOC_TRACKING_NONE | (type == XRT_DEVICE_TYPE_HMD ? U_DEVICE_ALLOC_HMD : 0)), 2, 0);
+	d->device_type = type;
+	d->destroy = [](struct xrt_device *x) {
+		w.destroyed++;
+		u_device_free(x);
+	};
+	d->update_inputs = u_device_noop_update_inputs;
+	return d;
+}
+
+xrt_result_t
+head_pose(struct xrt_device *, enum xrt_input_name, int64_t, struct xrt_space_relation *out)
+{
+	*out = XRT_SPACE_RELATION_ZERO;
+	out->pose.position = {0, 1.6f, 0};
+	out->relation_flags = (enum xrt_space_relation_flags)(
+	    XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT);
+	out->pose.orientation.w = 1;
+	return XRT_SUCCESS;
+}
+
+xrt_result_t
+joints(struct xrt_device *, enum xrt_input_name name, int64_t at, struct xrt_hand_joint_set *out, int64_t *ts)
+{
+	memset(out, 0, sizeof(*out));
+	*ts = at;
+	const int h = name == XRT_INPUT_HT_UNOBSTRUCTED_RIGHT ? 1 : 0;
+	out->is_active = w.tracked[h];
+	const auto flags = (enum xrt_space_relation_flags)(
+	    XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+	    XRT_SPACE_RELATION_POSITION_TRACKED_BIT | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT);
+	out->hand_pose.pose.orientation.w = 1;
+	out->hand_pose.relation_flags = flags;
+	for (int j = 0; j < XRT_HAND_JOINT_COUNT; j++) {
+		struct xrt_space_relation &r = out->values.hand_joint_set_default[j].relation;
+		r.relation_flags = flags;
+		// The palm's inner side (-Y) down, or toward the face (+Z).
+		r.pose.orientation = w.palm_to_face ? xrt_quat{-0.70710678f, 0, 0, 0.70710678f} : xrt_quat{0, 0, 0, 1};
+		r.pose.position = {0, 1.55f, -0.4f};
+	}
+	const auto place = [&](int j, float across, float along) {
+		out->values.hand_joint_set_default[j].relation.pose.position =
+		    w.palm_to_face ? xrt_vec3{across, 1.55f + along, -0.4f} : xrt_vec3{across, 1.55f, -0.4f - along};
+	};
+	const float s = h == 1 ? -1.0f : 1.0f; // the index finger's side, palm up/down as it may be
+	place(XRT_HAND_JOINT_WRIST, 0, -0.06f);
+	place(XRT_HAND_JOINT_INDEX_PROXIMAL, s * 0.03f, 0.03f);
+	place(XRT_HAND_JOINT_MIDDLE_PROXIMAL, s * 0.01f, 0.03f);
+	place(XRT_HAND_JOINT_RING_PROXIMAL, s * -0.01f, 0.03f);
+	place(XRT_HAND_JOINT_LITTLE_PROXIMAL, s * -0.03f, 0.02f);
+	place(XRT_HAND_JOINT_THUMB_TIP, 0, 0.1f);
+	place(XRT_HAND_JOINT_INDEX_TIP, w.tip_gap_m, 0.1f);
+	return XRT_SUCCESS;
+}
+
+bool
+gestures(struct xrt_device *, int hand, struct t_hand_gestures *g)
+{
+	memset(g, 0, sizeof(*g));
+	if (!w.have_gestures) {
+		return false;
+	}
+	g->valid = w.tracked[hand];
+	g->timestamp_ns = os_monotonic_get_ns() / 16000000 * 16000000; // 60 Hz camera frames
+	g->confidence = 0.95f;
+	g->pinch_distance_normalized = w.thumb_index;
+	g->category = (enum t_hand_gesture_category)w.category;
+	g->category_score = 0.9f;
+	g->joint_features_valid = true;
+	for (int f = 0; f < 4; f++) {
+		g->joint_features[geo::F_INDEX_PIP + 2 * f] = w.bend;
+		g->joint_features[geo::F_INDEX_DIP + 2 * f] = w.bend;
+		g->joint_features[geo::F_INDEX_REACH + f] = w.reach;
+		g->joint_features[geo::F_THUMB_INDEX + f] = w.thumb_index;
+	}
+	g->joint_features[geo::F_THUMB_INDEX_SIDE] = 1.0f;
+	return true;
+}
+
+struct Rig
+{
+	struct xrt_device *head = device(XRT_DEVICE_TYPE_HMD);
+	struct xrt_device *ht = device(XRT_DEVICE_TYPE_HAND_TRACKER);
+	struct xrt_device *hand[2] = {};
+
+	Rig()
+	{
+		w = World{};
+		setenv("XDG_CONFIG_HOME", "/nonexistent", 1); // the built-in gesture rules
+		unsetenv("OVRN_GESTURE_RULES");
+		setenv("CEMU_PINCH_ON_MM", "40", 1); // as psvr2_hand_tracking_create
+		setenv("CEMU_PINCH_OFF_MM", "55", 1);
+		head->get_tracked_pose = head_pose;
+		ht->get_hand_tracking = joints;
+		ht->supported.hand_tracking = true;
+		ht->inputs[0].name = XRT_INPUT_HT_UNOBSTRUCTED_LEFT;
+		ht->inputs[1].name = XRT_INPUT_HT_UNOBSTRUCTED_RIGHT;
+		struct xrt_device *cemu[2];
+		REQUIRE(cemu_devices_create(head, ht, cemu) == 2);
+		REQUIRE(psvr2_hand_interaction_create(head, ht, cemu, gestures, hand));
+	}
+	~Rig()
+	{
+		xrt_device_destroy(&hand[0]);
+		xrt_device_destroy(&hand[1]);
+		CHECK(w.destroyed == 1); // the hand tracker, with the second hand
+		xrt_device_destroy(&head);
+	}
+
+	void
+	run(int ms)
+	{
+		for (int64_t end = os_monotonic_get_ns() + ms * 1000000ll; os_monotonic_get_ns() < end;) {
+			xrt_device_update_inputs(hand[0]);
+			xrt_device_update_inputs(hand[1]);
+			os_nanosleep(8000000);
+		}
+	}
+	const struct xrt_input &
+	in(int h, enum xrt_input_name name)
+	{
+		for (uint32_t i = 0; i < hand[h]->input_count; i++) {
+			if (hand[h]->inputs[i].name == name) {
+				return hand[h]->inputs[i];
+			}
+		}
+		FAIL("no such input");
+		abort();
+	}
+	bool pinch(int h) { return in(h, XRT_INPUT_HAND_PINCH_VALUE).value.vec1.x == 1.0f; }
+	bool grasp(int h) { return in(h, XRT_INPUT_HAND_GRASP_VALUE).value.vec1.x == 1.0f; }
+	bool system(int h) { return in(h, XRT_INPUT_HAND_SYSTEM_CLICK).value.boolean; }
+	struct xrt_space_relation
+	pose(int h, enum xrt_input_name name)
+	{
+		struct xrt_space_relation r;
+		REQUIRE(xrt_device_get_tracked_pose(hand[h], name, os_monotonic_get_ns(), &r) == XRT_SUCCESS);
+		return r;
+	}
+};
+
+void
+open_hand()
+{
+	w.thumb_index = 1.2f;
+	w.reach = 1.9f;
+	w.bend = 0.1f;
+	w.category = 0;
+}
+
+} // namespace
+
+TEST_CASE("hand_interaction_pinch_and_fist")
+{
+	Rig r;
+	for (int h = 0; h < 2; h++) {
+		CHECK(r.hand[h]->name == XRT_DEVICE_EXT_HAND_INTERACTION);
+	}
+	r.run(150);
+	for (int h = 0; h < 2; h++) {
+		CHECK_FALSE(r.pinch(h));
+		CHECK_FALSE(r.grasp(h));
+		CHECK(r.in(h, XRT_INPUT_HAND_PINCH_READY).value.boolean);
+	}
+	// A pinch: the tuned thumb-index rule, on and off.
+	w.thumb_index = 0.3f;
+	r.run(250);
+	for (int h = 0; h < 2; h++) {
+		CHECK(r.pinch(h));
+		CHECK(r.in(h, XRT_INPUT_HAND_AIM_ACTIVATE_VALUE).value.vec1.x == 1.0f);
+		CHECK_FALSE(r.grasp(h));
+	}
+	CHECK_FALSE(r.system(0)); // the palm isn't toward the face
+	open_hand();
+	r.run(250);
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.pinch(1));
+	// A fist is the grasp, never a pinch, though the thumb is on the index finger.
+	w.reach = 0.8f;
+	w.bend = 1.6f;
+	w.category = ovrn::gest::ClosedFist;
+	r.run(400);
+	for (int h = 0; h < 2; h++) {
+		CHECK(r.grasp(h));
+		CHECK_FALSE(r.pinch(h));
+	}
+	open_hand();
+	r.run(400);
+	CHECK_FALSE(r.grasp(0));
+	CHECK_FALSE(r.grasp(1));
+}
+
+TEST_CASE("hand_interaction_lost_hand_lets_go")
+{
+	Rig r;
+	w.thumb_index = 0.3f;
+	r.run(300);
+	REQUIRE(r.pinch(0));
+	REQUIRE(r.pinch(1));
+	w.tracked[0] = false;
+	r.run(20);
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.in(0, XRT_INPUT_HAND_PINCH_READY).value.boolean);
+	CHECK(r.pinch(1));
+	for (auto name : {XRT_INPUT_HAND_AIM_POSE, XRT_INPUT_HAND_GRIP_POSE, XRT_INPUT_HAND_PINCH_POSE,
+	                  XRT_INPUT_HAND_POKE_POSE, XRT_INPUT_GENERIC_PALM_POSE}) {
+		CHECK(r.pose(0, name).relation_flags == XRT_SPACE_RELATION_BITMASK_NONE);
+		const struct xrt_space_relation p = r.pose(1, name);
+		CHECK((p.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) != 0);
+		const struct xrt_quat &q = p.pose.orientation;
+		CHECK(std::fabs(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1.0f) < 0.01f);
+		CHECK(std::isfinite(p.pose.position.x + p.pose.position.y + p.pose.position.z));
+	}
+}
+
+TEST_CASE("hand_interaction_open_palm_is_the_left_hands_system_gesture")
+{
+	Rig r;
+	w.palm_to_face = true;
+	w.category = ovrn::gest::OpenPalm;
+	r.run(600);
+	CHECK_FALSE(r.system(0)); // not held long enough
+	r.run(800);
+	CHECK(r.system(0));
+	CHECK_FALSE(r.system(1));
+	w.palm_to_face = false;
+	r.run(900);
+	CHECK_FALSE(r.system(0));
+}
+
+TEST_CASE("hand_interaction_left_palm_pinch_is_system_not_click")
+{
+	Rig r;
+	w.palm_to_face = true;
+	w.thumb_index = 0.3f;
+	r.run(300);
+	CHECK(r.system(0));
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.system(1));
+	CHECK(r.pinch(1));
+	open_hand();
+	r.run(250);
+	CHECK_FALSE(r.system(0));
+}
+
+TEST_CASE("hand_interaction_without_measurements_pinches_by_the_joints")
+{
+	Rig r;
+	w.have_gestures = false;
+	r.run(50);
+	CHECK_FALSE(r.pinch(0));
+	w.tip_gap_m = 0.02f;
+	r.run(50);
+	CHECK(r.pinch(0));
+	CHECK(r.pinch(1));
+	CHECK_FALSE(r.grasp(0));
+	w.tip_gap_m = 0.08f;
+	r.run(50);
+	CHECK_FALSE(r.pinch(0));
+}
+
+#ifdef XRT_FEATURE_OPENXR
+/*
+ *
+ * The same hands through Monado's OpenXR code, in this process (no service, no display): what an app gets.
+ *
+ */
+
+namespace {
+
+Rig *g_rig = nullptr;
+
+xrt_result_t
+fake_create_system(struct xrt_instance *,
+                   struct xrt_system **out_xsys,
+                   struct xrt_system_devices **out_xsysd,
+                   struct xrt_space_overseer **out_xso,
+                   struct xrt_system_compositor **out_xsysc)
+{
+	struct b_system *bsys = b_system_create();
+	struct b_system_devices_static *s = b_system_devices_static_allocate();
+	struct xrt_system_devices *d = &s->base.base;
+	struct xrt_device *xdevs[3] = {g_rig->head, g_rig->hand[0], g_rig->hand[1]};
+	for (struct xrt_device *x : xdevs) {
+		d->static_xdevs[d->static_xdev_count++] = x;
+	}
+	d->static_roles.head = g_rig->head;
+	d->static_roles.hand_tracking.unobstructed.left = g_rig->hand[0];
+	d->static_roles.hand_tracking.unobstructed.right = g_rig->hand[1];
+	b_system_devices_static_finalize(s, g_rig->hand[0], g_rig->hand[1], NULL);
+	// The rig owns the devices.
+	d->destroy = [](struct xrt_system_devices *x) {
+		for (size_t i = 0; i < x->static_xdev_count; i++) {
+			x->static_xdevs[i] = NULL;
+		}
+		x->static_xdev_count = 0;
+		free(x);
+	};
+	b_system_fill_properties(bsys, "fake");
+	struct b_space_overseer *so = b_space_overseer_create(&bsys->broadcast);
+	struct xrt_pose id = XRT_POSE_IDENTITY;
+	b_space_overseer_legacy_setup(so, xdevs, 3, g_rig->head, &id, false, false);
+	static struct xrt_system_compositor sysc;
+	sysc = {};
+	sysc.info.view_type_count = 1;
+	sysc.info.view_types[0] = XRT_VIEW_TYPE_STEREO;
+	sysc.get_view_config = [](struct xrt_system_compositor *, enum xrt_view_type type, struct xrt_view_config *out) {
+		*out = {};
+		out->view_type = type;
+		out->view_count = 2;
+		return XRT_SUCCESS;
+	};
+	sysc.destroy = [](struct xrt_system_compositor *) {};
+	*out_xsys = &bsys->base;
+	*out_xsysd = d;
+	*out_xso = (struct xrt_space_overseer *)so;
+	if (out_xsysc != NULL) {
+		*out_xsysc = &sysc;
+	}
+	return XRT_SUCCESS;
+}
+
+} // namespace
+
+extern "C" xrt_result_t
+xrt_instance_create(struct xrt_instance_info *, struct xrt_instance **out)
+{
+	struct xrt_instance *x = U_TYPED_CALLOC(struct xrt_instance);
+	x->is_system_available = [](struct xrt_instance *, bool *a) {
+		*a = true;
+		return XRT_SUCCESS;
+	};
+	x->create_system = fake_create_system;
+	x->get_prober = [](struct xrt_instance *, struct xrt_prober **xp) {
+		*xp = NULL;
+		return XRT_SUCCESS;
+	};
+	x->create_app_instance = [](struct xrt_instance *, struct xrt_app_instance **a) {
+		*a = &b_app_instance_create()->base;
+		return XRT_SUCCESS;
+	};
+	x->destroy = [](struct xrt_instance *i) { free(i); };
+	x->startup_timestamp = os_monotonic_get_ns();
+	*out = x;
+	return XRT_SUCCESS;
+}
+
+namespace {
+
+//! A headless OpenXR app on the rig's hands.
+struct App
+{
+	Rig rig;
+	XrInstance inst = XR_NULL_HANDLE;
+	XrSession ses = XR_NULL_HANDLE;
+	XrActionSet set = XR_NULL_HANDLE;
+	XrSpace local = XR_NULL_HANDLE;
+	std::vector<XrActionSuggestedBinding> binds;
+
+	explicit App(std::vector<const char *> exts)
+	{
+		g_rig = &rig;
+		exts.push_back("XR_MND_headless");
+		XrInstanceCreateInfo ici = {XR_TYPE_INSTANCE_CREATE_INFO};
+		strcpy(ici.applicationInfo.applicationName, "test");
+		ici.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+		ici.enabledExtensionCount = (uint32_t)exts.size();
+		ici.enabledExtensionNames = exts.data();
+		REQUIRE(oxr_xrCreateInstance(&ici, &inst) == XR_SUCCESS);
+		XrSystemGetInfo sgi = {XR_TYPE_SYSTEM_GET_INFO, NULL, XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY};
+		XrSystemId sys;
+		REQUIRE(oxr_xrGetSystem(inst, &sgi, &sys) == XR_SUCCESS);
+		XrSessionCreateInfo sci = {XR_TYPE_SESSION_CREATE_INFO, NULL, 0, sys};
+		REQUIRE(oxr_xrCreateSession(inst, &sci, &ses) == XR_SUCCESS);
+		XrActionSetCreateInfo asi = {XR_TYPE_ACTION_SET_CREATE_INFO};
+		strcpy(asi.actionSetName, "set");
+		strcpy(asi.localizedActionSetName, "Set");
+		REQUIRE(oxr_xrCreateActionSet(inst, &asi, &set) == XR_SUCCESS);
+	}
+	~App()
+	{
+		if (inst != XR_NULL_HANDLE) {
+			oxr_xrDestroyInstance(inst);
+		}
+		g_rig = nullptr;
+	}
+	XrPath
+	path(const char *s)
+	{
+		XrPath p;
+		REQUIRE(oxr_xrStringToPath(inst, s, &p) == XR_SUCCESS);
+		return p;
+	}
+	XrAction
+	action(const char *name, XrActionType type, const char *where)
+	{
+		XrActionCreateInfo ci = {XR_TYPE_ACTION_CREATE_INFO};
+		strcpy(ci.actionName, name);
+		strcpy(ci.localizedActionName, name);
+		ci.actionType = type;
+		XrAction a;
+		REQUIRE(oxr_xrCreateAction(set, &ci, &a) == XR_SUCCESS);
+		binds.push_back({a, path(where)});
+		return a;
+	}
+	XrResult
+	suggest(const char *profile)
+	{
+		XrInteractionProfileSuggestedBinding sb = {XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING, NULL,
+		                                           path(profile), (uint32_t)binds.size(), binds.data()};
+		return oxr_xrSuggestInteractionProfileBindings(inst, &sb);
+	}
+	void
+	start()
+	{
+		XrSessionActionSetsAttachInfo ai = {XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO, NULL, 1, &set};
+		REQUIRE(oxr_xrAttachSessionActionSets(ses, &ai) == XR_SUCCESS);
+		XrReferenceSpaceCreateInfo rci = {XR_TYPE_REFERENCE_SPACE_CREATE_INFO, NULL, XR_REFERENCE_SPACE_TYPE_LOCAL,
+		                                  {{0, 0, 0, 1}, {0, 0, 0}}};
+		REQUIRE(oxr_xrCreateReferenceSpace(ses, &rci, &local) == XR_SUCCESS);
+		for (int i = 0; i < 50; i++) {
+			XrEventDataBuffer ev = {XR_TYPE_EVENT_DATA_BUFFER};
+			while (oxr_xrPollEvent(inst, &ev) == XR_SUCCESS) {
+				auto *s = (XrEventDataSessionStateChanged *)&ev;
+				if (ev.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED && s->state == XR_SESSION_STATE_READY) {
+					XrSessionBeginInfo b = {XR_TYPE_SESSION_BEGIN_INFO, NULL,
+					                        XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
+					REQUIRE(oxr_xrBeginSession(ses, &b) == XR_SUCCESS);
+				}
+				ev = {XR_TYPE_EVENT_DATA_BUFFER};
+			}
+			os_nanosleep(2000000);
+		}
+	}
+	void
+	run(int ms)
+	{
+		XrActiveActionSet as = {set, XR_NULL_PATH};
+		XrActionsSyncInfo si = {XR_TYPE_ACTIONS_SYNC_INFO, NULL, 1, &as};
+		for (int64_t end = os_monotonic_get_ns() + ms * 1000000ll; os_monotonic_get_ns() < end;) {
+			REQUIRE(oxr_xrSyncActions(ses, &si) == XR_SUCCESS);
+			os_nanosleep(8000000);
+		}
+	}
+	bool
+	on(XrAction a, bool boolean = false)
+	{
+		XrActionStateGetInfo gi = {XR_TYPE_ACTION_STATE_GET_INFO, NULL, a, XR_NULL_PATH};
+		if (boolean) {
+			XrActionStateBoolean b = {XR_TYPE_ACTION_STATE_BOOLEAN};
+			REQUIRE(oxr_xrGetActionStateBoolean(ses, &gi, &b) == XR_SUCCESS);
+			CHECK(b.isActive);
+			return b.currentState;
+		}
+		XrActionStateFloat f = {XR_TYPE_ACTION_STATE_FLOAT};
+		REQUIRE(oxr_xrGetActionStateFloat(ses, &gi, &f) == XR_SUCCESS);
+		CHECK(f.isActive);
+		return f.currentState > 0.5f;
+	}
+	std::string
+	profile(const char *hand)
+	{
+		XrInteractionProfileState ps = {XR_TYPE_INTERACTION_PROFILE_STATE};
+		REQUIRE(oxr_xrGetCurrentInteractionProfile(ses, path(hand), &ps) == XR_SUCCESS);
+		char buf[256] = "";
+		uint32_t n = 0;
+		if (ps.interactionProfile != XR_NULL_PATH) {
+			oxr_xrPathToString(inst, ps.interactionProfile, sizeof(buf), &n, buf);
+		}
+		return buf;
+	}
+};
+
+const char *const kHandProfile = "/interaction_profiles/ext/hand_interaction_ext";
+
+} // namespace
+
+TEST_CASE("hand_interaction_openxr_app_gets_the_hands")
+{
+	// The extensions and paths of DriverKit's WayVR block (psvr2-test launcher-gui/src/wayvr_bindings.rs).
+	App app({"XR_EXT_hand_interaction", "XR_MNDX_system_buttons"});
+	XrAction aim_l = app.action("aim_l", XR_ACTION_TYPE_POSE_INPUT, "/user/hand/left/input/aim/pose");
+	XrAction click_l = app.action("click_l", XR_ACTION_TYPE_FLOAT_INPUT, "/user/hand/left/input/pinch_ext/value");
+	XrAction click_r = app.action("click_r", XR_ACTION_TYPE_FLOAT_INPUT, "/user/hand/right/input/pinch_ext/value");
+	XrAction grab_r = app.action("grab_r", XR_ACTION_TYPE_FLOAT_INPUT, "/user/hand/right/input/grasp_ext/value");
+	XrAction menu = app.action("menu", XR_ACTION_TYPE_BOOLEAN_INPUT, "/user/hand/left/input/system/click");
+	REQUIRE(app.suggest(kHandProfile) == XR_SUCCESS);
+	app.start();
+	app.run(150);
+	CHECK(app.profile("/user/hand/left") == kHandProfile);
+	CHECK(app.profile("/user/hand/right") == kHandProfile);
+	CHECK_FALSE(app.on(click_l));
+	CHECK_FALSE(app.on(click_r));
+
+	XrActionSpaceCreateInfo sci = {XR_TYPE_ACTION_SPACE_CREATE_INFO, NULL, aim_l, XR_NULL_PATH,
+	                               {{0, 0, 0, 1}, {0, 0, 0}}};
+	XrSpace space;
+	REQUIRE(oxr_xrCreateActionSpace(app.ses, &sci, &space) == XR_SUCCESS);
+	XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
+	REQUIRE(oxr_xrLocateSpace(space, app.local, os_monotonic_get_ns(), &loc) == XR_SUCCESS);
+	CHECK((loc.locationFlags & XR_SPACE_LOCATION_POSITION_TRACKED_BIT) != 0);
+	CHECK((loc.locationFlags & XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT) != 0);
+
+	w.thumb_index = 0.3f;
+	app.run(250);
+	CHECK(app.on(click_l));
+	CHECK(app.on(click_r));
+	w.reach = 0.8f;
+	w.bend = 1.6f;
+	w.category = ovrn::gest::ClosedFist;
+	app.run(400);
+	CHECK(app.on(grab_r));
+	CHECK_FALSE(app.on(click_r));
+	open_hand();
+	app.run(400);
+	CHECK_FALSE(app.on(grab_r));
+	CHECK_FALSE(app.on(menu, true));
+	w.palm_to_face = true;
+	w.category = ovrn::gest::OpenPalm;
+	app.run(1400);
+	CHECK(app.on(menu, true));
+	w.tracked[0] = false;
+	app.run(50);
+	CHECK_FALSE(app.on(menu, true));
+	loc = {XR_TYPE_SPACE_LOCATION};
+	REQUIRE(oxr_xrLocateSpace(space, app.local, os_monotonic_get_ns(), &loc) == XR_SUCCESS);
+	CHECK((loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) == 0); // WayVR's pointer hides
+}
+
+TEST_CASE("hand_interaction_openxr_simple_controller_app")
+{
+	App app({});
+	XrAction select = app.action("select", XR_ACTION_TYPE_BOOLEAN_INPUT, "/user/hand/right/input/select/click");
+	REQUIRE(app.suggest("/interaction_profiles/khr/simple_controller") == XR_SUCCESS);
+	app.start();
+	app.run(150);
+	CHECK_FALSE(app.on(select, true));
+	w.thumb_index = 0.3f;
+	app.run(250);
+	CHECK(app.on(select, true));
+}
+
+TEST_CASE("hand_interaction_openxr_generic_controller_app")
+{
+	App app({"XR_KHR_generic_controller"});
+	XrAction trigger = app.action("trigger", XR_ACTION_TYPE_FLOAT_INPUT, "/user/hand/right/input/trigger/value");
+	XrAction squeeze = app.action("squeeze", XR_ACTION_TYPE_FLOAT_INPUT, "/user/hand/right/input/squeeze/value");
+	REQUIRE(app.suggest("/interaction_profiles/khr/generic_controller") == XR_SUCCESS);
+	app.start();
+	app.run(150);
+	w.thumb_index = 0.3f;
+	app.run(250);
+	CHECK(app.on(trigger));
+	CHECK_FALSE(app.on(squeeze));
+}
+
+TEST_CASE("hand_interaction_openxr_system_click_needs_its_extension")
+{
+	App app({"XR_EXT_hand_interaction"});
+	app.action("menu", XR_ACTION_TYPE_BOOLEAN_INPUT, "/user/hand/left/input/system/click");
+	CHECK(app.suggest(kHandProfile) == XR_ERROR_PATH_UNSUPPORTED);
+}
+#endif

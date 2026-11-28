@@ -1275,6 +1275,8 @@ enum xrt_input_name
 	XRT_INPUT_HAND_PINCH_READY                                  = XRT_INPUT_NAME(0x0406, BOOLEAN),
 	XRT_INPUT_HAND_AIM_ACTIVATE_READY                           = XRT_INPUT_NAME(0x0407, BOOLEAN),
 	XRT_INPUT_HAND_GRASP_READY                                  = XRT_INPUT_NAME(0x0408, BOOLEAN),
+	//! A system gesture of the hand (XR_MNDX_system_buttons), not part of XR_EXT_hand_interaction.
+	XRT_INPUT_HAND_SYSTEM_CLICK                                 = XRT_INPUT_NAME(0x0409, BOOLEAN),
 
 	XRT_INPUT_OPPO_MR_X_CLICK                                   = XRT_INPUT_NAME(0x0500, BOOLEAN),
 	XRT_INPUT_OPPO_MR_X_TOUCH                                   = XRT_INPUT_NAME(0x0501, BOOLEAN),

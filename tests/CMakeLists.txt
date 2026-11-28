@@ -74,6 +74,10 @@ if(TARGET ipc_server)
 	list(APPEND tests tests_ipc_thread_shutdown)
 endif()
 
+if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
+	list(APPEND tests tests_psvr2_hand_interaction)
+endif()
+
 if(XRT_BUILD_DRIVER_PSSENSE)
 	list(APPEND tests tests_pssense_late)
 endif()
@@ -103,6 +107,24 @@ target_link_libraries(tests_pose PRIVATE aux_math)
 if(XRT_BUILD_DRIVER_PSSENSE)
 	target_include_directories(tests_pssense_late PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking)
 	target_link_libraries(tests_pssense_late PRIVATE drv_pssense drv_includes aux_hid aux_os aux_util)
+endif()
+if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
+	target_sources(
+		tests_psvr2_hand_interaction
+		PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_hand_interaction.cpp
+		)
+	target_include_directories(
+		tests_psvr2_hand_interaction
+		PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+			${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_link_libraries(
+		tests_psvr2_hand_interaction PRIVATE drv_cemu aux_util aux_math aux_os xrt-interfaces
+						     xrt-external-cjson
+		)
+	if(XRT_FEATURE_OPENXR)
+		target_link_libraries(tests_psvr2_hand_interaction PRIVATE st_oxr base xrt-external-openxr)
+	endif()
 endif()
 target_link_libraries(tests_quat_change_of_basis PRIVATE aux_math)
 target_link_libraries(tests_quat_swing_twist PRIVATE aux_math)

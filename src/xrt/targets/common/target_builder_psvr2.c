@@ -34,6 +34,7 @@
 
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 #include "psvr2/psvr2_hand_tracking.h"
+#include "psvr2/psvr2_hand_interaction.h"
 #include "ht_ctrl_emu/ht_ctrl_emu_interface.h"
 #endif
 
@@ -257,6 +258,14 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		if (ht != NULL && cemu_devices_create(head_xdev, ht, two_hands) == 2) {
 			psvr2_hmd_attach_hand_tracking(head_xdev, ht);
 			psvr2_hand_tracking_set_active(ht, !pb->have_sense);
+			// OpenXR apps on monado-service get the hands as hand interaction devices (the SteamVR driver has its own
+			// hand devices and only reads the joints).
+			struct xrt_device *oxr_hands[2] = {NULL, NULL};
+			if (service_hotplug && psvr2_hand_interaction_create(head_xdev, ht, two_hands,
+			                                                     psvr2_hand_tracking_get_gestures, oxr_hands)) {
+				two_hands[0] = oxr_hands[0];
+				two_hands[1] = oxr_hands[1];
+			}
 			left_ht = two_hands[0];
 			right_ht = two_hands[1];
 			xsysd->static_xdevs[xsysd->static_xdev_count++] = left_ht;

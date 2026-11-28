@@ -357,6 +357,7 @@ do_aim_pose(struct cemu_device *dev,
 	math_vec3_normalize(&ray_direction);
 
 	math_vec3_cross(&up, &ray_direction, &out_x_vector);
+	math_vec3_normalize(&out_x_vector); // up and the ray aren't perpendicular
 
 	out_relation->pose.position = ray_joint;
 
@@ -381,7 +382,7 @@ cemu_device_get_tracked_pose(struct xrt_device *xdev,
 		U_LOG_XDEV_UNSUPPORTED_INPUT(&dev->base, dev->sys->log_level, name);
 		return XRT_ERROR_INPUT_UNSUPPORTED;
 	}
-	static int64_t hand_timestamp_ns;
+	int64_t hand_timestamp_ns = 0;
 
 	struct xrt_hand_joint_set joint_set;
 	xrt_result_t xret = xrt_device_get_hand_tracking(sys->in_hand, dev->ht_input_name, at_timestamp_ns, &joint_set,
