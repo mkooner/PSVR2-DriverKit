@@ -17,12 +17,18 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#ifdef XRT_OS_LINUX
+#include <dirent.h>
+#endif
+#include "os/os_threading.h"
 #include "util/u_misc.h"
 #include "util/u_logging.h"
 #include "util/u_trace_marker.h"
 #include "util/u_builder_search.h"
 
 #include "target_builder_helpers.h"
+#include "target_builder_psvr2.h"
 
 #include "psvr2/psvr2_interface.h"
 
@@ -76,6 +82,15 @@ DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
 #undef PSVR2_DEBUG
 #define PSVR2_ERROR(p, ...) U_LOG_IFL_E(p->log_level, __VA_ARGS__)
 #define PSVR2_DEBUG(p, ...) U_LOG_IFL_D(p->log_level, __VA_ARGS__)
+
+//! Set by monado-service; the SteamVR plugin picks late controllers up itself.
+static bool service_hotplug = false;
+
+void
+t_builder_psvr2_set_service_hotplug(bool enable)
+{
+	service_hotplug = enable;
+}
 
 static const char *driver_list[] = {
     "psvr2",
@@ -189,10 +204,13 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		U_LOG_I("Device scan: %zu devices, Sony: %s", xpdev_count, count > 0 ? sony : "none");
 		if (!left || !right) {
 			U_LOG_I("Device scan: no %s%s%s: Linux has no HID device (/dev/hidraw*) for it, so it isn't connected "
-			        "over Bluetooth, or Bluetooth connected it without its input (HID) profile; one connected later is "
-			        "picked up",
+			        "over Bluetooth, or Bluetooth connected it without its input (HID) profile; %s",
 			        !left ? "Sense left (054c:0e45)" : "", !left && !right ? " or " : "",
-			        !right ? "Sense right (054c:0e46)" : "");
+			        !right ? "Sense right (054c:0e46)" : "",
+			        !service_hotplug || !psvr2_hand_tracking_enabled()
+			            ? "one connected later is picked up"
+			            : "with hand tracking on, turn controllers on before starting Monado (one connected later is "
+			              "not picked up)");
 		}
 	}
 
@@ -289,6 +307,24 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		}
 	}
 
+	/*
+	 * monado-service: a side that isn't connected yet is created without a connection, and psvr2_hotplug_run gives it
+	 * one when it turns up (a user's 2026-11-28 run: WayVR with no controllers at all, as both came after the start).
+	 * Not with hand tracking, whose hands have the controller roles then.
+	 */
+	const bool hotplug = service_hotplug && head_xdev != NULL;
+	for (int i = 0; hotplug && left_ht == NULL && i < 2; i++) {
+		struct xrt_device **side = i == 0 ? &left_xdev : &right_xdev;
+		struct t_timing_event_sink *timing_sink = NULL;
+		if (*side != NULL || (*side = pssense_create_unconnected(i == 0, xfctx, &timing_sink)) == NULL) {
+			continue;
+		}
+		xsysd->static_xdevs[xsysd->static_xdev_count++] = *side;
+		t_timing_event_source_add_sink(pb->timing_event_source, timing_sink);
+	}
+	pb->pssense_left = left_xdev;
+	pb->pssense_right = right_xdev;
+
 	if (left_xdev != NULL) {
 		tbo->left = left_xdev;
 	}
@@ -321,6 +357,137 @@ fail:
 	return XRT_ERROR_DEVICE_CREATION_FAILED;
 }
 
+/*
+ *
+ * Controllers that connect (again) while monado-service runs.
+ *
+ */
+
+#ifdef XRT_BUILD_DRIVER_PSSENSE
+static struct
+{
+	struct os_thread_helper oth;
+	struct xrt_prober *xp;
+	struct xrt_device *hand[2];
+	void (*destroy)(struct xrt_system_devices *xsysd);
+} hp;
+
+//! Linux has an input device for this side (cheap: the full probe only runs once there is something to find).
+static bool
+hotplug_hid_present(uint16_t pid)
+{
+#ifdef XRT_OS_LINUX
+	char want[32];
+	snprintf(want, sizeof(want), ":%08X:%08X", PSSENSE_VID, pid);
+	bool found = false;
+	DIR *dir = opendir("/sys/class/hidraw");
+	if (dir == NULL) {
+		return true;
+	}
+	for (struct dirent *de; !found && (de = readdir(dir)) != NULL;) {
+		char path[320], line[256];
+		snprintf(path, sizeof(path), "/sys/class/hidraw/%s/device/uevent", de->d_name);
+		FILE *f = fopen(path, "r");
+		while (f != NULL && !found && fgets(line, sizeof(line), f) != NULL) {
+			found = strncmp(line, "HID_ID=", 7) == 0 && strstr(line, want) != NULL;
+		}
+		if (f != NULL) {
+			fclose(f);
+		}
+	}
+	closedir(dir);
+	return found;
+#else
+	return true;
+#endif
+}
+
+static void
+hotplug_scan(void)
+{
+	static const uint16_t pids[2] = {PSSENSE_PID_LEFT, PSSENSE_PID_RIGHT};
+	bool want[2] = {false, false};
+	for (int i = 0; i < 2; i++) {
+		want[i] = hp.hand[i] != NULL && pssense_is_disconnected(hp.hand[i]) && hotplug_hid_present(pids[i]);
+	}
+	if ((!want[0] && !want[1]) || xrt_prober_probe(hp.xp) != XRT_SUCCESS) {
+		return;
+	}
+	struct xrt_prober_device **devs = NULL;
+	size_t count = 0;
+	if (xrt_prober_lock_list(hp.xp, &devs, &count) != XRT_SUCCESS) {
+		return;
+	}
+	for (int i = 0; i < 2; i++) {
+		struct xrt_prober_device *dev =
+		    want[i] ? u_builder_find_prober_device(devs, count, PSSENSE_VID, pids[i], XRT_BUS_TYPE_ANY) : NULL;
+		if (dev != NULL && pssense_reconnect(hp.hand[i], hp.xp, dev) > 0) {
+			U_LOG_I("%s Sense controller connected while running", i == 0 ? "Left" : "Right");
+		}
+	}
+	xrt_prober_unlock_list(hp.xp, &devs);
+}
+
+static void *
+hotplug_run(void *ptr)
+{
+	(void)ptr;
+	os_thread_helper_lock(&hp.oth);
+	while (os_thread_helper_is_running_locked(&hp.oth)) {
+		struct timespec until;
+		clock_gettime(CLOCK_REALTIME, &until);
+		until.tv_sec += 2;
+		pthread_cond_timedwait(&hp.oth.cond, &hp.oth.mutex, &until);
+		if (!os_thread_helper_is_running_locked(&hp.oth)) {
+			break;
+		}
+		os_thread_helper_unlock(&hp.oth);
+		hotplug_scan();
+		os_thread_helper_lock(&hp.oth);
+	}
+	os_thread_helper_unlock(&hp.oth);
+	return NULL;
+}
+
+static void
+hotplug_devices_destroy(struct xrt_system_devices *xsysd)
+{
+	// Before the devices go.
+	os_thread_helper_destroy(&hp.oth);
+	hp.destroy(xsysd);
+}
+#endif
+
+static xrt_result_t
+psvr2_open_system(struct xrt_builder *xb,
+                  cJSON *config,
+                  struct xrt_prober *xp,
+                  struct xrt_session_event_sink *broadcast,
+                  struct xrt_system_devices **out_xsysd,
+                  struct xrt_space_overseer **out_xso)
+{
+	xrt_result_t xret = t_builder_open_system_static_roles(xb, config, xp, broadcast, out_xsysd, out_xso);
+#ifdef XRT_BUILD_DRIVER_PSSENSE
+	struct psvr2_builder *pb = psvr2_builder(xb);
+	if (xret != XRT_SUCCESS || !service_hotplug || (pb->pssense_left == NULL && pb->pssense_right == NULL)) {
+		return xret;
+	}
+	hp.xp = xp;
+	hp.hand[0] = pb->pssense_left;
+	hp.hand[1] = pb->pssense_right;
+	if (os_thread_helper_init(&hp.oth) != 0) {
+		return xret;
+	}
+	if (os_thread_helper_start(&hp.oth, hotplug_run, NULL) != 0) {
+		os_thread_helper_destroy(&hp.oth);
+		return xret;
+	}
+	hp.destroy = (*out_xsysd)->destroy;
+	(*out_xsysd)->destroy = hotplug_devices_destroy;
+#endif
+	return xret;
+}
+
 static void
 psvr2_destroy(struct xrt_builder *xb)
 {
@@ -343,7 +510,7 @@ t_builder_psvr2_create(void)
 
 	// xrt_builder fields.
 	pb->base.base.estimate_system = psvr2_estimate_system;
-	pb->base.base.open_system = t_builder_open_system_static_roles;
+	pb->base.base.open_system = psvr2_open_system;
 	pb->base.base.destroy = psvr2_destroy;
 	pb->base.base.identifier = "psvr2";
 	pb->base.base.name = "PlayStation VR 2";

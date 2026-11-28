@@ -2654,6 +2654,17 @@ pssense_device_update_inputs(struct xrt_device *xdev)
 	pssense->base.inputs[PSSENSE_INDEX_THUMBSTICK_CLICK].value.boolean = pssense->state.thumbstick_click;
 	pssense->base.inputs[PSSENSE_INDEX_THUMBSTICK_TOUCH].value.boolean = pssense->state.thumbstick_touch;
 
+	/*
+	 * Disconnected (or never connected): nothing is held. The last report stayed otherwise, so a controller that
+	 * dropped off with the stick pushed or a button down kept scrolling or pressing.
+	 */
+	for (uint32_t i = 0; i < ((uint32_t)PSSENSE_INPUT_COUNT); i++) {
+		pssense->base.inputs[i].active = !pssense->disconnected;
+		if (pssense->disconnected) {
+			U_ZERO(&pssense->base.inputs[i].value);
+		}
+	}
+
 	// Done now.
 	os_thread_helper_unlock(&pssense->controller_thread);
 
@@ -2856,6 +2867,7 @@ pssense_reconnect(struct xrt_device *xdev, struct xrt_prober *xp, struct xrt_pro
 	os_thread_helper_lock(&pssense->controller_thread);
 	struct h_hid_device *old = pssense->hid;
 	pssense->hid = hid;
+	pssense->usb = xpdev->bus == XRT_BUS_TYPE_USB;
 
 	/*
 	 * A fresh link: the controller-to-host clock mapping and LED timing are learned again, the tick totals continue
@@ -3042,33 +3054,44 @@ pssense_get_battery_status(struct xrt_device *xdev, bool *out_present, bool *out
 
 #define SET_INPUT(NAME) (pssense->base.inputs[PSSENSE_INDEX_##NAME].name = XRT_INPUT_PSSENSE_##NAME)
 
-struct xrt_device *
-pssense_create(struct xrt_prober *xp,
-               struct xrt_prober_device *xpdev,
-               struct xrt_frame_context *xfctx,
-               struct t_timing_event_sink **out_timing_sink)
+/*!
+ * Creates the device, on @p xpdev or, when that is NULL, without a connection: it then reports itself disconnected
+ * until @ref pssense_reconnect gives it one.
+ */
+static struct xrt_device *
+pssense_create_device(struct xrt_prober *xp,
+                      struct xrt_prober_device *xpdev,
+                      uint16_t product_id,
+                      struct xrt_frame_context *xfctx,
+                      struct t_timing_event_sink **out_timing_sink)
 {
 	struct h_hid_device *hid = NULL;
 	int ret;
 
-	// On USB, we need to use interface 2, rather than 0 like on Bluetooth.
-	int iface = xpdev->bus == XRT_BUS_TYPE_USB ? 2 : 0;
-	ret = xrt_prober_open_hid_interface(xp, xpdev, iface, &hid);
-	if (ret != 0) {
-		U_LOG_E("Failed to open HID interface for PlayStation Sense controller!");
-		return NULL;
-	}
+	unsigned char product_name[128] = {0};
+	unsigned char serial[XRT_DEVICE_NAME_LEN] = {0};
+	if (xpdev != NULL) {
+		// On USB, we need to use interface 2, rather than 0 like on Bluetooth.
+		int iface = xpdev->bus == XRT_BUS_TYPE_USB ? 2 : 0;
+		ret = xrt_prober_open_hid_interface(xp, xpdev, iface, &hid);
+		if (ret != 0) {
+			U_LOG_E("Failed to open HID interface for PlayStation Sense controller!");
+			return NULL;
+		}
 
-	unsigned char product_name[128];
-	ret = xrt_prober_get_string_descriptor( //
-	    xp,                                 //
-	    xpdev,                              //
-	    XRT_PROBER_STRING_PRODUCT,          //
-	    product_name,                       //
-	    sizeof(product_name));              //
-	if (ret <= 0) {
-		U_LOG_E("Failed to get product name from Bluetooth device!");
-		return NULL;
+		ret = xrt_prober_get_string_descriptor( //
+		    xp,                                 //
+		    xpdev,                              //
+		    XRT_PROBER_STRING_PRODUCT,          //
+		    product_name,                       //
+		    sizeof(product_name));              //
+		if (ret <= 0) {
+			U_LOG_E("Failed to get product name from Bluetooth device!");
+			return NULL;
+		}
+	} else {
+		snprintf((char *)product_name, sizeof(product_name), "PlayStation VR2 Sense Controller (%s)",
+		         product_id == PSSENSE_PID_LEFT ? "L" : "R");
 	}
 
 	enum u_device_alloc_flags flags = U_DEVICE_ALLOC_TRACKING_NONE;
@@ -3091,13 +3114,16 @@ pssense_create(struct xrt_prober *xp,
 	 * serial number" for an empty one, and the controllers don't show up. Use the serial string descriptor (the
 	 * Bluetooth address over Bluetooth) when there is one, otherwise a stable per-side fallback.
 	 */
-	unsigned char serial[XRT_DEVICE_NAME_LEN] = {0};
-	ret = xrt_prober_get_string_descriptor(xp, xpdev, XRT_PROBER_STRING_SERIAL_NUMBER, serial, sizeof(serial) - 1);
+	ret = 0;
+	if (xpdev != NULL) {
+		ret = xrt_prober_get_string_descriptor(xp, xpdev, XRT_PROBER_STRING_SERIAL_NUMBER, serial,
+		                                       sizeof(serial) - 1);
+	}
 	if (ret > 0 && serial[0] != '\0') {
 		snprintf(pssense->base.serial, XRT_DEVICE_NAME_LEN, "%s", (const char *)serial);
 	} else {
 		snprintf(pssense->base.serial, XRT_DEVICE_NAME_LEN, "PS Sense %s %04x",
-		         xpdev->product_id == PSSENSE_PID_LEFT ? "Left" : "Right", xpdev->product_id);
+		         product_id == PSSENSE_PID_LEFT ? "Left" : "Right", product_id);
 	}
 
 	pssense->base.update_inputs = pssense_device_update_inputs;
@@ -3110,7 +3136,8 @@ pssense_create(struct xrt_prober *xp,
 	pssense->base.supported.orientation_tracking = true;
 	pssense->base.supported.battery_status = true;
 
-	pssense->usb = xpdev->bus == XRT_BUS_TYPE_USB;
+	pssense->usb = xpdev != NULL && xpdev->bus == XRT_BUS_TYPE_USB;
+	pssense->disconnected = xpdev == NULL;
 
 	m_imu_3dof_init(&pssense->tracking.fusion, M_IMU_3DOF_USE_GRAVITY_DUR_20MS);
 	pssense->timing.clock.use_long = debug_get_bool_option_pssense_clock_long();
@@ -3128,7 +3155,7 @@ pssense_create(struct xrt_prober *xp,
 	struct xrt_quat imu_orientation_quat = quat_from_x_rot(DEG_TO_RAD(imu_angle_deg));
 
 	const struct t_constellation_tracker_led *led_model = NULL;
-	if (xpdev->product_id == PSSENSE_PID_LEFT) {
+	if (product_id == PSSENSE_PID_LEFT) {
 		pssense->base.device_type = XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER;
 		pssense->hand = XRT_HAND_LEFT;
 
@@ -3140,7 +3167,7 @@ pssense_create(struct xrt_prober *xp,
 		    .orientation = imu_orientation_quat,
 		    .position = T_led_imu_left,
 		};
-	} else if (xpdev->product_id == PSSENSE_PID_RIGHT) {
+	} else if (product_id == PSSENSE_PID_RIGHT) {
 		pssense->base.device_type = XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER;
 		pssense->hand = XRT_HAND_RIGHT;
 
@@ -3306,7 +3333,8 @@ pssense_create(struct xrt_prober *xp,
 		return NULL;
 	}
 
-	ret = os_thread_helper_start(&pssense->controller_thread, pssense_run_thread, pssense);
+	// Without a connection there's nothing to read; pssense_reconnect starts the thread.
+	ret = hid != NULL ? os_thread_helper_start(&pssense->controller_thread, pssense_run_thread, pssense) : 0;
 	if (ret != 0) {
 		PSSENSE_ERROR(pssense, "Failed to start thread!");
 		pssense_device_destroy(&pssense->base);
@@ -3420,3 +3448,18 @@ pssense_add_to_constellation_tracker(struct xrt_device *xdev, struct t_constella
 /*!
  * @}
  */
+
+struct xrt_device *
+pssense_create(struct xrt_prober *xp,
+               struct xrt_prober_device *xpdev,
+               struct xrt_frame_context *xfctx,
+               struct t_timing_event_sink **out_timing_sink)
+{
+	return pssense_create_device(xp, xpdev, xpdev->product_id, xfctx, out_timing_sink);
+}
+
+struct xrt_device *
+pssense_create_unconnected(bool left, struct xrt_frame_context *xfctx, struct t_timing_event_sink **out_timing_sink)
+{
+	return pssense_create_device(NULL, NULL, left ? PSSENSE_PID_LEFT : PSSENSE_PID_RIGHT, xfctx, out_timing_sink);
+}

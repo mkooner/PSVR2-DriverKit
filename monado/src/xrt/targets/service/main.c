@@ -25,6 +25,11 @@
 #include "target_ipc_defaults.h"
 #include "target_lists.h"
 
+#include "xrt/xrt_config_drivers.h"
+#ifdef XRT_BUILD_DRIVER_PSVR2
+#include "target_builder_psvr2.h"
+#endif
+
 DEBUG_GET_ONCE_BOOL_OPTION(exit_on_disconnect, "IPC_EXIT_ON_DISCONNECT", false)
 
 
@@ -52,6 +57,10 @@ main(int argc, char *argv[])
 	    .socket_filename = XRT_IPC_MSG_SOCK_FILENAME,
 	    .pid_filename = XRT_IPC_SERVICE_PID_FILENAME,
 	};
+
+#ifdef XRT_BUILD_DRIVER_PSVR2
+	t_builder_psvr2_set_service_hotplug(true);
+#endif
 
 	int ret = ipc_server_main(argc, argv, &ismi);
 
