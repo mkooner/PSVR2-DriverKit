@@ -1,22 +1,32 @@
 name: Feature request
-description: Suggest something PSVR2-DriverKit should do.
+description: An idea or a wish for PSVR2-DriverKit (an option, a feature, hardware or distribution support, ...).
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        Check the [roadmap in the README](https://github.com/mkooner/PSVR2-DriverKit#roadmap) and existing issues first.
-  - type: textarea
-    id: problem
+        ## ⚠️ Is something going wrong? Use **Bug report** instead
+        This form is for **new ideas only**. If something is broken (installing, compiling, SteamVR, Monado, tracking,
+        controllers, picture, crashes), go back and choose **Bug report**: it needs your **logs**. Bugs filed here
+        without logs are closed.
+
+        Check the [roadmap](https://github.com/mkooner/PSVR2-DriverKit#roadmap) first.
+  - type: checkboxes
+    id: not-a-bug
     attributes:
-      label: What would you like to do that you can't today?
-    validations:
-      required: true
+      label: This is an idea, not a bug
+      options:
+        - label: "I'm asking for something new, not reporting something that goes wrong (bugs go in **Bug report**, with logs)."
+          required: true
   - type: textarea
     id: idea
     attributes:
-      label: How could it work?
-  - type: textarea
-    id: context
+      label: What would you like?
+      description: Describe the feature and why it would help.
+    validations:
+      required: true
+  - type: input
+    id: where
     attributes:
-      label: Anything else (games or apps involved, how other headsets handle it)
+      label: SteamVR, Monado or the DriverKit app (if it matters)
+      placeholder: "e.g. Monado with WayVR"

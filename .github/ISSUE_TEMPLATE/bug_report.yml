@@ -1,61 +1,106 @@
 name: Bug report
-description: Something in the driver, SteamVR, OpenXR or the DriverKit app doesn't work as described.
+description: "Something goes wrong: installing, compiling, the DriverKit app, SteamVR, Monado (OpenXR), tracking, controllers, picture."
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting. Logs make most problems solvable: start SteamVR from DriverKit → Launcher → **Start SteamVR**, reproduce the problem, quit SteamVR, then zip `~/.local/share/PSVR2-DriverKit/kit/logs/` and attach it below.
-        Check [troubleshooting](https://github.com/mkooner/PSVR2-DriverKit/blob/main/docs/troubleshooting.md) first.
+        Thanks for reporting! **Logs are required** (where to find them is just below).
+        [Troubleshooting](https://github.com/mkooner/PSVR2-DriverKit/blob/main/docs/troubleshooting.md) has fixes for the most common problems.
+  - type: markdown
+    attributes:
+      value: |
+        ## 📄 Your logs are required
+        **Bug reports without logs can't be looked at.** Make the problem happen, close SteamVR or stop Monado, then find
+        your logs below and drag them into the **Logs** box.
+
+        | What went wrong | Logs folder | Files to attach |
+        |---|---|---|
+        | **SteamVR, started from DriverKit** | `~/.local/share/PSVR2-DriverKit/kit/logs/` | the newest `launcher-steamvr-*.log` and the newest `steamvr-*` logs (`.log` and `.txt`) |
+        | **SteamVR, started from Steam or a game** | `~/.local/share/Steam/logs/` | `vrserver.txt`, `vrcompositor.txt`, `vrmonitor.txt`, `vrstartup.txt` |
+        | **Monado (OpenXR), started from DriverKit** | `~/.local/share/PSVR2-DriverKit/kit/logs/` | the newest `monado-*.log` |
+        | **Monado, started from a terminal** | none: it prints to the terminal | add `2>&1 \| tee ~/monado.log` to the end of the command you start it with, then attach `monado.log` from your home folder |
+        | **WayVR** | `~/.local/share/PSVR2-DriverKit/kit/logs/` | the newest `wayvr-*.log`, **and** the SteamVR or Monado logs above |
+        | **Compile Driver fails** | `~/.local/share/PSVR2-DriverKit/` | `compile-output.log`, `configure.log`, `compile.log`, `download.log`, `driverkit-build.log`, `bundle.log` (those you have) |
+        | **DriverKit doesn't start, or Install dependencies fails** | none | start DriverKit from a terminal, or copy the message it shows, and paste that text into the **Logs** box |
+
+        - **SteamVR crashes or our driver doesn't load?** Start SteamVR from DriverKit (Launcher → **Start SteamVR**) and attach those logs: they say the most.
+        - **Changed the install location** on the Compile Driver tab? The folders are inside it instead: `kit/logs` and the compile logs.
+        - **Steam from Flatpak:** `~/.var/app/com.valvesoftware.Steam/.local/share/Steam/logs/`. **Snap:** `~/snap/steam/common/.local/share/Steam/logs/`. **Debian / Ubuntu package:** `~/.steam/debian-installation/logs/`
+        - **Can't see `.local`?** It's a hidden folder: press **Ctrl+H** in the file manager, or type the path into its address bar. `~` is your home folder.
+        - **Don't attach recordings** (`.pv2c`, `.csv`, images): they can be gigabytes. GitHub takes up to 25 MB per file.
+
+        **One command** packs DriverKit's newest logs into `psvr2-logs.tar.gz` in your home folder, ready to attach:
+        ```
+        cd ~/.local/share/PSVR2-DriverKit/kit/logs && ls -t | grep -E '\.(log|txt)$' | head -20 | tar czf ~/psvr2-logs.tar.gz -T -
+        ```
+        Issues are public, and logs contain your user name in paths, device serial numbers, Bluetooth addresses and your local network address. Edit out what you don't want to share.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (required)
+      description: "Drag your log files, or a zip or tar.gz of them, here. The table above says where they are."
+      placeholder: "Drag your logs here"
+    validations:
+      required: true
+  - type: checkboxes
+    id: logs-attached
+    attributes:
+      label: Logs attached
+      options:
+        - label: "I attached the logs from the run where the problem happened (or pasted the error text, if no log was written)."
+          required: true
   - type: textarea
     id: what
     attributes:
-      label: What happened, and what did you expect?
-      placeholder: "The picture pulses bright/dark in SteamVR Home; expected a steady picture."
+      label: What happens
+      description: What you see, and what you expected instead. Screenshots or a short video help a lot.
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
+      description: What you did right before, and in which game or app.
       placeholder: |
         1. Start SteamVR from DriverKit
         2. ...
     validations:
       required: true
   - type: dropdown
-    id: runtime
+    id: where
     attributes:
-      label: Runtime
+      label: Where it happens
       options:
         - SteamVR
-        - OpenXR (monado-service)
-        - DriverKit app only
+        - Monado (OpenXR apps)
+        - WayVR on SteamVR
+        - WayVR on Monado
+        - Compile Driver or Install dependencies
+        - The DriverKit app
     validations:
       required: true
   - type: input
-    id: gpu
+    id: version
     attributes:
-      label: GPU and driver
-      placeholder: "NVIDIA RTX 4070, 580.xx / AMD RX 7800 XT, Mesa 25.x / Intel Arc A750, xe"
+      label: Version
+      description: Nightly or the release (e.g. v0.2), and when you last ran Compile Driver.
+      placeholder: "Nightly, compiled 2026-11-28"
     validations:
       required: true
   - type: input
     id: distro
     attributes:
       label: Distribution, desktop and session type
-      placeholder: "CachyOS, GNOME 51, Wayland"
+      description: Also say if you compiled the driver inside a toolbox or distrobox.
+      placeholder: "Fedora 44, KDE Plasma 6, Wayland"
     validations:
       required: true
   - type: input
-    id: build
+    id: hardware
     attributes:
-      label: When did you last run Compile Driver?
-      placeholder: "2026-11-23 (or the AppImage version)"
-  - type: textarea
-    id: logs
-    attributes:
-      label: Logs
-      description: Attach the zipped `kit/logs` folder (drag and drop). Logs include your user name in paths and device serial numbers.
+      label: Hardware
+      description: GPU with its driver version, and CPU.
+      placeholder: "RTX 4070 (580.xx), Ryzen 5 5600"
     validations:
-      required: false
+      required: true
