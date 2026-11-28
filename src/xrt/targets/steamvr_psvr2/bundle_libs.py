@@ -12,6 +12,7 @@ launcher had to run SteamVR outside the container (VALVE_SKIP_RUNTIME_SAFETY), a
 inside it, couldn't connect.
 
 Usage: bundle_libs.py <plugin.so> <steam runtime files dir, or auto> [--dry-run]
+       bundle_libs.py --check-blas      exit 1 and why: Ceres uses FlexiBLAS here and there's no OpenBLAS to bundle
        bundle_libs.py --find-runtime    prints the runtime files dir "auto" uses (exit 1 and where it looked: none)
 "auto" looks in every Steam install (native, Debian, Flatpak, Snap, $STEAM_ROOT) and all their library folders: a user's
 runtime was in another library, and the build failed at its last step (2026-11-28).
@@ -26,6 +27,10 @@ A library the runtime has is still bundled when the runtime's copy is too old fo
 bundled library takes from it (e.g. the runtime's 2021 libdeflate under the system's OpenEXR: undefined symbol
 libdeflate_alloc_compressor_ex; its fontconfig under libass: FcConfigSetDefaultSubstitute; 2026-11-24). Checked with
 binutils' nm, repeated until nothing changes; without nm, the runtime's copies are used as before.
+FlexiBLAS (Fedora's BLAS/LAPACK, which its Ceres and OpenCV link) opens its backend by path at run time and aborts the
+process without it: a copy of it alone made SteamVR crash while loading the plugin (a user's log, 2026-11-29). OpenBLAS,
+which needs nothing at run time, is bundled under its name instead, with its own libraries (Fortran, OpenMP), also when
+Steam's runtime has those: SteamVR runs on the host, which may not.
 Never bundled: the C runtime (glibc, libstdc++, libgcc_s): pressure-vessel uses the newer of the host's and the
 runtime's, and a second copy would clash with the one SteamVR itself loads.
 """
@@ -178,6 +183,90 @@ def too_old_in_runtime(deps, files_dir, bundled):
     return old
 
 
+FLEXIBLAS = "libflexiblas.so.3"
+# The OpenMP build first: safe to call from several threads, and what Fedora's FlexiBLAS itself requires.
+OPENBLAS = ("libopenblaso.so.0", "libopenblasp.so.0", "libopenblas.so.0")
+NO_OPENBLAS = ("OpenBLAS is needed (this system's Ceres uses FlexiBLAS, which can't be bundled): press Install "
+               "dependencies on DriverKit's Compile Driver tab (Fedora: sudo dnf install openblas-openmp), then compile "
+               "again")
+
+
+def system_libraries():
+    """{name: path} of the 64-bit libraries the system's loader knows (ldconfig -p)."""
+    libs = {}
+    for tool in ("ldconfig", "/sbin/ldconfig", "/usr/sbin/ldconfig"):
+        try:
+            out = subprocess.run([tool, "-p"], capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            continue
+        for line in out.splitlines():
+            name, sep, path = line.strip().partition(" => ")
+            if sep and "x86-64" in name:
+                libs.setdefault(name.split(" ", 1)[0], path)
+        break
+    return libs
+
+
+def find_openblas():
+    libs = system_libraries()
+    for name in OPENBLAS:
+        for path in [libs.get(name)] + [os.path.join(d, name) for d in ("/usr/lib64", "/usr/lib", "/usr/lib/x86_64-linux-gnu")]:
+            if path and os.path.exists(path):
+                return path
+    return None
+
+
+def needed(path):
+    """The libraries a file asks for by name (DT_NEEDED)."""
+    import re
+    out = subprocess.run(["readelf", "-dW", path], capture_output=True, text=True, check=True).stdout
+    return re.findall(r"\(NEEDED\).*\[(.*)\]", out)
+
+
+def strong_undefined(path):
+    out = subprocess.run(["nm", "-D", "--undefined-only", path], capture_output=True, text=True, check=True).stdout
+    return {p[-1].split("@", 1)[0] for p in (line.split() for line in out.splitlines()) if len(p) >= 2 and p[-2] == "U"}
+
+
+def replace_flexiblas(plugin, deps):
+    """
+    OpenBLAS in FlexiBLAS's place in @deps (its name kept, as that's what the others ask for). Returns the names to
+    bundle whatever Steam's runtime has, and an error: no OpenBLAS, or one without a function the libraries use.
+    """
+    if FLEXIBLAS not in deps:
+        return [], None
+    openblas = find_openblas()
+    if openblas is None:
+        return [], NO_OPENBLAS
+    users = {p: needed(p) for n, p in list(deps.items()) + [("", plugin)] if not n.startswith("libflexiblas")
+             and not any(n.startswith(x) for x in NEVER if n)}
+    extra = [n for n in deps if n.startswith("libflexiblas") and n != FLEXIBLAS]
+    wanted = sorted({n for names in users.values() for n in names if n in extra})
+    if wanted:
+        return [], f"the driver's libraries use {', '.join(wanted)}, which can't be bundled"
+    own = dependencies(openblas)
+    defined = dynamic_symbols(openblas, True)
+    others = set()
+    for n, p in list(deps.items()) + list(own.items()):
+        if not n.startswith("libflexiblas"):
+            others |= dynamic_symbols(p, True) or set()
+    for p, names in users.items():
+        missing = sorted(strong_undefined(p) - defined - others) if FLEXIBLAS in names else []
+        if missing:
+            return [], (f"{openblas} lacks {len(missing)} functions {os.path.basename(p)} takes from FlexiBLAS, e.g. "
+                        f"{missing[0]}")
+    for n in extra:
+        del deps[n]
+    force = [FLEXIBLAS]
+    deps[FLEXIBLAS] = openblas
+    for n, p in own.items():
+        if not any(n.startswith(x) for x in NEVER):
+            deps.setdefault(n, p)
+            force.append(n)
+    print(f"FlexiBLAS replaced by {openblas} (bundled as {FLEXIBLAS})")
+    return force, None
+
+
 def runpath_to_rpath(path):
     """Turn the library's DT_RUNPATH entries into DT_RPATH (ELF64 little-endian, via PT_DYNAMIC). Returns how many."""
     import struct
@@ -210,6 +299,12 @@ def runpath_to_rpath(path):
 
 
 def main():
+    if sys.argv[1:] == ["--check-blas"]:
+        ceres = [p for n, p in sorted(system_libraries().items()) if n.startswith("libceres.so")]
+        if ceres and FLEXIBLAS in dependencies(ceres[-1]) and find_openblas() is None:
+            print(NO_OPENBLAS)
+            return 1
+        return 0
     if sys.argv[1:] == ["--find-runtime"]:
         libs = steam_libraries()
         found = find_runtime(libs)
@@ -234,11 +329,18 @@ def main():
     out_dir = os.path.dirname(os.path.abspath(plugin))
     deps = dependencies(plugin)
     bundled, skipped, repathed = [], [], []
+    try:
+        force, error = replace_flexiblas(os.path.abspath(plugin), deps)
+    except (OSError, subprocess.CalledProcessError) as e:
+        force, error = [], f"FlexiBLAS couldn't be replaced (binutils' nm and readelf are needed): {e}"
+    if error:
+        print(error)
+        return 1
     for name, src in sorted(deps.items()):
         if any(name.startswith(n) for n in NEVER):
             skipped.append(name)
             continue
-        if name in have:
+        if name in have and name not in force:
             continue
         bundled.append(name)
     # The plugin itself takes symbols from its dependencies too.
