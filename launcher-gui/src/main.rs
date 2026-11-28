@@ -494,6 +494,18 @@ fn usb_present(vid: &str, pid: &str) -> bool {
     })
 }
 
+/// What to say when monado-service starts without both Sense controllers connected (a user's 2026-11-28 run had
+/// neither, and WayVR then has no input); None when both are, or when Bluetooth's state isn't known.
+fn controllers_warning(left: Option<bool>, right: Option<bool>) -> Option<String> {
+    let which = match (left, right) {
+        (Some(false), Some(false)) => "The Sense controllers aren't",
+        (Some(false), _) => "The left Sense controller isn't",
+        (_, Some(false)) => "The right Sense controller isn't",
+        _ => return None,
+    };
+    Some(format!("{which} connected: press the PS button."))
+}
+
 fn bt_controllers() -> (Option<bool>, Option<bool>) {
     let out = Command::new("bluetoothctl").arg("devices").output();
     let Ok(out) = out else { return (None, None) };
@@ -1070,6 +1082,9 @@ impl Launcher {
                 self.service = Some((c, stdin));
                 self.message = format!("monado-service starting (log {})", log.display());
                 self.start_wayvr_with_service();
+                if let Some(w) = controllers_warning(status.left, status.right) {
+                    self.message = format!("{w} {}", self.message);
+                }
                 true
             }
             Err(e) => {
