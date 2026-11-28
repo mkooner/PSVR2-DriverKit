@@ -574,6 +574,24 @@ mod compile_tests {
         assert_eq!(container_problems(&via_kit).unwrap(), Vec::<String>::new());
     }
 
+    /// The runtime in a second library, in a folder with a space; the newest version wins over the first library's.
+    #[test]
+    fn sniper_in_another_library() {
+        let t = std::env::temp_dir().join(format!("driverkit-sniper-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&t);
+        let (a, b) = (t.join("Steam"), t.join("My Games/Lib"));
+        fs::create_dir_all(a.join("steamapps")).unwrap();
+        let platform = |l: &Path, v: &str| l.join("steamapps/common/SteamLinuxRuntime_sniper").join(format!("sniper_platform_{v}"));
+        fs::create_dir_all(platform(&b, "3.0.20261110.9").join("files")).unwrap();
+        fs::write(a.join("steamapps/libraryfolders.vdf"), format!("\"path\"\t\t\"{}\"\n", b.display())).unwrap();
+        let libs = steam_libraries(&a);
+        assert_eq!(sniper_platforms(&libs), vec![platform(&b, "3.0.20261110.9")]);
+        fs::create_dir_all(platform(&a, "3.0.20261110.10").join("files")).unwrap();
+        assert_eq!(sniper_platforms(&libs).last(), Some(&platform(&a, "3.0.20261110.10")));
+        assert!(sniper_platforms(&[]).is_empty());
+        let _ = fs::remove_dir_all(&t);
+    }
+
     #[test]
     fn ninja_progress_lines() {
         assert_eq!(ninja_progress("[12/345] Building CXX object foo.o"), Some((12, 345)));
@@ -1476,14 +1494,62 @@ const HOST_LIBS: [&str; 24] = [
     "libdbus-1.so",
 ];
 
+/// Every Steam library: each install found (native, Debian, Flatpak, Snap) and the folders it lists. As bundle_libs.py.
+fn all_steam_libraries() -> Vec<PathBuf> {
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let mut roots: Vec<PathBuf> = std::env::var("STEAM_ROOT").ok().filter(|r| !r.is_empty()).map(PathBuf::from).into_iter().collect();
+    for r in [
+        ".local/share/Steam",
+        ".steam/steam",
+        ".steam/root",
+        ".steam/debian-installation",
+        ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+        ".var/app/com.valvesoftware.Steam/data/Steam",
+        "snap/steam/common/.local/share/Steam",
+    ] {
+        roots.push(home.join(r));
+    }
+    let mut libs = vec![];
+    for root in roots.iter().filter(|r| r.is_dir()) {
+        for lib in steam_libraries(root) {
+            if let Ok(real) = fs::canonicalize(&lib) {
+                if !libs.contains(&real) {
+                    libs.push(real);
+                }
+            }
+        }
+    }
+    libs
+}
+
+/// The sniper platforms in these libraries (else the ones the Steam client unpacked), oldest version first.
+fn sniper_platforms(libs: &[PathBuf]) -> Vec<PathBuf> {
+    let list = |d: &Path, prefix: &str| -> Vec<PathBuf> {
+        fs::read_dir(d)
+            .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(prefix))).collect())
+            .unwrap_or_default()
+    };
+    for (sub, runtime) in [("steamapps/common", "SteamLinuxRuntime_sniper"), ("ubuntu12_64", "steam-runtime-sniper")] {
+        let mut found: Vec<PathBuf> = libs
+            .iter()
+            .flat_map(|l| list(&l.join(sub), runtime))
+            .flat_map(|r| list(&r, "sniper_platform_"))
+            .filter(|p| p.join("files").is_dir())
+            .collect();
+        found.sort_by_key(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            name.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<u64>().ok()).collect::<Vec<_>>()
+        });
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    vec![]
+}
+
 /// Library names Steam's sniper runtime provides (its files/lib/x86_64-linux-gnu), from the newest sniper platform.
 fn sniper_libs() -> std::collections::HashSet<String> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let base = Path::new(&home).join(".local/share/Steam/steamapps/common/SteamLinuxRuntime_sniper");
-    let mut platforms: Vec<PathBuf> = fs::read_dir(&base)
-        .map(|d| d.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("sniper_platform_"))).collect())
-        .unwrap_or_default();
-    platforms.sort();
+    let platforms = sniper_platforms(&all_steam_libraries());
     let mut names = std::collections::HashSet::new();
     if let Some(p) = platforms.last() {
         if let Ok(d) = fs::read_dir(p.join("files/lib/x86_64-linux-gnu")) {
@@ -1514,7 +1580,7 @@ fn container_problems(plugin: &Path) -> Result<Vec<String>, String> {
     let out = Command::new("ldd").arg(&so).output().map_err(|e| format!("ldd: {e}"))?;
     let runtime = sniper_libs();
     if runtime.is_empty() {
-        return Err("Steam's runtime (SteamLinuxRuntime_sniper) isn't installed: start SteamVR once from Steam".into());
+        return Err("Steam's runtime (Steam Linux Runtime 3.0, sniper) wasn't found in any Steam library: install it in Steam (Library, Tools)".into());
     }
     // ldd prints resolved paths: compare with the resolved folder (a path given as kit/../trial/... wouldn't match).
     let folder = so.parent().and_then(|f| f.canonicalize().ok()).unwrap_or_default();
