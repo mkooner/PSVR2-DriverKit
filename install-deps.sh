@@ -79,7 +79,7 @@ DEB_BASE=(build-essential git cmake ninja-build python3 pkg-config libeigen3-dev
 FED_BASE=(gcc-c++ git cmake ninja-build python3 pkgconf-pkg-config eigen3-devel vulkan-loader-devel vulkan-headers
 	glslang glslc libusb1-devel systemd-devel libjpeg-turbo-devel ceres-solver-devel suitesparse-devel glog-devel
 	gflags-devel jsoncpp-devel libX11-devel libxcb-devel libXrandr-devel wayland-devel wayland-protocols-devel
-	libdrm-devel zlib-devel patchelf libcap cargo)
+	libdrm-devel zlib-devel patchelf libcap cargo openblas-openmp)
 # Hand tracking. onnxruntime's development files: Arch extra, Debian 13 / Ubuntu 25.04 and newer, Fedora 43 and newer.
 # OpenCV comes as one package with its CMake files on each (opencv / libopencv-dev / opencv-devel); the driver links
 # only core, imgproc, imgcodecs, video and calib/features (build-driver.sh: XRT_OPENCV_HIGHGUI=OFF), not its GUI and

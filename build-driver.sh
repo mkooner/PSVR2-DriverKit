@@ -60,6 +60,25 @@ BUILD="$DEST/build"
 KIT="$DEST/kit"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/PSVR2-DriverKit"
 
+# Opens the driver in a process of its own, as SteamVR would: a driver (or a library of its) that crashes there would
+# crash SteamVR, which then blocks the driver (safe mode). Python's own libraries may differ from SteamVR's, so only a
+# crash counts (exit 2); a library that can't be loaded is only reported (exit 1).
+load_test() {
+	local py=python3 out rc
+	[ -x /usr/bin/python3 ] && py=/usr/bin/python3
+	out=$(env -u LD_PRELOAD timeout 60 "$py" -I -c 'import ctypes, sys
+try:
+    ctypes.CDLL(sys.argv[1])
+except OSError as e:
+    print(e)
+    sys.exit(1)' "$1" 2>&1)
+	rc=$?
+	[ -n "$out" ] && printf '%s\n' "$out" | tail -4 | sed 's/^/       /'
+	[ "$rc" -lt 2 ] && return "$rc"
+	[ "$rc" -ge 128 ] && return 2
+	return 1
+}
+
 echo "== PSVR2-DriverKit driver build"
 if [ -n "$REPO_REF" ]; then
 	echo "  source:  $REPO_URL (release $REPO_REF)"
@@ -159,6 +178,10 @@ if grep -q -e '--find-runtime' "$BUNDLER" 2>/dev/null; then
 	fi
 	echo "  Steam runtime: $RUNTIME"
 fi
+if grep -q -e '--check-blas' "$BUNDLER" 2>/dev/null && ! BLAS=$(python3 -I "$BUNDLER" --check-blas); then
+	echo "ERROR: ${BLAS:-the check for OpenBLAS failed}"
+	exit 1
+fi
 cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 	-DXRT_FEATURE_STEAMVR_PLUGIN=ON -DXRT_FEATURE_SERVICE=ON -DXRT_FEATURE_OPENXR=ON \
 	-DXRT_BUILD_DRIVER_PSVR2=ON -DXRT_BUILD_DRIVER_PSSENSE=ON -DXRT_BUILD_DRIVER_SIMULATED=ON \
@@ -186,6 +209,19 @@ set -e
 [ "$rc" = 0 ] || { echo "ERROR: compile failed (log: $DEST/compile.log)"; exit 1; }
 PLUGIN="$BUILD/steamvr-monado-psvr2"
 [ -f "$PLUGIN/bin/linux64/driver_monado_psvr2.so" ] || { echo "ERROR: the SteamVR plugin wasn't built"; exit 1; }
+if grep -q -e '--check-blas' "$BUNDLER" 2>/dev/null; then
+	# Again, as the build only bundles when it links the driver: an unchanged one would keep its old libraries.
+	python3 -I "$BUNDLER" "$PLUGIN/bin/linux64/driver_monado_psvr2.so" "$RUNTIME" >"$DEST/bundle.log" 2>&1 ||
+		{ tail -3 "$DEST/bundle.log"; echo "ERROR: the driver's libraries couldn't be bundled (log: $DEST/bundle.log)"; exit 1; }
+	grep -E '^FlexiBLAS replaced' "$DEST/bundle.log" | sed 's/^/  /' || true
+fi
+rc=0
+load_test "$PLUGIN/bin/linux64/driver_monado_psvr2.so" || rc=$?
+case "$rc" in
+0) echo "  the driver loads" ;;
+2) echo "ERROR: the driver was compiled but crashes when it's loaded (see above), and would crash SteamVR"; exit 1 ;;
+*) echo "  note: the driver couldn't be loaded here (see above)" ;;
+esac
 [ -x "$BUILD/src/xrt/targets/service/monado-service" ] || { echo "ERROR: monado-service wasn't built"; exit 1; }
 
 echo "STEP 4/5 DriverKit, scripts and tools"

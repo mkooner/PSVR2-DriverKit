@@ -17,7 +17,16 @@ stage() { # name, pattern, hint-if-missing
 }
 
 build=$(grep -m1 -oE "ovrn: driver build [^ ]+" "$LOG" | sed 's/ovrn: //')
-echo "== ${build:-driver build not logged (driver older than the build line)}"
+# No line from our driver at all: it never ran, so nothing below says anything about it.
+OLD="driver older than"
+if [ "$(count "ovrn: ")" = 0 ]; then
+	OLD="our driver never ran; otherwise: driver older than"
+	echo "== OUR DRIVER NEVER RAN: every stage below is missing because of that"
+	grep -m1 -oE "Not loading driver monado_psvr2 because .*" "$LOG" | sed 's/^/  SteamVR: /'
+	grep -m3 -iE "flexiblas.*(abort|failed)|symbol lookup error|Unable to load driver monado_psvr2|undefined symbol" "$LOG" | cut -c1-240 | sed 's/^/  /'
+	[ "$(count "Using safe mode")" -gt 0 ] && echo "  SteamVR crashed while starting and restarted in safe mode, with our driver blocked"
+fi
+echo "== ${build:-driver build not logged ($OLD the build line)}"
 echo
 echo "== Stages ($LOG)"
 # Stages 1b-5 match the driver's info-level messages (the older patterns, kept as alternatives, are debug-level or
@@ -78,7 +87,7 @@ if grep -q "ovrn: headset presence\|ovrn: headset wear sensor at the start" "$LO
 	grep -o "ovrn: headset presence in the last 30 s.*" "$LOG" | sed 's/^ovrn: headset presence /  /' | tail -20
 	grep -o "ovrn: headset presence this session.*" "$LOG" | tail -1 | sed 's/^ovrn: headset presence /  /'
 else
-	echo "  not in this log (driver older than 2026-11-23)"
+	echo "  not in this log ($OLD 2026-11-23)"
 fi
 echo
 echo "== Clock check (ts host-now should be a few ms negative)"
@@ -163,7 +172,7 @@ if [ "$(count "controller compatibility:|controller inputs (after|at shutdown)|n
 	grep -E "controller compatibility:|controller inputs (after 2 minutes|at shutdown):|not created by SteamVR|legacy controller mode" "$LOG" |
 		sed -E 's/^.*ovrn: /  /' | sort -u | cut -c1-240
 else
-	echo "  not logged (driver older than the compatibility lines)"
+	echo "  not logged ($OLD the compatibility lines)"
 fi
 
 echo
@@ -175,7 +184,7 @@ if [ "$(count "Tracker report")" -gt 0 ]; then
 	echo "  last reports:"
 	grep -E "Tracker report" "$LOG" | tail -6 | sed -E 's/^.*Tracker report/    Tracker report/' | cut -c1-200
 else
-	echo "  no tracker reports (driver older than the report, or the tracker never started)"
+	echo "  no tracker reports ($OLD the report, or the tracker never started)"
 fi
 
 echo

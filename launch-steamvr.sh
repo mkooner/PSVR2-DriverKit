@@ -108,6 +108,25 @@ if [ "${1-}" = "--restore" ]; then
 	exit 0
 fi
 
+# Opens the driver in a process of its own, as SteamVR would: a driver (or a library of its) that crashes there would
+# crash SteamVR, which then blocks the driver (safe mode). Python's own libraries may differ from SteamVR's, so only a
+# crash counts (exit 2); a library that can't be loaded is only reported (exit 1).
+load_test() {
+	local py=python3 out rc
+	[ -x /usr/bin/python3 ] && py=/usr/bin/python3
+	out=$(env -u LD_PRELOAD timeout 60 "$py" -I -c 'import ctypes, sys
+try:
+    ctypes.CDLL(sys.argv[1])
+except OSError as e:
+    print(e)
+    sys.exit(1)' "$1" 2>&1)
+	rc=$?
+	[ -n "$out" ] && printf '%s\n' "$out" | tail -4 | sed 's/^/       /'
+	[ "$rc" -lt 2 ] && return "$rc"
+	[ "$rc" -ge 128 ] && return 2
+	return 1
+}
+
 echo "== Pre-flight"
 fail() { echo "  [!!] $*"; exit 1; }
 [ -f "$PLUGIN/driver.vrdrivermanifest" ] || fail "plugin not built: $PLUGIN (build with XRT_FEATURE_STEAMVR_PLUGIN=ON)"
@@ -135,6 +154,13 @@ if pgrep -f 'ignition_server.exe' >/dev/null; then
 fi
 missing=$(ldd "$PLUGIN/bin/linux64/$DRIVER.so" | grep -c 'not found')
 [ "$missing" = 0 ] || fail "$DRIVER.so has $missing unresolved libraries (ldd)"
+rc=0
+load_test "$PLUGIN/bin/linux64/$DRIVER.so" || rc=$?
+case "$rc" in
+0) echo "  [ok] the driver loads" ;;
+2) fail "the driver crashes when it's loaded (see above) and would crash SteamVR, so SteamVR wasn't started: press Install dependencies, then Compile Driver, in DriverKit" ;;
+*) echo "  [??] the driver couldn't be loaded in a test (see above)" ;;
+esac
 echo "  [ok] plugin: $PLUGIN"
 echo "  [ok] SteamVR: $STEAMVR"
 lsusb | grep -qi '054c:0cde' && echo "  [ok] PS VR2 headset on USB" || echo "  [??] PS VR2 headset not seen on USB (054c:0cde)"
