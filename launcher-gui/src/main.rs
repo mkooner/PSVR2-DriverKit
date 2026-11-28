@@ -167,7 +167,13 @@ fn default_settings() -> Vec<Setting> {
                   "Off (default). On: Start monado-service also starts WayVR (a separate desktop overlay program you install yourself). Sense controllers: press Options (right) or Create (left) to show or hide it.", false).monado());
     v.push(value("OXR_VIEWPORT_SCALE_PERCENTAGE", "Render size (%)",
                  "Recommended render size for apps on monado-service, on top of Monado's own 140% (100, the default: 2800x2856 per eye).", "100", true).monado());
-    v.extend(headset_settings(Target::Monado, false));
+    // The same switch as SteamVR's, but what it does there differs: its own description.
+    v.extend(headset_settings(Target::Monado, false).into_iter().map(|mut s| {
+        if s.key == "PSVR2_HAND_TRACKING" {
+            s.help = "Experimental, off by default. Use your bare hands in OpenXR apps and WayVR: point with your hand, pinch to click, make a fist to grab. Left hand: hold your open palm up toward your face for a second, or pinch with that palm facing you, to show or hide WayVR. No scrolling, and only apps that support hands or simple controllers get the gestures. Turn both Sense controllers off before starting Monado; to use them again, turn them on and restart Monado. Needs a driver compiled with Compile hand tracking ticked (Compile Driver tab).".into();
+        }
+        s
+    }));
     v
 }
 
@@ -602,6 +608,17 @@ mod compile_tests {
         assert_eq!(sniper_platforms(&libs).last(), Some(&platform(&a, "3.0.20261110.10")));
         assert!(sniper_platforms(&[]).is_empty());
         let _ = fs::remove_dir_all(&t);
+    }
+
+    /// Monado's hand tracking switch must not show SteamVR's description (games, dashboard, controllers back on).
+    #[test]
+    fn hand_tracking_descriptions_differ() {
+        let all = default_settings();
+        let help = |t: Target| all.iter().find(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == t).map(|s| s.help.clone()).unwrap();
+        assert!(help(Target::SteamVR).contains("dashboard"));
+        let m = help(Target::Monado);
+        assert!(!m.contains("SteamVR") && m.contains("restart Monado") && m.contains("pinch to click") && m.contains("fist to grab"));
+        assert!(all.iter().filter(|s| s.key == "PSVR2_HAND_TRACKING").all(|s| !s.enabled));
     }
 
     #[test]
@@ -1082,7 +1099,9 @@ impl Launcher {
                 self.service = Some((c, stdin));
                 self.message = format!("monado-service starting (log {})", log.display());
                 self.start_wayvr_with_service();
-                if let Some(w) = controllers_warning(status.left, status.right) {
+                // With hand tracking, the controllers being off is what makes the hands work.
+                let hands = self.cfg.settings.iter().any(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == Target::Monado && s.enabled);
+                if let Some(w) = controllers_warning(status.left, status.right).filter(|_| !hands) {
                     self.message = format!("{w} {}", self.message);
                 }
                 true
