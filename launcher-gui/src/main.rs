@@ -120,7 +120,7 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
         t(toggle("PSVR2_SONY_LD_CONFIG", "Sony's LED detector settings",
                  "Send Sony's LED detector settings to the headset (controller tracking in bright rooms).", true)),
         t(toggle("PSVR2_HAND_TRACKING", "Hand tracking (experimental)",
-                 "Experimental, off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off: finger tracking in SteamVR games, pinch as the trigger, a closed hand as the grip, an open palm toward your face, then a fist, for the dashboard. Needs a driver compiled with Compile hand tracking ticked (Compile Driver tab); turn a controller back on to use it again.", false)),
+                 "Experimental, off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Feature is experimental.", false)),
         t(toggle("PSVR2_BASALT", "Basalt referee",
                  "Basalt visual-inertial tracking checks the headset's position jumps in fast turns (~2 CPU cores).", false)),
         t(value("VIT_SYSTEM_LIBRARY_PATH", "Basalt library", "libbasalt.so for the Basalt referee.", "", true)),
@@ -170,7 +170,7 @@ fn default_settings() -> Vec<Setting> {
     // The same switch as SteamVR's, but what it does there differs: its own description.
     v.extend(headset_settings(Target::Monado, false).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
-            s.help = "Experimental, off by default. Use your bare hands in OpenXR apps and WayVR: point with your hand, pinch to click, make a fist to grab. Left hand: hold your open palm up toward your face for a second, or pinch with that palm facing you, to show or hide WayVR. No scrolling, and only apps that support hands or simple controllers get the gestures. Turn both Sense controllers off before starting Monado; to use them again, turn them on and restart Monado. Needs a driver compiled with Compile hand tracking ticked (Compile Driver tab).".into();
+            s.help = "Experimental, off by default. Use your bare hands in OpenXR apps: point, pinch to click, make a fist to grab (a held fist can let go by itself). Works in apps that support hands or the simple or generic controller. Feature is experimental.".into();
         }
         s
     }));
@@ -610,14 +610,14 @@ mod compile_tests {
         let _ = fs::remove_dir_all(&t);
     }
 
-    /// Monado's hand tracking switch must not show SteamVR's description (games, dashboard, controllers back on).
+    /// Monado's hand tracking switch must not show SteamVR's description.
     #[test]
     fn hand_tracking_descriptions_differ() {
         let all = default_settings();
         let help = |t: Target| all.iter().find(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == t).map(|s| s.help.clone()).unwrap();
-        assert!(help(Target::SteamVR).contains("dashboard"));
+        assert!(help(Target::SteamVR).contains("while a Sense controller is off"));
         let m = help(Target::Monado);
-        assert!(!m.contains("SteamVR") && m.contains("restart Monado") && m.contains("pinch to click") && m.contains("fist to grab"));
+        assert!(!m.contains("SteamVR") && m.contains("pinch to click") && m.contains("fist to grab"));
         assert!(all.iter().filter(|s| s.key == "PSVR2_HAND_TRACKING").all(|s| !s.enabled));
     }
 
