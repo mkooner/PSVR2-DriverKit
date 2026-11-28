@@ -79,6 +79,27 @@
 			}
 		},
 
+		"/virtual_profiles/mndx/hand_system_button": {
+			"title": "Hand system gesture",
+			"type": "tracked_controller",
+			"monado_device": "XRT_DEVICE_EXT_HAND_INTERACTION",
+			"extension": "MNDX_system_buttons",
+			"subaction_paths": [
+				"/user/hand/left",
+				"/user/hand/right"
+			],
+			"subpaths": {
+				"/input/system": {
+					"type": "button",
+					"localized_name": "System",
+					"components": ["click"],
+					"monado_bindings": {
+						"click": "XRT_INPUT_HAND_SYSTEM_CLICK"
+					}
+				}
+			}
+		},
+
 		"/virtual_profiles/mndx/winmr_system_button": {
 			"title": "WinMR system button",
 			"type": "tracked_controller",
@@ -211,7 +232,7 @@
 			"type": "tracked_controller",
 			"monado_device": "XRT_DEVICE_EXT_HAND_INTERACTION",
 			"extension": "EXT_hand_interaction",
-			"extended_by": ["ext/palm_pose", "grip_surface", "ext/hand_interaction_poses"],
+			"extended_by": ["ext/palm_pose", "grip_surface", "ext/hand_interaction_poses", "mndx/hand_system_button"],
 			"subaction_paths": [
 				"/user/hand/left",
 				"/user/hand/right"
