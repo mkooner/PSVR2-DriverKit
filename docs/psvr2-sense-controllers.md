@@ -37,7 +37,7 @@ The SteamVR launcher's pre-flight list shows which controllers are paired and co
 
 ## WayVR
 
-The driver also ships Sense bindings for the WayVR desktop overlay: double-press Triangle, triggers to click, L1/R1 to
+The driver also ships Sense bindings for the WayVR desktop overlay: Options (right controller) to show or hide it, triggers to click, L1/R1 to
 grab. See [Wayland](psvr2-wayland.md).
 
 ## Limitations

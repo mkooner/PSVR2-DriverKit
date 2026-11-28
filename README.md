@@ -72,12 +72,12 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **Your Linux desktop inside SteamVR,** on Wayland and X11, through
   [WayVR](https://github.com/wayvr-org/wayvr), a separate overlay program you install yourself (Arch: the AUR package
   `wayvr`; other distributions: its AppImage in `~/Applications`). It isn't part of this repository.
-- **Sense controller bindings for WayVR come with the driver:** double-press Triangle shows or hides its overlays,
+- **Sense controller bindings for WayVR come with the driver:** Options (right controller) shows or hides its overlays,
   L2/R2 click (touch shows the pointer), L1/R1 grab (move; grab + trigger + stick resizes), the sticks scroll, and
   touching Triangle/Circle or Square/Cross while clicking gives a right or middle click.
 - **Started with SteamVR:** turn on Start WayVR with SteamVR in DriverKit's Settings tab. DriverKit then starts WayVR
   once SteamVR's compositor runs, restarts it if it stops unexpectedly, and stops it after SteamVR. Close SteamVR's
-  dashboard (PS button), then double-press Triangle. The first time, your desktop asks which screen to share.
+  dashboard (PS button), then press Options (right controller). The first time, your desktop asks which screen to share.
 - **Works with SteamVR or Monado.** For Monado: Settings → Monado section → Start WayVR with monado-service starts
   WayVR on our OpenXR runtime with monado-service.
 

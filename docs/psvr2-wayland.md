@@ -36,7 +36,7 @@ Sense controller bindings for WayVR come with the driver:
 
 | WayVR | Sense controller |
 |---|---|
-| Show / hide | double-press Triangle |
+| Show / hide | Options (right controller) |
 | Click, pointer | L2/R2 press, touch |
 | Grab (move, resize) | L1/R1 |
 | Scroll | sticks |
