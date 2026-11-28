@@ -59,7 +59,7 @@ target_link_options(driver_monado_psvr2 PRIVATE "-Wl,--disable-new-dtags")
 # OVRN_BUNDLE_LIBS: copy the libraries Steam's runtime doesn't provide next to the plugin after each build
 # (bundle_libs.py), so SteamVR can load it inside its Steam Linux Runtime container (sniper) and Steam games, which run
 # inside it too, can connect (2026-11-19). OVRN_STEAM_RUNTIME: the runtime's files dir ("auto": the newest sniper
-# platform under ~/.local/share/Steam). Meant for a minimal build (only the PS VR2 drivers, no OpenCV/GStreamer/onnx).
+# platform in any Steam library). Meant for a minimal build (only the PS VR2 drivers, no OpenCV/GStreamer/onnx).
 option(OVRN_BUNDLE_LIBS "Bundle the SteamVR plugin's non-runtime libraries next to it" OFF)
 set(OVRN_STEAM_RUNTIME "auto" CACHE STRING "Steam runtime files dir for OVRN_BUNDLE_LIBS (auto: newest sniper)")
 if(OVRN_BUNDLE_LIBS)
