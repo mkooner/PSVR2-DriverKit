@@ -581,7 +581,7 @@ wayvr_start() {
 	rm -f "$WAYVR_STOP_FLAG"
 	wayvr_supervise &
 	WAYVR_SUP_PID=$!
-	echo "  WayVR started (log: $WAYVR_LOG). Close SteamVR's dashboard (PS button), then double-press Triangle"
+	echo "  WayVR started (log: $WAYVR_LOG). Close SteamVR's dashboard (PS button), then press Options (right controller)"
 }
 
 echo

@@ -154,7 +154,7 @@ fn default_settings() -> Vec<Setting> {
         value("OVRN_SONY_PROPS", "Sony's extra display properties",
               "Which of Sony's headset properties to report: all (the plugin's default, as Sony's driver and PSVR2Toolkit), none, or a list of throttle, framerate, syslayer, texindex, supersample, dsc, edid, display, mask.", "all", false).steamvr(),
         toggle("WAYVR", "Start WayVR with SteamVR (desktop in VR)",
-               "Off (default). On: Start SteamVR also starts WayVR (a separate desktop overlay program you install yourself). Close SteamVR's dashboard (PS button). Sense controllers: double-press Triangle shows/hides it.", false).steamvr(),
+               "Off (default). On: Start SteamVR also starts WayVR (a separate desktop overlay program you install yourself). Close SteamVR's dashboard (PS button) to use it. Sense controllers: press Options (right controller) to show or hide it.", false).steamvr(),
         toggle("OVRN_DIRECT_MODE", "Direct mode (experimental)",
                "Off (default): SteamVR's compositor drives the headset's display. On: SteamVR hands its finished frames to the driver and Monado's compositor shows them on the headset, the way the OpenXR (monado-service) path does.", false).steamvr(),
         toggle("RECORD_DATASET", "Record controller dataset", "Record LED tracking data (logs/).", false).steamvr(),
@@ -164,7 +164,7 @@ fn default_settings() -> Vec<Setting> {
     v.extend(headset_settings(Target::SteamVR, true));
     // OpenXR (monado-service)
     v.push(toggle("WAYVR", "Start WayVR with monado-service (desktop in VR)",
-                  "Off (default). On: Start monado-service (or Launch app) also starts WayVR on Monado (OpenXR, pointed at this build's runtime) once the service is up, and stops it with the service. WayVR is a separate program you install yourself (Arch AUR package wayvr, or its AppImage in ~/Applications). The first time, your desktop asks which screen to share. Sense controllers: Options (right controller) or Create (left controller) shows/hides it: DriverKit adds a PS VR2 block to WayVR's ~/.config/wayvr/openxr_actions.json5 (only between its own marker lines; the original is backed up once; your own PS VR2 block is never changed).", false).monado());
+                  "Off (default). On: Start monado-service also starts WayVR (a separate desktop overlay program you install yourself). Sense controllers: press Options (right) or Create (left) to show or hide it.", false).monado());
     v.push(value("OXR_VIEWPORT_SCALE_PERCENTAGE", "Render size (%)",
                  "Recommended render size for apps on monado-service, on top of Monado's own 140% (100, the default: 2800x2856 per eye).", "100", true).monado());
     v.extend(headset_settings(Target::Monado, false));
