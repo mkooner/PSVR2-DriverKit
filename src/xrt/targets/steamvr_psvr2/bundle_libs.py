@@ -11,7 +11,10 @@ Without this, SteamVR started normally couldn't load the plugin (libgstapp-1.0.s
 launcher had to run SteamVR outside the container (VALVE_SKIP_RUNTIME_SAFETY), and Steam games, which always run
 inside it, couldn't connect.
 
-Usage: bundle_libs.py <plugin.so> <steam runtime files dir> [--dry-run]
+Usage: bundle_libs.py <plugin.so> <steam runtime files dir, or auto> [--dry-run]
+       bundle_libs.py --find-runtime    prints the runtime files dir "auto" uses (exit 1 and where it looked: none)
+"auto" looks in every Steam install (native, Debian, Flatpak, Snap, $STEAM_ROOT) and all their library folders: a user's
+runtime was in another library, and the build failed at its last step (2026-11-28).
   The runtime dir is e.g. ~/.local/share/Steam/steamapps/common/SteamLinuxRuntime_sniper/sniper_platform_*/files.
 Bundled libraries with a DT_RUNPATH of their own (e.g. Arch's OpenCV and libjpeg: /usr/lib) don't take the plugin's
 DT_RPATH for their dependencies, so inside the container those wouldn't be found next to the plugin (the hand tracking
@@ -39,6 +42,54 @@ NEVER = (
     "libvulkan.so", "libGL", "libEGL.so", "libGLX", "libGLdispatch.so", "libOpenGL.so", "libdrm.so", "libgbm.so",
     "libnvidia", "libudev.so", "libsystemd.so", "libdbus-1.so",
 )
+
+
+def steam_libraries():
+    """Every Steam library folder: each install found, and the folders its libraryfolders.vdf lists."""
+    import re
+    roots = [os.environ.get("STEAM_ROOT", "")] + [os.path.expanduser(p) for p in (
+        "~/.local/share/Steam", "~/.steam/steam", "~/.steam/root", "~/.steam/debian-installation",
+        "~/.var/app/com.valvesoftware.Steam/.local/share/Steam", "~/.var/app/com.valvesoftware.Steam/data/Steam",
+        "~/snap/steam/common/.local/share/Steam")]
+    libs = []
+
+    def add(path):
+        path = os.path.realpath(path)
+        if os.path.isdir(path) and path not in libs:
+            libs.append(path)
+
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        add(root)
+        for vdf in ("steamapps/libraryfolders.vdf", "config/libraryfolders.vdf"):
+            try:
+                with open(os.path.join(root, vdf), errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for path in re.findall(r'^\s*"path"\s+"(.*)"', text, re.M):
+                add(path.replace("\\\\", "\\"))
+    return libs
+
+
+def find_runtime(libs):
+    """The newest sniper runtime's files dir in these libraries (else the one the Steam client unpacked), or None."""
+    import glob
+    import re
+    for pattern in ("steamapps/common/SteamLinuxRuntime_sniper*/sniper_platform_*/files",
+                    "ubuntu12_64/steam-runtime-sniper*/sniper_platform_*/files"):
+        found = [d for lib in libs for d in glob.glob(os.path.join(glob.escape(lib), pattern)) if runtime_libs(d)]
+        if found:
+            # By version number: 3.0.20260805 before 3.0.20261110, whichever library it is in.
+            return max(found, key=lambda d: [int(n) for n in re.findall(r"\d+", os.path.basename(os.path.dirname(d)))])
+    return None
+
+
+def no_runtime_message(libs):
+    return ("Steam's runtime \"Steam Linux Runtime 3.0 (sniper)\" wasn't found. Install it in Steam (Library, Tools; or "
+            "paste steam://install/1628350 in a browser), then compile again. Looked in: "
+            + (", ".join(libs) if libs else "no Steam install found"))
 
 
 def runtime_libs(files_dir):
@@ -159,18 +210,22 @@ def runpath_to_rpath(path):
 
 
 def main():
+    if sys.argv[1:] == ["--find-runtime"]:
+        libs = steam_libraries()
+        found = find_runtime(libs)
+        print(found or no_runtime_message(libs))
+        return 0 if found else 1
     if len(sys.argv) < 3:
         print(__doc__)
         return 2
     plugin, files_dir = sys.argv[1], sys.argv[2]
     if files_dir == "auto":
-        import glob
-        found = sorted(glob.glob(os.path.expanduser(
-            "~/.local/share/Steam/steamapps/common/SteamLinuxRuntime_sniper/sniper_platform_*/files")))
-        if not found:
-            print("no Steam sniper runtime found under ~/.local/share/Steam; set OVRN_STEAM_RUNTIME")
+        libs = steam_libraries()
+        files_dir = find_runtime(libs)
+        if not files_dir:
+            print(no_runtime_message(libs))
             return 1
-        files_dir = found[-1]
+        print(f"Steam runtime: {files_dir}")
     dry = "--dry-run" in sys.argv[3:]
     have = runtime_libs(files_dir)
     if not have:
