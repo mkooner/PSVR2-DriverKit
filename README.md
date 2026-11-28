@@ -216,8 +216,8 @@ see Oculus Touch controllers by default (or Vive, Index or native, in Settings).
 - compile failures;
 - games opening on the desktop.
 
-Start SteamVR from DriverKit's Launcher to get the pre-flight checks and a log summary; attach the zipped
-`kit/logs` folder to issues.
+Start SteamVR from DriverKit's Launcher to get the pre-flight checks and a log summary; attach your
+logs to issues (required; the form says where they are).
 
 ## Known limitations
 
@@ -244,9 +244,8 @@ Windows support isn't planned until the Linux version is stable.
 
 Contributions, test reports and hardware reports are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Please follow the
 [code of conduct](CODE_OF_CONDUCT.md); report security problems as described in [SECURITY.md](SECURITY.md).
-- **Bugs and installation problems:** [issue templates](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose).
-- **Hardware compatibility reports** (GPU, desktop, distribution): same link.
-- **Feature requests:** same link.
+- **Bugs and installation problems:** [bug report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml). Logs are required; the form says where they are.
+- **Feature requests:** [feature request](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=feature_request.yml).
 
 ## FAQ
 

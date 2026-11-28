@@ -8,7 +8,8 @@ Common problems with PSVR2-DriverKit and how to fix them. If yours isn't here, o
 Start SteamVR from DriverKit → Launcher → **Start SteamVR**, or run `launch-steamvr.sh` from the kit folder.
 When SteamVR exits, the logs are collected in `<install folder>/kit/logs/` (default
 `~/.local/share/PSVR2-DriverKit/kit/logs/`) and summarized in the terminal: stages, startup timeline, headset
-tracking resets, headset presence. Zip the `logs` folder for an issue.
+tracking resets, headset presence. The [bug report form](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml)
+says which files to attach, for SteamVR, Monado and Compile Driver.
 
 ## The controllers aren't found
 

@@ -9,17 +9,16 @@ Sway, Hyprland, X11, other distributions.
 
 1. Start SteamVR from DriverKit → Launcher → **Start SteamVR** (or `kit/launch-steamvr.sh`).
 2. Use the headset for a few minutes, then quit SteamVR.
-3. Zip `<install folder>/kit/logs/` (default `~/.local/share/PSVR2-DriverKit/kit/logs/`).
-4. Open a [hardware compatibility report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=hardware_report.yml)
-   and attach the zip.
+3. If something didn't work, open a [bug report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml) with your logs (required; the
+   form says where they are) and your GPU, desktop and distribution.
 
 The logs contain your Linux user name in file paths, and device serial numbers. Look through them before posting
 them publicly if that matters to you.
 
 ## Bugs, installation problems, feature requests
 
-Use the [issue templates](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose). Please search existing
-issues first.
+Use the [bug report or feature request form](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose).
+Bug reports need logs. Please search existing issues first.
 
 ## Code
 

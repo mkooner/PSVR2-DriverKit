@@ -43,5 +43,5 @@ See the [project comparison](PROJECT_COMPARISON.md).
 Yes. It's open source under the Boost Software License 1.0, like Monado.
 
 ### How do I report a problem?
-[Open an issue](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose) and attach the zipped
-`kit/logs` folder. See [troubleshooting](troubleshooting.md#getting-logs).
+[Open an issue](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose) and attach your
+logs (required; the form says where they are). See [troubleshooting](troubleshooting.md#getting-logs).

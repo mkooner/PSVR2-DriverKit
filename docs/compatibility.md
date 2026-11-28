@@ -3,8 +3,8 @@
 What PSVR2-DriverKit supports and what has actually been tested. "Tested" means a session by the maintainer or a
 player who sent logs; "expected" means it should work but nobody has confirmed it yet.
 
-Repository: <https://github.com/mkooner/PSVR2-DriverKit> · Report your setup:
-[hardware compatibility report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=hardware_report.yml)
+Repository: <https://github.com/mkooner/PSVR2-DriverKit> · Doesn't work on yours?
+[Bug report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml)
 
 ## Hardware
 
