@@ -148,10 +148,21 @@ if [ "$HAND_TRACKING" = 1 ]; then
 else
 	OFF+=(-DXRT_HAVE_OPENCV=OFF -DXRT_HAVE_ONNXRUNTIME=OFF)
 fi
+# Steam's sniper runtime, looked for in every Steam library before compiling: the bundling at the very end needs it.
+# A release from before that option (--ref) does its own search, in ~/.local/share/Steam only.
+RUNTIME=auto
+BUNDLER="$SRC/src/xrt/targets/steamvr_psvr2/bundle_libs.py"
+if grep -q -e '--find-runtime' "$BUNDLER" 2>/dev/null; then
+	if ! RUNTIME=$(python3 -I "$BUNDLER" --find-runtime); then
+		echo "ERROR: $RUNTIME"
+		exit 1
+	fi
+	echo "  Steam runtime: $RUNTIME"
+fi
 cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
 	-DXRT_FEATURE_STEAMVR_PLUGIN=ON -DXRT_FEATURE_SERVICE=ON -DXRT_FEATURE_OPENXR=ON \
 	-DXRT_BUILD_DRIVER_PSVR2=ON -DXRT_BUILD_DRIVER_PSSENSE=ON -DXRT_BUILD_DRIVER_SIMULATED=ON \
-	"${OFF[@]}" -DOVRN_BUNDLE_LIBS=ON -DOVRN_STEAM_RUNTIME=auto >"$DEST/configure.log" 2>&1 || {
+	"${OFF[@]}" -DOVRN_BUNDLE_LIBS=ON -DOVRN_STEAM_RUNTIME="$RUNTIME" >"$DEST/configure.log" 2>&1 || {
 	tail -30 "$DEST/configure.log"
 	echo "ERROR: configure failed (log: $DEST/configure.log)"
 	exit 1
