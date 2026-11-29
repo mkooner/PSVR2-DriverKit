@@ -123,6 +123,9 @@ public:
 		// A controller that connected after the start (the backend picks it up in runFrame).
 		for (Hand hand : {Hand::Left, Hand::Right}) {
 			if (m_live[(int)hand] == nullptr && m_backend->hasController(hand)) {
+				if (m_hmd) {
+					m_hmd->pauseCameraUploads(now, "controller added"); // before SteamVR loads its model
+				}
 				addController(hand); // its activation sets the current universe
 				log("ovrn: %s controller added to SteamVR after the start\n", hand == Hand::Left ? "left" : "right");
 			}
@@ -165,7 +168,16 @@ public:
 			}
 		}
 		vr::VREvent_t event;
+		if (m_hmd && now >= m_constructNextNs) {
+			readConstructRoomView(now);
+		}
 		while (vr::VRServerDriverHost()->PollNextEvent(&event, sizeof(event))) {
+			if (event.eventType == vr::VREvent_CameraSettingsHaveChanged) {
+				if (m_hmd) {
+					readConstructRoomView(now);
+				}
+				continue;
+			}
 			if (event.eventType == vr::VREvent_ChaperoneRoomSetupStarting ||
 			    event.eventType == vr::VREvent_ChaperoneRoomSetupCommitted) {
 				m_backend->roomSetupEvent(event.eventType);
@@ -180,6 +192,20 @@ public:
 					m_hmd->setSeeThrough(on);
 				}
 				log("ovrn: see-through %s\n", on ? "on (game paused, SteamVR renders less)" : "off");
+				continue;
+			}
+			/*
+			 * A game starting or ending: its uploads come on top of the passthrough's (Camera::kUploadPauseNs). Logged
+			 * whether the camera is in use or not: no saved log shows if a driver gets these.
+			 */
+			if (event.eventType == vr::VREvent_SceneApplicationStateChanged ||
+			    event.eventType == vr::VREvent_SceneApplicationChanged) {
+				const bool state = event.eventType == vr::VREvent_SceneApplicationStateChanged;
+				log("ovrn: SteamVR's scene application %s (process %u)\n", state ? "state changed" : "changed",
+				    state ? 0 : event.data.process.pid);
+				if (m_hmd) {
+					m_hmd->pauseCameraUploads(now, "scene application");
+				}
 				continue;
 			}
 			if (m_hmd != nullptr) {
@@ -492,6 +518,28 @@ private:
 	}
 
 	std::unique_ptr<Backend> m_backend;
+	/*!
+	 * SteamVR's Room View without a game (RunFrame thread): opened and closed in the dashboard it's a setting,
+	 * camera/enableConstructRoomView (2.18.4 and 2.19.5), and VREvent_RoomViewShown / Hidden don't come. Read at the start, on
+	 * VREvent_CameraSettingsHaveChanged, and once a second in case that event isn't sent.
+	 */
+	void
+	readConstructRoomView(int64_t now)
+	{
+		m_constructNextNs = now + 1000000000;
+		vr::EVRSettingsError err = vr::VRSettingsError_None;
+		const bool on = vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, "enableConstructRoomView", &err);
+		const char *state = err != vr::VRSettingsError_None ? "none in this SteamVR" : (on ? "on" : "off");
+		if (m_constructLogged != state) {
+			m_constructLogged = state;
+			log("ovrn: SteamVR's Room View setting: %s\n", state);
+		}
+		m_hmd->constructRoomView(err == vr::VRSettingsError_None, on);
+	}
+
+	int64_t m_constructNextNs = 0;
+	std::string m_constructLogged;
+
 	std::unique_ptr<Hmd> m_hmd;
 	std::vector<std::unique_ptr<Controller>> m_controllers; //!< owned; added on the Init / RunFrame thread
 	std::atomic<Controller *> m_live[2] = {{nullptr}, {nullptr}}; //!< by hand, for the pose thread
