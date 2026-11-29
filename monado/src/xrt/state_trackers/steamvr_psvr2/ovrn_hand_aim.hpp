@@ -92,8 +92,10 @@ struct Ray
 
 /*!
  * One hand's laser. Along the palm (before 2026-11-29) it swung with the wrist, above all as the fingers closed to a
- * pinch. From the shoulder through the knuckle a turn of the wrist leaves it where it was. As a pinch closes it's held
- * where it pointed before the fingers moved, so the click lands there; SteamVR's own lock takes over at the click.
+ * pinch. From the shoulder through the knuckle a turn of the wrist leaves it where it was.
+ * When a pinch registers, the laser goes back to where it pointed before the fingers began to close, so the click lands
+ * there; SteamVR's own lock takes over at the click. Nothing is held before that: held as the fingers came close, it
+ * stopped 70 times a minute in recordings without a pinch following, and no threshold told those from real ones.
  */
 class Aim
 {
@@ -104,11 +106,10 @@ public:
 	static constexpr float kSide = 0.17f, kDown = 0.22f, kBack = 0.05f, kBodyTurnS = 0.5f;
 	// One Euro: cutoff (Hz) when still, and per m/s or rad/s.
 	static constexpr float kPosHz = 2.0f, kPosBeta = 20.0f, kDirHz = 2.0f, kDirBeta = 20.0f;
-	static constexpr float kCloseBy = 1.25f;     //!< times pinch_on: the pinch is near
-	static constexpr float kClosing = 0.04f;     //!< palm widths in kLookBackNs: the fingers are closing
-	static constexpr int64_t kLookBackNs = 100'000'000;
+	//! How far a pinch may have turned the laser (rad) for the click to go back; more is the hand moving on.
+	static constexpr float kMaxBack = 0.14f;
+	static constexpr float kMaxBackM = 0.05f; //!< likewise, how far it may have moved (m)
 	static constexpr int64_t kHoldAfterClickNs = 100'000'000;
-	static constexpr int64_t kGiveUpNs = 600'000'000; //!< near a pinch for this long without one
 	static constexpr int64_t kBlendNs = 200'000'000;
 
 	explicit Aim(bool left) : m_left(left) {}
@@ -187,44 +188,42 @@ private:
 		return r / (r + 1);
 	}
 
-	//! The moment kLookBackNs ago (nullptr: not seen then).
-	const Past *
-	lookBack(int64_t now) const
+	//! Where it pointed when the fingers were last open, as far as m_past goes (nullptr: not known).
+	const Ray *
+	beforeClosing() const
 	{
 		const Past *best = nullptr;
-		for (const Past &p : m_past) {
-			if (p.t != 0 && now - p.t >= kLookBackNs && now - p.t < 2 * kLookBackNs && (!best || p.t > best->t)) {
+		for (int k = 1; k <= kPast; k++) { // newest first
+			const Past &p = m_past[(m_next + kPast - k) % kPast];
+			if (p.t == 0 || p.thumb_index < 0) {
+				break;
+			}
+			if (best == nullptr || p.thumb_index > best->thumb_index + 0.01f) {
 				best = &p;
 			}
 		}
-		return best;
+		return best != nullptr ? &best->ray : nullptr;
 	}
 
 	void
 	hold(const In &in)
 	{
-		const bool near = in.pinch_known && in.thumb_index <= kCloseBy * in.pinch_on;
-		if (!m_hold) {
-			m_tired = m_tired && near;
-			const Past *was = hold_on_pinch && near && !in.pinched && !m_tired ? lookBack(in.t_ns) : nullptr;
-			if (was != nullptr && was->thumb_index >= 0 && was->thumb_index - in.thumb_index >= kClosing) {
-				m_hold = true;
-				m_held = was->ray;
-				m_since = in.t_ns;
-				m_clicked = 0;
-			}
-			return;
-		}
-		if (in.pinched && m_clicked == 0) {
-			m_clicked = in.t_ns;
-		}
-		const bool done = m_clicked != 0 ? in.t_ns - m_clicked >= kHoldAfterClickNs
-		                                 : !near || in.t_ns - m_since >= kGiveUpNs;
-		if (done) {
+		const bool click = in.pinched && !m_pinched;
+		m_pinched = in.pinched;
+		if (m_hold && (!in.pinched || in.t_ns - m_since >= kHoldAfterClickNs)) {
 			m_hold = false;
 			m_freed = in.t_ns;
-			m_tired = near; // not again until the fingers have opened
 		}
+		if (!click || !hold_on_pinch || !in.pinch_known) {
+			return;
+		}
+		const Ray *was = beforeClosing();
+		if (was == nullptr || length(was->dir - m_ray.dir) > kMaxBack || length(was->pos - m_ray.pos) > kMaxBackM) {
+			return;
+		}
+		m_hold = true;
+		m_held = *was;
+		m_since = in.t_ns;
 	}
 
 	bool m_left;
@@ -234,9 +233,9 @@ private:
 	float m_posSpeed = 0, m_dirSpeed = 0;
 	Past m_past[kPast];
 	int m_next = 0;
-	bool m_hold = false, m_tired = false;
+	bool m_hold = false, m_pinched = false;
 	Ray m_held;
-	int64_t m_since = 0, m_clicked = 0, m_freed = 0;
+	int64_t m_since = 0, m_freed = 0;
 };
 
 } // namespace ovrn::aim

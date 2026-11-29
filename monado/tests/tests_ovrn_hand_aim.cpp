@@ -138,19 +138,59 @@ close_pinch(Aim &a, int start, int frames, float *thumb = nullptr)
 	return r;
 }
 
-TEST_CASE("Hand aim: closing to a pinch doesn't move the laser off its target")
+TEST_CASE("Hand aim: the click lands where the hand pointed before the fingers closed")
 {
 	In open = hand(0);
 	open.pinch_known = true;
 	open.thumb_index = 0.9f;
-	Aim held(false), loose(false);
+	for (int frames : {9, 18, 27}) { // a quick, a normal and a slow pinch
+		Aim held(false), loose(false);
+		loose.hold_on_pinch = false;
+		const Ray before = settle(held, open, 60);
+		settle(loose, open, 60);
+		const float with = angle(close_pinch(held, 60, frames).dir, before.dir);
+		const float without = angle(close_pinch(loose, 60, frames).dir, before.dir);
+		CHECK(held.holding());
+		CHECK(with < 0.3f * without);
+	}
+}
+
+TEST_CASE("Hand aim: fingers that come close without a pinch never hold the laser")
+{
+	std::mt19937 rng(5);
+	std::normal_distribution<float> n(0, 0.08f);
+	Aim a(false), loose(false);
 	loose.hold_on_pinch = false;
-	const Ray before = settle(held, open, 60);
-	settle(loose, open, 60);
-	const float with = angle(close_pinch(held, 60, 18).dir, before.dir);
-	const float without = angle(close_pinch(loose, 60, 18).dir, before.dir);
-	CHECK(held.holding());
-	CHECK(with < 0.5f * without);
+	int held = 0;
+	float worst = 0;
+	for (int i = 0; i < 3000; i++) {
+		In in = hand(i, 0.2f + 0.1f * std::sin(i * 0.03f));
+		in.pinch_known = true;
+		in.thumb_index = std::max(0.51f, 0.62f + 0.1f * std::sin(i * 0.2f) + n(rng));
+		const Ray r = a.update(in), l = loose.update(in);
+		held += a.holding();
+		worst = std::max(worst, angle(r.dir, l.dir));
+	}
+	CHECK(held == 0);
+	CHECK(worst < 1e-3f);
+}
+
+TEST_CASE("Hand aim: a click while the hand sweeps lands where it is, not far behind")
+{
+	Aim a(false);
+	In in = hand(0, -0.1f);
+	in.pinch_known = true;
+	in.thumb_index = 0.9f;
+	settle(a, in, 60);
+	Ray r;
+	for (int i = 60; i < 90; i++) { // 1.5 m/s sideways, pinching on the way
+		in = hand(i, -0.1f + 1.5f * (i - 60) / 90);
+		in.pinch_known = true;
+		in.thumb_index = i < 70 ? 0.9f : 0.9f - 0.03f * (i - 70);
+		in.pinched = in.thumb_index <= in.pinch_on;
+		r = a.update(in);
+	}
+	CHECK(std::abs(r.pos.x - in.knuckle.x) < 0.06f);
 }
 
 TEST_CASE("Hand aim: after the click it follows again, so a drag works")
