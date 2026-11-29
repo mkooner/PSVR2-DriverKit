@@ -91,7 +91,7 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 endif()
 
 if(XRT_BUILD_DRIVER_PSSENSE)
-	list(APPEND tests tests_pssense_late)
+	list(APPEND tests tests_pssense_late tests_pssense_pose_check)
 endif()
 
 foreach(testname ${tests})
@@ -119,6 +119,7 @@ target_link_libraries(tests_pose PRIVATE aux_math)
 if(XRT_BUILD_DRIVER_PSSENSE)
 	target_include_directories(tests_pssense_late PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking)
 	target_link_libraries(tests_pssense_late PRIVATE drv_pssense drv_includes aux_hid aux_os aux_util)
+	target_link_libraries(tests_pssense_pose_check PRIVATE drv_includes aux_math aux_util)
 endif()
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	target_sources(

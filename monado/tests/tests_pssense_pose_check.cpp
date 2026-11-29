@@ -1,0 +1,152 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Tests for the Sense controllers' wrong rotation log (pssense_pose_check.h).
+ */
+#include "pssense/pssense_pose_check.h"
+
+#include "catch_amalgamated.hpp"
+
+namespace {
+
+constexpr int64_t ms = 1000000;
+
+xrt_quat
+turn(float deg, xrt_vec3 axis)
+{
+	xrt_quat q;
+	math_quat_from_angle_vector(deg * (float)M_PI / 180.0f, &axis, &q);
+	return q;
+}
+
+xrt_quat
+mul(xrt_quat a, xrt_quat b)
+{
+	xrt_quat q;
+	math_quat_rotate(&a, &b, &q);
+	return q;
+}
+
+//! 4 s of samples with the hand shaking hard; @p tilt is how far the 3DoF world has drifted from gravity.
+void
+gravity(pssense_pose_check &c, xrt_quat tilt)
+{
+	for (int i = 0; i < 1600; i++) {
+		// True orientation in a level world, the drifted 3DoF one, and the accelerometer in the body.
+		const xrt_quat truth = mul(turn(i * 1.7f, {0, 1, 0}), turn(60.0f * sinf(i * 0.05f), {1, 0, 0}));
+		const xrt_quat imu = mul(tilt, truth);
+		const xrt_vec3 f = {12.0f * sinf(i * 0.11f), 9.81f + 8.0f * cosf(i * 0.13f), 10.0f * cosf(i * 0.17f)};
+		xrt_quat inv;
+		xrt_vec3 body;
+		math_quat_invert(&truth, &inv);
+		math_quat_rotate_vec3(&inv, &f, &body);
+		pssense_pose_check_push_accel(&c, 1000 * ms + i * 5 * ms / 2, &imu, &body);
+	}
+}
+
+pssense_pose_check_angles
+worst(float deg)
+{
+	pssense_pose_check_angles a = {};
+	a.fused_vs_gravity = deg;
+	return a;
+}
+
+int
+run(pssense_pose_check &c, int64_t &t, float deg, int64_t for_ms, pssense_pose_check_event what)
+{
+	int n = 0;
+	for (int64_t e = t + for_ms * ms; t < e; t += 20 * ms) {
+		const pssense_pose_check_angles a = worst(deg);
+		n += pssense_pose_check_update(&c, t, &a) == what ? 1 : 0;
+	}
+	return n;
+}
+
+} // namespace
+
+TEST_CASE("pose check: gravity is found while the hand shakes, also when the 3DoF world has drifted")
+{
+	for (float drift : {0.0f, 40.0f, 73.0f}) {
+		pssense_pose_check c = {};
+		const xrt_quat tilt = turn(drift, {1, 0, 0});
+		gravity(c, tilt);
+		CHECK(pssense_pose_check_have_gravity(&c));
+		const xrt_quat truth = mul(turn(50, {0, 1, 0}), turn(20, {0, 0, 1}));
+		const xrt_quat imu = mul(tilt, truth);
+		const pssense_pose_check_angles a = pssense_pose_check_measure(&c, &truth, &imu, &truth, &imu);
+		CHECK(a.fused_vs_optical < 0.1f);
+		CHECK(a.fused_vs_gravity < 12.0f);
+		CHECK(a.optical_vs_gravity < 12.0f);
+		CHECK(fabsf(a.imu_tilt - drift) < 12.0f);
+	}
+}
+
+TEST_CASE("pose check: tells a wrong fused rotation from wrong camera poses")
+{
+	pssense_pose_check c = {};
+	gravity(c, XRT_QUAT_IDENTITY);
+	const xrt_quat truth = turn(30, {0, 1, 0});
+	const xrt_quat rolled = mul(truth, turn(100, {0, 0, 1}));
+
+	pssense_pose_check_angles a = pssense_pose_check_measure(&c, &rolled, &truth, &truth, &truth);
+	CHECK(fabsf(a.fused_vs_optical - 100.0f) < 1.0f);
+	CHECK(a.fused_vs_gravity > 85.0f);
+	CHECK(a.optical_vs_gravity < 12.0f);
+
+	a = pssense_pose_check_measure(&c, &rolled, &truth, &rolled, &truth);
+	CHECK(a.fused_vs_optical < 1.0f);
+	CHECK(a.fused_vs_gravity > 85.0f);
+	CHECK(a.optical_vs_gravity > 85.0f);
+}
+
+TEST_CASE("pose check: a fast swing since the last camera pose isn't an error")
+{
+	pssense_pose_check c = {};
+	gravity(c, XRT_QUAT_IDENTITY);
+	const xrt_quat then = turn(10, {1, 0, 0});
+	const xrt_quat now = mul(then, turn(60, {0, 1, 0}));
+	const pssense_pose_check_angles a = pssense_pose_check_measure(&c, &now, &now, &then, &then);
+	CHECK(a.fused_vs_optical < 0.1f);
+}
+
+TEST_CASE("pose check: no gravity yet, nothing is compared with it")
+{
+	pssense_pose_check c = {};
+	const xrt_quat rolled = turn(100, {0, 0, 1}), id = XRT_QUAT_IDENTITY;
+	CHECK(pssense_pose_check_measure(&c, &rolled, &id, &rolled, &id).fused_vs_gravity == 0.0f);
+	gravity(c, XRT_QUAT_IDENTITY);
+	CHECK(pssense_pose_check_measure(&c, &rolled, &id, &rolled, &id).fused_vs_gravity > 85.0f);
+	pssense_pose_check_restart_gravity(&c);
+	CHECK(pssense_pose_check_measure(&c, &rolled, &id, &rolled, &id).fused_vs_gravity == 0.0f);
+}
+
+TEST_CASE("pose check: silent when right, one line when wrong, one every 10 s, one when right again")
+{
+	pssense_pose_check c = {};
+	int64_t t = 1000 * ms;
+	CHECK(run(c, t, 25, 60000, PSSENSE_POSE_CHECK_WRONG) == 0);
+	// Short blips say nothing.
+	for (int i = 0; i < 20; i++) {
+		CHECK(run(c, t, 120, 400, PSSENSE_POSE_CHECK_WRONG) == 0);
+		CHECK(run(c, t, 5, 100, PSSENSE_POSE_CHECK_RIGHT) == 0);
+	}
+	CHECK(run(c, t, 100, 25000, PSSENSE_POSE_CHECK_WRONG) == 3);
+	// In between the two limits it stays wrong.
+	CHECK(run(c, t, 25, 1000, PSSENSE_POSE_CHECK_RIGHT) == 0);
+	CHECK(run(c, t, 5, 5000, PSSENSE_POSE_CHECK_RIGHT) == 1);
+	CHECK(run(c, t, 5, 60000, PSSENSE_POSE_CHECK_WRONG) == 0);
+}
+
+TEST_CASE("pose check: time without fresh poses doesn't count")
+{
+	pssense_pose_check c = {};
+	int64_t t = 1000 * ms;
+	for (int i = 0; i < 10; i++) {
+		CHECK(run(c, t, 100, 300, PSSENSE_POSE_CHECK_WRONG) == 0);
+		t += 2000 * ms;
+	}
+	CHECK_FALSE(pssense_pose_check_due(&c, c.last_check_ns + 5 * ms));
+	CHECK(pssense_pose_check_due(&c, c.last_check_ns + 20 * ms));
+}
