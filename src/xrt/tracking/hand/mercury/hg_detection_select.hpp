@@ -15,8 +15,8 @@ struct DetectionRules
 {
 	bool any_view;         //!< a hand starts from its best view alone; views below @ref acquire then get no region
 	float acquire;         //!< the confidence that starts a hand
-	float max_iou_double;  //!< no hand tracked: two detections overlapping more than this are both refused
-	float max_iou_single;  //!< one hand tracked: a detection overlapping it more than this is refused
+	float max_iou_double;  //!< no hand tracked: two detections overlapping more than this, in every view with both, are both refused
+	float max_iou_single;  //!< one hand tracked: a detection overlapping it more than this, in every view with both, is refused
 	int num_views;         //!< views the detector ran in this frame
 	bool no_hands_tracked; //!< neither hand was tracked last frame
 };
@@ -63,12 +63,15 @@ select_detections(Roi (&det)[2][2],
 		if (!out.detected[hand] || !wants[hand]) {
 			continue;
 		}
-		bool ok = true;
-		for (int view = 0; view < 2 && ok; view++) {
+		int compared = 0, overlapping = 0;
+		for (int view = 0; view < 2; view++) {
 			const Roi &other = rules.no_hands_tracked ? det[view][!hand] : tracked[view][!hand];
-			ok = !(iou(det[view][hand], other) >
-			       (rules.no_hands_tracked ? rules.max_iou_double : rules.max_iou_single));
+			const float o = iou(det[view][hand], other);
+			compared += o >= 0 ? 1 : 0;
+			overlapping += o > (rules.no_hands_tracked ? rules.max_iou_double : rules.max_iou_single) ? 1 : 0;
 		}
+		// Two boxes on one hand overlap in every camera that has both; hands close together only in some.
+		const bool ok = overlapping == 0 || overlapping < compared;
 		out.assign[hand] = ok;
 		out.refused[hand] = !ok;
 	}

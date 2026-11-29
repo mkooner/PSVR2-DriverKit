@@ -57,6 +57,7 @@ if(XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_levenbergmarquardt)
 	list(APPEND tests tests_hand_detection_select)
 	list(APPEND tests tests_hand_track_check)
+	list(APPEND tests tests_hand_background_job)
 endif()
 if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_room)
@@ -79,6 +80,8 @@ endif()
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_psvr2_hand_interaction)
 	list(APPEND tests tests_psvr2_hand_fresh)
+	list(APPEND tests tests_hand_smoothing)
+	list(APPEND tests tests_psvr2_hand_glide)
 endif()
 
 if(XRT_BUILD_DRIVER_PSSENSE)
@@ -142,6 +145,13 @@ if(XRT_BUILD_DRIVER_PSVR2)
 endif()
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(tests_psvr2_hand_fresh PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+	target_include_directories(
+		tests_hand_smoothing PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+					     ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2
+		)
+	target_link_libraries(tests_hand_smoothing PRIVATE xrt-interfaces)
+	target_include_directories(tests_psvr2_hand_glide PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+	target_link_libraries(tests_psvr2_hand_glide PRIVATE aux_math xrt-interfaces)
 endif()
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(
@@ -149,6 +159,9 @@ if(XRT_BUILD_DRIVER_HANDTRACKING)
 		)
 	target_include_directories(
 		tests_hand_track_check PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_include_directories(
+		tests_hand_background_job PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)
 endif()
 
