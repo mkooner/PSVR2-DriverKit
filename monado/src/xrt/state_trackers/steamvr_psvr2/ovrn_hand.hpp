@@ -630,12 +630,20 @@ private:
 		return v != nullptr && (v[0] == '1' || v[0] == 'y' || v[0] == 't');
 	}
 
+	//! On unless the variable says otherwise (0, n, f).
+	static bool
+	envOn(const char *name)
+	{
+		const char *v = std::getenv(name);
+		return v == nullptr || !(v[0] == '0' || v[0] == 'n' || v[0] == 'f');
+	}
+
 	static aim::Aim
 	makeAim(bool left)
 	{
 		aim::Aim a(left);
-		a.from_shoulder = envFlag("OVRN_HAND_AIM");
-		a.hold_on_pinch = envFlag("OVRN_HAND_HOLD");
+		a.from_shoulder = envOn("OVRN_HAND_AIM");
+		a.hold_on_pinch = envOn("OVRN_HAND_HOLD");
 		return a;
 	}
 
@@ -920,7 +928,7 @@ private:
 	vr::VRInputComponentHandle_t m_poseGrip = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t m_poseTip = vr::k_ulInvalidInputComponentHandle;
 	aim::Aim m_aim = makeAim(m_hand == Hand::Left);
-	const bool m_aimOn = envFlag("OVRN_HAND_AIM") || envFlag("OVRN_HAND_HOLD");
+	const bool m_aimOn = envOn("OVRN_HAND_AIM") || envOn("OVRN_HAND_HOLD");
 	float m_pinchOn = gest::rules::pinchOn(gestureRules(), m_hand == Hand::Left ? 0 : 1); //!< the formula pinch's threshold (thumb_index)
 	uint32_t m_aimHolds = 0;   //!< times the laser was held for a pinch (10 s log)
 	skel::detail::V m_tipPos{0.0f, 0.0f, -0.08f};
@@ -967,7 +975,7 @@ private:
 			std::string note;
 			gest::rules::Config cfg = gest::rules::loadConfig(gest::rules::kDefaultConfig, &note);
 			log("ovrn: gesture rules: %s\n", note.c_str());
-			if (envFlag("OVRN_PINCH_GAP")) {
+			if (envOn("OVRN_PINCH_GAP")) {
 				gest::rules::widenPinch(&cfg);
 				log("ovrn: gesture rules: wider gap between pinch on and off (OVRN_PINCH_GAP)\n");
 			}
