@@ -226,9 +226,9 @@ env_bool(const char *name, bool profile_value)
 }
 
 //! MediaPipe profile: the palm's distance from the head is filtered with this share of the normal cutoff (0: as the rest).
-DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_ht_depth_filter, "PSVR2_HT_DEPTH_FILTER", 0.0f)
+DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_ht_depth_filter, "PSVR2_HT_DEPTH_FILTER", 0.4f)
 //! Show the hand evenly between the tracker's results, a little in the past (psvr2_hand_glide.h).
-DEBUG_GET_ONCE_BOOL_OPTION(psvr2_ht_glide, "PSVR2_HT_GLIDE", false)
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_ht_glide, "PSVR2_HT_GLIDE", true)
 //! With it: this much (ms) further ahead than that, carrying the last movement on.
 DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_ht_lead_ms, "PSVR2_HT_LEAD_MS", 0.0f)
 //! Unwarped image size (square).
@@ -461,8 +461,8 @@ build_unwarp(struct psvr2_hand_tracking *h, int view, const struct t_camera_cali
  * settings (setenv without overwriting: an explicit MERCURY_* setting wins). MediaPipe runs (its gestures, and its
  * landmarks in the MediaPipe profile) when hand_landmarks_detector.onnx is installed next to Mercury's models and
  * MERCURY_MEDIAPIPE isn't 0: on the 2026-11-24 headset sessions pinch went from almost never registering to 3-4 of 6
- * prompts per hand, fist to 2 of 2. Default profile: Mercury's model for the 3D hand with MediaPipe's gestures (the
- * user's pick, 2026-11-25).
+ * prompts per hand, fist to 2 of 2. Default profile: MediaPipe's landmarks for the 3D hand too (the user's pick of
+ * 2026-11-29, with the smoothing and gliding; PSVR2_HT_PROFILE=mercury: Mercury's model for it, as before).
  */
 static void
 select_profile(struct psvr2_hand_tracking *h, const char *models)
@@ -477,7 +477,7 @@ select_profile(struct psvr2_hand_tracking *h, const char *models)
 	const char *want_mp = getenv("MERCURY_MEDIAPIPE");
 	const bool mediapipe = have_mp && (want_mp == NULL || atoi(want_mp) != 0);
 	const char *pick = getenv("PSVR2_HT_PROFILE");
-	const bool mp_profile = mediapipe && pick != NULL && strcmp(pick, "mediapipe") == 0;
+	const bool mp_profile = mediapipe && (pick == NULL || strcmp(pick, "mercury") != 0);
 	struct ht_profile p = mp_profile ? k_profile_mediapipe : k_profile_mercury;
 
 	p.fov = env_float("PSVR2_HT_FOV", p.fov);

@@ -36,7 +36,7 @@ DEBUG_GET_ONCE_LOG_OPTION(mercury_log, "MERCURY_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_optimize_hand_size, "MERCURY_optimize_hand_size", true)
 DEBUG_GET_ONCE_FLOAT_OPTION(mercury_min_detection_confidence, "MERCURY_MIN_DETECTION_CONFIDENCE", 0.3)
 //! Look for a missing hand on a thread of its own while the other one is tracked.
-DEBUG_GET_ONCE_BOOL_OPTION(mercury_background_search, "MERCURY_BACKGROUND_SEARCH", false)
+DEBUG_GET_ONCE_BOOL_OPTION(mercury_background_search, "MERCURY_BACKGROUND_SEARCH", true)
 //! Look for missing hands in both cameras every frame, not in one and then the other.
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_both_views, "MERCURY_DETECTION_BOTH_VIEWS", false)
 //! Drop a track MediaPipe sees no hand at (hg_track_check.hpp); 0: as before.
