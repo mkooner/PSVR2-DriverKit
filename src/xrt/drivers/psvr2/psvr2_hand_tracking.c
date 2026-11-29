@@ -1086,11 +1086,11 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 				const uint32_t miss = ls.frames > ls.tracked ? ls.frames - ls.tracked : 1;
 				HT_INFO(h,
 				        "%s hand by time: tracked %.1f%% of %.1f s; found again %u times, longest missing %.2f s; "
-				        "refused for overlapping the other hand %u frames; both hands in one place %u frames; "
+				        "dropped as not a hand %u times; refused for overlapping the other hand %u frames; both hands in one place %u frames; "
 				        "detector's best score while missing: not searched %.0f%%, <=0.3 %.0f%%, 0.3-0.55 %.0f%%, "
 				        ">=0.55 %.0f%%; result age mean %.0f ms, max %.0f ms",
 				        hd ? "Right" : "Left", ls.time_ns > 0 ? 100.0 * ls.tracked_ns / ls.time_ns : 0.0,
-				        ls.time_ns / 1e9, ls.acquired, ls.longest_missing_ns / 1e9, ls.refused, ls.same_place,
+				        ls.time_ns / 1e9, ls.acquired, ls.longest_missing_ns / 1e9, ls.not_a_hand, ls.refused, ls.same_place,
 				        100.0 * ls.detector_score[0] / miss, 100.0 * ls.detector_score[1] / miss,
 				        100.0 * ls.detector_score[2] / miss, 100.0 * ls.detector_score[3] / miss,
 				        h->age_count[hd] > 0 ? h->age_sum_ns[hd] / 1e6 / h->age_count[hd] : 0.0,

@@ -56,6 +56,7 @@ endif()
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_levenbergmarquardt)
 	list(APPEND tests tests_hand_detection_select)
+	list(APPEND tests tests_hand_track_check)
 endif()
 if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_room)
@@ -145,6 +146,9 @@ endif()
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(
 		tests_hand_detection_select PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_include_directories(
+		tests_hand_track_check PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)
 endif()
 
