@@ -465,6 +465,51 @@ TEST_CASE("ovrn camera: 15 pictures a second while Room View is hidden, every on
 	CHECK(cam.deliveryCheck(t - 5000000000LL));
 }
 
+TEST_CASE("ovrn camera: the headset button gives the full rate without SteamVR's Room View event")
+{
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	const int64_t s = 1000000000;
+	auto full = [&] { return cam.deliveryRate() > 59.0; };
+
+	CHECK(!full());
+	cam.roomViewButton();
+	CHECK(full());
+	cam.roomViewButton();
+	CHECK(!full());
+
+	// SteamVR's event after the press says the same: no second toggle. One that disagrees wins.
+	cam.roomViewButton();
+	cam.setRoomViewShown(true);
+	CHECK(full());
+	cam.setRoomViewShown(false);
+	CHECK(!full());
+	cam.roomViewButton();
+	CHECK(full());
+
+	// Room setup: 15 a second, also for a press or an event during it; Room View's state comes back after it.
+	cam.setRoomSetup(true, 10 * s);
+	CHECK(!full());
+	cam.setRoomViewShown(true);
+	CHECK(!full());
+	cam.setRoomSetup(false, 20 * s);
+	CHECK(full());
+	cam.setRoomSetup(true, 30 * s);
+	cam.roomViewButton(); // closed during it
+	cam.setRoomSetup(false, 40 * s);
+	CHECK(!full());
+
+	// Canceled (no end event): over after three minutes, and a commit without a start changes nothing.
+	cam.roomViewButton();
+	cam.setRoomSetup(true, 100 * s);
+	cam.frame(279 * s);
+	CHECK(!full());
+	cam.frame(280 * s);
+	CHECK(full());
+	cam.setRoomSetup(false, 300 * s);
+	CHECK(full());
+}
+
 TEST_CASE("ovrn camera: CAMERA=noimages sets the camera up but never sends a picture")
 {
 	FakeBackend backend;

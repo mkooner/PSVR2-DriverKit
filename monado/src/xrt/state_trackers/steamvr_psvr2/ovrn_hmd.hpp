@@ -119,6 +119,9 @@ public:
 	updateInputs(int64_t now)
 	{
 		updateEyeTracking();
+		if (m_camera) {
+			m_camera->frame(now);
+		}
 		if (m_proximityHandle != vr::k_ulInvalidInputComponentHandle) {
 			const bool worn = m_backend->headWorn();
 			m_presence.worn(worn, now);
@@ -136,9 +139,20 @@ public:
 		if (down != m_buttonSent) {
 			m_buttonSent = down;
 			vr::VRDriverInput()->UpdateBooleanComponent(m_buttonHandle, down, 0.0);
+			if (down && m_camera) {
+				m_camera->roomViewButton(); // the press toggles Room View (our compositor binding)
+			}
 		}
 	}
 
+	//! SteamVR's room setup started or was committed (RunFrame thread).
+	void
+	setRoomSetup(bool on, int64_t now)
+	{
+		if (m_camera) {
+			m_camera->setRoomSetup(on, now);
+		}
+	}
 
 	/*!
 	 * While bare hands are in use (RunFrame thread): the headset's button opens and closes SteamVR's dashboard through
