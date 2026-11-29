@@ -379,6 +379,12 @@ public:
 	struct t_hand_gestures gestures_out[2] = {};
 	//! Why each hand was or wasn't tracked (t_hand_tracking_sync_mercury_take_loss_stats); guarded by gestures_mutex.
 	struct t_hand_loss_stats loss_stats[2] = {};
+	//! For the counters, tracker thread only: the last frame's time, each hand's outcome then, how long it's been
+	//! missing, and the detector's best score for it this frame (-1: not searched).
+	int64_t loss_last_ns = 0;
+	bool loss_was_tracked[2] = {false, false};
+	int64_t loss_missing_ns[2] = {0, 0};
+	float detection_score[2] = {-1.0f, -1.0f};
 	//! Views MediaPipe didn't take as a hand this frame (keypoint workers count, the frame step moves them over).
 	std::atomic<uint32_t> mp_rejected_views[2] = {};
 

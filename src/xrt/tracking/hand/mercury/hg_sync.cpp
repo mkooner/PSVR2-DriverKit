@@ -16,6 +16,7 @@
 #include "hg_image_math.inl"
 #include "tracking/t_hand_tracking.h"
 #include "util/u_box_iou.hpp"
+#include "hg_detection_select.hpp"
 #include "util/u_hand_tracking.h"
 #include "math/m_vec2.h"
 #include "util/u_misc.h"
@@ -452,84 +453,42 @@ dispatch_and_process_hand_detections(struct HandTracking *hgt)
 	HG_TRACE(hgt, "Detection: left hand %.3f %.3f, right hand %.3f %.3f (views 0, 1; %d views run)",
 	         infos[0].outputs[0].hand_detection_confidence, infos[1].outputs[0].hand_detection_confidence,
 	         infos[0].outputs[1].hand_detection_confidence, infos[1].outputs[1].hand_detection_confidence, num_views);
+	hand_region_of_interest det[2][2], tracked[2][2];
+	bool wants[2];
 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
-		float confidence_sum = (infos[0].outputs[hand_idx].hand_detection_confidence +
-		                        infos[1].outputs[hand_idx].hand_detection_confidence) /
-		                       float(num_views);
-		if (hgt->tuneable_values.detection_any_view) {
-			// Accept on the best view alone; views that aren't confident themselves get no region of interest,
-			// so a weak, possibly wrong box can't make the keypoint estimator drop the hand.
-			float c0 = infos[0].outputs[hand_idx].hand_detection_confidence;
-			float c1 = infos[1].outputs[hand_idx].hand_detection_confidence;
-			const float need = hgt->tuneable_values.acquire_confidence;
-			if (fmaxf(c0, c1) < need) {
-				continue;
-			}
-			for (int view_idx = 0; view_idx < 2; view_idx++) {
-				if (infos[view_idx].outputs[hand_idx].hand_detection_confidence < need) {
-					infos[view_idx].outputs[hand_idx].found = false;
-				}
-			}
-		} else if (confidence_sum < hgt->tuneable_values.acquire_confidence) {
-			continue;
+		for (int view_idx = 0; view_idx < 2; view_idx++) {
+			det[view_idx][hand_idx] = infos[view_idx].outputs[hand_idx];
+			tracked[view_idx][hand_idx] = hgt->views[view_idx].regions_of_interest_this_frame[hand_idx];
 		}
-
-
-		if (hgt->tuneable_values.always_run_detection_model || !hgt->last_frame_hand_detected[hand_idx]) {
-
-
-			bool good_to_go = true;
-
-
-			if (no_hands_detected_last_frame) {
-				// Stop overlapping _double_ hand detections - detecting both hands in the same place.
-				// This happens a lot if you put your hands together (we can't track intertwining hands
-				// yet)
-				for (int view_idx = 0; view_idx < 2; view_idx++) {
-					float iou = hand_bounding_boxes_iou(infos[view_idx].outputs[hand_idx],
-					                                    infos[view_idx].outputs[!hand_idx]);
-					if (iou > hgt->tuneable_values.mpiou_double_detection.val) {
-						HG_DEBUG(hgt,
-						         "Rejected double detection because the iou for hand idx %d, "
-						         "view idx "
-						         "%d was %f",
-						         hand_idx, view_idx, iou);
-						good_to_go = false;
-						break;
-					}
-				}
-			} else {
-				// Stop overlapping _single_ hand detections - detecting one hand where another hand is
-				// already tracked. This happens a lot if you trick the hand detector into thinking your
-				// left hand is a right hand.
-				for (int view_idx = 0; view_idx < 2; view_idx++) {
-					hand_region_of_interest &this_state = infos[view_idx].outputs[hand_idx];
-
-					// Note that this is not just the other state
-					hand_region_of_interest &other_state =
-					    hgt->views[view_idx].regions_of_interest_this_frame[!hand_idx];
-					float iou = hand_bounding_boxes_iou(this_state, other_state);
-					if (iou > hgt->tuneable_values.mpiou_single_detection.val) {
-						HG_DEBUG(hgt,
-						         "Rejected single detection because the iou for hand idx %d, "
-						         "view idx %d was %f",
-						         hand_idx, view_idx, iou);
-						good_to_go = false;
-						break;
-					}
-				}
-			}
-
-
-			if (good_to_go) {
-				// Note we already initialized the previous-keypoints-input to nonexistent above this.
-				hgt->views[0].regions_of_interest_this_frame[hand_idx] = infos[0].outputs[hand_idx];
-				hgt->views[1].regions_of_interest_this_frame[hand_idx] = infos[1].outputs[hand_idx];
-			}
+		wants[hand_idx] = hgt->tuneable_values.always_run_detection_model || !hgt->last_frame_hand_detected[hand_idx];
+		hgt->detection_score[hand_idx] =
+		    fmaxf(det[0][hand_idx].hand_detection_confidence, det[1][hand_idx].hand_detection_confidence);
+	}
+	/*
+	 * Overlapping double detections (both hands in the same place: hands together, no intertwined hands yet) and single
+	 * ones (a hand where the other is already tracked: the detector taking a left hand for a right one) are refused.
+	 * any_view: accept on the best view alone; views that aren't confident themselves get no region of interest, so a
+	 * weak, possibly wrong box can't make the keypoint estimator drop the hand.
+	 */
+	const DetectionRules rules = {
+	    hgt->tuneable_values.detection_any_view,         hgt->tuneable_values.acquire_confidence,
+	    hgt->tuneable_values.mpiou_double_detection.val, hgt->tuneable_values.mpiou_single_detection.val,
+	    num_views,                                       no_hands_detected_last_frame,
+	};
+	const DetectionOutcome outcome = select_detections(det, tracked, wants, rules, hand_bounding_boxes_iou);
+	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+		if (outcome.refused[hand_idx]) {
+			HG_DEBUG(hgt, "Refused a detection of hand %d: it overlaps the other hand", hand_idx);
+			hgt->frame_note[hand_idx] = "refused-overlap";
 		}
-
-
-		hgt->this_frame_hand_detected[hand_idx] = true;
+		if (outcome.assign[hand_idx]) {
+			// Note we already initialized the previous-keypoints-input to nonexistent above this.
+			hgt->views[0].regions_of_interest_this_frame[hand_idx] = det[0][hand_idx];
+			hgt->views[1].regions_of_interest_this_frame[hand_idx] = det[1][hand_idx];
+		}
+		if (outcome.detected[hand_idx]) {
+			hgt->this_frame_hand_detected[hand_idx] = true;
+		}
 	}
 }
 
@@ -845,6 +804,7 @@ callback_process_unsafe(HandTracking *hgt,
 	check_new_user_event(hgt);
 
 	hgt->frame_note[0] = hgt->frame_note[1] = NULL;
+	hgt->detection_score[0] = hgt->detection_score[1] = -1.0f; // not searched this frame
 
 	// Every now and then if we're not already tracking both hands, try to detect new hands.
 	bool saw_both_hands_last_frame = hgt->last_frame_hand_detected[0] && hgt->last_frame_hand_detected[1];
@@ -1214,9 +1174,36 @@ callback_process_unsafe(HandTracking *hgt,
 		}
 		// The same outcomes, counted for the status report (t_hand_tracking_sync_mercury_take_loss_stats).
 		std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
+		// Time between processed frames: frames with a hand to search for take longer, so a share of frames understates
+		// the time a hand is missing. Pauses (hand tracking off) don't count.
+		const int64_t frame_ns = (int64_t)hgt->current_frame_timestamp;
+		int64_t dt_ns = hgt->loss_last_ns != 0 ? frame_ns - hgt->loss_last_ns : 0;
+		dt_ns = dt_ns > 0 && dt_ns < 500 * U_TIME_1MS_IN_NS ? dt_ns : 0;
+		hgt->loss_last_ns = frame_ns;
+		const xrt_vec3 palms[2] = {
+		    out_left_hand->values.hand_joint_set_default[XRT_HAND_JOINT_PALM].relation.pose.position,
+		    out_right_hand->values.hand_joint_set_default[XRT_HAND_JOINT_PALM].relation.pose.position,
+		};
+		const bool one_place = hgt->this_frame_hand_detected[0] && hgt->this_frame_hand_detected[1] &&
+		                       m_vec3_len(m_vec3_sub(palms[0], palms[1])) < 0.05f;
 		for (int i = 0; i < 2; i++) {
 			struct t_hand_loss_stats &ls = hgt->loss_stats[i];
 			ls.frames++;
+			ls.time_ns += dt_ns;
+			ls.same_place += one_place ? 1 : 0;
+			if (hgt->this_frame_hand_detected[i]) {
+				ls.tracked_ns += dt_ns;
+				if (!hgt->loss_was_tracked[i]) {
+					ls.acquired++;
+				}
+				hgt->loss_missing_ns[i] = 0;
+			} else {
+				hgt->loss_missing_ns[i] += dt_ns;
+				ls.longest_missing_ns = std::max(ls.longest_missing_ns, hgt->loss_missing_ns[i]);
+				const float score = hgt->detection_score[i];
+				ls.detector_score[score < 0.0f ? 0 : score <= 0.3f ? 1 : score < 0.55f ? 2 : 3]++;
+			}
+			hgt->loss_was_tracked[i] = hgt->this_frame_hand_detected[i];
 			ls.mediapipe_rejected_views += hgt->mp_rejected_views[i].exchange(0);
 			if (hgt->this_frame_hand_detected[i]) {
 				ls.tracked++;
@@ -1225,6 +1212,8 @@ callback_process_unsafe(HandTracking *hgt,
 			const char *note = hgt->frame_note[i] != NULL ? hgt->frame_note[i] : "other";
 			if (!strcmp(note, "not-detected")) {
 				ls.not_detected++;
+			} else if (!strcmp(note, "refused-overlap")) {
+				ls.refused++;
 			} else if (!strcmp(note, "no-region")) {
 				ls.no_region++;
 			} else if (!strcmp(note, "outside-view")) {
