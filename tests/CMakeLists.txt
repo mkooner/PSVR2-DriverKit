@@ -76,6 +76,7 @@ endif()
 
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_psvr2_hand_interaction)
+	list(APPEND tests tests_psvr2_hand_fresh)
 endif()
 
 if(XRT_BUILD_DRIVER_PSSENSE)
@@ -137,6 +138,10 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	target_include_directories(tests_psvr2_pose_filter PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	target_link_libraries(tests_psvr2_pose_filter PRIVATE aux_math xrt-interfaces)
 endif()
+if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
+	target_include_directories(tests_psvr2_hand_fresh PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+endif()
+
 if(XRT_FEATURE_STEAMVR_PLUGIN)
 	target_sources(tests_ovrn_room PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2/ovrn_room.cpp)
 	target_include_directories(tests_ovrn_room PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
