@@ -34,6 +34,9 @@ namespace xrt::tracking::hand::mercury {
 DEBUG_GET_ONCE_LOG_OPTION(mercury_log, "MERCURY_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_optimize_hand_size, "MERCURY_optimize_hand_size", true)
 DEBUG_GET_ONCE_FLOAT_OPTION(mercury_min_detection_confidence, "MERCURY_MIN_DETECTION_CONFIDENCE", 0.3)
+// Test switches: how strongly the 3D fit keeps to the last frame, and the fit error above which a hand is dropped.
+DEBUG_GET_ONCE_FLOAT_OPTION(mercury_opt_smooth_factor, "MERCURY_OPT_SMOOTH_FACTOR", 2.0)
+DEBUG_GET_ONCE_FLOAT_OPTION(mercury_max_reprojection_error, "MERCURY_MAX_REPROJECTION_ERROR", 15.0)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_detection_any_view, "MERCURY_DETECTION_ANY_VIEW", false)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_detection_mirror_left, "MERCURY_DETECTION_MIRROR_LEFT", false)
 DEBUG_GET_ONCE_FLOAT_OPTION(mercury_acquire_confidence, "MERCURY_ACQUIRE_CONFIDENCE", 0.92)
@@ -1507,12 +1510,18 @@ t_hand_tracking_sync_mercury_create(struct t_stereo_camera_calibration *calib,
 	hgt->tuneable_values.max_reprojection_error.max = 600.0f;
 	hgt->tuneable_values.max_reprojection_error.min = 0.0f;
 	hgt->tuneable_values.max_reprojection_error.step = 0.001f;
-	hgt->tuneable_values.max_reprojection_error.val = 15.0f;
+	hgt->tuneable_values.max_reprojection_error.val = debug_get_float_option_mercury_max_reprojection_error();
 
 	hgt->tuneable_values.opt_smooth_factor.max = 30.0f;
 	hgt->tuneable_values.opt_smooth_factor.min = 0.0f;
 	hgt->tuneable_values.opt_smooth_factor.step = 0.01f;
-	hgt->tuneable_values.opt_smooth_factor.val = 2.0f;
+	hgt->tuneable_values.opt_smooth_factor.val = debug_get_float_option_mercury_opt_smooth_factor();
+
+	if (hgt->tuneable_values.opt_smooth_factor.val != 2.0f ||
+	    hgt->tuneable_values.max_reprojection_error.val != 15.0f) {
+		U_LOG_I("Mercury test: smoothing factor %.2f (default 2), max reprojection error %.2f (default 15)",
+		        hgt->tuneable_values.opt_smooth_factor.val, hgt->tuneable_values.max_reprojection_error.val);
+	}
 
 	hgt->tuneable_values.max_hand_dist.max = 1000000.0f;
 	hgt->tuneable_values.max_hand_dist.min = 0.0f;
