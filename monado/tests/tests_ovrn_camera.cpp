@@ -216,6 +216,7 @@ TEST_CASE("ovrn camera: half size (DriverKit's lighter camera picture) averages 
 	REQUIRE(c->SetCameraFrameBuffering(count, ptrs.data(), bytes));
 	REQUIRE(c->StartVideoStream());
 	REQUIRE(backend.fn);
+	cam.setRoomViewShown(true);
 	backend.fn(src.data(), src.size(), ovrn::now_ns());
 	for (int n = 0; n < 200 && cam.frames() < 1; n++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -280,6 +281,7 @@ TEST_CASE("ovrn camera: frames reach SteamVR through the published interface")
 	CHECK(c->IsVideoStreamActive(&paused, &elapsed));
 	CHECK_FALSE(paused);
 	REQUIRE(backend.fn);
+	cam.setRoomViewShown(true);
 	std::vector<uint8_t> src = pair(200, 40, 90);
 	backend.fn(src.data(), src.size(), ovrn::now_ns());
 	for (int i = 0; i < 200 && cam.frames() < 1; i++) {
@@ -425,7 +427,7 @@ TEST_CASE("ovrn camera: streams while SteamVR's frame queue has a reader (Room V
 	CHECK(backend.stops == 2);
 }
 
-TEST_CASE("ovrn camera: 15 pictures a second while Room View is hidden, every one while it's shown")
+TEST_CASE("ovrn camera: no picture while Room View is hidden, every one while it's shown, 15 a second in room setup")
 {
 	FakeBackend backend;
 	ovrn::Camera cam(&backend, info());
@@ -438,12 +440,19 @@ TEST_CASE("ovrn camera: 15 pictures a second while Room View is hidden, every on
 		}
 		return sent;
 	};
-	CHECK(cam.deliveryRate() < 15.1); // hidden at the start
-	CHECK(count(600) == 150);         // 10 s of pairs: every 4th
+	cam.constructRoomView(true, false);
+	CHECK(cam.deliveryRate() == 0.0); // hidden at the start
+	CHECK(count(600) == 0);
 	cam.setRoomViewShown(true);
 	CHECK(cam.deliveryRate() > 59.0);
 	CHECK(count(600) == 600); // shown: all of them
 	cam.setRoomViewShown(false);
+	CHECK(count(600) == 0);
+	cam.setRoomSetup(true, t); // hidden stays hidden
+	CHECK(count(600) == 0);
+	cam.setRoomViewShown(true); // shown during it: 15 a second, every 4th pair
+	CHECK(cam.deliveryRate() > 14.0);
+	CHECK(cam.deliveryRate() < 15.1);
 	CHECK(count(600) == 150);
 	// Jittered timestamps (+-2 ms) still give one in four, never two close together.
 	int sent = 0;
@@ -472,6 +481,7 @@ TEST_CASE("ovrn camera: the headset button gives the full rate without SteamVR's
 	const int64_t s = 1000000000;
 	auto full = [&] { return cam.deliveryRate() > 59.0; };
 
+	cam.constructRoomView(true, false);
 	CHECK(!full());
 	cam.roomViewButton();
 	CHECK(full());
@@ -485,6 +495,29 @@ TEST_CASE("ovrn camera: the headset button gives the full rate without SteamVR's
 	cam.setRoomViewShown(false);
 	CHECK(!full());
 	cam.roomViewButton();
+	CHECK(full());
+
+	// Uploads of SteamVR's own (a game starting, a controller added): no picture for a while, shown or not.
+	cam.pauseUploads(1 * s, "test");
+	CHECK(cam.deliveryRate() == 0.0);
+	CHECK(!cam.deliveryCheck(1 * s));
+	cam.frame(1 * s + ovrn::Camera::kUploadPauseNs - 1);
+	CHECK(cam.deliveryRate() == 0.0);
+	cam.pauseUploads(2 * s, "test"); // another one during it: counted from the last
+	cam.frame(1 * s + ovrn::Camera::kUploadPauseNs);
+	CHECK(cam.deliveryRate() == 0.0);
+	cam.frame(2 * s + ovrn::Camera::kUploadPauseNs);
+	CHECK(full());
+	CHECK(cam.deliveryCheck(3 * s)); // the full 60 a second again
+	// Hidden during a pause stays hidden after it; shown during one is shown after it.
+	cam.pauseUploads(4 * s, "test");
+	cam.roomViewButton();
+	cam.frame(4 * s + ovrn::Camera::kUploadPauseNs);
+	CHECK(cam.deliveryRate() == 0.0);
+	cam.pauseUploads(5 * s, "test");
+	cam.roomViewButton();
+	CHECK(cam.deliveryRate() == 0.0);
+	cam.frame(5 * s + ovrn::Camera::kUploadPauseNs);
 	CHECK(full());
 
 	// Room setup: 15 a second, also for a press or an event during it; Room View's state comes back after it.
@@ -508,6 +541,79 @@ TEST_CASE("ovrn camera: the headset button gives the full rate without SteamVR's
 	CHECK(full());
 	cam.setRoomSetup(false, 300 * s);
 	CHECK(full());
+}
+
+TEST_CASE("ovrn camera: Room View opened in SteamVR's dashboard (its setting)")
+{
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	auto rate = [&] { return cam.deliveryRate() > 59.0 ? 60 : (cam.deliveryRate() > 0.0 ? 15 : 0); };
+	const int64_t s = 1000000000;
+
+	// Not known (yet, or this SteamVR has no such setting): 15 a second, never black.
+	CHECK(rate() == 15);
+	cam.constructRoomView(false, false);
+	CHECK(rate() == 15);
+	cam.roomViewButton();
+	CHECK(rate() == 60);
+	cam.roomViewButton();
+	CHECK(rate() == 15);
+	cam.setRoomViewShown(true);
+	CHECK(rate() == 60);
+	cam.setRoomViewShown(false);
+	CHECK(rate() == 15);
+
+	// Known: nothing while closed, every picture while open, however often it's read.
+	ovrn::Camera known(&backend, info());
+	auto krate = [&] { return known.deliveryRate() > 59.0 ? 60 : (known.deliveryRate() > 0.0 ? 15 : 0); };
+	known.constructRoomView(true, false);
+	CHECK(krate() == 0);
+	for (int i = 0; i < 3; i++) {
+		known.constructRoomView(true, true);
+		CHECK(krate() == 60);
+		known.constructRoomView(true, true);
+		CHECK(krate() == 60);
+		known.constructRoomView(true, false);
+		CHECK(krate() == 0);
+	}
+	// A press opens it; reading the setting unchanged doesn't undo that, the dashboard closing it does.
+	known.roomViewButton();
+	known.constructRoomView(true, false);
+	CHECK(krate() == 60);
+	known.constructRoomView(true, true);
+	known.constructRoomView(true, false);
+	CHECK(krate() == 0);
+	// Open when SteamVR starts, and the press that closes it arrives before the setting.
+	ovrn::Camera open(&backend, info());
+	open.constructRoomView(true, true);
+	CHECK(open.deliveryRate() > 59.0);
+	open.roomViewButton();
+	open.constructRoomView(true, false);
+	CHECK(open.deliveryRate() == 0.0);
+	// A game while it's left on: 15 a second once hidden, every one while shown, 60 a second after a change.
+	open.constructRoomView(true, true);
+	open.setRoomViewShown(true);
+	CHECK(open.deliveryRate() > 59.0);
+	open.setRoomViewShown(false);
+	CHECK(open.deliveryRate() > 14.0);
+	CHECK(open.deliveryRate() < 15.1);
+	open.constructRoomView(true, true);
+	CHECK(open.deliveryRate() < 15.1);
+	open.setRoomViewShown(true);
+	CHECK(open.deliveryRate() > 59.0);
+	open.setRoomViewShown(false);
+	open.constructRoomView(true, false);
+	CHECK(open.deliveryRate() == 0.0);
+	open.constructRoomView(true, true);
+	CHECK(open.deliveryRate() > 59.0);
+	// Room setup and the upload pause apply to it too.
+	open.setRoomSetup(true, 1 * s);
+	CHECK(open.deliveryRate() < 15.1);
+	open.setRoomSetup(false, 2 * s);
+	open.pauseUploads(3 * s, "test");
+	CHECK(open.deliveryRate() == 0.0);
+	open.frame(3 * s + ovrn::Camera::kUploadPauseNs);
+	CHECK(open.deliveryRate() > 59.0);
 }
 
 TEST_CASE("ovrn camera: CAMERA=noimages sets the camera up but never sends a picture")

@@ -145,6 +145,24 @@ public:
 		}
 	}
 
+	//! SteamVR's Room View setting (RunFrame thread), Camera::constructRoomView.
+	void
+	constructRoomView(bool known, bool on)
+	{
+		if (m_camera) {
+			m_camera->constructRoomView(known, on);
+		}
+	}
+
+	//! SteamVR is about to upload a lot itself (RunFrame thread), Camera::pauseUploads.
+	void
+	pauseCameraUploads(int64_t now, const char *why)
+	{
+		if (m_camera) {
+			m_camera->pauseUploads(now, why);
+		}
+	}
+
 	//! SteamVR's room setup started or was committed (RunFrame thread).
 	void
 	setRoomSetup(bool on, int64_t now)
