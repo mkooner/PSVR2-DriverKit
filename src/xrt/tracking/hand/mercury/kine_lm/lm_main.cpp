@@ -1118,6 +1118,29 @@ optimizer_create(xrt_pose left_in_right, bool is_right, u_logging_level log_leve
 	*out_kinematic_hand = hand;
 }
 
+KinematicHandLM *
+optimizer_copy(const KinematicHandLM *hand)
+{
+	return new KinematicHandLM(*hand);
+}
+
+float
+optimizer_measure_size(KinematicHandLM *copy,
+                       const one_frame_input &observation,
+                       float smoothing_factor,
+                       float start_size,
+                       float amt_use_depth)
+{
+	one_frame_input obs = observation;
+	copy->last_frame.hand_size = start_size;
+	OptimizerHandPackIntoVector(copy->last_frame, true, copy->TinyOptimizerInput.data());
+	xrt_hand_joint_set set = {};
+	float size = 0, error = 0;
+	// Held 1% as much as the size normally is once learned: 5 mm off then costs less than the joints' own errors.
+	optimizer_run(copy, obs, false, smoothing_factor, true, start_size, 0.01f, amt_use_depth, set, size, error);
+	return size;
+}
+
 void
 optimizer_destroy(KinematicHandLM **hand)
 {

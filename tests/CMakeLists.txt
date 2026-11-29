@@ -58,6 +58,9 @@ if(XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_hand_detection_select)
 	list(APPEND tests tests_hand_track_check)
 	list(APPEND tests tests_hand_grid_warp)
+	list(APPEND tests tests_hand_size_learn)
+	list(APPEND tests tests_hand_joint_trust)
+	list(APPEND tests tests_hand_stereo_joints)
 	list(APPEND tests tests_hand_background_job)
 endif()
 if(XRT_FEATURE_STEAMVR_PLUGIN)
@@ -158,6 +161,15 @@ endif()
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(
 		tests_hand_detection_select PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_include_directories(
+		tests_hand_stereo_joints PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_include_directories(
+		tests_hand_joint_trust PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_include_directories(
+		tests_hand_size_learn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)
 	target_include_directories(
 		tests_hand_grid_warp PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury

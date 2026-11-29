@@ -12,6 +12,9 @@
 
 #include "hg_interface.h"
 #include "hg_track_check.hpp"
+#include "hg_hand_size_learn.hpp"
+#include "hg_joint_trust.hpp"
+#include "hg_stereo_joints.hpp"
 #include "hg_background_job.hpp"
 #include "hg_mark_filter.hpp"
 #include "hg_hand_size_opt.hpp"
@@ -393,6 +396,12 @@ public:
 	int64_t loss_last_ns = 0;
 	//! Whether each track is still on a hand (MERCURY_TRACK_CHECK).
 	TrackCheck track_check[2];
+	//! Where MediaPipe's landmarks in the two cameras meet this frame (camera 0), per [hand][joint]; not valid with one.
+	Meeting stereo[2][21];
+	//! The user's hand size, measured beside the fits.
+	HandSizeLearner size_learner{(float)STANDARD_HAND_SIZE, (float)MIN_HAND_SIZE, (float)MAX_HAND_SIZE};
+	//! Per [hand][view]: whether Mercury's model made this frame's landmarks (not MediaPipe's).
+	bool from_mercury[2][2] = {{false, false}, {false, false}};
 	/*!
 	 * The search for a missing hand while the other one is tracked (MERCURY_BACKGROUND_SEARCH). search's data is the job's
 	 * until taken. The detection models and their tiles' workers are the search's alone then: the tracker waits for it
