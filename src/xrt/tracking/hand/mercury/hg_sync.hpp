@@ -11,6 +11,7 @@
 #pragma once
 
 #include "hg_interface.h"
+#include "hg_track_check.hpp"
 #include "hg_hand_size_opt.hpp"
 #include "hg_debug_instrumentation.hpp"
 
@@ -382,6 +383,8 @@ public:
 	//! For the counters, tracker thread only: the last frame's time, each hand's outcome then, how long it's been
 	//! missing, and the detector's best score for it this frame (-1: not searched).
 	int64_t loss_last_ns = 0;
+	//! Whether each track is still on a hand (MERCURY_TRACK_CHECK).
+	TrackCheck track_check[2];
 	bool loss_was_tracked[2] = {false, false};
 	int64_t loss_missing_ns[2] = {0, 0};
 	float detection_score[2] = {-1.0f, -1.0f};

@@ -188,6 +188,7 @@ struct t_hand_loss_stats
 	uint32_t keypoint_score[4];
 	uint32_t mediapipe_rejected_views; //!< views MediaPipe's landmark model didn't take as a hand (Mercury's then ran)
 	uint32_t refused;    //!< not tracked: detected, but refused for overlapping the other hand
+	uint32_t not_a_hand; //!< times the track was dropped for being on no hand
 	uint32_t acquired;   //!< times the hand was found after not being tracked
 	uint32_t same_place; //!< frames with both hands tracked within 5 cm: likely two tracks on one hand
 	//! Untracked frames by the detector's best score: not searched, <= 0.3 (nothing), 0.3-0.55, >= 0.55.

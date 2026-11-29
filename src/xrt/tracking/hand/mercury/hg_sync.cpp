@@ -35,6 +35,8 @@ namespace xrt::tracking::hand::mercury {
 DEBUG_GET_ONCE_LOG_OPTION(mercury_log, "MERCURY_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_optimize_hand_size, "MERCURY_optimize_hand_size", true)
 DEBUG_GET_ONCE_FLOAT_OPTION(mercury_min_detection_confidence, "MERCURY_MIN_DETECTION_CONFIDENCE", 0.3)
+//! Drop a track MediaPipe sees no hand at (hg_track_check.hpp); 0: as before.
+DEBUG_GET_ONCE_BOOL_OPTION(mercury_track_check, "MERCURY_TRACK_CHECK", true)
 // Test switches: how strongly the 3D fit keeps to the last frame, and the fit error above which a hand is dropped.
 DEBUG_GET_ONCE_FLOAT_OPTION(mercury_opt_smooth_factor, "MERCURY_OPT_SMOOTH_FACTOR", 2.0)
 DEBUG_GET_ONCE_FLOAT_OPTION(mercury_max_reprojection_error, "MERCURY_MAX_REPROJECTION_ERROR", 15.0)
@@ -632,6 +634,67 @@ stop_everything_if_hands_are_overlapping(struct HandTracking *hgt)
 	}
 }
 
+/*!
+ * Whether MediaPipe's landmarks (@p mp, camera directions) are on the track's hand (@p track, its predicted joints in
+ * the same camera): their middles are closer than the hand is wide. MediaPipe's crop follows its own landmarks, so it
+ * can be on another hand than the track.
+ */
+static bool
+same_hand(const Eigen::Array<float, 3, 21> &mp, const Eigen::Array<float, 3, 21> &track)
+{
+	const auto middle = [](const Eigen::Array<float, 3, 21> &a, float &radius) {
+		const Eigen::Matrix<float, 3, 21> d = a.matrix().colwise().normalized();
+		const Eigen::Vector3f m = d.rowwise().mean().normalized();
+		radius = acosf(fminf(1.0f, fmaxf(-1.0f, (m.transpose() * d).minCoeff())));
+		return m;
+	};
+	float r_mp = 0, r_track = 0;
+	const Eigen::Vector3f a = middle(mp, r_mp), b = middle(track, r_track);
+	return acosf(fminf(1.0f, fmaxf(-1.0f, a.dot(b)))) < fmaxf(r_mp, r_track);
+}
+
+//! Drops tracks MediaPipe sees no hand at, and puts its crop back on the track when it followed something else.
+static void
+check_tracks(struct HandTracking *hgt)
+{
+	for (int hand = 0; hand < 2; hand++) {
+		TrackSeen seen = TrackSeen::Unknown;
+		for (int view = 0; view < 2; view++) {
+			const HandTracking::mp_view_output &o = hgt->mp_outputs[hand][view];
+			HandTracking::mp_previous &p = hgt->mp_prev[hand][view];
+			if (!o.valid) {
+				continue;
+			}
+			if (seen == TrackSeen::Unknown) {
+				seen = TrackSeen::NoHand;
+			}
+			if (!p.valid) { // presence too low (mediapipe_remember)
+				continue;
+			}
+			Eigen::Array<float, 3, 21> track = hgt->pose_predicted_keypoints[hand];
+			if (view == 1) {
+				track = ((map_quat(hgt->left_in_right.orientation).toRotationMatrix() * track.matrix()).colwise() +
+				         Eigen::Vector3f(map_vec3(hgt->left_in_right.position)))
+				            .array();
+			}
+			if (same_hand(p.dirs, track)) {
+				seen = TrackSeen::Hand;
+			} else {
+				p.valid = false;
+			}
+		}
+		const bool drop = hgt->track_check[hand].update((int64_t)hgt->current_frame_timestamp,
+		                                                hgt->this_frame_hand_detected[hand], seen);
+		if (drop) {
+			HG_DEBUG(hgt, "Dropped hand %d: no hand there", hand);
+			hgt->this_frame_hand_detected[hand] = false;
+			hgt->frame_note[hand] = "not-a-hand";
+			hgt->views[0].regions_of_interest_this_frame[hand].found = false;
+			hgt->views[1].regions_of_interest_this_frame[hand].found = false;
+		}
+	}
+}
+
 bool
 hand_too_far(struct HandTracking *hgt, xrt_hand_joint_set &set)
 {
@@ -888,6 +951,9 @@ callback_process_unsafe(HandTracking *hgt,
 	u_worker_group_wait_all(hgt->group);
 	if (hgt->tuneable_values.mediapipe_keypoints) {
 		mediapipe_remember(hgt);
+	}
+	if (hgt->tuneable_values.mediapipe_keypoints && debug_get_bool_option_mercury_track_check()) {
+		check_tracks(hgt);
 	}
 	if (mp_gestures_only) {
 		// Keep the view while MediaPipe sees the hand there; else try the other one next frame.
@@ -1214,6 +1280,8 @@ callback_process_unsafe(HandTracking *hgt,
 				ls.not_detected++;
 			} else if (!strcmp(note, "refused-overlap")) {
 				ls.refused++;
+			} else if (!strcmp(note, "not-a-hand")) {
+				ls.not_a_hand++;
 			} else if (!strcmp(note, "no-region")) {
 				ls.no_region++;
 			} else if (!strcmp(note, "outside-view")) {
