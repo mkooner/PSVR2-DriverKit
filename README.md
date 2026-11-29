@@ -261,7 +261,10 @@ How this project relates to other PS VR2 Linux projects: [docs/PROJECT_COMPARISO
   (provider, tracked devices, headset and controllers) and for the controller hand skeleton.
 - **[WayVR](https://github.com/wayvr-org/wayvr)** (GPL-3.0, a separate program, not included): the desktop overlay we
   start and ship controller bindings for.
-- **Mercury** (Moshi Turner and Collabora, part of Monado, BSL-1.0): the hand tracker and models behind hand tracking.
+- **Mercury** (Moshi Turner and Collabora, part of Monado, BSL-1.0): the hand tracker behind hand tracking. Its two models
+  aren't in this repository (no license is stated for them): Compile Driver downloads them from their authors.
+- **MediaPipe** (Google, Apache 2.0): the hand landmark and gesture models in `models/mediapipe`, converted to ONNX (see
+  its NOTICE).
 - **[PSVR2Toolkit](https://github.com/BnuuySolutions/PSVR2Toolkit)** (Bnuuy Solutions, MIT): our reference
   implementation for:
   - the SteamVR camera interfaces behind Room View, and the passthrough cameras' lens model;
