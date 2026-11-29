@@ -55,6 +55,7 @@ if(XRT_HAVE_OPENGL
 endif()
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_levenbergmarquardt)
+	list(APPEND tests tests_hand_detection_select)
 endif()
 if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_room)
@@ -140,6 +141,11 @@ if(XRT_BUILD_DRIVER_PSVR2)
 endif()
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(tests_psvr2_hand_fresh PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+endif()
+if(XRT_BUILD_DRIVER_HANDTRACKING)
+	target_include_directories(
+		tests_hand_detection_select PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
 endif()
 
 if(XRT_FEATURE_STEAMVR_PLUGIN)

@@ -380,6 +380,9 @@ struct psvr2_hand_tracking
 	// Status report every 5 s from get_hand_tracking (under pose_lock): how often each hand is found and where.
 	int64_t stats_since_ns;
 	uint32_t stats_queries[2], stats_active[2], stats_held[2];
+	//! Same report: the age of each new result when first asked for (camera exposure to the driver).
+	int64_t age_seen_ns[2], age_sum_ns[2], age_max_ns[2];
+	uint32_t age_count[2];
 	//! Under pose_lock: each hand's last found joints (room space) and when, for the short hold (PSVR2_HT_HOLD_MS).
 	struct xrt_hand_joint_set last_found[2];
 	int64_t last_found_ns[2];
@@ -1079,6 +1082,21 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 				        ls.keypoint_score[0], ls.keypoint_score[1], ls.keypoint_score[2], ls.keypoint_score[3],
 				        ls.no_region * k, ls.outside_view * k, ls.reprojection * k, ls.too_far * k, ls.overlap * k,
 				        ls.other * k, ls.mediapipe_rejected_views);
+				// By time, not frames (frames with a hand to search for take longer), and where the search stood.
+				const uint32_t miss = ls.frames > ls.tracked ? ls.frames - ls.tracked : 1;
+				HT_INFO(h,
+				        "%s hand by time: tracked %.1f%% of %.1f s; found again %u times, longest missing %.2f s; "
+				        "refused for overlapping the other hand %u frames; both hands in one place %u frames; "
+				        "detector's best score while missing: not searched %.0f%%, <=0.3 %.0f%%, 0.3-0.55 %.0f%%, "
+				        ">=0.55 %.0f%%; result age mean %.0f ms, max %.0f ms",
+				        hd ? "Right" : "Left", ls.time_ns > 0 ? 100.0 * ls.tracked_ns / ls.time_ns : 0.0,
+				        ls.time_ns / 1e9, ls.acquired, ls.longest_missing_ns / 1e9, ls.refused, ls.same_place,
+				        100.0 * ls.detector_score[0] / miss, 100.0 * ls.detector_score[1] / miss,
+				        100.0 * ls.detector_score[2] / miss, 100.0 * ls.detector_score[3] / miss,
+				        h->age_count[hd] > 0 ? h->age_sum_ns[hd] / 1e6 / h->age_count[hd] : 0.0,
+				        h->age_max_ns[hd] / 1e6);
+				h->age_sum_ns[hd] = h->age_max_ns[hd] = 0;
+				h->age_count[hd] = 0;
 			}
 			memset(h->stats_queries, 0, sizeof(h->stats_queries));
 			memset(h->stats_active, 0, sizeof(h->stats_active));
@@ -1104,6 +1122,13 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		out_value->is_active = false;
 	}
 	os_mutex_lock(&h->pose_lock);
+	if (*out_timestamp_ns != h->age_seen_ns[hand]) {
+		h->age_seen_ns[hand] = *out_timestamp_ns;
+		const int64_t age = os_monotonic_get_ns() - *out_timestamp_ns;
+		h->age_sum_ns[hand] += age;
+		h->age_max_ns[hand] = age > h->age_max_ns[hand] ? age : h->age_max_ns[hand];
+		h->age_count[hand]++;
+	}
 	h->found_now[hand] = out_value->is_active;
 	os_mutex_unlock(&h->pose_lock);
 	if (!out_value->is_active) {
