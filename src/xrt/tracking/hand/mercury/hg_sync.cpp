@@ -833,6 +833,81 @@ HandTracking::~HandTracking()
 	u_frame_times_widget_teardown(&this->ft_widget);
 }
 
+/*!
+ * Gesture measurements from MediaPipe's outputs (mp_outputs; nothing the 3D fit writes); published at the end of the
+ * frame with the hand's outcome. One job for both hands: they share the gesture models' inputs.
+ */
+static void
+run_gestures(void *ptr)
+{
+	HandTracking *hgt = (HandTracking *)ptr;
+	if (hgt->gestures_enabled) {
+		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+			try {
+				compute_hand_gestures(hgt, hand_idx, &hgt->gestures_pending[hand_idx]);
+				compute_custom_gesture(hgt, hand_idx, &hgt->gestures_pending[hand_idx]);
+				// Development: each view's own reading (MERCURY_DETECTION_LOG "G" lines: frame time ns, hand,
+				// view, valid, presence, pinch distance / palm width, category, category score, view used).
+				static const bool log_views = getenv("MERCURY_DETECTION_LOG") != nullptr;
+				if (log_views) {
+					for (int v = 0; v < 2; v++) {
+						const HandTracking::mp_view_output &o = hgt->mp_outputs[hand_idx][v];
+						if (!o.valid) {
+							continue;
+						}
+						struct t_hand_gestures g;
+						compute_hand_gestures(hgt, hand_idx, &g, v);
+						detection_log("G,%lld,%d,%d,%d,%.3f,%.4f,%d,%.3f,%d\n",
+						              (long long)hgt->current_frame_timestamp, hand_idx, v, g.valid ? 1 : 0,
+						              o.presence, g.pinch_distance_normalized, (int)g.category,
+						              g.category_score, hgt->mp_gesture_view[hand_idx]);
+					}
+				}
+			} catch (const std::exception &e) {
+				HG_WARN(hgt, "Gesture models failed, gestures off: %s", e.what());
+				hgt->gestures_enabled = false;
+				hgt->gestures_pending[hand_idx] = {};
+			}
+		}
+	}
+}
+
+//! One hand's 3D fit: the hands' fits share nothing that changes.
+struct hand_fit_job
+{
+	HandTracking *hgt;
+	int hand;
+	xrt_hand_joint_set *out;
+	float smoothing_factor;
+	bool optimize_hand_size;
+	float out_hand_size;
+	float reprojection_error;
+	bool failed;
+};
+
+static void
+run_hand_fit(void *ptr)
+{
+	hand_fit_job &job = *(hand_fit_job *)ptr;
+	HandTracking *hgt = job.hgt;
+	try {
+		lm::optimizer_run(hgt->kinematic_hands[job.hand],                    //
+		                  hgt->keypoint_outputs[job.hand],                   //
+		                  !hgt->last_frame_hand_detected[job.hand],          //
+		                  job.smoothing_factor,                              //
+		                  job.optimize_hand_size,                            //
+		                  hgt->target_hand_size,                             //
+		                  hgt->hand_size_refinement.getHandSizeErrorMul(),   //
+		                  hgt->tuneable_values.amt_use_depth.val,            //
+		                  *job.out,                                          //
+		                  job.out_hand_size,                                 //
+		                  job.reprojection_error);
+	} catch (const std::exception &e) {
+		HG_ERROR(hgt, "Exception in the 3D fit: %s", e.what());
+		job.failed = true;
+	}
+}
+
 static void
 callback_process_unsafe(HandTracking *hgt,
                         struct xrt_frame *left_frame,
@@ -843,6 +918,7 @@ callback_process_unsafe(HandTracking *hgt,
 {
 
 	struct xrt_hand_joint_set *out_xrt_hands[2] = {out_left_hand, out_right_hand};
+	const int64_t stage_start_ns = (int64_t)os_monotonic_get_ns();
 
 
 	/*
@@ -936,6 +1012,8 @@ callback_process_unsafe(HandTracking *hgt,
 		dispatch_and_process_hand_detections(hgt);
 	}
 
+	const int64_t stage_detect_ns = (int64_t)os_monotonic_get_ns();
+
 	stop_everything_if_hands_are_overlapping(hgt);
 
 	//!@todo does this go here?
@@ -1010,6 +1088,7 @@ callback_process_unsafe(HandTracking *hgt,
 		}
 	}
 	u_worker_group_wait_all(hgt->group);
+	const int64_t stage_keypoints_ns = (int64_t)os_monotonic_get_ns();
 	if (hgt->tuneable_values.mediapipe_keypoints) {
 		mediapipe_remember(hgt);
 	}
@@ -1027,36 +1106,13 @@ callback_process_unsafe(HandTracking *hgt,
 		}
 	}
 
-	// Gesture measurements from MediaPipe's outputs; published at the end of the frame with the hand's outcome.
+	// The gestures and the two hands' fits run alongside each other (nothing of one is used by another): one after the other
+	// they were 3 ms of a frame's 16.7.
 	if (hgt->gestures_enabled) {
-		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
-			try {
-				compute_hand_gestures(hgt, hand_idx, &hgt->gestures_pending[hand_idx]);
-				compute_custom_gesture(hgt, hand_idx, &hgt->gestures_pending[hand_idx]);
-				// Development: each view's own reading (MERCURY_DETECTION_LOG "G" lines: frame time ns, hand,
-				// view, valid, presence, pinch distance / palm width, category, category score, view used).
-				static const bool log_views = getenv("MERCURY_DETECTION_LOG") != nullptr;
-				if (log_views) {
-					for (int v = 0; v < 2; v++) {
-						const HandTracking::mp_view_output &o = hgt->mp_outputs[hand_idx][v];
-						if (!o.valid) {
-							continue;
-						}
-						struct t_hand_gestures g;
-						compute_hand_gestures(hgt, hand_idx, &g, v);
-						detection_log("G,%lld,%d,%d,%d,%.3f,%.4f,%d,%.3f,%d\n",
-						              (long long)hgt->current_frame_timestamp, hand_idx, v, g.valid ? 1 : 0,
-						              o.presence, g.pinch_distance_normalized, (int)g.category,
-						              g.category_score, hgt->mp_gesture_view[hand_idx]);
-					}
-				}
-			} catch (const std::exception &e) {
-				HG_WARN(hgt, "Gesture models failed, gestures off: %s", e.what());
-				hgt->gestures_enabled = false;
-				hgt->gestures_pending[hand_idx] = {};
-			}
-		}
+		u_worker_group_push(hgt->group, run_gestures, hgt);
 	}
+
+	const int64_t stage_gestures_ns = (int64_t)os_monotonic_get_ns();
 
 	// Hand size refinement/optimization state
 	bool optimize_hand_size;
@@ -1096,6 +1152,8 @@ callback_process_unsafe(HandTracking *hgt,
 	}
 
 	// Dispatch the optimizers!
+	hand_fit_job fits[2] = {};
+	bool fitted[2] = {false, false};
 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 
 
@@ -1154,11 +1212,6 @@ callback_process_unsafe(HandTracking *hgt,
 			}
 		}
 
-		struct xrt_hand_joint_set *put_in_set = out_xrt_hands[hand_idx];
-
-		lm::KinematicHandLM *hand = hgt->kinematic_hands[hand_idx];
-
-		float reprojection_error_threshold = hgt->tuneable_values.max_reprojection_error.val;
 		float smoothing_factor = hgt->tuneable_values.opt_smooth_factor.val;
 
 		if (hgt->last_frame_hand_detected[hand_idx]) {
@@ -1172,26 +1225,36 @@ callback_process_unsafe(HandTracking *hgt,
 			}
 		}
 
+		hand_fit_job &job = fits[hand_idx];
+		job.hgt = hgt;
+		job.hand = hand_idx;
+		job.out = out_xrt_hands[hand_idx];
+		job.smoothing_factor = smoothing_factor;
+		job.optimize_hand_size = optimize_hand_size;
+		fitted[hand_idx] = true;
+	}
+	if (fitted[0] && fitted[1]) {
+		u_worker_group_push(hgt->group, run_hand_fit, &fits[0]);
+		run_hand_fit(&fits[1]); // this thread needn't wait idle
+	} else if (fitted[0] || fitted[1]) {
+		run_hand_fit(&fits[fitted[0] ? 0 : 1]);
+	}
+	u_worker_group_wait_all(hgt->group);
 
+	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+		if (!fitted[hand_idx]) {
+			continue;
+		}
+		struct xrt_hand_joint_set *put_in_set = out_xrt_hands[hand_idx];
+		const float reprojection_error_threshold = hgt->tuneable_values.max_reprojection_error.val;
+		const float reprojection_error = fits[hand_idx].reprojection_error;
+		const float out_hand_size = fits[hand_idx].out_hand_size;
 
-		float out_hand_size;
-
-		//!@todo optimize: We can have one of these on each thread
-		float reprojection_error;
-		lm::optimizer_run(hand,                                     //
-		                  hgt->keypoint_outputs[hand_idx],          //
-		                  !hgt->last_frame_hand_detected[hand_idx], //
-		                  smoothing_factor,
-		                  optimize_hand_size,                              //
-		                  hgt->target_hand_size,                           //
-		                  hgt->hand_size_refinement.getHandSizeErrorMul(), //
-		                  hgt->tuneable_values.amt_use_depth.val,
-		                  *put_in_set,   //
-		                  out_hand_size, //
-		                  reprojection_error);
-
-
-
+		if (fits[hand_idx].failed) {
+			hgt->this_frame_hand_detected[hand_idx] = false;
+			hgt->frame_note[hand_idx] = "other";
+			continue;
+		}
 		if (reprojection_error > reprojection_error_threshold) {
 			HG_DEBUG(hgt, "Reprojection error above threshold!");
 			hgt->this_frame_hand_detected[hand_idx] = false;
@@ -1233,6 +1296,8 @@ callback_process_unsafe(HandTracking *hgt,
 		hgt->history_hands[hand_idx].push_back(asf);
 		hgt->hand_tracked_for_num_frames[hand_idx]++;
 	}
+
+	const int64_t stage_fit_ns = (int64_t)os_monotonic_get_ns();
 
 	// Push our timestamp back as well
 	hgt->history_timestamps.push_back(hgt->current_frame_timestamp);
@@ -1379,6 +1444,16 @@ callback_process_unsafe(HandTracking *hgt,
 		if (hgt->hand_tracked_for_num_frames[hand_idx] < hgt->tuneable_values.num_frames_before_display) {
 			out_xrt_hands[hand_idx]->is_active = false;
 		}
+	}
+
+	{
+		// "P": this frame's stages (frame time ns, search, keypoint models, all of it, gestures, 3D fit, in us).
+		const int64_t now_ns = (int64_t)os_monotonic_get_ns();
+		detection_log("P,%lld,%lld,%lld,%lld,%lld,%lld\n", (long long)hgt->current_frame_timestamp,
+		              (long long)(stage_detect_ns - stage_start_ns) / 1000,
+		              (long long)(stage_keypoints_ns - stage_detect_ns) / 1000, (long long)(now_ns - stage_start_ns) / 1000,
+		              (long long)(stage_gestures_ns - stage_keypoints_ns) / 1000,
+		              (long long)(stage_fit_ns - stage_gestures_ns) / 1000);
 	}
 
 	// If the debug UI is active, push to the frame-timing widget
