@@ -40,7 +40,7 @@ See the full table with status in [compatibility](compatibility.md). In short:
 | OpenXR apps on Monado without SteamVR | Stable |
 | Room View passthrough and the camera near play-area walls (SteamVR) | Stable, not on Intel Arc |
 | Eye tracking (SteamVR and OpenXR) | Works, no per-user calibration yet |
-| Bare-hand tracking | Experimental, off by default |
+| Bare-hand tracking | Experimental, on by default in SteamVR |
 | Desktop in VR through WayVR | Works, off by default |
 
 ## What you need

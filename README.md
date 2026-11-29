@@ -30,7 +30,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | Room View passthrough and the camera near play-area walls (SteamVR) | Stable (not on Intel Arc) |
 | Room setup in the headset (SteamVR Playspace menu) | Stable |
 | Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration yet |
-| Bare-hand tracking (Monado's Mercury tracker) | Experimental, off by default |
+| Bare-hand tracking (Monado's Mercury tracker, MediaPipe's hand model) | Experimental, on by default |
 | Your desktop in VR through [WayVR](https://github.com/wayvr-org/wayvr) | Works, off by default |
 | PSVR2-DriverKit app: install, compile, register, launch, settings, device status | Stable |
 
@@ -52,11 +52,13 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **PS button:** opens the SteamVR dashboard. See [Sense controllers](docs/psvr2-sense-controllers.md).
 
 ### Hand tracking (experimental)
-- **Bare-hand tracking** with the headset's cameras, using Monado's Mercury hand tracker, while a Sense controller
-  is off. Off by default: turn it on in DriverKit's Settings tab.
+- **Bare-hand tracking** with the headset's cameras, using Monado's Mercury hand tracker and MediaPipe's hand model,
+  while a Sense controller is off. On by default in SteamVR; DriverKit's Settings tab turns it off. It uses several CPU
+  cores while it runs.
 - **Finger tracking** in SteamVR games, a pinch as the trigger, a closed hand as the grip; raise an open palm toward
   your face, then close it into a fist, for the dashboard.
-- Needs a driver compiled with Compile hand tracking ticked (DriverKit's Compile Driver tab).
+- Compiled in by default (Compile hand tracking on DriverKit's Compile Driver tab); a distribution without onnxruntime
+  gets the driver without it.
 
 ### SteamVR integration
 - **A native SteamVR driver.** Registered with Steam, so Steam starts SteamVR with it like any headset, from the
@@ -142,7 +144,7 @@ Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
    cd PSVR2-DriverKit && ./install-deps.sh
    ```
    `install-deps.sh` finds your package manager (Arch based: pacman, Debian based: apt, Fedora based: dnf) and asks for
-   your password. Add `--hand-tracking` for the experimental hand tracking's packages too. It also installs our copy
+   your password. `--no-hand-tracking` leaves out the experimental hand tracking's packages. It also installs our copy
    of Monado's [xr-hardware](https://gitlab.freedesktop.org/monado/utilities/xr-hardware) udev rules
    (`udev/70-xrhardware.rules`) as `/etc/udev/rules.d/70-xrhardware.rules` and reloads udev: without them only root
    can open the headset and the Sense controllers, and the controllers aren't found.
@@ -152,9 +154,9 @@ Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
    ./target/release/PSVR2-DriverKit
    ```
 3. **Compile Driver tab → Compile Driver.** (With the AppImage, press **Install dependencies** first.)
-   - **Hand tracking (experimental):** tick Compile hand tracking, press Install dependencies (it adds OpenCV and
-     onnxruntime), then Compile Driver. Needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an Arch
-     based system; the driver gets several hundred MB bigger.
+   - **Hand tracking (experimental):** compiled in by default (Install dependencies adds OpenCV and onnxruntime; the
+     driver gets several hundred MB bigger). Needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an Arch based system;
+     elsewhere the driver is built without it. Untick Compile hand tracking to leave it out.
    - **Where it installs:** by default `~/.local/share/PSVR2-DriverKit`. Choose another folder with Browse.
    - **What it builds:** it downloads the latest version of this repository and builds the SteamVR driver,
      monado-service, the launch scripts and tools, and a new copy of DriverKit, all into that folder. A progress bar

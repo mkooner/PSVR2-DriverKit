@@ -46,8 +46,8 @@ On Intel Arc, SteamVR's compositor can crash while it builds the camera view (a 
 ## Compile Driver fails
 
 - Run **Install dependencies** first. Missing packages are the usual cause.
-- Hand tracking needs OpenCV and onnxruntime. Untick Compile hand tracking if your distribution has no onnxruntime
-  package (Ubuntu 24.04, for example).
+- Hand tracking needs OpenCV and onnxruntime. Without them (Ubuntu 24.04 has no onnxruntime package, for example) the
+  driver is built without hand tracking, and Compile Driver's output says so.
 - Include the logs from the install folder (default `~/.local/share/PSVR2-DriverKit/`): `download.log`,
   `configure.log`, `compile.log` and `driverkit-build.log`, whichever exist.
 

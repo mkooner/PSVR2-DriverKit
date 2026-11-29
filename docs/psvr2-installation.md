@@ -38,8 +38,8 @@ cd launcher-gui && cargo build --release
 ./target/release/PSVR2-DriverKit
 ```
 
-`install-deps.sh` finds your package manager (pacman, apt or dnf) and asks for your password. Add `--hand-tracking`
-to also install OpenCV and onnxruntime for the experimental hand tracking. `--list` shows what it would do without
+`install-deps.sh` finds your package manager (pacman, apt or dnf) and asks for your password. It
+includes OpenCV and onnxruntime for the experimental hand tracking (`--no-hand-tracking` leaves them out). `--list` shows what it would do without
 installing anything.
 
 ## The Compile Driver tab
@@ -51,8 +51,8 @@ installing anything.
    monado-service, the launch scripts and a new copy of DriverKit into one folder (default
    `~/.local/share/PSVR2-DriverKit`). After that, use the new DriverKit in `<install folder>/kit`. The AppImage
    switches to it by itself, and compiling again later updates everything.
-   - **Compile hand tracking (experimental):** tick it before Install dependencies and Compile Driver. Needs Debian 13,
-     Ubuntu 25.04, Fedora 43 or newer, or an Arch-based system. The driver gets several hundred MB bigger.
+   - **Compile hand tracking (experimental):** ticked by default. Needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or
+     an Arch-based system; elsewhere the driver is built without it. The driver gets several hundred MB bigger.
 3. **Register our driver.** From now on Steam starts SteamVR with the PS VR2 driver. Unregister removes only ours.
 4. **Turn on PS VR2 features**, once, with SteamVR closed. This switches on SteamVR's camera features: Room View with
    the full camera picture, and the camera view near your play-area walls. Undo restores your previous settings.
