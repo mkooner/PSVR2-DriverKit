@@ -161,7 +161,14 @@ fn default_settings() -> Vec<Setting> {
         toggle("RECORD_SLAM", "Record headset SLAM", "Record the headset's raw SLAM stream (logs/).", false).steamvr(),
         toggle("RECORD_CAMERA", "Record camera images", "Record camera transfers (~2 GB/min, logs/).", false).steamvr(),
     ];
-    v.extend(headset_settings(Target::SteamVR, true));
+    // SteamVR's hand tracking is on for a new user (OpenXR's isn't): what's tracked while a controller is off.
+    v.extend(headset_settings(Target::SteamVR, true).into_iter().map(|mut s| {
+        if s.key == "PSVR2_HAND_TRACKING" {
+            s.enabled = true;
+            s.help = "Experimental, on by default (in a driver compiled with hand tracking). Tracks your bare hands with the headset's cameras while a Sense controller is off.".into();
+        }
+        s
+    }));
     // OpenXR (monado-service)
     v.push(toggle("WAYVR", "Start WayVR with monado-service (desktop in VR)",
                   "Off (default). On: Start monado-service also starts WayVR (a separate desktop overlay program you install yourself). Sense controllers: press Options (right) or Create (left) to show or hide it.", false).monado());
@@ -190,8 +197,8 @@ struct Config {
     /// Compile Driver tab: where the driver is compiled and installed to (the source is always our GitHub repository).
     #[serde(default = "default_install_dir")]
     install_dir: String,
-    /// Compile Driver tab: build with Monado's Mercury hand tracking (OpenCV and onnxruntime, build-driver.sh
-    /// --hand-tracking), and install its packages with Install dependencies.
+    /// Compile Driver tab: build with Monado's Mercury hand tracking (OpenCV and onnxruntime), and install its packages
+    /// with Install dependencies. On for a new user; a saved config without it is from before there was any.
     #[serde(default)]
     compile_hand_tracking: bool,
     /// Compile Driver tab: which version Compile Driver builds: empty for nightly (the latest on the main branch,
@@ -219,7 +226,7 @@ impl Default for Config {
             steam_root: String::new(),
             steamvr_dir: String::new(),
             install_dir: default_install_dir(),
-            compile_hand_tracking: false,
+            compile_hand_tracking: true,
             compile_ref: String::new(),
             version: CONFIG_VERSION,
         }
@@ -618,7 +625,10 @@ mod compile_tests {
         assert!(help(Target::SteamVR).contains("while a Sense controller is off"));
         let m = help(Target::Monado);
         assert!(!m.contains("SteamVR") && m.contains("pinch to click") && m.contains("fist to grab"));
-        assert!(all.iter().filter(|s| s.key == "PSVR2_HAND_TRACKING").all(|s| !s.enabled));
+        // A new user gets hand tracking in SteamVR, compiled in and on; OpenXR's stays off.
+        let on = |t: Target| all.iter().find(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == t).unwrap().enabled;
+        assert!(on(Target::SteamVR) && !on(Target::Monado));
+        assert!(Config::default().compile_hand_tracking);
     }
 
     #[test]
@@ -2154,9 +2164,7 @@ impl Launcher {
             let mut out = fs::File::create(&log).ok();
             let mut cmd = Command::new("bash");
             cmd.arg(&script).args(["--dest", &dest]);
-            if hand_tracking {
-                cmd.arg("--hand-tracking");
-            }
+            cmd.arg(if hand_tracking { "--hand-tracking" } else { "--no-hand-tracking" });
             if !compile_ref.is_empty() {
                 cmd.args(["--ref", &compile_ref]);
             }
@@ -2235,9 +2243,7 @@ impl Launcher {
         let ht = self.cfg.compile_hand_tracking;
         let _ = save_config(&self.cfg);
         let mut args = vec![script.display().to_string()];
-        if ht {
-            args.push("--hand-tracking".into());
-        }
+        args.push(if ht { "--hand-tracking" } else { "--no-hand-tracking" }.into());
         if Command::new("pkexec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             self.message = format!("pkexec isn't installed: run this in a terminal instead: bash {}", args.join(" "));
             return;
@@ -2386,7 +2392,7 @@ impl Launcher {
             let ht_value = if ht_ok { &mut self.cfg.compile_hand_tracking } else { &mut ht_none };
             ui.add_enabled(!running && !deps_running && ht_ok, egui::Checkbox::new(ht_value, "Compile hand tracking (experimental)"))
                 .on_disabled_hover_text(if ht_ok { "Busy..." } else { "This release has no hand tracking: it came with v0.2." })
-                .on_hover_text("Builds Monado's Mercury hand tracking into the driver: needs OpenCV and onnxruntime (Install dependencies adds them; Debian 13, Ubuntu 25.04, Fedora 43 or newer, or any Arch based system), downloads its two models, and the driver gets several hundred MB bigger. Turn it on afterwards in Settings: Hand tracking.");
+                .on_hover_text("Builds Monado's Mercury hand tracking into the driver: needs OpenCV and onnxruntime (Install dependencies adds them; Debian 13, Ubuntu 25.04, Fedora 43 or newer, or any Arch based system), downloads its two models, and the driver gets several hundred MB bigger. A distribution without onnxruntime gets the driver without it. Settings: Hand tracking turns it on and off.");
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!running && !deps_running, egui::Button::new("Install dependencies"))

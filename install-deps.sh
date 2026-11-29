@@ -6,10 +6,12 @@
 # based: apt, Fedora based: dnf). DriverKit's "Install dependencies" button runs it (through pkexec, which asks for
 # your password).
 #
-#   ./install-deps.sh [--hand-tracking] [--list] [--dry-run]
+#   ./install-deps.sh [--no-hand-tracking] [--list] [--dry-run]
 #
-#   --hand-tracking  also what hand tracking needs: OpenCV and onnxruntime (Monado's Mercury hand tracker and the
-#                    MediaPipe hand models, which come with the repository)
+# With what hand tracking needs, OpenCV and onnxruntime (Monado's Mercury hand tracker and the MediaPipe hand models,
+# which come with the repository). A distribution without onnxruntime gets the rest, and a driver without hand tracking.
+#
+#   --no-hand-tracking  without them (--hand-tracking, the default, is accepted too)
 #   --list           print the distribution found and the command, install nothing
 #   --dry-run        the same, after checking which packages are missing (no root needed)
 #
@@ -20,12 +22,14 @@
 #
 # Needs root to install: asks through sudo when run from a terminal.
 set -euo pipefail
-HT=0
+HT=1
 LIST=0
 DRY=0
+UPDATED=0
 for a in "$@"; do
 	case "$a" in
 	--hand-tracking) HT=1 ;;
+	--no-hand-tracking) HT=0 ;;
 	--list) LIST=1 ;;
 	--dry-run) DRY=1 ;;
 	-h | --help) sed -n '4,20p' "$0"; exit 0 ;;
@@ -84,9 +88,10 @@ FED_BASE=(gcc-c++ git cmake ninja-build python3 pkgconf-pkg-config eigen3-devel 
 # OpenCV comes as one package with its CMake files on each (opencv / libopencv-dev / opencv-devel); the driver links
 # only core, imgproc, imgcodecs, video and calib/features (build-driver.sh: XRT_OPENCV_HIGHGUI=OFF), not its GUI and
 # video I/O libraries.
-ARCH_HT=(opencv onnxruntime-cpu)
-DEB_HT=(libopencv-dev libonnxruntime-dev)
-FED_HT=(opencv-devel onnxruntime-devel)
+# curl: build-driver.sh downloads Mercury's models with it.
+ARCH_HT=(opencv onnxruntime-cpu curl)
+DEB_HT=(libopencv-dev libonnxruntime-dev curl)
+FED_HT=(opencv-devel onnxruntime-devel curl)
 
 if command -v pacman >/dev/null; then
 	FAMILY="Arch based"
@@ -106,12 +111,19 @@ elif command -v apt-get >/dev/null; then
 	FAMILY="Debian based"
 	PKGS=("${DEB_BASE[@]}")
 	if [ "$HT" = 1 ]; then
-		if ! apt-cache show libonnxruntime-dev >/dev/null 2>&1; then
-			echo "ERROR: $NAME has no libonnxruntime-dev package: hand tracking needs Debian 13, Ubuntu 25.04 or newer."
-			echo "       Untick Compile hand tracking to install what the driver needs without it."
-			exit 1
+		# A system that hasn't fetched its package lists yet knows no libonnxruntime-dev: fetch them before asking.
+		if [ "$(id -u)" = 0 ] && [ "$LIST$DRY" = 00 ]; then
+			echo "  apt-get update"
+			apt-get update
+			UPDATED=1
 		fi
-		PKGS+=("${DEB_HT[@]}")
+		if ! apt-cache show libonnxruntime-dev >/dev/null 2>&1; then
+			echo "NOTE: $NAME has no libonnxruntime-dev package: hand tracking needs Debian 13, Ubuntu 25.04 or newer."
+			echo "      Installing what the driver needs without it."
+			HT=0
+		else
+			PKGS+=("${DEB_HT[@]}")
+		fi
 	fi
 	MISSING=("${PKGS[@]}")
 	CMD=(apt-get install -y "${PKGS[@]}")
@@ -120,11 +132,12 @@ elif command -v dnf >/dev/null; then
 	PKGS=("${FED_BASE[@]}")
 	if [ "$HT" = 1 ]; then
 		if ! dnf -q info onnxruntime-devel >/dev/null 2>&1; then
-			echo "ERROR: $NAME has no onnxruntime-devel package: hand tracking needs Fedora 43 or newer."
-			echo "       Untick Compile hand tracking to install what the driver needs without it."
-			exit 1
+			echo "NOTE: $NAME has no onnxruntime-devel package: hand tracking needs Fedora 43 or newer."
+			echo "      Installing what the driver needs without it."
+			HT=0
+		else
+			PKGS+=("${FED_HT[@]}")
 		fi
-		PKGS+=("${FED_HT[@]}")
 	fi
 	MISSING=("${PKGS[@]}")
 	CMD=(dnf install -y "${PKGS[@]}")
@@ -159,8 +172,10 @@ if [ "$(id -u)" != 0 ]; then
 	exec sudo bash "$0" "$@"
 fi
 if [ "$FAMILY" = "Debian based" ] && [ "$PKGS_NEEDED" = 1 ]; then
-	echo "  apt-get update"
-	apt-get update
+	if [ "$UPDATED" = 0 ]; then
+		echo "  apt-get update"
+		apt-get update
+	fi
 	export DEBIAN_FRONTEND=noninteractive
 fi
 if [ "$PKGS_NEEDED" = 1 ]; then
