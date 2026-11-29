@@ -29,21 +29,24 @@ enum class TrackSeen
 class TrackCheck
 {
 public:
-	static constexpr int64_t kMaxUnseenNs = 500 * 1000 * 1000LL;
-	//! The most one frame counts for: a stall isn't evidence.
-	static constexpr int64_t kMaxStepNs = 50 * 1000 * 1000LL;
+	//! Presence below kNoHand counts in full (0.1 s drops the track); up to the presence a hand needs, a quarter (0.4 s):
+	//! MediaPipe doubted a real fist for a second at 0.1-0.5 (camera-20261128-235359).
+	static constexpr int64_t kMaxUnseenNs = 100 * 1000 * 1000LL;
+	static constexpr float kNoHand = 0.1f, kDoubtWeight = 0.25f;
+	//! A longer gap between frames is a stall and counts for nothing.
+	static constexpr int64_t kMaxStepNs = 100 * 1000 * 1000LL;
 
 	//! One frame; true: drop the track.
 	bool
-	update(int64_t frame_ns, bool tracked, TrackSeen seen)
+	update(int64_t frame_ns, bool tracked, TrackSeen seen, float presence)
 	{
 		int64_t step = m_last_ns != 0 ? frame_ns - m_last_ns : 0;
-		step = step < 0 ? 0 : step > kMaxStepNs ? kMaxStepNs : step;
+		step = step < 0 || step > kMaxStepNs ? 0 : step;
 		m_last_ns = frame_ns;
 		if (!tracked || seen == TrackSeen::Hand) {
 			m_unseen_ns = 0;
 		} else if (seen == TrackSeen::NoHand) {
-			m_unseen_ns += step;
+			m_unseen_ns += (int64_t)(step * (presence < kNoHand ? 1.0f : kDoubtWeight));
 		}
 		if (m_unseen_ns < kMaxUnseenNs) {
 			return false;

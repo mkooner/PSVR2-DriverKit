@@ -26,7 +26,7 @@ play(const std::vector<float> &presence, TrackCheck &c)
 	const int64_t t0 = t;
 	for (float p : presence) {
 		for (int i = 0; i < 15; i++, t += 1000 * kMs / 60) {
-			if (c.update(t, true, p >= 0.5f ? TrackSeen::Hand : TrackSeen::NoHand)) {
+			if (c.update(t, true, p >= 0.5f ? TrackSeen::Hand : TrackSeen::NoHand, p)) {
 				drops.push_back((double)(t - t0) / 1e9);
 			}
 		}
@@ -55,23 +55,37 @@ TEST_CASE("Hand track check: a hand MediaPipe doubts for a moment isn't dropped"
 	CHECK(play({0.97f, 0.78f, 0.36f, 0.91f, 0.89f, 0.40f, 0.95f}, c).empty()); // left 17.5-18.75 s, and once more
 }
 
-TEST_CASE("Hand track check: the recorded phantoms are dropped after half a second")
+TEST_CASE("Hand track check: the recorded phantoms are dropped within 0.15 s")
 {
 	TrackCheck monitor; // right 16.25-18.25 s
 	const std::vector<double> d = play({0.0f, 0.0f, 0.0f, 0.0f, 0.01f, 0.02f, 0.01f, 0.0f}, monitor);
 	REQUIRE_FALSE(d.empty());
-	CHECK(d[0] >= 0.45);
-	CHECK(d[0] <= 0.55);
+	CHECK(d[0] >= 0.08);
+	CHECK(d[0] <= 0.15);
 
 	TrackCheck start; // right 2.0-4.0 s
 	CHECK_FALSE(play({0.01f, 0.25f, 0.06f, 0.04f, 0.07f, 0.06f, 0.08f, 0.03f}, start).empty());
+}
+
+TEST_CASE("Hand track check: a fist MediaPipe doubts for longer")
+{
+	TrackCheck c;
+	int64_t t = 1000 * kMs;
+	for (int i = 0; i < 22; i++, t += 17 * kMs) { // 0.37 s at 0.1-0.5
+		CHECK_FALSE(c.update(t, true, TrackSeen::NoHand, 0.3f));
+	}
+	bool dropped = false;
+	for (int i = 0; i < 10; i++, t += 17 * kMs) {
+		dropped = dropped || c.update(t, true, TrackSeen::NoHand, 0.3f);
+	}
+	CHECK(dropped);
 }
 
 TEST_CASE("Hand track check: no measurement is no evidence")
 {
 	TrackCheck c;
 	for (int i = 0; i < 600; i++) {
-		CHECK_FALSE(c.update((1000 + i * 17) * kMs, true, TrackSeen::Unknown));
+		CHECK_FALSE(c.update((1000 + i * 17) * kMs, true, TrackSeen::Unknown, 0.0f));
 	}
 }
 
@@ -79,21 +93,21 @@ TEST_CASE("Hand track check: a track found again starts afresh")
 {
 	TrackCheck c;
 	int64_t t = 1000 * kMs;
-	for (int i = 0; i < 25; i++, t += 17 * kMs) {
-		CHECK_FALSE(c.update(t, true, TrackSeen::NoHand));
+	for (int i = 0; i < 5; i++, t += 17 * kMs) {
+		CHECK_FALSE(c.update(t, true, TrackSeen::NoHand, 0.0f));
 	}
-	CHECK_FALSE(c.update(t += 17 * kMs, false, TrackSeen::Unknown)); // lost
-	for (int i = 0; i < 25; i++, t += 17 * kMs) {
-		CHECK_FALSE(c.update(t, true, TrackSeen::NoHand));
+	CHECK_FALSE(c.update(t += 17 * kMs, false, TrackSeen::Unknown, 0.0f)); // lost
+	for (int i = 0; i < 5; i++, t += 17 * kMs) {
+		CHECK_FALSE(c.update(t, true, TrackSeen::NoHand, 0.0f));
 	}
 }
 
 TEST_CASE("Hand track check: a stalled tracker doesn't drop a hand")
 {
 	TrackCheck c;
-	CHECK_FALSE(c.update(1000 * kMs, true, TrackSeen::NoHand));
-	CHECK_FALSE(c.update(9000 * kMs, true, TrackSeen::NoHand));
-	CHECK_FALSE(c.update(17000 * kMs, true, TrackSeen::NoHand));
+	CHECK_FALSE(c.update(1000 * kMs, true, TrackSeen::NoHand, 0.0f));
+	CHECK_FALSE(c.update(9000 * kMs, true, TrackSeen::NoHand, 0.0f));
+	CHECK_FALSE(c.update(17000 * kMs, true, TrackSeen::NoHand, 0.0f));
 }
 
 TEST_CASE("Hand track check: after a drop the next track has its full time")
@@ -101,5 +115,5 @@ TEST_CASE("Hand track check: after a drop the next track has its full time")
 	TrackCheck c;
 	const std::vector<double> d = play(std::vector<float>(8, 0.0f), c);
 	REQUIRE(d.size() >= 2);
-	CHECK(d[1] - d[0] >= 0.45);
+	CHECK(d[1] - d[0] >= 0.08);
 }

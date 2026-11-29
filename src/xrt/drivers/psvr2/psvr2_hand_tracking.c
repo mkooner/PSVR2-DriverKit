@@ -8,6 +8,8 @@
 
 #include "psvr2_hand_tracking.h"
 #include "psvr2_hand_fresh.h"
+#include "psvr2_hand_depth.h"
+#include "psvr2_hand_glide.h"
 #include "psvr2_interface.h"
 
 #include "xrt/xrt_frame.h"
@@ -223,6 +225,12 @@ env_bool(const char *name, bool profile_value)
 	return v[0] == '1' || v[0] == 'y' || v[0] == 'Y' || v[0] == 't' || v[0] == 'T' || v[0] == 'o' || v[0] == 'O';
 }
 
+//! MediaPipe profile: the palm's distance from the head is filtered with this share of the normal cutoff (0: as the rest).
+DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_ht_depth_filter, "PSVR2_HT_DEPTH_FILTER", 0.0f)
+//! Show the hand evenly between the tracker's results, a little in the past (psvr2_hand_glide.h).
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_ht_glide, "PSVR2_HT_GLIDE", false)
+//! With it: this much (ms) further ahead than that, carrying the last movement on.
+DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_ht_lead_ms, "PSVR2_HT_LEAD_MS", 0.0f)
 //! Unwarped image size (square).
 DEBUG_GET_ONCE_NUM_OPTION(psvr2_ht_size, "PSVR2_HT_SIZE", 640)
 //! Offline diagnosis: a folder to save every 30th pair of images Mercury gets (raw and unwarped, PGM). Off when unset.
@@ -385,6 +393,8 @@ struct psvr2_hand_tracking
 	uint32_t age_count[2];
 	//! Under pose_lock: each hand's last found joints (room space) and when, for the short hold (PSVR2_HT_HOLD_MS).
 	struct xrt_hand_joint_set last_found[2];
+	//! Under pose_lock: each hand's last results, shown evenly between them (PSVR2_HT_GLIDE).
+	struct psvr2_ht_glide glide[2];
 	int64_t last_found_ns[2];
 	//! Gestures (psvr2_hand_tracking_get_gestures): Mercury (NULL until running), whether the latest query found
 	//! each hand (not held), and the newest camera frame's timestamp given to Mercury (all under pose_lock).
@@ -481,10 +491,18 @@ select_profile(struct psvr2_hand_tracking *h, const char *models)
 	p.filter_beta_pos = env_float("PSVR2_HT_FILTER_BETA_POS", p.filter_beta_pos);
 	p.filter_beta_rot = env_float("PSVR2_HT_FILTER_BETA_ROT", p.filter_beta_rot);
 
+	if (debug_get_bool_option_psvr2_ht_glide()) {
+		// The results as measured, with their own times: the async helper otherwise gives the wrist at "now - 40 ms",
+		// carried on from a noisy speed when results come later than that, and that time as the result's.
+		setenv("HTA_PREDICTION_DISABLE", "1", 0);
+	}
 	setenv("MERCURY_DETECTION_ANY_VIEW", p.detection_any_view, 0);
 	setenv("MERCURY_DETECTION_MIRROR_LEFT", p.detection_mirror_left, 0);
 	setenv("MERCURY_ACQUIRE_CONFIDENCE", p.acquire_confidence, 0);
 	setenv("MERCURY_KEYPOINT_HAND_CONFIDENCE", p.keypoint_hand_confidence, 0);
+	// 2026-11-29, replays of two recordings: found again sooner, the left hand above all.
+	setenv("MERCURY_DETECTION_BOTH_VIEWS", "1", 0);
+	setenv("MERCURY_DETECTION_TILE_MIRROR", "1", 0);
 	setenv("MERCURY_DETECTION_TILES", p.detection_tiles, 0);
 	setenv("MERCURY_DETECTION_TILES_PER_FRAME", p.detection_tiles_per_frame, 0);
 	setenv("MERCURY_DETECTION_TILE_FRACTION", p.detection_tile_fraction, 0);
@@ -989,7 +1007,7 @@ worker_thread(void *ptr)
  * 30 Hz frame, so the hand slides to its new place instead of snapping there; after a longer loss it starts afresh.
  */
 static void
-smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *set, int64_t ts)
+smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *set, int64_t ts, struct xrt_vec3 head)
 {
 	struct ht_hand_filter *f = &h->filter[hand];
 	const int64_t hold_ns = (int64_t)h->prof.hold_ms * U_TIME_1MS_IN_NS;
@@ -1023,7 +1041,16 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 	struct xrt_pose palm_inv;
 	math_pose_invert(&world[XRT_HAND_JOINT_PALM], &palm_inv);
 
+	const bool palm_fresh = !f->palm.init;
+	const struct xrt_vec3 palm_was = f->palm.pos;
 	ht_oe_step(&f->palm, &world[XRT_HAND_JOINT_PALM], dt, min_cutoff, beta_pos, beta_rot);
+	const float depth = debug_get_float_option_psvr2_ht_depth_filter();
+	if (h->prof.mediapipe_fit && depth > 0.0f && !palm_fresh) {
+		// The distance from the head with a lower cutoff; sideways as ht_oe_step left it.
+		const float cutoff = min_cutoff + beta_pos * f->palm.speed_pos;
+		f->palm.pos = psvr2_ht_step_split(palm_was, world[XRT_HAND_JOINT_PALM].position, head,
+		                                  ht_oe_alpha(cutoff, dt), ht_oe_alpha(cutoff * depth, dt));
+	}
 	const struct xrt_pose palm = {f->palm.rot, f->palm.pos};
 	for (int j = 0; j < XRT_HAND_JOINT_COUNT; j++) {
 		struct xrt_pose rel;
@@ -1141,6 +1168,9 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		if (hold) {
 			// The last found hand, where it was in the room, stands in for a moment (no velocity: it stays put).
 			*out_value = h->last_found[hand];
+			if (debug_get_bool_option_psvr2_ht_glide()) {
+				psvr2_ht_glide_get(&h->glide[hand], at_timestamp_ns, 0, out_value);
+			}
 			*out_timestamp_ns = at_timestamp_ns;
 			h->stats_held[hand]++;
 		}
@@ -1189,9 +1219,17 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 	                                     XRT_SPACE_RELATION_POSITION_TRACKED_BIT));
 	os_mutex_lock(&h->pose_lock);
 	if (h->prof.filter) {
-		smooth_hand(h, hand, out_value, *out_timestamp_ns);
+		smooth_hand(h, hand, out_value, *out_timestamp_ns, head.pose.position);
 	}
+	const bool new_result = *out_timestamp_ns != h->last_found_ns[hand];
 	h->last_found[hand] = *out_value;
+	if (debug_get_bool_option_psvr2_ht_glide()) {
+		if (new_result) {
+			psvr2_ht_glide_push(&h->glide[hand], out_value, *out_timestamp_ns, at_timestamp_ns);
+		}
+		const int64_t lead_ns = (int64_t)(debug_get_float_option_psvr2_ht_lead_ms() * 1e6f);
+		psvr2_ht_glide_get(&h->glide[hand], at_timestamp_ns, lead_ns, out_value);
+	}
 	h->last_found_ns[hand] = *out_timestamp_ns;
 	os_mutex_unlock(&h->pose_lock);
 	return XRT_SUCCESS;

@@ -12,6 +12,8 @@
 
 #include "hg_interface.h"
 #include "hg_track_check.hpp"
+#include "hg_background_job.hpp"
+#include "hg_mark_filter.hpp"
 #include "hg_hand_size_opt.hpp"
 #include "hg_debug_instrumentation.hpp"
 
@@ -192,6 +194,10 @@ struct hand_detection_run_info
 	// If some hands are already tracked, we have logic that only copies new ROIs to this frame's regions of
 	// interest.
 	hand_region_of_interest outputs[2];
+	cv::Mat image;        //!< the view's picture: a copy in the background, else this frame's
+	bool look[2];         //!< the hands to look for
+	int64_t frame_ns;     //!< the picture's time
+	bool background;      //!< runs alongside the tracking of later frames: touches nothing of theirs
 };
 
 
@@ -356,6 +362,8 @@ public:
 		uint64_t timestamp = 0;
 		Eigen::Array<float, 3, 21> dirs;
 	} mp_prev[2][2];
+	//! MediaPipe's marks for the 3D fit, smoothed (MERCURY_MEDIAPIPE_SMOOTH), per [hand][view]: each job has its own.
+	MarkFilter mp_filter[2][2];
 	/*!
 	 * With mediapipe_fit off (MediaPipe for the gestures only): the view MediaPipe runs in for each hand (one run per
 	 * hand, the gestures use one view) and its job's arguments. Kept while MediaPipe sees the hand there, else the other
@@ -385,6 +393,16 @@ public:
 	int64_t loss_last_ns = 0;
 	//! Whether each track is still on a hand (MERCURY_TRACK_CHECK).
 	TrackCheck track_check[2];
+	/*!
+	 * The search for a missing hand while the other one is tracked (MERCURY_BACKGROUND_SEARCH). search's data is the job's
+	 * until taken. The detection models and their tiles' workers are the search's alone then: the tracker waits for it
+	 * (discard) before it searches itself.
+	 */
+	hand_detection_run_info search[2] = {};
+	u_worker_thread_pool *search_pool = nullptr;
+	u_worker_group *search_group = nullptr;
+	BackgroundJob search_job;
+	bool search_running = false; //!< started and not taken
 	bool loss_was_tracked[2] = {false, false};
 	int64_t loss_missing_ns[2] = {0, 0};
 	float detection_score[2] = {-1.0f, -1.0f};

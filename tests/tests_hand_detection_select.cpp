@@ -71,7 +71,7 @@ struct Scene
 	}
 };
 
-//! The code before 2026-11-28 (hg_sync.cpp), kept to show what may change: the left hand only.
+//! The code before 2026-11-28 (hg_sync.cpp), kept to show what changed.
 DetectionOutcome
 before(Scene s)
 {
@@ -160,25 +160,39 @@ TEST_CASE("Hand detection selection: exchanging the hands exchanges the outcome"
 	CHECK(differ == 0);
 }
 
-TEST_CASE("Hand detection selection: the right hand's outcome is unchanged, the left only gains")
+TEST_CASE("Hand detection selection: neither hand loses a start it had before")
 {
 	std::mt19937 rng(2);
-	int right_changed = 0, left_lost = 0, one_camera_changed = 0, left_gained = 0;
+	int lost[2] = {0, 0}, gained[2] = {0, 0}, detected_changed = 0;
 	for (int i = 0; i < 200000; i++) {
 		Scene s = random_scene(rng);
-		const DetectionOutcome old = before(s);
-		const bool one_camera = s.rules.num_views == 1;
-		const DetectionOutcome now = s.run();
-		right_changed += old.assign[1] != now.assign[1] || old.refused[1] != now.refused[1] ||
-		                 old.detected[1] != now.detected[1];
-		left_lost += old.assign[0] && !now.assign[0];
-		left_gained += !old.assign[0] && now.assign[0];
-		one_camera_changed += one_camera && old.assign[0] != now.assign[0];
+		const DetectionOutcome old = before(s), now = s.run();
+		for (int h = 0; h < 2; h++) {
+			lost[h] += old.assign[h] && !now.assign[h];
+			gained[h] += !old.assign[h] && now.assign[h];
+			detected_changed += old.detected[h] != now.detected[h];
+		}
 	}
-	INFO("left gained " << left_gained);
-	CHECK(right_changed == 0);
-	CHECK(left_lost == 0);
-	CHECK(one_camera_changed == 0); // the fix only concerns frames searched in both cameras
+	CHECK(lost[0] == 0);
+	CHECK(lost[1] == 0);
+	CHECK(gained[0] > 0);
+	CHECK(gained[1] > 0);
+	CHECK(detected_changed == 0);
+}
+
+TEST_CASE("Hand detection selection: hands overlapping in one camera but apart in the other are two hands")
+{
+	for (int lost = 0; lost < 2; lost++) {
+		Scene s;
+		s.rules.no_hands_tracked = false;
+		s.wants[!lost] = false;
+		s.tracked[0][!lost] = s.tracked[1][!lost] = box(100, 1);
+		s.det[0][lost] = box(110, 0.9f); // in front of each other for camera 0
+		s.det[1][lost] = box(300, 0.9f);
+		CHECK(s.run().assign[lost]);
+		s.det[1][lost] = box(110, 0.9f); // and in both: one hand
+		CHECK(s.run().refused[lost]);
+	}
 }
 
 TEST_CASE("Hand detection selection: two confident hands in one place stay refused, both")
