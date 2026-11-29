@@ -63,6 +63,7 @@ public:
 	 * quarter as often; Room View gets every one.
 	 */
 	static constexpr double kHiddenRate = 15.0;
+	static constexpr int64_t kRoomSetupNs = 180 * 1000000000LL; //!< room setup without an end: over after this
 
 	Camera(Backend *backend, const CameraInfo &info) : m_backend(backend), m_info(info)
 	{
@@ -586,8 +587,8 @@ private:
 		m_worker = std::thread(&Camera::workerLoop, this);
 		const bool ok = m_backend->cameraStart(
 		    [this](const uint8_t *pair, size_t size, int64_t exposure_ns) { onImage(pair, size, exposure_ns); });
-		const char *on = m_roomViewShown.load() ? "on (camera images streaming, full rate: Room View shown)"
-		                                        : "on (camera images streaming, 15 a second until Room View is shown)";
+		const char *on = m_fullRate.load() ? "on (camera images streaming, full rate: Room View shown)"
+		                                   : "on (camera images streaming, 15 a second until Room View is shown)";
 		log("ovrn: passthrough %s\n", ok ? on : "can't start: the backend has no cameras");
 		if (!ok) {
 			stop();
@@ -613,24 +614,56 @@ private:
 	}
 
 public:
-	//! SteamVR's Room View shown or hidden (RunFrame thread, from VREvent_RoomViewShown / Hidden).
+	//! SteamVR's Room View shown or hidden (RunFrame thread, from VREvent_RoomViewShown / Hidden): its word is final.
 	void
 	setRoomViewShown(bool on)
 	{
-		if (m_roomViewShown.exchange(on) != on) {
-			log("ovrn: camera picture %s\n", on ? "at the full rate (Room View shown)"
-			                                    : "at 15 a second (Room View hidden)");
+		m_wantFull = on;
+		updateRate(on ? "Room View shown" : "Room View hidden");
+	}
+
+	/*!
+	 * The headset button went down, which toggles SteamVR's Room View (RunFrame thread). SteamVR sends
+	 * VREvent_RoomViewShown for scene apps only, "not for construct" (openvr_driver.h): without a game the picture
+	 * stayed at 15 a second with Room View open (in no saved session from 2026-11-23 to 11-27 did it go to the full
+	 * rate, button pressed or not). An event that does come corrects this.
+	 */
+	void
+	roomViewButton()
+	{
+		m_wantFull = !m_wantFull;
+		updateRate(m_wantFull ? "headset button" : "headset button again");
+	}
+
+	/*!
+	 * SteamVR's room setup started or was committed (RunFrame thread): 15 a second during it whatever Room View does,
+	 * since its own uploads on top of the full rate overflowed SteamVR's transfer buffer (kHiddenRate). Canceling it
+	 * sends no event, so it counts for kRoomSetupNs at most.
+	 */
+	void
+	setRoomSetup(bool on, int64_t now)
+	{
+		m_roomSetupUntilNs = on ? now + kRoomSetupNs : 0;
+		updateRate(on ? "room setup" : "room setup done");
+	}
+
+	//! Once per RunFrame: room setup that never reported its end.
+	void
+	frame(int64_t now)
+	{
+		if (m_roomSetupUntilNs != 0 && now >= m_roomSetupUntilNs) {
+			setRoomSetup(false, now);
 		}
 	}
 
 	/*!
 	 * Whether the pair exposed at @p exposure_ns goes to SteamVR (worker thread; public for the tests): every one while
-	 * Room View is shown, else one per 1/kHiddenRate s (half a frame of slack, so every 4th of the 59.94 Hz pairs).
+	 * Room View is open (updateRate), else one per 1/kHiddenRate s (half a frame of slack, so every 4th of the 59.94 Hz pairs).
 	 */
 	bool
 	deliveryCheck(int64_t exposure_ns)
 	{
-		if (!m_roomViewShown.load()) {
+		if (!m_fullRate.load()) {
 			const int64_t min_ns = (int64_t)(1e9 / kHiddenRate - 0.5e9 / kRate);
 			const int64_t since = exposure_ns - m_lastDeliveredNs;
 			if (m_lastDeliveredNs != 0 && since >= 0 && since < min_ns) {
@@ -645,10 +678,20 @@ public:
 	double
 	deliveryRate() const
 	{
-		return m_roomViewShown.load() ? kRate : kRate / std::round(kRate / kHiddenRate);
+		return m_fullRate.load() ? kRate : kRate / std::round(kRate / kHiddenRate);
 	}
 
 private:
+	//! RunFrame thread: the rate from what Room View and room setup ask for.
+	void
+	updateRate(const char *why)
+	{
+		const bool full = m_wantFull && m_roomSetupUntilNs == 0;
+		if (m_fullRate.exchange(full) != full) {
+			log("ovrn: camera picture at %s (%s)\n", full ? "the full rate" : "15 a second", why);
+		}
+	}
+
 	//! USB thread: keep the newest pair for the worker (a pair still waiting is replaced, never queued up).
 	void
 	onImage(const uint8_t *pair, size_t size, int64_t exposure_ns)
@@ -788,7 +831,9 @@ private:
 	int64_t m_startNs = 0;
 	std::thread m_worker;
 	std::atomic<uint64_t> m_sequence{0};
-	std::atomic<bool> m_roomViewShown{false};
+	std::atomic<bool> m_fullRate{false}; //!< every picture (Room View open), else kHiddenRate
+	bool m_wantFull = false;             //!< (RunFrame thread) Room View open, as far as known
+	int64_t m_roomSetupUntilNs = 0;      //!< (RunFrame thread) room setup running until then; 0 = not
 	int64_t m_lastDeliveredNs = 0; //!< (worker thread) exposure of the last pair sent to SteamVR
 
 	std::mutex m_inMutex; //!< the pair waiting for the worker
