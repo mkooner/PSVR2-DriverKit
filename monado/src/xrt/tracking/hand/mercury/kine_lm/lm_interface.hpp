@@ -57,6 +57,20 @@ optimizer_run(KinematicHandLM *hand,
               float &out_hand_size,
               float &out_reprojection_error);
 
+/*!
+ * What hand size the joints in @p observation give, with the hand otherwise as @p hand has it: a fit of its own on a copy,
+ * @p hand doesn't change. The size is hardly held, so it's this frame's alone.
+ */
+KinematicHandLM *
+optimizer_copy(const KinematicHandLM *hand);
+
+float
+optimizer_measure_size(KinematicHandLM *copy,
+                       const one_frame_input &observation,
+                       float smoothing_factor,
+                       float start_size,
+                       float amt_use_depth);
+
 // Destructor
 void
 optimizer_destroy(KinematicHandLM **hand);
