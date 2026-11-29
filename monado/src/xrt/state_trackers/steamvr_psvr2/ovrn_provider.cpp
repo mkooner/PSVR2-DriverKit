@@ -169,6 +169,9 @@ public:
 			if (event.eventType == vr::VREvent_ChaperoneRoomSetupStarting ||
 			    event.eventType == vr::VREvent_ChaperoneRoomSetupCommitted) {
 				m_backend->roomSetupEvent(event.eventType);
+				if (m_hmd) {
+					m_hmd->setRoomSetup(event.eventType == vr::VREvent_ChaperoneRoomSetupStarting, now);
+				}
 				continue;
 			}
 			if (event.eventType == vr::VREvent_RoomViewShown || event.eventType == vr::VREvent_RoomViewHidden) {
