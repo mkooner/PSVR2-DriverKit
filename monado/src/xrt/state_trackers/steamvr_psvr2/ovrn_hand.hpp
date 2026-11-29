@@ -485,7 +485,7 @@ private:
 	}
 
 	/*!
-	 * The tip pose from the shoulder and held while a pinch closes (ovrn_hand_aim.hpp; OVRN_HAND_AIM, OVRN_HAND_HOLD),
+	 * The tip pose from the shoulder and put back for a pinch (ovrn_hand_aim.hpp; OVRN_HAND_AIM, OVRN_HAND_HOLD),
 	 * given in the hand's frame. VRChat's and other apps' hands come from the palm and the skeleton, which stay.
 	 */
 	void
@@ -567,7 +567,7 @@ private:
 					c = 0;
 				}
 				if (m_aimOn) {
-					log("ovrn: %s hand laser (10 s): held for a pinch %u times\n", m_hand == Hand::Left ? "left" : "right",
+					log("ovrn: %s hand laser (10 s): put back for a pinch %u times\n", m_hand == Hand::Left ? "left" : "right",
 					    m_aimHolds);
 					m_aimHolds = 0;
 				}
