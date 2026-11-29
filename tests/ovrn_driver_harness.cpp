@@ -718,6 +718,34 @@ main(int argc, char **argv)
 			      want ? "see-through on: SteamVR asked to pause the game and render less"
 			           : "see-through off: the game runs again at full rendering");
 		}
+		// Room View opened in the dashboard: SteamVR's setting and its camera settings event.
+		for (bool on : {true, false}) {
+			VREvent_t ev = {};
+			ev.eventType = VREvent_CameraSettingsHaveChanged;
+			{
+				std::lock_guard<std::mutex> l(g_mutex);
+				g_bools["camera/enableConstructRoomView"] = on;
+				g_events.push_back(ev);
+			}
+			provider->RunFrame();
+			std::lock_guard<std::mutex> l(g_mutex);
+			check(g_logText.rfind(on ? "Room View setting: on" : "Room View setting: off") != std::string::npos,
+			      on ? "see-through: Room View opened in the dashboard" : "see-through: Room View closed in the dashboard");
+		}
+		// A game starting is passed on to the camera (its uploads pause, Camera::pauseUploads).
+		for (int type : {(int)VREvent_SceneApplicationStateChanged, (int)VREvent_SceneApplicationChanged}) {
+			VREvent_t ev = {};
+			ev.eventType = (uint32_t)type;
+			std::lock_guard<std::mutex> l(g_mutex);
+			g_events.push_back(ev);
+		}
+		provider->RunFrame();
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			check(g_logText.find("ovrn: SteamVR's scene application state changed") != std::string::npos &&
+			          g_logText.find("ovrn: SteamVR's scene application changed") != std::string::npos,
+			      "see-through: a game starting reaches the driver");
+		}
 		provider->Cleanup();
 		{
 			std::lock_guard<std::mutex> l(g_mutex);

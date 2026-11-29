@@ -55,14 +55,20 @@ public:
 	static constexpr float kZoom = 3.25f;     //!< undistorted view: focal length / kZoom (PSVR2Toolkit's value)
 	static constexpr double kRate = 59.94;    //!< mode 0x10 image pairs per second (the headset's camera rate)
 	/*!
-	 * Pictures per second while SteamVR's Room View isn't shown (every 4th pair). SteamVR's compositor copies every
-	 * picture it gets to the GPU through its Vulkan transfer ring buffer, shown or not: at the full rate and size
-	 * (3.1 MB, 60 a second) that buffer wrapped every 1.43 s with Room View never opened, and when room setup's own
-	 * uploads came on top it overflowed and the compositor aborted ("Vulkan transfer ring buffer overflow", -203: an
-	 * RX 7600, 2026-11-23, and a user on 2026-11-21). The camera near the play-area walls still gets a picture, a
-	 * quarter as often; Room View gets every one.
+	 * Pictures per second (every 4th pair) during room setup and while Room View may be open without our knowing:
+	 * this SteamVR has no setting for it (constructRoomView), or a game hid a Room View left open. SteamVR's compositor copies every
+	 * picture it gets to the GPU through its Vulkan transfer ring buffer (256 MB), shown or not, and SteamVR 2.18.4
+	 * aborts when another upload finds no room in it ("Vulkan transfer ring buffer overflow", -203: 2026-11-21 to
+	 * 11-29). At 15 a second it still aborted (2026-11-29, 13:33:08 and 13:33:59,
+	 * no press of the headset button), so known to be hidden, none is. Shown, Room View gets every one.
 	 */
-	static constexpr double kHiddenRate = 15.0;
+	static constexpr double kSetupRate = 15.0;
+	/*!
+	 * No picture for this long once SteamVR has large uploads of its own to do (a game starting, a controller added
+	 * during the session: two of the 2026-11-29 aborts). Makes the abort rarer; it can't rule it out, as the pictures
+	 * sent before are in the buffer already.
+	 */
+	static constexpr int64_t kUploadPauseNs = 3 * 1000000000LL;
 	static constexpr int64_t kRoomSetupNs = 180 * 1000000000LL; //!< room setup without an end: over after this
 
 	Camera(Backend *backend, const CameraInfo &info) : m_backend(backend), m_info(info)
@@ -587,8 +593,9 @@ private:
 		m_worker = std::thread(&Camera::workerLoop, this);
 		const bool ok = m_backend->cameraStart(
 		    [this](const uint8_t *pair, size_t size, int64_t exposure_ns) { onImage(pair, size, exposure_ns); });
-		const char *on = m_fullRate.load() ? "on (camera images streaming, full rate: Room View shown)"
-		                                   : "on (camera images streaming, 15 a second until Room View is shown)";
+		const char *on = m_rate.load() != Rate::None
+		                     ? "on (camera images streaming)"
+		                     : "on (camera images streaming, none to SteamVR until Room View is shown)";
 		log("ovrn: passthrough %s\n", ok ? on : "can't start: the backend has no cameras");
 		if (!ok) {
 			stop();
@@ -619,14 +626,15 @@ public:
 	setRoomViewShown(bool on)
 	{
 		m_wantFull = on;
+		m_gameHidden = !on;
 		updateRate(on ? "Room View shown" : "Room View hidden");
 	}
 
 	/*!
 	 * The headset button went down, which toggles SteamVR's Room View (RunFrame thread). SteamVR sends
-	 * VREvent_RoomViewShown for scene apps only, "not for construct" (openvr_driver.h): without a game the picture
-	 * stayed at 15 a second with Room View open (in no saved session from 2026-11-23 to 11-27 did it go to the full
-	 * rate, button pressed or not). An event that does come corrects this.
+	 * VREvent_RoomViewShown for scene apps only, "not for construct" (openvr_driver.h), so without a game the press is
+	 * all there is to go by (no event in any saved session from 2026-11-23 to 11-27). An event that does come corrects
+	 * this.
 	 */
 	void
 	roomViewButton()
@@ -636,8 +644,34 @@ public:
 	}
 
 	/*!
-	 * SteamVR's room setup started or was committed (RunFrame thread): 15 a second during it whatever Room View does,
-	 * since its own uploads on top of the full rate overflowed SteamVR's transfer buffer (kHiddenRate). Canceling it
+	 * SteamVR's setting for Room View without a game, which its dashboard switches (RunFrame thread, as often as it
+	 * likes). Unknown (@p known false: this SteamVR doesn't have it): 15 a second while nothing says it's open, so it
+	 * is never black. A change is SteamVR's word: off also ends what a button press had us think. Left on, it stays
+	 * on through a game; the game's Room View events (setRoomViewShown) then bring it down to 15 a second, not to
+	 * none, since no event says when the game is over.
+	 */
+	void
+	constructRoomView(bool known, bool on)
+	{
+		const Construct c = !known ? Construct::Unknown : (on ? Construct::On : Construct::Off);
+		if (m_constructSeen && c == m_construct) {
+			return;
+		}
+		const bool first = !m_constructSeen;
+		m_constructSeen = true;
+		m_construct = c;
+		if (!first) {
+			m_gameHidden = false;
+			if (c == Construct::Off) {
+				m_wantFull = false;
+			}
+		}
+		updateRate("Room View setting");
+	}
+
+	/*!
+	 * SteamVR's room setup started or was committed (RunFrame thread): at most 15 a second during it, since its own
+	 * uploads on top of the full rate overflowed SteamVR's transfer buffer (kSetupRate). Canceling it
 	 * sends no event, so it counts for kRoomSetupNs at most.
 	 */
 	void
@@ -647,24 +681,41 @@ public:
 		updateRate(on ? "room setup" : "room setup done");
 	}
 
-	//! Once per RunFrame: room setup that never reported its end.
+	//! SteamVR is about to upload a lot itself (RunFrame thread): no picture for kUploadPauseNs.
+	void
+	pauseUploads(int64_t now, const char *why)
+	{
+		m_pauseUntilNs = now + kUploadPauseNs;
+		updateRate(why);
+	}
+
+	//! Once per RunFrame: a pause that is over, room setup that never reported its end.
 	void
 	frame(int64_t now)
 	{
 		if (m_roomSetupUntilNs != 0 && now >= m_roomSetupUntilNs) {
 			setRoomSetup(false, now);
 		}
+		if (m_pauseUntilNs != 0 && now >= m_pauseUntilNs) {
+			m_pauseUntilNs = 0;
+			updateRate("pause over");
+		}
 	}
 
 	/*!
 	 * Whether the pair exposed at @p exposure_ns goes to SteamVR (worker thread; public for the tests): every one while
-	 * Room View is open (updateRate), else one per 1/kHiddenRate s (half a frame of slack, so every 4th of the 59.94 Hz pairs).
+	 * Room View is open, none while it's hidden or SteamVR uploads a lot itself (updateRate), and in room setup one per
+	 * 1/kSetupRate s (half a frame of slack, so every 4th of the 59.94 Hz pairs).
 	 */
 	bool
 	deliveryCheck(int64_t exposure_ns)
 	{
-		if (!m_fullRate.load()) {
-			const int64_t min_ns = (int64_t)(1e9 / kHiddenRate - 0.5e9 / kRate);
+		const Rate rate = m_rate.load();
+		if (rate == Rate::None) {
+			return false;
+		}
+		if (rate != Rate::Full) {
+			const int64_t min_ns = (int64_t)(1e9 / kSetupRate - 0.5e9 / kRate);
 			const int64_t since = exposure_ns - m_lastDeliveredNs;
 			if (m_lastDeliveredNs != 0 && since >= 0 && since < min_ns) {
 				return false;
@@ -674,21 +725,49 @@ public:
 		return true;
 	}
 
-	//! The rate pictures reach SteamVR at now.
+	//! The rate pictures reach SteamVR at now; 0 = none are sent.
 	double
 	deliveryRate() const
 	{
-		return m_fullRate.load() ? kRate : kRate / std::round(kRate / kHiddenRate);
+		switch (m_rate.load()) {
+		case Rate::Full: return kRate;
+		case Rate::Reduced: return kRate / std::round(kRate / kSetupRate);
+		default: return 0.0;
+		}
 	}
 
 private:
-	//! RunFrame thread: the rate from what Room View and room setup ask for.
+	//! SteamVR's Room View setting, see constructRoomView.
+	enum class Construct
+	{
+		Unknown,
+		Off,
+		On,
+	};
+
+	//! Which pictures go to SteamVR.
+	enum class Rate
+	{
+		None,
+		Reduced, //!< kSetupRate
+		Full,  //!< every one
+	};
+
+	//! RunFrame thread: the rate from what Room View, room setup and pauseUploads ask for.
 	void
 	updateRate(const char *why)
 	{
-		const bool full = m_wantFull && m_roomSetupUntilNs == 0;
-		if (m_fullRate.exchange(full) != full) {
-			log("ovrn: camera picture at %s (%s)\n", full ? "the full rate" : "15 a second", why);
+		Rate rate = Rate::None;
+		if (m_pauseUntilNs != 0) {
+			rate = Rate::None;
+		} else if (m_wantFull || (m_construct == Construct::On && !m_gameHidden)) {
+			rate = m_roomSetupUntilNs != 0 ? Rate::Reduced : Rate::Full;
+		} else if (m_construct != Construct::Off) {
+			rate = Rate::Reduced;
+		}
+		if (m_rate.exchange(rate) != rate) {
+			log("ovrn: camera picture %s (%s)\n",
+			    rate == Rate::Full ? "at the full rate" : (rate == Rate::Reduced ? "at 15 a second" : "not sent"), why);
 		}
 	}
 
@@ -733,7 +812,9 @@ private:
 	deliver(const uint8_t *pair, int64_t exposure_ns)
 	{
 		const uint64_t seq = m_sequence.load();
-		const double rate = deliveryRate();
+		// May have changed to none since deliveryCheck let this one through.
+		const double rate_now = deliveryRate();
+		const double rate = rate_now > 0.0 ? rate_now : kRate;
 		/*
 		 * Decoded once per frame: into SteamVR's internal frame queue's block when offered, and that copied into the
 		 * published path's buffer (decoding both took 2 x 2.15 ms per frame, 26% of a core at 60 Hz; once plus the
@@ -831,9 +912,13 @@ private:
 	int64_t m_startNs = 0;
 	std::thread m_worker;
 	std::atomic<uint64_t> m_sequence{0};
-	std::atomic<bool> m_fullRate{false}; //!< every picture (Room View open), else kHiddenRate
+	std::atomic<Rate> m_rate{Rate::Reduced};  //!< Reduced until constructRoomView's first call
+	Construct m_construct = Construct::Unknown; //!< (RunFrame thread)
+	bool m_constructSeen = false;               //!< (RunFrame thread) constructRoomView was called
+	bool m_gameHidden = false;                  //!< (RunFrame thread) a game's Room View is hidden
 	bool m_wantFull = false;             //!< (RunFrame thread) Room View open, as far as known
 	int64_t m_roomSetupUntilNs = 0;      //!< (RunFrame thread) room setup running until then; 0 = not
+	int64_t m_pauseUntilNs = 0;          //!< (RunFrame thread) pauseUploads until then; 0 = not
 	int64_t m_lastDeliveredNs = 0; //!< (worker thread) exposure of the last pair sent to SteamVR
 
 	std::mutex m_inMutex; //!< the pair waiting for the worker
