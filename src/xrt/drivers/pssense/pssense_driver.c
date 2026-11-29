@@ -45,6 +45,7 @@
 #include "pssense_imu_rest.h"
 #include "pssense_interface.h"
 #include "pssense_led_model.h"
+#include "pssense_pose_check.h"
 #include "pssense_protocol.h"
 
 #include <stdatomic.h>
@@ -335,6 +336,8 @@ struct pssense_device
 		struct m_imu_3dof fusion;
 		//! Rest detection for the gyro bias and initial leveling.
 		struct pssense_imu_rest rest;
+		//! Says when the shown rotation is wrong (log only).
+		struct pssense_pose_check pose_check;
 		struct xrt_pose pose;
 
 		uint32_t received_frames;
@@ -935,10 +938,15 @@ pssense_update_fusion(struct pssense_device *pssense)
 			const struct xrt_vec3 *b = &pssense->tracking.rest.bias;
 			PSSENSE_WARN(pssense, "At rest: gyro bias %.3f %.3f %.3f deg/s%s", RAD_TO_DEG(b->x),
 			             RAD_TO_DEG(b->y), RAD_TO_DEG(b->z), was_leveled ? "" : ", orientation leveled");
+			if (!was_leveled) {
+				pssense_pose_check_restart_gravity(&pssense->tracking.pose_check);
+			}
 		}
 	}
 
 	m_imu_3dof_update(&pssense->tracking.fusion, pssense->timing.latest_imu_time_ns, &accel, &gyro);
+	pssense_pose_check_push_accel(&pssense->tracking.pose_check, (int64_t)pssense->timing.latest_imu_time_ns,
+	                              &pssense->tracking.fusion.rot, &accel);
 	pssense->tracking.pose.orientation = pssense->tracking.fusion.rot;
 
 	if (pssense->record_file != NULL) {
@@ -1840,6 +1848,42 @@ pssense_use_imu_orientation(struct pssense_device *pssense, int64_t at_timestamp
 	    XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT);
 }
 
+/*!
+ * Says when the fused rotation @p fused, the cameras' and gravity disagree for a while (pssense_pose_check.h). Only
+ * logs. Called with the thread lock held and a recent optical fix.
+ */
+static void
+pssense_check_pose(struct pssense_device *pssense, int64_t at_timestamp_ns, const struct xrt_quat *fused)
+{
+	struct pssense_pose_check *c = &pssense->tracking.pose_check;
+	timepoint_ns imu_now_ts, imu_then_ts;
+	if (!pssense_pose_check_due(c, at_timestamp_ns) ||
+	    !pssense_host_ts_to_imu(pssense, at_timestamp_ns, &imu_now_ts) ||
+	    !pssense_host_ts_to_imu(pssense, pssense->tracking.last_optical_fix_ns, &imu_then_ts)) {
+		return;
+	}
+	struct xrt_space_relation now = {0}, then = {0};
+	m_relation_history_get(pssense->tracking.imu_relation_history, imu_now_ts, &now);
+	m_relation_history_get(pssense->tracking.imu_relation_history, imu_then_ts, &then);
+	if ((now.relation_flags & then.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) == 0) {
+		return;
+	}
+	const struct pssense_pose_check_angles a =
+	    pssense_pose_check_measure(c, fused, &now.pose.orientation,
+	                               &pssense->tracking.last_optical_fix_pose.orientation, &then.pose.orientation);
+	const enum pssense_pose_check_event event = pssense_pose_check_update(c, at_timestamp_ns, &a);
+	if (event == PSSENSE_POSE_CHECK_NOTHING) {
+		return;
+	}
+	PSSENSE_WARN(pssense,
+	             "[%s] Rotation %s (%.1f s): fused %.0f deg from the cameras' pose; up off gravity: fused %.0f, cameras' "
+	             "%.0f, IMU %.0f deg",
+	             pssense->hand == XRT_HAND_LEFT ? "left" : "right",
+	             event == PSSENSE_POSE_CHECK_WRONG ? "looks wrong" : "is right again",
+	             time_ns_to_s(at_timestamp_ns - c->wrong_since_ns), a.fused_vs_optical, a.fused_vs_gravity,
+	             a.optical_vs_gravity, a.imu_tilt);
+}
+
 static void
 pssense_get_constellation_pose(struct pssense_device *pssense,
                                int64_t at_timestamp_ns,
@@ -1870,6 +1914,10 @@ pssense_get_constellation_pose(struct pssense_device *pssense,
 		    (time_duration_ns)debug_get_num_option_pssense_max_prediction_ms() * U_TIME_1MS_IN_NS;
 		const bool fresh = pssense->tracking.last_optical_fix_ns != 0 &&
 		                   at_timestamp_ns - pssense->tracking.last_optical_fix_ns <= max_prediction_ns;
+
+		if (fresh) {
+			pssense_check_pose(pssense, at_timestamp_ns, &out_relation->pose.orientation);
+		}
 
 		const float max_error_m = (float)debug_get_num_option_pssense_fusion_max_error_cm() / 100.0f;
 		if (fresh && max_error_m > 0.0f) {
