@@ -236,6 +236,11 @@ DEBUG_GET_ONCE_NUM_OPTION(psvr2_ht_size, "PSVR2_HT_SIZE", 640)
 //! Offline diagnosis: a folder to save every 30th pair of images Mercury gets (raw and unwarped, PGM). Off when unset.
 DEBUG_GET_ONCE_OPTION(psvr2_ht_dump, "PSVR2_HT_DUMP", NULL)
 /*
+ * MediaPipe's crops of hands further away from the camera's own picture: the view above keeps 185 of its 382 pixels per
+ * radian in the middle (hg_fine_image.hpp). PSVR2_HT_FINE=0: all from the view, as before 2026-11-29.
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_ht_fine, "PSVR2_HT_FINE", true)
+/*
  * Training data for the gesture classifier (offline): a folder to write, for every camera frame, a CROP_SIZE x
  * CROP_SIZE grayscale crop around each tracked hand in each unwarped view (crops.bin; records of CropRecord then the
  * pixels). The hand is placed from its latest joints (Mercury's, as the SteamVR plugin gets them) projected into the
@@ -378,6 +383,7 @@ struct psvr2_hand_tracking
 	bool levels_init[2];
 	float gamma;
 	uint8_t *decoded[2];        // CAM_W x CAM_H each
+	bool fine;                  // the frames carry the camera's picture (PSVR2_HT_FINE)
 	uint64_t processed;
 	//! Worker thread: brightness of the images Mercury gets (unwarped view 0, before the brightening), per 5 s.
 	uint32_t bright_hist[256];
@@ -639,6 +645,11 @@ start_mercury(struct psvr2_hand_tracking *h, const struct t_camera_calibration c
 	}
 	struct t_hand_tracking_sync *sync = t_hand_tracking_sync_mercury_create(stereo, info, models);
 	t_stereo_camera_calibration_reference(&stereo, NULL);
+	h->fine = sync != NULL && !raw && debug_get_bool_option_psvr2_ht_fine();
+	if (h->fine) {
+		t_hand_tracking_sync_mercury_set_fine_images(sync, cams, CAM_W, CAM_H);
+		HT_INFO(h, "Hand tracking: far hands from the cameras' own pictures (PSVR2_HT_FINE)");
+	}
 	if (sync == NULL) {
 		HT_ERROR(h, "Mercury failed to start; hand tracking off");
 		return;
@@ -880,7 +891,17 @@ decode_and_push(struct psvr2_hand_tracking *h, const uint8_t *transfer, int64_t 
 		}
 
 		int n = h->out_size;
-		u_frame_create_one_off(XRT_FORMAT_L8, n, n, &out[v]);
+		if (h->fine) {
+			// The camera's picture and the tones after the view's rows; the frame is the view to everything else.
+			const int extra = (CAM_W * CAM_H + 256 + n - 1) / n;
+			u_frame_create_one_off(XRT_FORMAT_L8, n, n + extra, &out[v]);
+			out[v]->height = n;
+			uint8_t *own = out[v]->data + (size_t)out[v]->stride * n;
+			memcpy(own, dst, (size_t)CAM_W * CAM_H);
+			memcpy(own + (size_t)CAM_W * CAM_H, h->view_lut[v], 256); // before update_levels changes it
+		} else {
+			u_frame_create_one_off(XRT_FORMAT_L8, n, n, &out[v]);
+		}
 		out[v]->timestamp = ts;
 		const float *mx = h->map_x[v], *my = h->map_y[v];
 		const uint8_t *lut = h->view_lut[v];

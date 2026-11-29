@@ -1278,8 +1278,24 @@ mediapipe_run(keypoint_estimation_run_info &info, const projection_instructions 
 	struct HandTracking *hgt = info.view->hgt;
 	const int view_idx = info.view->view;
 
-	stereographic_project_image_sized(info.view->hgdist, instr, hgt->views[view_idx].run_model_on_this, MP_SIZE,
-	                                  crop);
+	const FineImage &fine = info.view->fine;
+	if (fine.data == nullptr) {
+		stereographic_project_image_sized(info.view->hgdist, instr, hgt->views[view_idx].run_model_on_this, MP_SIZE,
+		                                  crop);
+	} else if (info.view->fine_choice[info.hand_idx].use(info.view->fine_dist.fx * 4.0f * instr.stereographic_radius /
+	                                                     (float)MP_SIZE)) {
+		// The camera's own picture; the view was made with its tones, so the crop gets them too.
+		const cv::Mat own(fine.height, fine.width, CV_8U, const_cast<uint8_t *>(fine.data));
+		stereographic_project_image_sized(info.view->fine_dist, instr, own, MP_SIZE, crop, 0.0f);
+		uint8_t *px = crop.ptr<uint8_t>(0);
+		for (int i = 0; i < MP_SIZE * MP_SIZE; i++) {
+			px[i] = fine.tones[px[i]];
+		}
+	} else {
+		// The view's pixels are at whole numbers (the driver makes it so), as the camera's are: both crops in one place.
+		stereographic_project_image_sized(info.view->hgdist, instr, hgt->views[view_idx].run_model_on_this, MP_SIZE,
+		                                  crop, 0.0f);
+	}
 
 	// Contrast stretch (1st to 99th percentile over the crop); the same gray in all three channels. (Measured over the
 	// crop's middle only, or CLAHE first: the dim left hand was rejected more, 51-52% vs 35%; 2026-11-24.)
