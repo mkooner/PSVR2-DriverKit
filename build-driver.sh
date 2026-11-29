@@ -5,14 +5,14 @@
 # Compile the PS VR2 driver and install everything PSVR2-DriverKit needs into one folder, from our GitHub repository
 # (https://github.com/mkooner/PSVR2-DriverKit, cloned or updated into <dest>/source; the source isn't selectable):
 #
-#   ./build-driver.sh [--dest <install folder>] [--hand-tracking] [--ref <release>]
+#   ./build-driver.sh [--dest <install folder>] [--no-hand-tracking] [--ref <release>]
 #
 #   --ref <release>  build a release (a tag such as v0.2) instead of the latest on the main branch ("nightly", the
 #                    default; --ref nightly is the same). The release's own scripts and DriverKit are installed with
 #                    it; DriverKit's Compile Driver in that older version builds the latest again.
-#   --hand-tracking  build with Monado's Mercury hand tracking (experimental): needs OpenCV and onnxruntime
-#                    (install-deps.sh --hand-tracking), and downloads its two models into
-#                    ~/.local/share/monado/hand-tracking-models
+#   --no-hand-tracking  build without hand tracking. By default Monado's Mercury hand tracking (experimental) is built
+#                    in: needs OpenCV and onnxruntime (install-deps.sh), and downloads its two models into
+#                    ~/.local/share/monado/hand-tracking-models. Where they're missing, the driver is built without.
 #
 #   <dest>/source                        the repository (main branch): the Monado fork in monado/, DriverKit, the kit
 #   <dest>/build                         the Monado build: the SteamVR plugin (build/steamvr-monado-psvr2, with the
@@ -34,12 +34,13 @@ REPO_URL="https://github.com/mkooner/PSVR2-DriverKit.git"
 REPO_BRANCH="main"
 REPO_REF="" # a release tag, or empty for nightly (the main branch)
 DEST="${HOME}/.local/share/PSVR2-DriverKit"
-HAND_TRACKING=0
+HAND_TRACKING=1
 ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--dest) DEST="$2"; shift 2 ;;
 	--hand-tracking) HAND_TRACKING=1; shift ;;
+	--no-hand-tracking) HAND_TRACKING=0; shift ;;
 	--ref) REPO_REF="$2"; shift 2 ;;
 	-h | --help) sed -n '4,30p' "$0"; exit 0 ;;
 	*) echo "unknown option $1"; exit 2 ;;
@@ -89,7 +90,10 @@ echo "  install: $DEST"
 echo "  hand tracking: $([ "$HAND_TRACKING" = 1 ] && echo "yes (experimental)" || echo no)"
 
 TOOLS=(git cmake ninja python3 g++ cargo)
-[ "$HAND_TRACKING" = 1 ] && TOOLS+=(curl sha256sum)
+if [ "$HAND_TRACKING" = 1 ] && ! { command -v curl && command -v sha256sum; } >/dev/null; then
+	echo "NOTE: curl or sha256sum isn't installed (Install dependencies adds them): building without hand tracking"
+	HAND_TRACKING=0
+fi
 for tool in "${TOOLS[@]}"; do
 	command -v "$tool" >/dev/null || { echo "ERROR: $tool not installed: press Install dependencies on DriverKit's Compile Driver tab"; exit 1; }
 done
@@ -157,16 +161,11 @@ echo "STEP 2/5 configure"
 # can load it inside Steam's runtime container as well as on the host. monado-service stays on (OpenXR games).
 # RealSense off too: the PS VR2 doesn't use it, and with a librealsense installed that lacks
 # rs2::device::get_device_time_ms() (Monado's RealSense driver calls it) the build failed.
-# With --hand-tracking, OpenCV and onnxruntime are on for Mercury (their libraries are bundled too, several hundred MB more with
+# With hand tracking, OpenCV and onnxruntime are on for Mercury (their libraries are bundled too, several hundred MB more with
 # Arch's OpenCV); the EuRoC dataset driver OpenCV would also bring in stays off.
 OFF=(-DXRT_HAVE_GST=OFF -DXRT_HAVE_SDL2=OFF -DXRT_OPENCV_HIGHGUI=OFF
 	-DXRT_FEATURE_DEBUG_GUI=OFF -DXRT_FEATURE_SLAM=OFF -DXRT_FEATURE_RENDERDOC=OFF
 	-DXRT_HAVE_BLUETOOTH=OFF -DXRT_HAVE_HIDAPI=OFF -DXRT_HAVE_REALSENSE=OFF -DXRT_BUILD_DRIVER_EUROC=OFF)
-if [ "$HAND_TRACKING" = 1 ]; then
-	OFF+=(-DXRT_HAVE_OPENCV=ON -DXRT_HAVE_ONNXRUNTIME=ON)
-else
-	OFF+=(-DXRT_HAVE_OPENCV=OFF -DXRT_HAVE_ONNXRUNTIME=OFF)
-fi
 # Steam's sniper runtime, looked for in every Steam library before compiling: the bundling at the very end needs it.
 # A release from before that option (--ref) does its own search, in ~/.local/share/Steam only.
 RUNTIME=auto
@@ -182,17 +181,23 @@ if grep -q -e '--check-blas' "$BUNDLER" 2>/dev/null && ! BLAS=$(python3 -I "$BUN
 	echo "ERROR: ${BLAS:-the check for OpenBLAS failed}"
 	exit 1
 fi
-cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-	-DXRT_FEATURE_STEAMVR_PLUGIN=ON -DXRT_FEATURE_SERVICE=ON -DXRT_FEATURE_OPENXR=ON \
-	-DXRT_BUILD_DRIVER_PSVR2=ON -DXRT_BUILD_DRIVER_PSSENSE=ON -DXRT_BUILD_DRIVER_SIMULATED=ON \
-	"${OFF[@]}" -DOVRN_BUNDLE_LIBS=ON -DOVRN_STEAM_RUNTIME="$RUNTIME" >"$DEST/configure.log" 2>&1 || {
+configure() { # $1: ON or OFF, OpenCV and onnxruntime for hand tracking
+	cmake -S "$SRC" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+		-DXRT_FEATURE_STEAMVR_PLUGIN=ON -DXRT_FEATURE_SERVICE=ON -DXRT_FEATURE_OPENXR=ON \
+		-DXRT_BUILD_DRIVER_PSVR2=ON -DXRT_BUILD_DRIVER_PSSENSE=ON -DXRT_BUILD_DRIVER_SIMULATED=ON \
+		"${OFF[@]}" -DXRT_HAVE_OPENCV="$1" -DXRT_HAVE_ONNXRUNTIME="$1" \
+		-DOVRN_BUNDLE_LIBS=ON -DOVRN_STEAM_RUNTIME="$RUNTIME" >"$DEST/configure.log" 2>&1
+}
+if [ "$HAND_TRACKING" = 1 ] &&
+	! { configure ON && grep -q "^XRT_BUILD_DRIVER_HANDTRACKING:BOOL=ON" "$BUILD/CMakeCache.txt"; }; then
+	cp -f "$DEST/configure.log" "$DEST/configure-hand-tracking.log"
+	echo "NOTE: hand tracking needs OpenCV and onnxruntime, which weren't found: building without it. To get it, press"
+	echo "      Install dependencies and compile again (log: $DEST/configure-hand-tracking.log)"
+	HAND_TRACKING=0
+fi
+if [ "$HAND_TRACKING" = 0 ] && ! configure OFF; then
 	tail -30 "$DEST/configure.log"
 	echo "ERROR: configure failed (log: $DEST/configure.log)"
-	exit 1
-}
-if [ "$HAND_TRACKING" = 1 ] && ! grep -q "^XRT_BUILD_DRIVER_HANDTRACKING:BOOL=ON" "$BUILD/CMakeCache.txt"; then
-	grep -E "#    (OPENCV|ONNXRUNTIME|DRIVER_HANDTRACKING):" "$DEST/configure.log" || true
-	echo "ERROR: hand tracking needs OpenCV and onnxruntime: tick Compile hand tracking, press Install dependencies, then compile again"
 	exit 1
 fi
 
@@ -314,6 +319,11 @@ fi
 
 echo "STEP 5/5 record the install location"
 mkdir -p "$CONF_DIR"
+# The setting the SteamVR driver reads, for someone who compiled without opening DriverKit (which writes it, from its
+# Settings tab, when it compiles). Never over an existing one: that's the user's choice.
+if [ "$HAND_TRACKING" = 1 ] && [ ! -e "$CONF_DIR/settings.conf" ]; then
+	echo "HAND_TRACKING=1" >"$CONF_DIR/settings.conf"
+fi
 cat >"$CONF_DIR/driver.env" <<EOF
 # Written by build-driver.sh $(date '+%Y-%m-%d %H:%M'): where the PS VR2 driver was compiled to. Read by
 # launch-steamvr.sh, launch-openxr.sh and PSVR2-DriverKit (unless MONADO_BUILD is given).
