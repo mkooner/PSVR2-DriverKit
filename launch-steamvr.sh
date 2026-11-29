@@ -610,12 +610,33 @@ wayvr_start() {
 	echo "  WayVR started (log: $WAYVR_LOG). Close SteamVR's dashboard (PS button), then press Options (right controller)"
 }
 
+# SteamVR's Qt (5.5) was built for OpenSSL 1.0. Started on the host it loads the system's OpenSSL 3 or 4 instead, and
+# where /etc/ssl/certs has no hash links (xxxxxxxx.0) it then reads every certificate and crashes: vrmonitor dies a
+# second after the start and takes SteamVR with it (probably GitHub issue 4, 2026-11-29). Prints the library path for
+# SteamVR: the current one, then a folder with only OpenSSL 1.0, linked from Steam's own LegacySteamRuntime (the whole
+# runtime would replace other libraries too). Fails when that isn't there; SteamVR then starts as before.
+openssl10_library_path() {
+	local dir="${XDG_RUNTIME_DIR:-$LOGDIR}/psvr2-driverkit-openssl1.0" common libs
+	for common in "${STEAMVR%/*}" "$STEAM_ROOT/steamapps/common"; do
+		libs="$common/LegacySteamRuntime/steam-runtime/lib/x86_64-linux-gnu"
+		[ -f "$libs/libssl.so.1.0.0" ] && [ -f "$libs/libcrypto.so.1.0.0" ] || continue
+		mkdir -p "$dir" && ln -sfn "$libs/libssl.so.1.0.0" "$libs/libcrypto.so.1.0.0" "$dir/" || return 1
+		echo "${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$dir"
+		return 0
+	done
+	return 1
+}
+
 echo
 echo "== Starting SteamVR (close SteamVR or press Ctrl+C here when done)"
 echo "   Hold both Sense controllers in front of the headset after it shows up."
 if [ "$IN_CONTAINER" = 1 ]; then
 	"$STEAMVR/bin/vrstartup.sh" >"$LOG" 2>&1 &
+elif STEAMVR_LIBS=$(openssl10_library_path); then
+	echo "  OpenSSL 1.0 for SteamVR's window: from Steam's LegacySteamRuntime"
+	LD_LIBRARY_PATH="$STEAMVR_LIBS" "$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
 else
+	echo "  [??] OpenSSL 1.0 not set up (Steam's LegacySteamRuntime): on some distros SteamVR can crash at the start"
 	"$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
 fi
 
