@@ -58,6 +58,7 @@ if(XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_hand_detection_select)
 	list(APPEND tests tests_hand_track_check)
 	list(APPEND tests tests_hand_grid_warp)
+	list(APPEND tests tests_hand_fine_image)
 	list(APPEND tests tests_hand_size_learn)
 	list(APPEND tests tests_hand_joint_trust)
 	list(APPEND tests tests_hand_stereo_joints)
@@ -171,6 +172,10 @@ if(XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(
 		tests_hand_size_learn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)
+	target_include_directories(
+		tests_hand_fine_image PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_link_libraries(tests_hand_fine_image PRIVATE aux_tracking aux_math xrt-interfaces)
 	target_include_directories(
 		tests_hand_grid_warp PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)
