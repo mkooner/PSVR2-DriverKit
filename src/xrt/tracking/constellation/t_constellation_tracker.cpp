@@ -1900,6 +1900,19 @@ Device::learnImuUp(const xrt_quat &q_imu, const xrt_quat &q_optical)
 	u.z += gain * (up_imu_world.z - u.z);
 	math_vec3_normalize(&u);
 	this->imu_world_up = u;
+
+	// Say when it's far from gravity's (log only): either the IMU has drifted or wrong poses taught it.
+	const float off_deg = RAD_TO_DEG(acosf(CLAMP(u.y, -1.0f, 1.0f)));
+	const bool off = this->imu_up_said_off ? off_deg > 20.0f : off_deg > 25.0f;
+	if (off || this->imu_up_said_off) {
+		const timepoint_ns now = os_monotonic_get_ns();
+		if (now - this->imu_up_said_ns >= (off && this->imu_up_said_off ? 10 : 1) * (timepoint_ns)U_TIME_1S_IN_NS) {
+			this->imu_up_said_off = off;
+			this->imu_up_said_ns = now;
+			CT_WARN(this->tracker, "Device %d: learned IMU up is %.0f deg from the IMU's own up%s", this->id, off_deg,
+			        off ? "" : " (near again)");
+		}
+	}
 }
 
 Device::Device(ConstellationTracker *tracker,

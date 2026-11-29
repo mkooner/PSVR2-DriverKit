@@ -429,6 +429,9 @@ public: // Fields
 	 */
 	std::mutex imu_up_lock;
 	xrt_vec3 imu_world_up{0.0f, 1.0f, 0.0f};
+	//! Whether the learned up was last said to be far off, and when (log only).
+	bool imu_up_said_off{false};
+	timepoint_ns imu_up_said_ns{0};
 
 	//! The IMU's up direction in the device frame for an IMU orientation, with the learned up.
 	xrt_vec3
