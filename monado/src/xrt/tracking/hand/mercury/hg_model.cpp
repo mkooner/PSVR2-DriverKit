@@ -28,7 +28,7 @@
 namespace xrt::tracking::hand::mercury {
 
 //! Smooth MediaPipe's marks before the 3D fit (hg_mark_filter.hpp).
-DEBUG_GET_ONCE_BOOL_OPTION(mercury_mediapipe_smooth, "MERCURY_MEDIAPIPE_SMOOTH", false)
+DEBUG_GET_ONCE_BOOL_OPTION(mercury_mediapipe_smooth, "MERCURY_MEDIAPIPE_SMOOTH", true)
 
 using namespace xrt::auxiliary::onnx;
 
