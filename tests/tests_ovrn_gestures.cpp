@@ -1069,3 +1069,28 @@ TEST_CASE("formula gesture params: per hand from the config, defaults otherwise"
 	CHECK(ol.tap_contact == Approx(0.2f));
 	CHECK(ol.tap_release == Approx(0.45f)); // default kept
 }
+
+TEST_CASE("Gesture rules: the wider pinch gap changes only where a pinch ends")
+{
+	std::string err;
+	const rules::Config was = rules::parse(rules::kDefaultConfig, &err);
+	rules::Config now = was;
+	rules::widenPinch(&now);
+	for (int h = 0; h < 2; h++) {
+		REQUIRE(rules::pinchTerm(&now, h) != nullptr);
+		CHECK(rules::pinchTerm(&now, h)->off == (h == 0 ? 0.64f : 0.60f));
+		CHECK(rules::pinchOn(now, h) == rules::pinchOn(was, h));
+		int changed = 0;
+		for (size_t g = 0; g < was.hands[h].gestures.size(); g++) {
+			for (size_t t = 0; t < was.hands[h].gestures[g].terms.size(); t++) {
+				const rules::Term &a = was.hands[h].gestures[g].terms[t], &b = now.hands[h].gestures[g].terms[t];
+				changed += a.on != b.on || a.off != b.off;
+			}
+		}
+		CHECK(changed == 1);
+	}
+	rules::Config wide = now; // a config that's wider already keeps its own
+	rules::pinchTerm(&wide, 1)->off = 0.8f;
+	rules::widenPinch(&wide);
+	CHECK(rules::pinchTerm(&wide, 1)->off == 0.8f);
+}
