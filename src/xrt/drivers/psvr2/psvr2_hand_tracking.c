@@ -7,6 +7,7 @@
  */
 
 #include "psvr2_hand_tracking.h"
+#include "psvr2_hand_fresh.h"
 #include "psvr2_interface.h"
 
 #include "xrt/xrt_frame.h"
@@ -1098,6 +1099,10 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 
 	int hand = name == XRT_INPUT_HT_UNOBSTRUCTED_RIGHT ? 1 : 0;
 	h->async->get_hand(h->async, name, at_timestamp_ns, out_value, out_timestamp_ns);
+	// The async helper keeps its last result: when frames stop, that hand would stay valid where it was.
+	if (!psvr2_ht_result_fresh(at_timestamp_ns, *out_timestamp_ns)) {
+		out_value->is_active = false;
+	}
 	os_mutex_lock(&h->pose_lock);
 	h->found_now[hand] = out_value->is_active;
 	os_mutex_unlock(&h->pose_lock);
