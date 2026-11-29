@@ -41,6 +41,17 @@ t_hand_tracking_sync_mercury_take_loss_stats(struct t_hand_tracking_sync *ht_syn
                                              int hand,
                                              struct t_hand_loss_stats *out);
 
+/*!
+ * Every frame carries, after the view's rows (stride * height), the camera's own picture, @p width x @p height, and the 256
+ * byte tone curve the view was made with: MediaPipe's crops of hands further away are cut from it. @p cams are the
+ * cameras' own lens models, the view's axes are theirs. Before the first frame.
+ */
+void
+t_hand_tracking_sync_mercury_set_fine_images(struct t_hand_tracking_sync *ht_sync,
+                                             const struct t_camera_calibration cams[2],
+                                             int width,
+                                             int height);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

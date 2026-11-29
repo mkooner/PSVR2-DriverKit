@@ -613,7 +613,8 @@ stereographic_project_image_sized(const t_camera_model_params &dist,
                                   const projection_instructions &instructions,
                                   const cv::Mat &input_image,
                                   int size,
-                                  cv::Mat &out)
+                                  cv::Mat &out,
+                                  float pixel_centre)
 {
 	XRT_TRACE_MARKER();
 	out = cv::Mat(cv::Size(size, size), CV_8U, cv::Scalar(0));
@@ -629,10 +630,11 @@ stereographic_project_image_sized(const t_camera_model_params &dist,
 			          sg_x = -sg_x;
 		          }
 		          const Eigen::Vector3f dir = rot * stereographic_unprojection(sg_x, sg_y);
-		          if (!t_camera_models_project(&d, dir.x(), -dir.y(), -dir.z(), px, py)) {
+		          // (Near the side a lens model may fold over: nothing more than 75 degrees off.)
+		          if (-dir.z() < 0.25f || !t_camera_models_project(&d, dir.x(), -dir.y(), -dir.z(), px, py)) {
 			          return false;
 		          }
-		          *px -= 0.5f, *py -= 0.5f; // the image's pixel centres
+		          *px -= pixel_centre, *py -= pixel_centre;
 		          return true;
 	          });
 }

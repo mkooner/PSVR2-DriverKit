@@ -1078,6 +1078,11 @@ callback_process_unsafe(HandTracking *hgt,
 	hgt->views[0].run_model_on_this = cv::Mat(view_size, CV_8UC1, left_frame->data, left_frame->stride);
 	hgt->views[1].run_model_on_this = cv::Mat(view_size, CV_8UC1, right_frame->data, right_frame->stride);
 
+	for (int v = 0; v < 2; v++) {
+		const struct xrt_frame *f = v == 0 ? left_frame : right_frame;
+		hgt->views[v].fine = fine_in_frame(f->data, f->size, f->stride, f->height, hgt->fine_width, hgt->fine_height);
+	}
+
 	hgt->debug_scribble =
 	    u_sink_debug_is_active(&hgt->debug_sink_ann) && u_sink_debug_is_active(&hgt->debug_sink_model);
 
@@ -1978,6 +1983,21 @@ t_hand_tracking_sync_mercury_create(struct t_stereo_camera_calibration *calib,
 	HG_DEBUG(hgt, "Hand Tracker initialized!");
 
 	return &hgt->base;
+}
+
+void
+t_hand_tracking_sync_mercury_set_fine_images(struct t_hand_tracking_sync *ht_sync,
+                                             const struct t_camera_calibration cams[2],
+                                             int width,
+                                             int height)
+{
+	xrt::tracking::hand::mercury::HandTracking *hgt =
+	    &xrt::tracking::hand::mercury::HandTracking::fromC(ht_sync);
+	for (int v = 0; v < 2; v++) {
+		t_camera_model_params_from_t_camera_calibration(&cams[v], &hgt->views[v].fine_dist);
+	}
+	hgt->fine_width = width;
+	hgt->fine_height = height;
 }
 
 extern "C" bool

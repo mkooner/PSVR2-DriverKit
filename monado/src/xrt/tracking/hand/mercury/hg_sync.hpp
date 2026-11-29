@@ -12,6 +12,7 @@
 
 #include "hg_interface.h"
 #include "hg_track_check.hpp"
+#include "hg_fine_image.hpp"
 #include "hg_hand_size_learn.hpp"
 #include "hg_joint_trust.hpp"
 #include "hg_stereo_joints.hpp"
@@ -223,6 +224,10 @@ struct ht_view
 		uint64_t ns, since_ns;
 	} tile_stats = {};
 	HandTracking *hgt;
+	//! The camera's own picture in this frame (empty: none), its lens model, and which of the hands' crops use it.
+	FineImage fine;
+	t_camera_model_params fine_dist = {};
+	FineChoice fine_choice[2];
 	onnx_state detection;
 	onnx_state keypoint[2];
 	//! MediaPipe's landmark model per hand (hg_tuneable_values::mediapipe_keypoints), for tracked hands.
@@ -398,6 +403,8 @@ public:
 	TrackCheck track_check[2];
 	//! Where MediaPipe's landmarks in the two cameras meet this frame (camera 0), per [hand][joint]; not valid with one.
 	Meeting stereo[2][21];
+	//! The size of the camera's own picture the frames carry; 0: they don't.
+	int fine_width = 0, fine_height = 0;
 	//! The user's hand size, measured beside the fits.
 	HandSizeLearner size_learner{(float)STANDARD_HAND_SIZE, (float)MIN_HAND_SIZE, (float)MAX_HAND_SIZE};
 	//! Per [hand][view]: whether Mercury's model made this frame's landmarks (not MediaPipe's).
@@ -581,7 +588,8 @@ stereographic_project_image_sized(const t_camera_model_params &dist,
                                   const projection_instructions &instructions,
                                   const cv::Mat &input_image,
                                   int size,
-                                  cv::Mat &out);
+                                  cv::Mat &out,
+                                  float pixel_centre = 0.5f);
 
 
 
