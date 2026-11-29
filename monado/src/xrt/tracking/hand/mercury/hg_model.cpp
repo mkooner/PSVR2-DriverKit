@@ -1600,6 +1600,7 @@ run_keypoint_estimation_unsafe(keypoint_estimation_run_info &info)
 	OnnxWrapper &wrap = *state->wrap;
 
 	struct HandTracking *hgt = info.view->hgt;
+	hgt->from_mercury[info.hand_idx][info.view->view] = true;
 
 	int view_idx = info.view->view;
 	int hand_idx = info.hand_idx;
