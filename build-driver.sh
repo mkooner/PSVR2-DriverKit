@@ -293,9 +293,12 @@ if [ -f "$REPO/launcher-gui/Cargo.toml" ]; then
 fi
 
 if [ "$HAND_TRACKING" = 1 ]; then
-	# Mercury's two models (Monado's hand-tracking-models, master), where Monado looks for them; checked by hash.
+	# Mercury's two models, where Monado looks for them: from Monado's hand-tracking-models, else the same files in their
+	# author's SteamVR driver (a fixed commit). Checked by hash, so it doesn't matter which one answered. Not in our
+	# repository: neither place states a license for them. Without them the driver works, hand tracking stays off.
 	MODELS="${XDG_DATA_HOME:-$HOME/.local/share}/monado/hand-tracking-models"
-	MODELS_URL="https://gitlab.freedesktop.org/monado/utilities/hand-tracking-models/-/raw/master"
+	MODELS_URLS=("https://gitlab.freedesktop.org/monado/utilities/hand-tracking-models/-/raw/master"
+		"https://github.com/moshimeow/mercury_steamvr_driver/raw/e3948ace94a9f2cbd949adf50ffcc082002337cc/src/steamvr_driver/mercury/resources/internal/hand-tracking-models")
 	mkdir -p "$MODELS"
 	for m in "grayscale_detection_160x160.onnx 1f1a039a266e13dc186bb884430ebd9c8216bdda680ab08a533d4c671f27ed36" \
 		"grayscale_keypoint_jan18.onnx 40c0daa598cedb993b54fff17685231b7465d6db342656c401b01c2029efd1d5"; do
@@ -304,14 +307,22 @@ if [ "$HAND_TRACKING" = 1 ]; then
 		if [ -f "$MODELS/$f" ] && [ "$(sha256sum "$MODELS/$f" | cut -d' ' -f1)" = "$sum" ]; then
 			continue
 		fi
-		if ! curl -sfL -o "$MODELS/$f.part" "$MODELS_URL/$f" ||
-			[ "$(sha256sum "$MODELS/$f.part" | cut -d' ' -f1)" != "$sum" ]; then
+		got=0
+		for url in "${MODELS_URLS[@]}"; do
+			if curl -sfL --connect-timeout 15 --max-time 300 --retry 2 --retry-delay 2 -o "$MODELS/$f.part" "$url/$f" &&
+				[ "$(sha256sum "$MODELS/$f.part" | cut -d' ' -f1)" = "$sum" ]; then
+				mv -f "$MODELS/$f.part" "$MODELS/$f"
+				echo "  hand tracking model $f downloaded into $MODELS (from ${url%%/raw/*})"
+				got=1
+				break
+			fi
 			rm -f "$MODELS/$f.part"
-			echo "ERROR: couldn't download the hand tracking model $f from $MODELS_URL"
-			exit 1
+			echo "  hand tracking model $f: not from ${url%%/raw/*}"
+		done
+		if [ "$got" = 0 ]; then
+			echo "NOTE: couldn't download the hand tracking model $f: the driver works, but hand tracking stays off until it's"
+			echo "      there. Compile again when your internet connection or those servers are back."
 		fi
-		mv -f "$MODELS/$f.part" "$MODELS/$f"
-		echo "  hand tracking model $f downloaded into $MODELS"
 	done
 	# MediaPipe's hand models (in our repository, models/mediapipe; see its NOTICE): the driver uses them when present.
 	cp -f "$REPO"/models/mediapipe/*.onnx "$MODELS/" 2>/dev/null && echo "  MediaPipe hand models copied into $MODELS"
