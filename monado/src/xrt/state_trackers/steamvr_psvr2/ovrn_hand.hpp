@@ -29,6 +29,7 @@
 #include "ovrn_device.hpp"
 #include "ovrn_hand_gestures.hpp"
 #include "ovrn_gesture_state.hpp"
+#include "ovrn_hand_aim.hpp"
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
 #include "ovrn_microgestures.hpp"
@@ -104,6 +105,7 @@ public:
 		m_stat.frames++;
 		if (!inUse() || !m_backend->handJoints(m_hand, now_ns, &j) || !j.active || !j.joint_valid[0]) {
 			m_tracked = false;
+			m_aim.reset();
 			logGestureEvents(m_mp.reset("hand not tracked"), now_ns);
 			setHandGestures(nullptr);
 			releaseFormulaGestures();
@@ -132,7 +134,9 @@ public:
 		}
 		m_tracked = true;
 		const skel::Gestures g = skel::gestures(in_root, j.radius);
-		updateTip(in_root);
+		if (!m_aimOn) {
+			updateTip(in_root);
+		}
 		updatePoke(in_root);
 		/*
 		 * MediaPipe's gesture measurements when the hand tracker has them (MERCURY_MEDIAPIPE_GESTURES): pinch and
@@ -257,6 +261,9 @@ public:
 		m_stat.system_was = m_systemOn;
 
 		skel::Gestures out = g;
+		if (m_aimOn) {
+			updateAim(j, now_ns, sample, mp_on);
+		}
 		if (mp_on) {
 			// Trigger = pinch, grip = fist (the dashboard gesture is an open palm: neither).
 			const gest::State &st = m_mp.state();
@@ -477,6 +484,41 @@ private:
 		setTip(m_tipPos);
 	}
 
+	/*!
+	 * The tip pose from the shoulder and held while a pinch closes (ovrn_hand_aim.hpp; OVRN_HAND_AIM, OVRN_HAND_HOLD),
+	 * given in the hand's frame. VRChat's and other apps' hands come from the palm and the skeleton, which stay.
+	 */
+	void
+	updateAim(const HandJoints &j, int64_t now_ns, const gest::Sample &sample, bool mp_on)
+	{
+		TrackedPose head;
+		if (!j.joint_valid[7] || !m_backend->headPose(now_ns, &head) || !head.position_valid) {
+			return;
+		}
+		const auto v = [](const Vec3 &p) { return aim::V{(float)p.x, (float)p.y, (float)p.z}; };
+		const auto q = [](const Quat &r) { return aim::Q{(float)r.w, (float)r.x, (float)r.y, (float)r.z}; };
+		aim::In in;
+		in.t_ns = now_ns;
+		in.head = v(head.pose.position);
+		in.head_rot = q(head.pose.orientation);
+		in.knuckle = v(j.joint[7].position);
+		in.palm_rot = q(j.joint[0].orientation);
+		using namespace xrt::tracking::hand::mercury::gesture;
+		in.pinch_known = mp_on && sample.valid && sample.features_valid;
+		in.thumb_index = sample.features[F_THUMB_INDEX];
+		in.pinch_on = m_pinchOn;
+		in.pinched = mp_on && m_mp.state().pinch;
+		const bool held = m_aim.holding();
+		const aim::Ray ray = m_aim.update(in);
+		m_aimHolds += !held && m_aim.holding() ? 1 : 0;
+		const aim::Q inv = aim::conj(in.palm_rot);
+		const aim::V p = aim::rotate(inv, ray.pos - v(j.joint[0].position));
+		const aim::Q r = inv * aim::looking(ray.dir);
+		const aim::V x = aim::rotate(r, {1, 0, 0}), y = aim::rotate(r, {0, 1, 0}), z = aim::rotate(r, {0, 0, 1});
+		const vr::HmdMatrix34_t m = {{{x.x, y.x, z.x, p.x}, {x.y, y.y, z.y, p.y}, {x.z, y.z, z.z, p.z}}};
+		vr::VRDriverInput()->UpdatePoseComponent(m_poseTip, &m, 0.0);
+	}
+
 	void
 	setTip(skel::detail::V p)
 	{
@@ -523,6 +565,11 @@ private:
 				    m_handGestureClicks[2], m_handGestureClicks[3], m_handGestureClicks[4], m_handGestureClicks[5]);
 				for (uint32_t &c : m_handGestureClicks) {
 					c = 0;
+				}
+				if (m_aimOn) {
+					log("ovrn: %s hand laser (10 s): held for a pinch %u times\n", m_hand == Hand::Left ? "left" : "right",
+					    m_aimHolds);
+					m_aimHolds = 0;
 				}
 				log("ovrn: %s hand formula gestures (10 s presses): palm pinch %u, poke ready %u, thumb tap %u, double "
 				    "tap %u, swipe left %u, right %u, forward %u, back %u; palm angle now %.0f deg (limit %.0f); pinch "
@@ -581,6 +628,15 @@ private:
 	{
 		const char *v = std::getenv(name);
 		return v != nullptr && (v[0] == '1' || v[0] == 'y' || v[0] == 't');
+	}
+
+	static aim::Aim
+	makeAim(bool left)
+	{
+		aim::Aim a(left);
+		a.from_shoulder = envFlag("OVRN_HAND_AIM");
+		a.hold_on_pinch = envFlag("OVRN_HAND_HOLD");
+		return a;
 	}
 
 	static float
@@ -863,6 +919,10 @@ private:
 	vr::VRInputComponentHandle_t m_poseRaw = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t m_poseGrip = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t m_poseTip = vr::k_ulInvalidInputComponentHandle;
+	aim::Aim m_aim = makeAim(m_hand == Hand::Left);
+	const bool m_aimOn = envFlag("OVRN_HAND_AIM") || envFlag("OVRN_HAND_HOLD");
+	float m_pinchOn = gest::rules::pinchOn(gestureRules(), m_hand == Hand::Left ? 0 : 1); //!< the formula pinch's threshold (thumb_index)
+	uint32_t m_aimHolds = 0;   //!< times the laser was held for a pinch (10 s log)
 	skel::detail::V m_tipPos{0.0f, 0.0f, -0.08f};
 	bool m_triggerOn = false, m_gripOn = false, m_tracked = false, m_systemOn = false;
 	//! Joint gestures' system pinch: its click state and since when it's held (0: not held).
@@ -907,6 +967,10 @@ private:
 			std::string note;
 			gest::rules::Config cfg = gest::rules::loadConfig(gest::rules::kDefaultConfig, &note);
 			log("ovrn: gesture rules: %s\n", note.c_str());
+			if (envFlag("OVRN_PINCH_GAP")) {
+				gest::rules::widenPinch(&cfg);
+				log("ovrn: gesture rules: wider gap between pinch on and off (OVRN_PINCH_GAP)\n");
+			}
 			static const char *const hn[2] = {"left", "right"};
 			for (int h = 0; h < 2; h++) {
 				for (const gest::rules::Gesture &g : cfg.hands[h].gestures) {

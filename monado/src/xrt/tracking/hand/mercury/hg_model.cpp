@@ -9,6 +9,7 @@
 
 // Many C api things were stolen from here (MIT license):
 // https://github.com/microsoft/onnxruntime-inference-examples/blob/main/c_cxx/fns_candy_style_transfer/fns_candy_style_transfer.c
+#include "util/u_debug.h"
 #include "hg_sync.hpp"
 #include "hg_gesture_geometry.hpp"
 #include "hg_stereographic_unprojection.hpp"
@@ -25,6 +26,9 @@
 #include <array>
 
 namespace xrt::tracking::hand::mercury {
+
+//! Smooth MediaPipe's marks before the 3D fit (hg_mark_filter.hpp).
+DEBUG_GET_ONCE_BOOL_OPTION(mercury_mediapipe_smooth, "MERCURY_MEDIAPIPE_SMOOTH", false)
 
 using namespace xrt::auxiliary::onnx;
 
@@ -420,6 +424,8 @@ detect_in(HandTracking *hgt,
 struct detection_tile_job
 {
 	ht_view *view;
+	const cv::Mat *image;
+	bool mirror;
 	int input_idx;
 	int x0, y0, tw, th;
 	float conf[2];
@@ -435,11 +441,11 @@ run_detection_tile(void *ptr)
 	HandTracking *hgt = view->hgt;
 	job->conf[0] = job->conf[1] = 0.0f;
 	try {
-		cv::Mat crop = view->run_model_on_this(cv::Rect(job->x0, job->y0, job->tw, job->th));
-		// No mirrored pass on the crops: the left hand wasn't missed for being a left hand (mirrored, it wasn't
-		// found as a right hand either), only for being small; it halves their cost.
+		cv::Mat crop = (*job->image)(cv::Rect(job->x0, job->y0, job->tw, job->th));
+		// The mirrored pass (left hands by the model's right hand) only while the left hand is missing: it doubles the cost.
 		detect_in(hgt, &view->detection, job->input_idx, crop, view->camera_info.camera_orientation, job->conf,
-		          job->center, job->size, nullptr, hgt->tuneable_values.detection_tile_mirror);
+		          job->center, job->size, nullptr,
+		          job->mirror);
 	} catch (const std::exception &e) {
 		HG_ERROR(hgt, "Exception while running a detection tile: %s", e.what());
 		job->conf[0] = job->conf[1] = 0.0f;
@@ -452,16 +458,18 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 	ht_view *view = info->view;
 	HandTracking *hgt = view->hgt;
 	onnx_state *state = &view->detection;
-	cv::Mat &orig_data = view->run_model_on_this;
+	cv::Mat &orig_data = info->image;
 	const enum t_camera_orientation rot = view->camera_info.camera_orientation;
 
 	float conf[2];
 	xrt_vec2 center[2];
 	float size[2];
 	cv::Mat binned_uint8;
-	detect_in(hgt, state, 0, orig_data, rot, conf, center, size, &binned_uint8, true);
+	// Only for hands that are missing: a tracked hand's detection isn't used.
+	const bool *look = info->look;
+	detect_in(hgt, state, 0, orig_data, rot, conf, center, size, &binned_uint8, look[0]);
 	for (int h = 0; h < 2; h++) {
-		detection_log("D,%lld,%d,-1,%d,%.4f,%.1f,%.1f,%.1f\n", (long long)hgt->current_frame_timestamp, view->view, h,
+		detection_log("D,%lld,%d,-1,%d,%.4f,%.1f,%.1f,%.1f\n", (long long)info->frame_ns, view->view, h,
 		              conf[h], center[h].x, center[h].y, size[h]);
 	}
 
@@ -495,8 +503,8 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 	 * missing hand is searched in full every nine frames (0.15 s at 60 Hz) for one or two more detector runs a frame.
 	 */
 	const int tiles = hgt->tuneable_values.detection_tiles;
-	if (tiles >= 2 && (conf[0] < hgt->tuneable_values.acquire_confidence ||
-	                   conf[1] < hgt->tuneable_values.acquire_confidence)) {
+	if (tiles >= 2 && ((look[0] && conf[0] < hgt->tuneable_values.acquire_confidence) ||
+	                   (look[1] && conf[1] < hgt->tuneable_values.acquire_confidence))) {
 		const int W = orig_data.cols, H = orig_data.rows;
 		const int tw = (int)(W * hgt->tuneable_values.detection_tile_fraction);
 		const int th = (int)(H * hgt->tuneable_values.detection_tile_fraction);
@@ -514,6 +522,8 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 			const int ix = t % tiles, iy = t / tiles;
 			jobs[k] = {};
 			jobs[k].view = view;
+			jobs[k].image = &orig_data;
+			jobs[k].mirror = hgt->tuneable_values.detection_tile_mirror && look[0];
 			jobs[k].input_idx = 1 + k;
 			jobs[k].x0 = (W - tw) * ix / (tiles - 1);
 			jobs[k].y0 = (H - th) * iy / (tiles - 1);
@@ -562,7 +572,7 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 		for (int k = 0; k < n; k++) {
 			for (int h = 0; h < 2; h++) {
 				if (jobs[k].conf[h] > 0.1f) {
-					detection_log("D,%lld,%d,%d,%d,%.4f,%.1f,%.1f,%.1f\n", (long long)hgt->current_frame_timestamp,
+					detection_log("D,%lld,%d,%d,%d,%.4f,%.1f,%.1f,%.1f\n", (long long)info->frame_ns,
 					              view->view, k, h, jobs[k].conf[h],
 					              jobs[k].center[h].x + jobs[k].x0, jobs[k].center[h].y + jobs[k].y0, jobs[k].size[h]);
 				}
@@ -604,7 +614,7 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 			}
 			char path[1024];
 			snprintf(path, sizeof(path), "%s/tile_%04d_v%d_%lld_whole_L%.2f_R%.2f.png", tile_dump, idx, view->view,
-			         (long long)hgt->current_frame_timestamp, conf_before[0], conf_before[1]);
+			         (long long)info->frame_ns, conf_before[0], conf_before[1]);
 			cv::imwrite(path, img);
 		}
 	}
@@ -616,11 +626,11 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 			output.hand_detection_confidence = conf[hand_idx];
 			output.center_px = center[hand_idx];
 			output.size_px = size[hand_idx];
-			if (hgt->debug_scribble) {
+			if (!info->background && hgt->debug_scribble) {
 				handSquare(view->debug_out_to_this, output.center_px, output.size_px, PINK);
 			}
 		}
-		if (hgt->debug_scribble) {
+		if (!info->background && hgt->debug_scribble) {
 			// note: this will multiply the model outputs by 255, don't do anything with them after this.
 			int top_of_rect_y = kVisSpacerSize;
 			int left_of_rect_x = kVisSpacerSize + ((kKeypointInputSize + kVisSpacerSize) * 4);
@@ -1371,6 +1381,31 @@ mediapipe_remember(HandTracking *hgt)
 	}
 }
 
+/*!
+ * Smooths the marks that go to the 3D fit (the crop turns and moves every frame, so as camera directions). The gestures
+ * and the track check read mp_outputs, which stay as MediaPipe gave them.
+ */
+static void
+smooth_marks(MarkFilter &filter, int64_t frame_ns, const projection_instructions &instr, MLOutput2D &px_coord)
+{
+	Marks marks;
+	for (int i = 0; i < 21; i++) {
+		const float x = instr.flip ? -px_coord[i].pos_2d.x : px_coord[i].pos_2d.x;
+		const Eigen::Vector3f d = instr.rot_quat * stereographic_unprojection(x * instr.stereographic_radius,
+		                                                                      px_coord[i].pos_2d.y *
+		                                                                          instr.stereographic_radius);
+		marks[i] = {d.x(), d.y(), d.z()};
+	}
+	filter.filter(frame_ns, marks);
+	for (int i = 0; i < 21; i++) {
+		const Eigen::Vector3f d =
+		    instr.rot_quat.conjugate() * Eigen::Vector3f(marks[i][0], marks[i][1], marks[i][2]);
+		const float k = 1.0f / ((1.0f - d.z()) * instr.stereographic_radius);
+		px_coord[i].pos_2d.x = (instr.flip ? -d.x() : d.x()) * k;
+		px_coord[i].pos_2d.y = d.y() * k;
+	}
+}
+
 //! Mercury's keypoint step with MediaPipe's landmark model (hg_tuneable_values::mediapipe_keypoints).
 static void
 run_keypoint_estimation_mediapipe(keypoint_estimation_run_info &info, bool for_fit = true)
@@ -1439,6 +1474,14 @@ run_keypoint_estimation_mediapipe(keypoint_estimation_run_info &info, bool for_f
 		instr.rot_quat = direction(moved, twist);
 	}
 	present = mediapipe_run(info, instr, px_coord, crop);
+	if (for_fit && debug_get_bool_option_mercury_mediapipe_smooth()) {
+		MarkFilter &filter = hgt->mp_filter[hand_idx][view_idx];
+		if (present >= hgt->tuneable_values.mediapipe_presence) {
+			smooth_marks(filter, (int64_t)hgt->current_frame_timestamp, instr, px_coord);
+		} else {
+			filter.reset();
+		}
+	}
 	if (hgt->pinch_image && !crop.empty() && present >= hgt->tuneable_values.mediapipe_presence) {
 		hgt->mp_outputs[hand_idx][view_idx].pinch =
 		    pinch_image_run(&info.view->pinch_img[hand_idx], crop, hand_idx == 0);
@@ -1580,6 +1623,7 @@ run_keypoint_estimation_unsafe(keypoint_estimation_run_info &info)
 	float twist = 0;
 
 	if (output.provenance == ROIProvenance::HAND_DETECTION) {
+		hgt->mp_filter[hand_idx][view_idx].reset(); // a hand just found: another one, perhaps
 
 		xrt_vec3 center;
 

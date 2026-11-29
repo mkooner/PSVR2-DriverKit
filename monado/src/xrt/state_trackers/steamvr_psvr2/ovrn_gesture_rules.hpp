@@ -409,6 +409,44 @@ private:
 	int64_t m_lastT = 0;
 };
 
+//! The formula pinch's thumb-to-index thresholds (nullptr: none).
+inline Term *
+pinchTerm(Config *c, int hand)
+{
+	for (Gesture &g : c->hands[hand].gestures) {
+		for (Term &t : g.terms) {
+			if (g.enabled && g.output == Output::Pinch && t.below &&
+			    t.feature == xrt::tracking::hand::mercury::gesture::F_THUMB_INDEX) {
+				return &t;
+			}
+		}
+	}
+	return nullptr;
+}
+
+inline float
+pinchOn(const Config &c, int hand)
+{
+	Config copy = c;
+	const Term *t = pinchTerm(&copy, hand);
+	return t != nullptr ? t->on : 0.5f;
+}
+
+/*!
+ * A pinch ends later: in the sessions of 2026-11-25 to 29 the right hand pinched again within 0.35 s of 209 of 701
+ * releases, 78% of them never having opened past 0.60 (38% of the other releases); the left 64 of 257, 72% within 0.64.
+ */
+inline void
+widenPinch(Config *c)
+{
+	static constexpr float kOff[2] = {0.64f, 0.60f};
+	for (int h = 0; h < 2; h++) {
+		if (Term *t = pinchTerm(c, h); t != nullptr && t->off < kOff[h] && t->on < kOff[h]) {
+			t->off = kOff[h];
+		}
+	}
+}
+
 //! The config file's path ($XDG_CONFIG_HOME or ~/.config, then monado/psvr2-gestures.json); empty without a home.
 inline std::string
 configPath()
