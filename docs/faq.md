@@ -33,8 +33,8 @@ NVIDIA is tested. Intel Arc runs, without async reprojection. AMD is expected to
 session yet. See [compatibility](compatibility.md).
 
 ### Is hand tracking supported?
-Experimentally: bare-hand tracking with the headset's cameras (Monado's Mercury tracker), off by default, in a
-driver compiled with hand tracking.
+Experimentally: bare-hand tracking with the headset's cameras (Monado's Mercury tracker and MediaPipe's hand
+model) while a controller is off. Compiled in and on by default in SteamVR; turn it off in DriverKit's Settings tab.
 
 ### How is this different from other PS VR2 Linux projects?
 See the [project comparison](PROJECT_COMPARISON.md).
