@@ -23,8 +23,9 @@ camera features for the PS VR2. **Undo** puts your previous SteamVR settings bac
 | Headset cameras in SteamVR | `on` (default), `noimages`, `off` | `off` removes the camera from SteamVR completely. |
 | Lighter camera picture | off (default) / on | Half-size picture (1016×508 instead of 2032×1016), for PCs where Room View stutters. |
 
-The driver sends the camera picture 15 times a second while Room View is hidden and at the full rate while it's
-shown, to keep SteamVR's uploads to the GPU small.
+The driver sends the camera picture 15 times a second while Room View is hidden and at the full rate (60) after you
+open it with the headset's function button, to keep SteamVR's uploads to the GPU small. Opened another way, it can stay
+at 15. During SteamVR's room setup it is always 15.
 
 ## Limitations
 
