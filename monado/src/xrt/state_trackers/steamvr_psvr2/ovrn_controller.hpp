@@ -72,6 +72,7 @@ public:
 	void
 	updateInputs()
 	{
+		updateBattery();
 		if (!active() || m_handles.empty()) {
 			return;
 		}
@@ -90,6 +91,30 @@ public:
 			reportInputs("after 2 minutes");
 		}
 		updateSkeleton(n);
+	}
+
+	//! SteamVR's battery for the controller (RunFrame thread): looked at once a second, told when it changes.
+	void
+	updateBattery()
+	{
+		const int64_t now = now_ns();
+		if (!active() || now < m_batteryNextNs) {
+			return;
+		}
+		m_batteryNextNs = now + 1000000000;
+		const bool first = !m_battery.told.known;
+		if (!m_battery.update(now, m_backend->battery(m_hand))) {
+			return;
+		}
+		const BatteryState &b = m_battery.told;
+		vr::CVRPropertyHelpers *p = vr::VRProperties();
+		if (first) {
+			p->SetBoolProperty(container(), vr::Prop_DeviceProvidesBatteryStatus_Bool, true);
+		}
+		p->SetBoolProperty(container(), vr::Prop_DeviceIsCharging_Bool, b.charging);
+		p->SetFloatProperty(container(), vr::Prop_DeviceBatteryPercentage_Float, b.charge);
+		log("ovrn: %s controller battery %.0f%%%s\n", m_hand == Hand::Left ? "left" : "right", b.charge * 100.0f,
+		    b.charging ? ", charging" : "");
 	}
 
 	//! The finger state for the skeleton from this frame's input values (public for the tests).
@@ -403,6 +428,8 @@ private:
 	std::vector<bool> m_changed;
 	uint64_t m_updates = 0;
 	bool m_inputsReported = false;
+	Battery m_battery;           //!< (RunFrame thread)
+	int64_t m_batteryNextNs = 0; //!< (RunFrame thread)
 	int64_t m_activateNs = 0;
 };
 

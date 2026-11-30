@@ -926,6 +926,22 @@ public:
 		return out;
 	}
 
+	BatteryState
+	battery(Hand hand) override
+	{
+		struct xrt_device *xdev = m_hand[(int)hand];
+		BatteryState b;
+		if (xdev == NULL || !xdev->supported.battery_status || !controllerConnected(hand)) {
+			return b;
+		}
+		bool present = false, charging = false;
+		float charge = 0.0f;
+		if (xrt_device_get_battery_status(xdev, &present, &charging, &charge) == XRT_SUCCESS && present) {
+			b = {true, charging, charge};
+		}
+		return b;
+	}
+
 	//! The values read by the last runFrame (update_inputs runs there, once per SteamVR frame).
 	size_t
 	controllerInputs(Hand hand, float *out, size_t max) override

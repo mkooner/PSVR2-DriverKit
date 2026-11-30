@@ -46,6 +46,7 @@ endif()
 
 if(XRT_FEATURE_STEAMVR_PLUGIN)
 	add_subdirectory(steamvr_psvr2)
+	add_subdirectory(steamvr_hand_view)
 endif()
 
 if(XRT_FEATURE_SERVICE

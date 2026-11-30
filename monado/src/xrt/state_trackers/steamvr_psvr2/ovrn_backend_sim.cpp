@@ -193,6 +193,12 @@ public:
 	}
 
 	//! A trigger half pulled, a button that is down in even seconds, a stick pushed left or right by hand.
+	BatteryState
+	battery(Hand hand) override
+	{
+		return {true, hand == Hand::Right, hand == Hand::Left ? 0.35f : 0.85f};
+	}
+
 	size_t
 	controllerInputs(Hand hand, float *out, size_t max) override
 	{
