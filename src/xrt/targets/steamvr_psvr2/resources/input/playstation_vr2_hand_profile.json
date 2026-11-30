@@ -214,6 +214,24 @@
       ],
       "order": 6
     },
+    "/input/dashboard_lock": {
+      "type": "button",
+      "click": true,
+      "binding_image_point": [
+        15,
+        25
+      ],
+      "order": 7
+    },
+    "/input/dashboard_switch": {
+      "type": "button",
+      "click": true,
+      "binding_image_point": [
+        15,
+        25
+      ],
+      "order": 8
+    },
     "/pose/raw": {
       "type": "pose",
       "binding_image_point": [

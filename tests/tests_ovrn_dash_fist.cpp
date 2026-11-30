@@ -183,6 +183,28 @@ TEST_CASE("dash fist: lost for longer, or a gap: starts over, and the button goe
 	CHECK_FALSE(r.f.holding());
 }
 
+TEST_CASE("dash fist: closing wants the palm toward the head, opening doesn't")
+{
+	for (Dashboard d : {Dashboard::Unknown, Dashboard::Open}) {
+		CHECK(inPlace(true, true, d));
+		CHECK_FALSE(inPlace(true, false, d));
+		CHECK_FALSE(inPlace(false, true, d));
+	}
+	CHECK(inPlace(true, false, Dashboard::Closed));
+	CHECK(inPlace(true, true, Dashboard::Closed));
+	CHECK_FALSE(inPlace(false, true, Dashboard::Closed));
+	CHECK_FALSE(inPlace(false, false, Dashboard::Closed));
+	// The three that closed it on 2026-11-29 (20:32:56, 20:33:15, 20:33:18): held 0.5 s, the palm not toward the head.
+	for (int n = 0; n < 3; n++) {
+		Fist f;
+		bool down = false;
+		for (int64_t t = 1000; t < 2500; t += 11) {
+			down = f.update(t * 1000000, true, inPlace(true, false, Dashboard::Open)) || down;
+		}
+		CHECK_FALSE(down);
+	}
+}
+
 TEST_CASE("dash fist: the longest hold, for the log")
 {
 	Run r;

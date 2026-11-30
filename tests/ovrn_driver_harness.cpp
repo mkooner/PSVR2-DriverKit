@@ -10,6 +10,7 @@
  */
 
 #include "openvr_driver.h"
+#include "../src/xrt/state_trackers/steamvr_psvr2/ovrn_hand_share.hpp"
 
 #include <algorithm>
 #include <unistd.h>
@@ -806,14 +807,41 @@ main(int argc, char **argv)
 		check(sprop(1, Prop_RenderModelName_String) == "{vrlink}/rendermodels/shuttlecock",
 		      "hands: the render model SteamVR's own tracked hands use (a pointer marker, no controller drawn)");
 		DriverPose_t first = {};
+		// What the hand renderer reads: in SteamVR's raw tracking universe, so the room transform is in it.
+		ovrn::share::Reader reader;
+		bool shared = true, right_lost = false, ray_ok = false;
 		for (int i = 0; i < 40; i++) {
 			provider->RunFrame();
+			ovrn::share::Hand h[2];
+			if (i == 0) {
+				reader.alive(ovrn::share::nowNs()); // opens it
+			}
+			shared = shared && reader.get(0, h[0]) && reader.get(1, h[1]) && h[0].active == 1 && h[0].valid == 0x3ffffff;
+			right_lost = right_lost || h[1].active == 0;
+			// The laser starts at the index knuckle, as a direction of length 1.
+			const float *d = h[0].ray_dir, *o = h[0].ray_pos, *k = h[0].pos[7];
+			ray_ok = i < 5 || i > 30 ? (std::fabs(std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - 1.0f) < 1e-3f &&
+			                            std::fabs(o[0] - k[0]) + std::fabs(o[1] - k[1]) + std::fabs(o[2] - k[2]) < 0.05f)
+			                         : ray_ok;
+			if (i == 39) {
+				std::lock_guard<std::mutex> l(g_mutex);
+				const DriverPose_t &p = g_poses[1].last;
+				for (int k = 0; k < 3; k++) {
+					shared = shared && std::fabs(h[0].pos[0][k] - (p.vecPosition[k] + p.vecWorldFromDriverTranslation[k])) < 1e-4;
+				}
+				shared = shared && std::fabs(p.vecWorldFromDriverTranslation[1] - 0.25) < 1e-6;
+				// Left hand: the thumb right of the little finger (palm down, fingers ahead).
+				shared = shared && h[0].pos[5][0] > h[0].pos[25][0] && h[1].pos[5][0] < h[1].pos[25][0];
+			}
 			sleep_ms(3);
 			if (i == 2) {
 				std::lock_guard<std::mutex> l(g_mutex);
 				first = g_poses[1].last;
 			}
 		}
+		check(shared, "hands: the hand renderer gets both hands' joints where SteamVR has the hands, left as left");
+		check(right_lost, "hands: and is told when a hand is lost");
+		check(ray_ok, "hands: and gets the laser, where SteamVR has it");
 		{
 			std::lock_guard<std::mutex> l(g_mutex);
 			bool paths = g_skeletons.size() == 2, full = true, valid = true, ranges = true;
@@ -884,6 +912,13 @@ main(int argc, char **argv)
 				}
 			}
 			check(dash && dash_max == 1.0f, "hands: the dashboard's own click, pressed by a pinch");
+			float lock_max = -1e9f, switch_max = -1e9f;
+			for (const Component &c : g_components) {
+				lock_max = c.container == 1001 && c.path == "/input/dashboard_lock/click" ? c.max_value : lock_max;
+				switch_max = c.container == 1001 && c.path == "/input/dashboard_switch/click" ? c.max_value : switch_max;
+			}
+			check(lock_max == 1.0f, "hands: a pinch holds the dashboard's pointer still");
+			check(switch_max == 1.0f, "hands: and asks for the laser while SteamVR hasn't said who has it");
 			check(!has(1001, "/output/haptic", 2) && !has(1002, "/output/haptic", 2), "hands: no vibration output");
 			check(poses, "hands: the driver gives /pose/raw, /pose/grip and /pose/tip (the dashboard's laser)");
 			float tip_z = 0.0f;
