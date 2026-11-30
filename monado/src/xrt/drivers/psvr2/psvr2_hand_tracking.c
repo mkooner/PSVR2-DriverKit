@@ -284,7 +284,8 @@ struct ht_oe
 	bool init;
 	struct xrt_vec3 pos;
 	struct xrt_quat rot;
-	float speed_pos, speed_rot; //!< filtered speeds, m/s and rad/s
+	struct xrt_vec3 vel_pos, vel_rot; //!< filtered velocities, m/s and rad/s
+	float speed_pos;                  //!< vel_pos' length
 };
 
 struct ht_hand_filter
@@ -310,12 +311,12 @@ ht_oe_step(struct ht_oe *f, const struct xrt_pose *in, float dt, float min_cutof
 		f->init = true;
 		f->pos = in->position;
 		f->rot = in->orientation;
-		f->speed_pos = f->speed_rot = 0.0f;
+		f->vel_pos = f->vel_rot = (struct xrt_vec3)XRT_VEC3_ZERO;
+		f->speed_pos = 0.0f;
 		return;
 	}
 	// Position.
 	struct xrt_vec3 d = m_vec3_sub(in->position, f->pos);
-	const float lin_speed = m_vec3_len(d) / dt;
 	// Rotation: the angle between the filtered and the new orientation.
 	struct xrt_quat q = in->orientation;
 	float dot = f->rot.x * q.x + f->rot.y * q.y + f->rot.z * q.z + f->rot.w * q.w;
@@ -323,12 +324,25 @@ ht_oe_step(struct ht_oe *f, const struct xrt_pose *in, float dt, float min_cutof
 		q.x = -q.x, q.y = -q.y, q.z = -q.z, q.w = -q.w;
 		dot = -dot;
 	}
-	const float ang_speed = 2.0f * acosf(fminf(1.0f, dot)) / dt;
-	// Position and rotation are filtered separately, each with its own speed and beta.
-	f->speed_pos += ht_oe_alpha(1.0f, dt) * (lin_speed - f->speed_pos);
-	f->speed_rot += ht_oe_alpha(1.0f, dt) * (ang_speed - f->speed_rot);
+	const float angle = 2.0f * acosf(fminf(1.0f, dot));
+	struct xrt_quat inv, turn;
+	math_quat_invert(&f->rot, &inv);
+	math_quat_rotate(&q, &inv, &turn);
+	const float sine = sqrtf(turn.x * turn.x + turn.y * turn.y + turn.z * turn.z);
+	const float k = sine > 1e-6f ? (turn.w < 0.0f ? -1.0f : 1.0f) * angle / (sine * dt) : 0.0f;
+	/*
+	 * Position and rotation are filtered separately, each with its own speed and beta. The speeds have a direction: a hand
+	 * shaking back and forth isn't a fast one. By their size alone it was, which opened the filter for the shake.
+	 */
+	const float a_speed = ht_oe_alpha(1.0f, dt);
+	const struct xrt_vec3 lin = m_vec3_mul_scalar(d, 1.0f / dt);
+	const struct xrt_vec3 ang = {turn.x * k, turn.y * k, turn.z * k};
+	f->vel_pos = m_vec3_add(f->vel_pos, m_vec3_mul_scalar(m_vec3_sub(lin, f->vel_pos), a_speed));
+	f->vel_rot = m_vec3_add(f->vel_rot, m_vec3_mul_scalar(m_vec3_sub(ang, f->vel_rot), a_speed));
+	f->speed_pos = m_vec3_len(f->vel_pos);
+	const float speed_rot = m_vec3_len(f->vel_rot);
 	const float a_pos = ht_oe_alpha(min_cutoff + beta_pos * f->speed_pos, dt);
-	const float a_rot = ht_oe_alpha(min_cutoff + beta_rot * f->speed_rot, dt);
+	const float a_rot = ht_oe_alpha(min_cutoff + beta_rot * speed_rot, dt);
 	f->pos = m_vec3_add(f->pos, m_vec3_mul_scalar(d, a_pos));
 	struct xrt_quat out;
 	math_quat_slerp(&f->rot, &q, a_rot, &out);
