@@ -313,6 +313,13 @@ struct psvr2_hmd
 	bool xfer_lock_ok;
 	int usb_complete;
 	int usb_active_xfers;
+	//! The streams are being cancelled to be started again (xfer_lock), as usb_complete for the callbacks.
+	bool usb_restarting;
+	//! All transfers were submitted (xfer_lock): the start is watched from then on.
+	bool usb_started;
+	//! Status reports received, whether the headset's own calibration block and SLAM data came (USB thread).
+	uint32_t status_reports;
+	bool seen_calibration, seen_slam;
 
 	/* Status report */
 	struct libusb_transfer *status_xfer;

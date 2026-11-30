@@ -68,6 +68,7 @@
 #include "psvr2.h"
 #include "psvr2_camera_recorder.h"
 #include "psvr2_interface.h"
+#include "psvr2_start_watch.h"
 #include "xrt/xrt_config_drivers.h"
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 #include "psvr2_hand_tracking.h"
@@ -578,7 +579,7 @@ psvr2_usb_xfer_continue(struct libusb_transfer *xfer, const char *type)
 	// Shutting down: a transfer that completed just before its cancellation isn't submitted again (it would never be
 	// cancelled), it ends here like a cancelled one.
 	os_mutex_lock(&hmd->xfer_lock);
-	if (hmd->usb_complete) {
+	if (hmd->usb_complete || hmd->usb_restarting) {
 		hmd->usb_active_xfers--;
 		os_mutex_unlock(&hmd->xfer_lock);
 		return false;
@@ -626,6 +627,7 @@ status_xfer_cb(struct libusb_transfer *xfer)
 	struct psvr2_hmd *hmd = xfer->user_data;
 	os_mutex_lock(&hmd->data_lock);
 	if ((size_t)xfer->actual_length >= sizeof(struct status_record_hdr)) {
+		hmd->status_reports++;
 		PSVR2_TRACE(hmd, "Status - %d bytes", xfer->actual_length);
 		PSVR2_TRACE_HEX(hmd, xfer->buffer, xfer->actual_length);
 
@@ -1085,6 +1087,9 @@ slam_xfer_cb(struct libusb_transfer *xfer)
 	if (!psvr2_usb_xfer_continue(xfer, "SLAM frame")) {
 		return;
 	}
+	if (xfer->actual_length > 0) {
+		((struct psvr2_hmd *)xfer->user_data)->seen_slam = true;
+	}
 
 	struct psvr2_hmd *hmd = xfer->user_data;
 	if (xfer->actual_length > 0) {
@@ -1535,6 +1540,9 @@ calibration_cache_path(struct psvr2_hmd *hmd, char *out, size_t len)
 static void
 take_calibration_block(struct psvr2_hmd *hmd, uint8_t *data, uint32_t size, bool from_cache)
 {
+	if (!from_cache) {
+		hmd->seen_calibration = true;
+	}
 	os_mutex_lock(&hmd->calib_lock);
 	bool parse = true;
 	if (hmd->calib_block == NULL) {
@@ -1663,6 +1671,45 @@ calibration_block_fallback(struct psvr2_hmd *hmd)
 	calibration_block_load_saved(hmd, false);
 }
 
+static void
+psvr2_usb_restart(struct psvr2_hmd *hmd, bool reset);
+
+//! Watches a start for a headset that sends nothing (psvr2_start_watch.h). USB thread.
+static void
+psvr2_watch_start(struct psvr2_hmd *hmd, struct psvr2_start_watch *watch)
+{
+	os_mutex_lock(&hmd->xfer_lock);
+	const bool started = hmd->usb_started;
+	os_mutex_unlock(&hmd->xfer_lock);
+	if (!started || watch->stage >= 3) {
+		return;
+	}
+	const struct psvr2_start_seen seen = {
+	    .status_reports = hmd->status_reports,
+	    .calibration = hmd->seen_calibration,
+	    .camera = hmd->startup_camera,
+	    .slam = hmd->seen_slam,
+	};
+	const enum psvr2_start_action action = psvr2_start_watch_update(watch, os_monotonic_get_ns(), &seen);
+	switch (action) {
+	case PSVR2_START_NOTHING: break;
+	case PSVR2_START_RESTART:
+	case PSVR2_START_RESET:
+		PSVR2_WARN(hmd,
+		           "The headset answers but sends nothing (%u status reports, calibration %s, camera %s, SLAM %s): %s",
+		           seen.status_reports, seen.calibration ? "yes" : "no", seen.camera ? "yes" : "no",
+		           seen.slam ? "yes" : "no",
+		           action == PSVR2_START_RESET ? "resetting its USB connection" : "starting its streams again");
+		psvr2_usb_restart(hmd, action == PSVR2_START_RESET);
+		break;
+	case PSVR2_START_GIVE_UP:
+		PSVR2_ERROR(hmd, "The headset still sends nothing (%u status reports): turn it off and on, then start again",
+		            seen.status_reports);
+		break;
+	case PSVR2_START_REVIVED: PSVR2_WARN(hmd, "The headset sends data again"); break;
+	}
+}
+
 static void *
 psvr2_usb_thread(void *ptr)
 {
@@ -1672,6 +1719,7 @@ psvr2_usb_thread(void *ptr)
 
 	timepoint_ns start_ns = os_monotonic_get_ns();
 	bool calib_checked = false;
+	struct psvr2_start_watch start_watch = {0};
 	os_thread_helper_lock(&hmd->usb_thread);
 	while (os_thread_helper_is_running_locked(&hmd->usb_thread) && !psvr2_usb_is_complete(hmd)) {
 		os_thread_helper_unlock(&hmd->usb_thread);
@@ -1679,6 +1727,8 @@ psvr2_usb_thread(void *ptr)
 		// At most 100 ms per wait, so stopping never depends on the headset sending something.
 		struct timeval wait = {0, 100 * 1000};
 		libusb_handle_events_timeout_completed(hmd->ctx, &wait, &hmd->usb_complete);
+
+		psvr2_watch_start(hmd, &start_watch);
 
 		if (!calib_checked &&
 		    os_monotonic_get_ns() - start_ns > time_s_to_ns(debug_get_float_option_psvr2_calib_wait_s())) {
@@ -1695,6 +1745,10 @@ psvr2_usb_thread(void *ptr)
 	}
 
 	os_thread_helper_unlock(&hmd->usb_thread);
+
+	PSVR2_INFO(hmd, "USB shutdown: stopping the streams (%u status reports, calibration %s, camera %s, SLAM %s)",
+	           hmd->status_reports, hmd->seen_calibration ? "yes" : "no", hmd->startup_camera ? "yes" : "no",
+	           hmd->seen_slam ? "yes" : "no");
 
 	// Shut down USB communication: cancel every transfer, then wait until each has called back (cancelled) before
 	// they're freed, at most 1 s (one pass used to be all, and a transfer still in flight could be freed).
@@ -1714,6 +1768,8 @@ psvr2_usb_thread(void *ptr)
 	}
 	if (left > 0) {
 		PSVR2_WARN(hmd, "USB shutdown: %d transfers still not cancelled after 1 s", left);
+	} else {
+		PSVR2_INFO(hmd, "USB shutdown: all streams stopped");
 	}
 
 	return NULL;
@@ -2143,6 +2199,9 @@ psvr2_usb_start(struct psvr2_hmd *hmd)
 	}
 
 	u_startup_mark("headset: USB streams started");
+	os_mutex_lock(&hmd->xfer_lock);
+	hmd->usb_started = true;
+	os_mutex_unlock(&hmd->xfer_lock);
 	result = true;
 
 out:
@@ -2201,6 +2260,87 @@ psvr2_usb_stop(struct psvr2_hmd *hmd)
 	os_mutex_unlock(&hmd->data_lock);
 
 #undef X
+}
+
+/*!
+ * Cancels every stream, sets the interfaces up as at the start (with @p reset after a USB reset) and submits the same
+ * transfers again. USB thread, between its event handling.
+ */
+static void
+psvr2_usb_restart(struct psvr2_hmd *hmd, bool reset)
+{
+	os_mutex_lock(&hmd->xfer_lock);
+	hmd->usb_restarting = true;
+	os_mutex_unlock(&hmd->xfer_lock);
+
+#define X(xfer)                                                                                                        \
+	if (xfer) {                                                                                                    \
+		libusb_cancel_transfer(xfer);                                                                          \
+	}
+	// Again every round: one that was being submitted again as it was cancelled is caught by the next.
+	int left = 0;
+	const timepoint_ns give_up_ns = os_monotonic_get_ns() + U_TIME_1S_IN_NS;
+	for (;;) {
+		os_mutex_lock(&hmd->data_lock);
+		TRANSFERS_LIST(X, hmd);
+		os_mutex_unlock(&hmd->data_lock);
+		struct timeval wait = {0, 20 * 1000};
+		libusb_handle_events_timeout(hmd->ctx, &wait);
+		os_mutex_lock(&hmd->xfer_lock);
+		left = hmd->usb_active_xfers;
+		const bool stopping = hmd->usb_complete != 0;
+		os_mutex_unlock(&hmd->xfer_lock);
+		if (left <= 0 || stopping || os_monotonic_get_ns() > give_up_ns) {
+			break;
+		}
+	}
+#undef X
+	if (left > 0) {
+		PSVR2_WARN(hmd, "USB restart: %d transfers couldn't be cancelled, leaving the streams as they are", left);
+		os_mutex_lock(&hmd->xfer_lock);
+		hmd->usb_restarting = false;
+		os_mutex_unlock(&hmd->xfer_lock);
+		return;
+	}
+
+	if (reset) {
+		const int res = libusb_reset_device(hmd->dev);
+		PSVR2_WARN(hmd, "USB reset: %s", res == 0 ? "ok" : libusb_error_name(res));
+	}
+	for (size_t i = 0; i < ARRAY_SIZE(interface_list); i++) {
+		const int res = libusb_set_interface_alt_setting(hmd->dev, interface_list[i].interface_no,
+		                                                 interface_list[i].altmode);
+		if (res < 0) {
+			PSVR2_WARN(hmd, "USB restart: setting up the %s interface: %s", interface_list[i].name,
+			           libusb_error_name(res));
+		}
+	}
+
+	os_mutex_lock(&hmd->xfer_lock);
+	hmd->usb_restarting = false;
+	os_mutex_unlock(&hmd->xfer_lock);
+
+	// As psvr2_usb_start: the status stream first, then the camera mode, then the others.
+	int submitted = 0, failed = 0;
+#define X(xfer)                                                                                                        \
+	if (xfer) {                                                                                                    \
+		const int res = libusb_submit_transfer(xfer);                                                          \
+		if (res == 0) {                                                                                        \
+			psvr2_usb_count_xfer(hmd);                                                                     \
+			submitted++;                                                                                   \
+		} else {                                                                                               \
+			PSVR2_WARN(hmd, "USB restart: %s: %s", #xfer, libusb_error_name(res));                         \
+			failed++;                                                                                      \
+		}                                                                                                      \
+	}
+	if (hmd->camera_enable) {
+		psvr2_set_camera_mode(hmd, hmd->camera_mode);
+	}
+	os_mutex_lock(&hmd->data_lock);
+	TRANSFERS_LIST(X, hmd);
+	os_mutex_unlock(&hmd->data_lock);
+#undef X
+	PSVR2_WARN(hmd, "USB restart: %d streams submitted again, %d failed", submitted, failed);
 }
 
 void
@@ -2435,6 +2575,42 @@ psvr2_hmd_get_timing_event_source(struct psvr2_hmd *hmd)
 }
 
 
+/*!
+ * A headset that was only just plugged in or turned on answers with an empty serial number and lens calibration. Started
+ * like that (2026-11-29 17:53:24, 0.2 s after USB saw it) it ran with the default lens, and SteamVR took it for another
+ * headset. Waits until it has its serial number, at most 5 s; then 1 s more for the lens calibration.
+ */
+static void
+psvr2_wait_ready(struct psvr2_hmd *hmd)
+{
+	const timepoint_ns begin_ns = os_monotonic_get_ns();
+	timepoint_ns serial_ns = 0;
+	bool waited = false;
+	for (;;) {
+		struct pkt_firmware_info info = {0};
+		uint8_t lens[0x100] = {0};
+		const bool serial = get_firmware_info(hmd, &info) && psvr2_serial_known(info.pcb_id, sizeof(info.pcb_id));
+		const bool lens_ok = serial && get_psvr2_control(hmd, 0x8f, 1, lens, sizeof lens) && lens[0] >= 4;
+		const timepoint_ns now = os_monotonic_get_ns();
+		if (serial && serial_ns == 0) {
+			serial_ns = now;
+		}
+		if (psvr2_ready_stop_waiting(serial, lens_ok, now - begin_ns, serial ? now - serial_ns : 0)) {
+			if (waited) {
+				PSVR2_WARN(hmd, "Waited %.1f s for the headset to be ready: serial number %s, lens calibration %s",
+				           time_ns_to_s(now - begin_ns), serial ? "ok" : "missing", lens_ok ? "ok" : "missing");
+			}
+			return;
+		}
+		if (!waited) {
+			PSVR2_WARN(hmd, "The headset isn't ready yet (serial number %s, lens calibration %s): waiting",
+			           serial ? "ok" : "missing", lens_ok ? "ok" : "missing");
+		}
+		waited = true;
+		os_nanosleep(100 * U_TIME_1MS_IN_NS);
+	}
+}
+
 struct xrt_device *
 psvr2_hmd_create(struct xrt_prober_device *xpdev)
 {
@@ -2488,6 +2664,8 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	if (!psvr2_usb_open(hmd, xpdev)) {
 		goto cleanup;
 	}
+
+	psvr2_wait_ready(hmd);
 
 	psvr2_constellation_tracking_source_create(hmd, &hmd->constellation_origin_source);
 
@@ -2700,7 +2878,8 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	hmd->brightness = initial_brightness;
 
 	struct pkt_firmware_info firmware_info;
-	if (get_firmware_info(hmd, &firmware_info)) {
+	if (get_firmware_info(hmd, &firmware_info) &&
+	    psvr2_serial_known(firmware_info.pcb_id, sizeof(firmware_info.pcb_id))) {
 		snprintf(hmd->base.serial, XRT_DEVICE_NAME_LEN, "%.*s", (int)sizeof(firmware_info.pcb_id),
 		         firmware_info.pcb_id);
 		hmd->calib_serial_known = true;
