@@ -23,6 +23,8 @@
 #include <fstream>
 #include <thread>
 
+#include <unistd.h>
+
 using Catch::Approx;
 
 namespace {
@@ -397,6 +399,163 @@ TEST_CASE("ovrn camera: a recorded frame (OVRN_CAMERA_TEST_RECORDING)")
 	pgm.write(reinterpret_cast<const char *>(nv12.data()), (std::streamsize)2 * W * H);
 	printf("recorded frame decoded: mean brightness %.1f / 255 (after gamma)\n", mean);
 	CHECK(mean > 20.0);
+}
+
+namespace {
+
+struct LogFile
+{
+	char path[32] = "/tmp/ovrn_ring_XXXXXX";
+	LogFile()
+	{
+		const int fd = mkstemp(path);
+		REQUIRE(fd >= 0);
+		close(fd);
+	}
+	~LogFile()
+	{
+		unlink(path);
+	}
+	void
+	add(const char *text)
+	{
+		FILE *f = fopen(path, "a");
+		REQUIRE(f != nullptr);
+		fputs(text, f);
+		fclose(f);
+	}
+};
+
+const char *const kWrap = "Sun Nov 29 2026 19:34:01.059836 [Info] - Ring Buffer Wrapped!\n";
+
+//! @p n pictures through the whole path to SteamVR.
+void
+send(FakeBackend &backend, int n)
+{
+	static int64_t t = 1000000000;
+	const std::vector<uint8_t> p = pair(100, 100, 10);
+	for (int i = 0; i < n; i++) {
+		t += 17000000;
+		backend.fn(p.data(), p.size(), t);
+		std::this_thread::sleep_for(std::chrono::milliseconds(40));
+	}
+}
+
+} // namespace
+
+TEST_CASE("ring log: only what's written from the start on, a line in pieces, no log")
+{
+	LogFile file;
+	file.add(kWrap);
+	ovrn::RingLog log(file.path);
+	CHECK_FALSE(log.wrapped()); // not started
+	REQUIRE(log.start());
+	CHECK_FALSE(log.wrapped()); // the old one
+	file.add("Sun Nov 29 2026 19:34:01.0 [Info] - something else\n");
+	CHECK_FALSE(log.wrapped());
+	file.add("Sun Nov 29 2026 19:34:01.059836 [Info] - Ring Buf");
+	CHECK_FALSE(log.wrapped());
+	file.add("fer Wrapped!\n");
+	CHECK(log.wrapped());
+	CHECK_FALSE(log.wrapped()); // said once
+	for (int i = 0; i < 400; i++) {
+		file.add("a line of something, so that it's more than one read\n");
+	}
+	file.add(kWrap);
+	file.add("and something after it\n");
+	CHECK(log.wrapped());
+	file.add(kWrap);
+	REQUIRE(log.start());
+	CHECK_FALSE(log.wrapped());
+	ovrn::RingLog none, missing("/nonexistent/vrcompositor.txt");
+	CHECK_FALSE(none.start());
+	CHECK_FALSE(missing.start());
+	CHECK_FALSE(missing.wrapped());
+}
+
+TEST_CASE("ovrn camera: closed, the pictures go on until SteamVR's transfer buffer has started over")
+{
+	LogFile file;
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	cam.setRingLog(file.path);
+	auto rate = [&] { return cam.deliveryRate() > 59.0 ? 60 : (cam.deliveryRate() > 0.0 ? 15 : 0); };
+	const int64_t ms = 1000000, s = 1000 * ms;
+	int64_t now = 100 * s;
+
+	cam.constructRoomView(true, false);
+	CHECK(rate() == 0); // none was ever sent: nothing to wait for
+	cam.readerCheck(true, now);
+	cam.constructRoomView(true, true);
+	cam.constructRoomView(true, false);
+	CHECK(rate() == 0); // opened, but no picture went
+	cam.constructRoomView(true, true);
+	file.add(kWrap);
+	send(backend, 8);
+
+	// Closed: goes on, whatever is asked meanwhile, and stops once it has started over.
+	cam.constructRoomView(true, false);
+	CHECK(rate() == 60);
+	for (int i = 0; i < 80; i++, now += 16 * ms) {
+		cam.frame(now);
+		cam.constructRoomView(true, false);
+		REQUIRE(rate() == 60);
+	}
+	file.add(kWrap);
+	cam.frame(now);
+	CHECK(rate() == 0);
+	cam.frame(now += 16 * ms);
+	CHECK(rate() == 0);
+
+	// Closed with next to nothing sent since: at once.
+	cam.constructRoomView(true, true);
+	send(backend, 2);
+	cam.constructRoomView(true, false);
+	CHECK(rate() == 0);
+
+	// SteamVR never says so: a little over the 1.45 s the pictures take to fill it, no longer.
+	cam.constructRoomView(true, true);
+	send(backend, 8);
+	cam.constructRoomView(true, false);
+	int64_t from = now;
+	cam.frame(now);
+	while (rate() == 60 && now - from < 10 * s) {
+		cam.frame(now += 16 * ms);
+	}
+	CHECK(now - from > 1600 * ms);
+	CHECK(now - from < 1900 * ms);
+	CHECK(rate() == 0);
+
+	// Opened again meanwhile: stays on, and a wrap then is nothing.
+	cam.constructRoomView(true, true);
+	send(backend, 8);
+	cam.constructRoomView(true, false);
+	cam.frame(now);
+	cam.constructRoomView(true, true);
+	file.add(kWrap);
+	cam.frame(now += 5 * s);
+	CHECK(rate() == 60);
+
+	// SteamVR is about to upload a lot: stops at once, and goes on with it when that's over.
+	cam.constructRoomView(true, false);
+	CHECK(rate() == 60);
+	cam.pauseUploads(now, "test");
+	CHECK(rate() == 0);
+	cam.frame(now += ovrn::Camera::kUploadPauseNs - ms);
+	CHECK(rate() == 0);
+	cam.frame(now += 2 * ms);
+	CHECK(rate() == 60);
+	file.add(kWrap);
+	cam.frame(now += 16 * ms);
+	CHECK(rate() == 0);
+
+	// No log: as before, at once.
+	cam.setRingLog("");
+	cam.constructRoomView(true, true);
+	send(backend, 8);
+	cam.constructRoomView(true, false);
+	CHECK(rate() == 0);
+	cam.shutdown();
 }
 
 TEST_CASE("ovrn camera: streams while SteamVR's frame queue has a reader (Room View never calls StartVideoStream)")

@@ -26,6 +26,7 @@
 
 #pragma once
 
+#include "ovrn_ring_log.hpp"
 #include "ovrn_backend.hpp"
 #include "ovrn_log.hpp"
 #include "ovrn_steamvr_internal.hpp"
@@ -69,6 +70,15 @@ public:
 	 * sent before are in the buffer already.
 	 */
 	static constexpr int64_t kUploadPauseNs = 3 * 1000000000LL;
+	/*!
+	 * Stopping leaves SteamVR's transfer buffer wherever it happens to be, and near its end the next larger upload that
+	 * isn't a picture aborts the compositor (ovrn_ring_log.hpp; 2026-11-29 19:34: Room View closed at about 96%, abort
+	 * 8.6 s later). So once Room View is closed the pictures go on until one has started the buffer over: at most as
+	 * long as they take to fill it once, and this much more.
+	 */
+	static constexpr double kDrainMargin = 1.2;
+	//! Pictures sent after the last start over that are too few to matter (the ones under way then).
+	static constexpr uint64_t kDrainMinPictures = 4;
 	static constexpr int64_t kRoomSetupNs = 180 * 1000000000LL; //!< room setup without an end: over after this
 
 	Camera(Backend *backend, const CameraInfo &info) : m_backend(backend), m_info(info)
@@ -689,7 +699,14 @@ public:
 		updateRate(why);
 	}
 
-	//! Once per RunFrame: a pause that is over, room setup that never reported its end.
+	//! SteamVR's compositor log, see kDrainMargin (RunFrame thread; empty: pictures stop at once).
+	void
+	setRingLog(std::string path)
+	{
+		m_ringLog.setPath(std::move(path));
+	}
+
+	//! Once per RunFrame: a pause that is over, room setup that never reported its end, the last pictures' end.
 	void
 	frame(int64_t now)
 	{
@@ -699,6 +716,15 @@ public:
 		if (m_pauseUntilNs != 0 && now >= m_pauseUntilNs) {
 			m_pauseUntilNs = 0;
 			updateRate("pause over");
+		}
+		if (m_draining) {
+			if (m_drainUntilNs == 0) {
+				m_drainUntilNs = now + drainNs();
+			}
+			const bool wrapped = m_ringLog.wrapped();
+			if (wrapped || now >= m_drainUntilNs) {
+				endDrain(wrapped ? "SteamVR's transfer buffer is at its start" : "SteamVR didn't say its transfer buffer started over");
+			}
 		}
 	}
 
@@ -765,10 +791,38 @@ private:
 		} else if (m_construct != Construct::Off) {
 			rate = Rate::Reduced;
 		}
+		if (rate != Rate::None || m_pauseUntilNs != 0) {
+			m_draining = false;
+			m_ringLog.close();
+		} else if (!m_draining && m_running.load() && m_sequence.load() > m_drainedSeq + kDrainMinPictures &&
+		           m_ringLog.start()) {
+			m_draining = true;
+			m_drainUntilNs = 0; // from the next frame() on
+			log("ovrn: camera picture goes on until SteamVR's transfer buffer starts over (%s)\n", why);
+		}
+		if (m_draining) {
+			rate = Rate::Full;
+		}
 		if (m_rate.exchange(rate) != rate) {
 			log("ovrn: camera picture %s (%s)\n",
 			    rate == Rate::Full ? "at the full rate" : (rate == Rate::Reduced ? "at 15 a second" : "not sent"), why);
 		}
+	}
+
+	//! How long the pictures take to fill the buffer once, with the margin.
+	int64_t
+	drainNs() const
+	{
+		return (int64_t)(kDrainMargin * RingLog::kRingBytes / (double)m_frameBytes / kRate * 1e9);
+	}
+
+	void
+	endDrain(const char *why)
+	{
+		m_draining = false;
+		m_ringLog.close();
+		m_drainedSeq = m_sequence.load();
+		updateRate(why);
 	}
 
 	//! USB thread: keep the newest pair for the worker (a pair still waiting is replaced, never queued up).
@@ -919,6 +973,10 @@ private:
 	bool m_wantFull = false;             //!< (RunFrame thread) Room View open, as far as known
 	int64_t m_roomSetupUntilNs = 0;      //!< (RunFrame thread) room setup running until then; 0 = not
 	int64_t m_pauseUntilNs = 0;          //!< (RunFrame thread) pauseUploads until then; 0 = not
+	RingLog m_ringLog;                   //!< (RunFrame thread)
+	bool m_draining = false;             //!< (RunFrame thread) Room View is closed, pictures until the buffer wraps
+	int64_t m_drainUntilNs = 0;          //!< (RunFrame thread) at the latest; 0 = not set yet
+	uint64_t m_drainedSeq = 0;           //!< (RunFrame thread) m_sequence at the end of the last drain
 	int64_t m_lastDeliveredNs = 0; //!< (worker thread) exposure of the last pair sent to SteamVR
 
 	std::mutex m_inMutex; //!< the pair waiting for the worker
