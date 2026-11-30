@@ -18,7 +18,7 @@
 void
 sense_disconnect(const char addresses[][SENSE_ADDRESS_SIZE], int count)
 {
-	// Both at once: each waits up to a second for the Bluetooth service, and who stopped us doesn't wait for ever.
+	// Both at once: each takes the Bluetooth service 2 s, and who stopped us doesn't wait for ever.
 	std::vector<std::thread> threads;
 	for (int i = 0; i < count; i++) {
 		const std::string address = addresses[i];
@@ -27,7 +27,7 @@ sense_disconnect(const char addresses[][SENSE_ADDRESS_SIZE], int count)
 		}
 		threads.emplace_back([address] {
 			std::string why;
-			if (ovrn::bluetooth_disconnect(address, &why)) {
+			if (ovrn::bluetooth_disconnect_and_wait(address, &why)) {
 				U_LOG_I("Sense controller %s disconnected (monado-service stopped)", address.c_str());
 			} else {
 				U_LOG_W("Sense controller %s not disconnected: %s", address.c_str(), why.c_str());

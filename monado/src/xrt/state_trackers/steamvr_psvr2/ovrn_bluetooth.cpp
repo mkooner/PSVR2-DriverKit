@@ -34,6 +34,20 @@ is_bluetooth_address(const std::string &s)
 	return true;
 }
 
+#ifdef XRT_HAVE_DBUS
+//! BlueZ's name of a device: "dev_88_03_4C_C1_17_6F". The prefix is in small letters (it was in capitals until
+//! 2026-11-30: no such device, so nothing was ever disconnected here).
+static std::string
+device_name(const std::string &address)
+{
+	std::string name = address;
+	for (char &c : name) {
+		c = c == ':' ? '_' : (char)std::toupper((unsigned char)c);
+	}
+	return "dev_" + name;
+}
+#endif
+
 bool
 bluetooth_disconnect(const std::string &address, std::string *why)
 {
@@ -62,10 +76,7 @@ bluetooth_disconnect(const std::string &address, std::string *why)
 	 * (and the next start is then in safe mode without our driver). Trying the adapters in turn with 3 s each could
 	 * take 24 s for two controllers when BlueZ was slow to answer.
 	 */
-	std::string dev = "dev_" + address;
-	for (char &c : dev) {
-		c = c == ':' ? '_' : (char)std::toupper((unsigned char)c);
-	}
+	const std::string dev = device_name(address);
 	const int adapters = 4;
 	DBusPendingCall *pending[adapters] = {};
 	for (int adapter = 0; adapter < adapters; adapter++) {
@@ -111,7 +122,8 @@ bluetooth_disconnect(const std::string &address, std::string *why)
 		if (done || !waiting || std::chrono::steady_clock::now() >= deadline) {
 			break;
 		}
-		dbus_connection_read_write(conn, 50);
+		// Dispatched too: an answer only counts as one then.
+		dbus_connection_read_write_dispatch(conn, 50);
 	}
 	for (int adapter = 0; adapter < adapters; adapter++) {
 		if (pending[adapter] != nullptr) {
@@ -129,6 +141,108 @@ bluetooth_disconnect(const std::string &address, std::string *why)
 		*why = last;
 	}
 	return done;
+#endif
+}
+
+#ifdef XRT_HAVE_DBUS
+
+//! Calls @p method and waits. NULL with the reason in @p why if it failed.
+static DBusMessage *
+call(DBusConnection *conn, DBusMessage *msg, int timeout_ms, std::string *why)
+{
+	if (msg == nullptr) {
+		*why = "out of memory";
+		return nullptr;
+	}
+	DBusError err;
+	dbus_error_init(&err);
+	DBusMessage *reply = dbus_connection_send_with_reply_and_block(conn, msg, timeout_ms, &err);
+	dbus_message_unref(msg);
+	if (reply == nullptr) {
+		*why = err.message != nullptr ? err.message : "?";
+		dbus_error_free(&err);
+	}
+	return reply;
+}
+
+//! 1: connected, 0: not, -1: that adapter doesn't have the device.
+static int
+is_connected(DBusConnection *conn, const char *path, std::string *why)
+{
+	const char *interface = "org.bluez.Device1", *property = "Connected";
+	DBusMessage *msg = dbus_message_new_method_call("org.bluez", path, "org.freedesktop.DBus.Properties", "Get");
+	if (msg != nullptr) {
+		dbus_message_append_args(msg, DBUS_TYPE_STRING, &interface, DBUS_TYPE_STRING, &property, DBUS_TYPE_INVALID);
+	}
+	DBusMessage *reply = call(conn, msg, 1000, why);
+	if (reply == nullptr) {
+		return -1;
+	}
+	int result = -1;
+	DBusMessageIter it, value;
+	if (dbus_message_iter_init(reply, &it) && dbus_message_iter_get_arg_type(&it) == DBUS_TYPE_VARIANT) {
+		dbus_message_iter_recurse(&it, &value);
+		if (dbus_message_iter_get_arg_type(&value) == DBUS_TYPE_BOOLEAN) {
+			dbus_bool_t b = FALSE;
+			dbus_message_iter_get_basic(&value, &b);
+			result = b ? 1 : 0;
+		}
+	}
+	dbus_message_unref(reply);
+	return result;
+}
+
+#endif
+
+bool
+bluetooth_disconnect_and_wait(const std::string &address, std::string *why)
+{
+	if (!is_bluetooth_address(address)) {
+		*why = "not a Bluetooth address";
+		return false;
+	}
+#ifndef XRT_HAVE_DBUS
+	*why = "built without D-Bus support";
+	return false;
+#else
+	dbus_threads_init_default(); // both controllers at once
+	DBusError err;
+	dbus_error_init(&err);
+	DBusConnection *conn = dbus_bus_get_private(DBUS_BUS_SYSTEM, &err);
+	if (conn == nullptr) {
+		*why = std::string("no system D-Bus: ") + (err.message != nullptr ? err.message : "?");
+		dbus_error_free(&err);
+		return false;
+	}
+	dbus_connection_set_exit_on_disconnect(conn, FALSE);
+
+	const std::string dev = device_name(address);
+	bool found = false, connected = false;
+	*why = "no adapter has it";
+	for (int adapter = 0; adapter < 4; adapter++) {
+		char path[96];
+		snprintf(path, sizeof(path), "/org/bluez/hci%d/%s", adapter, dev.c_str());
+		std::string reason;
+		int state = is_connected(conn, path, &reason);
+		found = found || state >= 0;
+		for (int attempt = 0; state == 1 && attempt < 2; attempt++) {
+			DBusMessage *reply =
+			    call(conn, dbus_message_new_method_call("org.bluez", path, "org.bluez.Device1", "Disconnect"), 3500, &reason);
+			if (reply != nullptr) {
+				dbus_message_unref(reply);
+			}
+			// What counts is whether it's gone, with or without an answer.
+			std::string other;
+			state = is_connected(conn, path, &other);
+			if (state == 1) {
+				*why = reply != nullptr ? "BlueZ says it did, but it's still connected" : reason;
+			}
+		}
+		connected = connected || state == 1;
+	}
+	dbus_connection_close(conn);
+	dbus_connection_unref(conn);
+	return found && !connected;
 #endif
 }
 

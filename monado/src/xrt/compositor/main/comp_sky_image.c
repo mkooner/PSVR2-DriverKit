@@ -27,6 +27,12 @@ static const struct comp_sky_choice skies[COMP_SKY_COUNT] = {
     {"giant", {.0252f, .0103f, .0130f}, {.5841f, .2542f, .1221f}},
 };
 
+bool
+comp_sky_is_none(const char *name)
+{
+	return name != NULL && strcmp(name, "none") == 0;
+}
+
 const struct comp_sky_choice *
 comp_sky_find(const char *name)
 {
