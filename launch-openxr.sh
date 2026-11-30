@@ -123,7 +123,8 @@ stop_service() {
 	if kill -0 "$SERVICE_PID" 2>/dev/null; then
 		echo "Stopping monado-service..."
 		kill -INT "$SERVICE_PID" 2>/dev/null
-		for _ in $(seq 1 50); do
+		# It turns the controllers off at the end: 2 s normally, up to 8 s.
+		for _ in $(seq 1 120); do
 			kill -0 "$SERVICE_PID" 2>/dev/null || break
 			sleep 0.1
 		done
