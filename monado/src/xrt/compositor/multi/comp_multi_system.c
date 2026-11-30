@@ -342,10 +342,31 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 	// find first (ordered by bottom to top) active client to retrieve xrt_layer_frame_data
 	const enum xrt_blend_mode blend_mode = find_active_blend_mode(array, count);
 
+	// The background, and whether it takes the apps' place.
+	struct comp_multi_passthrough_input pt_in = {
+	    .have_source = msc->passthrough_source != NULL,
+	    .alpha_blend = blend_mode == XRT_BLEND_MODE_ALPHA_BLEND,
+	};
+	if (pt_in.have_source) {
+		pt_in.presses = msc->passthrough_source->get_button_presses(msc->passthrough_source);
+		pt_in.have_picture = comp_multi_passthrough_is_fresh(
+		    now_ns, __atomic_load_n(&msc->passthrough_source->shown_exposure_ns, __ATOMIC_RELAXED));
+	}
+	for (size_t k = 0; k < count; k++) {
+		const bool alpha = array[k]->delivered.data.env_blend_mode == XRT_BLEND_MODE_ALPHA_BLEND;
+		pt_in.wayvr |= array[k]->xsi.is_wayvr && alpha;
+		pt_in.app |= !array[k]->xsi.is_overlay;
+	}
+	const struct comp_multi_passthrough_output pt = comp_multi_passthrough_update(&msc->passthrough, &pt_in);
+	if (pt.want_camera) {
+		msc->passthrough_source->keep_alive(msc->passthrough_source);
+	}
+
 	const struct xrt_layer_frame_data data = {
 	    .frame_id = system_frame_id,
 	    .display_time_ns = display_time_ns,
 	    .env_blend_mode = blend_mode,
+	    .background = pt.background,
 	};
 	xrt_comp_layer_begin(xc, &data);
 
@@ -353,6 +374,10 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 	for (size_t k = 0; k < count; k++) {
 		struct multi_compositor *mc = array[k];
 		assert(mc != NULL);
+
+		if (pt.hide_apps && !mc->xsi.is_overlay) {
+			continue;
+		}
 
 		for (uint32_t i = 0; i < mc->delivered.layer_count; i++) {
 			struct multi_layer_entry *layer = &mc->delivered.layers[i];
@@ -891,4 +916,14 @@ comp_multi_create_system_compositor(struct xrt_compositor_native *xcn,
 	*out_xsysc = &msc->base;
 
 	return XRT_SUCCESS;
+}
+
+void
+comp_multi_set_passthrough_source(struct xrt_system_compositor *xsysc, struct xrt_passthrough_source *source)
+{
+	struct multi_system_compositor *msc = multi_system_compositor(xsysc);
+
+	os_mutex_lock(&msc->list_and_timing_lock);
+	msc->passthrough_source = source;
+	os_mutex_unlock(&msc->list_and_timing_lock);
 }

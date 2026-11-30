@@ -17,6 +17,20 @@ target_link_libraries(
 		target_instance
 	)
 
+if(XRT_BUILD_DRIVER_PSVR2)
+	# Bluetooth: shared with the SteamVR driver.
+	set(OVRN_DIR "${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2")
+	target_sources(
+		monado-service PRIVATE sense_disconnect.cpp sense_disconnect.h "${OVRN_DIR}/ovrn_bluetooth.cpp"
+		)
+	target_include_directories(monado-service PRIVATE "${OVRN_DIR}")
+	target_link_libraries(monado-service PRIVATE Threads::Threads)
+	if(XRT_HAVE_DBUS)
+		target_link_libraries(monado-service PRIVATE ${DBUS_LIBRARIES})
+		target_include_directories(monado-service SYSTEM PRIVATE ${DBUS_INCLUDE_DIRS})
+	endif()
+endif()
+
 install(TARGETS monado-service RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(XRT_HAVE_SYSTEMD)

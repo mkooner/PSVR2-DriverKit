@@ -64,6 +64,7 @@
 #include "util/u_verify.h"
 
 #include "util/comp_vulkan.h"
+#include "main/comp_passthrough.h"
 #include "main/comp_compositor.h"
 #include "main/comp_frame.h"
 
@@ -312,6 +313,10 @@ compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handle_t sy
 
 	COMP_SPEW(c, "LAYER_COMMIT at %8.3fms", ts_ms());
 
+	// Before the fast path is decided, with a background there's more than one layer.
+	const struct xrt_layer_frame_data *frame = &c->base.layer_accum.data;
+	comp_passthrough_add_layers(c->passthrough, &c->base.layer_accum, frame->background, frame->display_time_ns);
+
 	/*
 	 * We have a fast path for single projection layer that goes directly
 	 * to the distortion shader, so no need to use the layer renderer.
@@ -417,6 +422,9 @@ compositor_destroy(struct xrt_compositor *xc)
 
 	// Need to do this as early as possible.
 	u_var_remove_root(c);
+
+	// Uses Vulkan, and the headset until then.
+	comp_passthrough_destroy(&c->passthrough);
 
 	// Destroy any Vulkan resources, even if not used.
 	chl_scratch_free_resources(&c->scratch, &c->nr);
@@ -1316,9 +1324,14 @@ comp_main_create_system_compositor(struct xrt_device *xdev,
 		}
 	}
 
+	c->passthrough = comp_passthrough_create(get_vk(c), xdev);
+
 	xret = comp_multi_create_system_compositor(&c->base.base, upaf, compositor_get_view_config, sys_info,
 	                                           !c->deferred_surface, out_xsysc);
 	if (xret == XRT_SUCCESS) {
+		if (c->passthrough != NULL) {
+			comp_multi_set_passthrough_source(*out_xsysc, xdev->hmd->passthrough);
+		}
 		return xret;
 	}
 

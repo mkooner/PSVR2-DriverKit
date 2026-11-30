@@ -112,6 +112,9 @@ struct comp_compositor
 	//! The target we are displaying to.
 	struct comp_target *target;
 
+	//! Frames' background, NULL: none.
+	struct comp_passthrough *passthrough;
+
 	//! Renderer helper.
 	struct comp_renderer *r;
 

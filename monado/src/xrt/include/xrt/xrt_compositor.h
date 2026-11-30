@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include "xrt/xrt_passthrough.h"
 #include "xrt/xrt_limits.h"
 #include "xrt/xrt_defines.h"
 #include "xrt/xrt_handles.h"
@@ -529,6 +530,8 @@ struct xrt_layer_frame_data
 	XRT_ALIGNAS(8) int64_t frame_id;
 	int64_t display_time_ns;
 	enum xrt_blend_mode env_blend_mode;
+	//! Only from the multi compositor to the main one, what a client sends isn't used.
+	enum xrt_background background;
 };
 
 
@@ -938,6 +941,8 @@ struct xrt_session_info
 	//! alignas for 32 bit client support, see @ref ipc-design
 	XRT_ALIGNAS(8) uint64_t flags;
 	uint32_t z_order;
+	//! WayVR's overlay: the headset's button is its passthrough switch. Set by the service, not the client.
+	bool is_wayvr;
 };
 
 /*!
