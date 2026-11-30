@@ -259,6 +259,9 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		psvr2/psvr2_camera_recorder.h
 		psvr2/psvr2_basalt.h
 		psvr2/psvr2_cam_mount.h
+		psvr2/psvr2_passthrough.c
+		psvr2/psvr2_passthrough.h
+		psvr2/psvr2_passthrough_view.h
 		)
 	# The Basalt referee needs Monado's SLAM module; without it (the SteamVR plugin's minimal build) stand-ins.
 	if(XRT_FEATURE_SLAM)

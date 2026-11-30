@@ -1,0 +1,491 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  The passthrough's background on the GPU: the real upload and layer shader, read back. Needs Vulkan, no headset.
+ */
+#include "catch_amalgamated.hpp" // first: X11 defines None and Always
+
+#include "xrt/xrt_device.h"
+#include "xrt/xrt_passthrough.h"
+#include "xrt/xrt_space.h"
+
+#include "math/m_api.h"
+#include "os/os_time.h"
+#include "util/u_extension_list.h"
+#include "util/u_misc.h"
+#include "vk/vk_cmd.h"
+#include "vk/vk_helpers.h"
+#include "vk/vk_cmd_pool.h"
+#include "simulated/simulated_interface.h"
+
+#include "main/comp_passthrough.h"
+#include "main/comp_sky_image.h"
+#include "xrt/xrt_config_have.h"
+#include "render/render_interface.h"
+#include "util/comp_layer_accum.h"
+#include "util/comp_render.h"
+#include "util/comp_vulkan.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace {
+
+constexpr uint32_t kSize = 512; //!< Pixels of a rendered view, 90 degrees.
+
+struct FakeSource
+{
+	xrt_passthrough_source base = {};
+	xrt_passthrough_sink_t sink = nullptr;
+	void *user = nullptr;
+	int alive = 0;
+	FakeSource()
+	{
+		base.set_sink = [](xrt_passthrough_source *s, xrt_passthrough_sink_t k, void *u) {
+			((FakeSource *)s)->sink = k;
+			((FakeSource *)s)->user = u;
+		};
+		base.keep_alive = [](xrt_passthrough_source *s) { ((FakeSource *)s)->alive++; };
+		base.get_button_presses = [](xrt_passthrough_source *) -> uint32_t { return 0; };
+	}
+};
+
+struct Gpu
+{
+	vk_bundle vk = {};
+	xrt_device *xdev = nullptr;
+	render_shaders shaders = {};
+	render_resources rr = {};
+	VkImage image = VK_NULL_HANDLE;
+	VkDeviceMemory memory = VK_NULL_HANDLE, buffer_memory = VK_NULL_HANDLE;
+	VkImageView view = VK_NULL_HANDLE;
+	VkBuffer buffer = VK_NULL_HANDLE;
+	vk_cmd_pool pool = {};
+	FakeSource source;
+	comp_passthrough *cp = nullptr;
+
+	bool
+	init()
+	{
+		static const char *none[] = {nullptr};
+		static const char *inst[] = {VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME};
+		u_extension_list *ri = u_extension_list_create_from_array(none, 0);
+		u_extension_list *oi = u_extension_list_create_from_array(inst, 1);
+		u_extension_list *rd = u_extension_list_create_from_array(none, 0);
+		u_extension_list *od = u_extension_list_create_from_array(none, 0);
+		comp_vulkan_arguments a = {};
+		a.required_instance_version = VK_MAKE_VERSION(1, 0, 0);
+		a.get_instance_proc_address = vkGetInstanceProcAddr;
+		a.required_instance_extensions = ri;
+		a.optional_instance_extensions = oi;
+		a.required_device_extensions = rd;
+		a.optional_device_extensions = od;
+		a.log_level = U_LOGGING_WARN;
+		a.only_compute_queue = true; // as monado-service
+		a.selected_gpu_index = -1;
+		a.client_gpu_index = -1;
+		comp_vulkan_results res = {};
+		const bool ok = comp_vulkan_init_bundle(&vk, &a, &res);
+		u_extension_list_destroy(&ri);
+		u_extension_list_destroy(&oi);
+		u_extension_list_destroy(&rd);
+		u_extension_list_destroy(&od);
+		return ok;
+	}
+
+	void
+	setup()
+	{
+		const xrt_pose centre = {{0, 0, 0, 1}, {0, 1.6f, 0}};
+		xdev = simulated_hmd_create(SIMULATED_MOVEMENT_STATIONARY, &centre);
+		REQUIRE(xdev != nullptr);
+		xdev->hmd->passthrough = &source.base;
+		REQUIRE(render_shaders_load(&shaders, &vk));
+		REQUIRE(render_resources_init(&rr, &shaders, &vk, xdev));
+		REQUIRE(vk_cmd_pool_init(&vk, &pool, VK_COMMAND_POOL_CREATE_TRANSIENT_BIT) == VK_SUCCESS);
+		const VkExtent2D e = {kSize, kSize};
+		REQUIRE(vk_create_image_simple(&vk, e, VK_FORMAT_R8G8B8A8_UNORM,
+		                               VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &memory,
+		                               &image) == VK_SUCCESS);
+		VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+		REQUIRE(vk_create_view(&vk, image, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R8G8B8A8_UNORM, r, &view) == VK_SUCCESS);
+		// The test's own buffer: the passthrough's helper is part of what's tested.
+		VkBufferCreateInfo bi = {};
+		bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bi.size = kSize * kSize * 4;
+		bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+		REQUIRE(vk.vkCreateBuffer(vk.device, &bi, nullptr, &buffer) == VK_SUCCESS);
+		VkMemoryRequirements req;
+		vk.vkGetBufferMemoryRequirements(vk.device, buffer, &req);
+		VkMemoryAllocateInfo ai = {};
+		ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+		ai.allocationSize = req.size;
+		REQUIRE(vk_get_memory_type(&vk, req.memoryTypeBits,
+		                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+		                           &ai.memoryTypeIndex));
+		REQUIRE(vk.vkAllocateMemory(vk.device, &ai, nullptr, &buffer_memory) == VK_SUCCESS);
+		REQUIRE(vk.vkBindBufferMemory(vk.device, buffer, buffer_memory, 0) == VK_SUCCESS);
+		cp = comp_passthrough_create(&vk, xdev);
+		REQUIRE(cp != nullptr);
+		REQUIRE(source.sink != nullptr);
+	}
+
+	~Gpu()
+	{
+		if (vk.device == VK_NULL_HANDLE) {
+			return;
+		}
+		vk.vkDeviceWaitIdle(vk.device);
+		comp_passthrough_destroy(&cp);
+		if (view != VK_NULL_HANDLE) {
+			vk.vkDestroyImageView(vk.device, view, nullptr);
+			vk.vkDestroyImage(vk.device, image, nullptr);
+			vk.vkFreeMemory(vk.device, memory, nullptr);
+		}
+		if (buffer_memory != VK_NULL_HANDLE) {
+			vk.vkDestroyBuffer(vk.device, buffer, nullptr);
+			vk.vkFreeMemory(vk.device, buffer_memory, nullptr);
+		}
+		if (pool.pool != VK_NULL_HANDLE) {
+			vk_cmd_pool_destroy(&vk, &pool);
+		}
+		if (rr.vk != nullptr) {
+			render_resources_fini(&rr);
+			render_shaders_fini(&shaders, &vk);
+		}
+		if (xdev != nullptr) {
+			xrt_device_destroy(&xdev);
+		}
+		vk.vkDestroyDevice(vk.device, nullptr);
+		vk.vkDestroyInstance(vk.instance, nullptr);
+	}
+
+	//! The layers as an eye at @p eye sees them, RGBA.
+	std::vector<uint8_t>
+	render(const std::vector<comp_layer> &layers, uint32_t view_index, const xrt_pose &eye)
+	{
+		const float q = (float)(M_PI / 4);
+		const xrt_fov fov = {-q, q, q, -q};
+		const render_viewport_data vp = {0, 0, kSize, kSize};
+		xrt_normalized_rect pre;
+		render_calc_uv_to_tangent_lengths_rect(&fov, &pre);
+		const xrt_pose local = XRT_POSE_IDENTITY;
+		const VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+
+		render_compute rc = {};
+		REQUIRE(render_compute_init(&rc, &rr));
+		REQUIRE(render_compute_begin(&rc));
+		vk_cmd_image_barrier_locked(&vk, rr.cmd, image, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+		                            VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+		                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, r);
+		comp_render_cs_layer(&rc, view_index, layers.data(), (uint32_t)layers.size(), &pre, &eye, &eye, &local, image,
+		                     view, &vp, true);
+		vk_cmd_image_barrier_locked(&vk, rr.cmd, image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+		                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, r);
+		VkBufferImageCopy copy = {};
+		copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+		copy.imageExtent = {kSize, kSize, 1};
+		vk.vkCmdCopyImageToBuffer(rr.cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &copy);
+		REQUIRE(render_compute_end(&rc));
+		VkSubmitInfo si = {};
+		si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+		si.commandBufferCount = 1;
+		si.pCommandBuffers = &rr.cmd;
+		REQUIRE(vk.vkQueueSubmit(vk.main_queue->queue, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS);
+		REQUIRE(vk.vkDeviceWaitIdle(vk.device) == VK_SUCCESS);
+		render_compute_fini(&rc);
+
+		std::vector<uint8_t> out(kSize * kSize * 4);
+		void *p = nullptr;
+		REQUIRE(vk.vkMapMemory(vk.device, buffer_memory, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS);
+		memcpy(out.data(), p, out.size());
+		vk.vkUnmapMemory(vk.device, buffer_memory);
+		return out;
+	}
+
+	std::unique_ptr<comp_layer_accum>
+	layers(xrt_background b)
+	{
+		auto cla = std::make_unique<comp_layer_accum>();
+		memset(cla.get(), 0, sizeof(*cla));
+		comp_passthrough_add_layers(cp, cla.get(), b, (int64_t)os_monotonic_get_ns());
+		return cla;
+	}
+};
+
+std::vector<comp_layer>
+list(const comp_layer_accum &a)
+{
+	return std::vector<comp_layer>(a.layers, a.layers + a.layer_count);
+}
+
+//! What's @p right and @p up degrees from the middle of the view.
+int
+at(const std::vector<uint8_t> &img, float right, float up, int channel = 1)
+{
+	const float tx = tanf(right * (float)M_PI / 180), ty = tanf(up * (float)M_PI / 180);
+	const int x = (int)((0.5f + 0.5f * tx) * kSize), y = (int)((0.5f - 0.5f * ty) * kSize);
+	return img[4 * ((size_t)y * kSize + x) + channel];
+}
+
+int
+srgb(float linear16)
+{
+	const float l = linear16 / 65535.0f;
+	return (int)lroundf(255 * (l <= 0.0031308f ? 12.92f * l : 1.055f * powf(l, 1 / 2.4f) - 0.055f));
+}
+
+constexpr int kEye = 1024;
+// Top left, top right, bottom left, bottom right, of the left and the right eye.
+constexpr uint16_t kTone[2][4] = {{4000, 12000, 25000, 50000}, {60000, 30000, 8000, 1500}};
+
+std::vector<uint16_t>
+picture()
+{
+	std::vector<uint16_t> p(2 * kEye * kEye);
+	for (int y = 0; y < kEye; y++) {
+		for (int x = 0; x < 2 * kEye; x++) {
+			const int eye = x / kEye;
+			p[(size_t)y * 2 * kEye + x] = kTone[eye][(y >= kEye / 2 ? 2 : 0) + (x % kEye >= kEye / 2 ? 1 : 0)];
+		}
+	}
+	return p;
+}
+
+xrt_passthrough_frame
+frame_of(const std::vector<uint16_t> &p)
+{
+	xrt_passthrough_frame f = {};
+	f.pixels = p.data();
+	f.width = f.height = kEye;
+	f.horizontal_angle = f.vertical_angle = (float)(M_PI * 150 / 180);
+	f.poses[0] = {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}};
+	f.poses[1] = {{0, 0, 0, 1}, {0.04f, 1.6f, 0}};
+	f.exposure_ns = (int64_t)os_monotonic_get_ns();
+	return f;
+}
+
+xrt_pose
+turned(float left_deg, float up_deg, xrt_vec3 pos)
+{
+	xrt_quat yaw, pitch, q;
+	const xrt_vec3 y = {0, 1, 0}, x = {1, 0, 0};
+	math_quat_from_angle_vector(left_deg * (float)M_PI / 180, &y, &yaw);
+	math_quat_from_angle_vector(up_deg * (float)M_PI / 180, &x, &pitch);
+	math_quat_rotate(&yaw, &pitch, &q);
+	return {q, pos};
+}
+
+#define NEED_GPU(G)                                                                                                    \
+	Gpu G;                                                                                                             \
+	if (!G.init()) {                                                                                                   \
+		SUCCEED("no Vulkan here");                                                                                     \
+		return;                                                                                                        \
+	}                                                                                                                  \
+	G.setup();
+
+} // namespace
+
+TEST_CASE("Passthrough GPU: each eye sees its own camera, the right way up and round")
+{
+	NEED_GPU(g);
+	const auto p = picture();
+	const auto f = frame_of(p);
+	g.source.sink(g.source.user, &f);
+	const auto cla = g.layers(XRT_BACKGROUND_CAMERA);
+	REQUIRE(cla->layer_count == 2);
+	CHECK(g.source.alive == 1);
+	CHECK(g.source.base.shown_exposure_ns == f.exposure_ns); // the game may be covered from now on
+	for (int eye = 0; eye < 2; eye++) {
+		const auto img = g.render(list(*cla), eye, {{0, 0, 0, 1}, {eye == 0 ? -0.04f : 0.04f, 1.6f, 0}});
+		CHECK(std::abs(at(img, -20, 20) - srgb(kTone[eye][0])) <= 2);
+		CHECK(std::abs(at(img, 20, 20) - srgb(kTone[eye][1])) <= 2);
+		CHECK(std::abs(at(img, -20, -20) - srgb(kTone[eye][2])) <= 2);
+		CHECK(std::abs(at(img, 20, -20) - srgb(kTone[eye][3])) <= 2);
+		CHECK(at(img, 20, 20, 0) == at(img, 20, 20, 2)); // grey
+		CHECK(at(img, 20, 20, 3) == 255);                // opaque
+	}
+}
+
+TEST_CASE("Passthrough GPU: the room stays where it was when the head has turned since the exposure")
+{
+	NEED_GPU(g);
+	const auto p = picture();
+	auto f = frame_of(p);
+	g.source.sink(g.source.user, &f);
+	const auto cla = g.layers(XRT_BACKGROUND_CAMERA);
+	// Straight ahead at the exposure is 20 degrees to the right once the head has turned 20 to the left.
+	auto img = g.render(list(*cla), 0, turned(20, 0, {-0.04f, 1.6f, 0}));
+	CHECK(std::abs(at(img, 17, 10) - srgb(kTone[0][0])) <= 2);
+	CHECK(std::abs(at(img, 23, 10) - srgb(kTone[0][1])) <= 2);
+	// And 15 degrees down once it has tipped 15 up.
+	img = g.render(list(*cla), 0, turned(0, 15, {-0.04f, 1.6f, 0}));
+	CHECK(std::abs(at(img, -10, -12) - srgb(kTone[0][0])) <= 2);
+	CHECK(std::abs(at(img, -10, -18) - srgb(kTone[0][2])) <= 2);
+	// The room is 2 m away: 20 cm to the right, what was ahead is atan(0.2 / 2) = 5.7 degrees to the left.
+	img = g.render(list(*cla), 0, {{0, 0, 0, 1}, {0.16f, 1.6f, 0}});
+	CHECK(std::abs(at(img, -7.5f, 10) - srgb(kTone[0][0])) <= 2);
+	CHECK(std::abs(at(img, -4.0f, 10) - srgb(kTone[0][1])) <= 2);
+}
+
+TEST_CASE("Passthrough GPU: a camera that looks down and outwards, as the headset's, lands there")
+{
+	NEED_GPU(g);
+	const auto p = picture();
+	auto f = frame_of(p);
+	f.poses[0] = turned(17.3f, -28.6f, {-0.0395f, 1.6f, 0});
+	g.source.sink(g.source.user, &f);
+	const auto cla = g.layers(XRT_BACKGROUND_CAMERA);
+	const auto img = g.render(list(*cla), 0, turned(17.3f, -28.6f, {-0.0395f, 1.6f, 0}));
+	CHECK(std::abs(at(img, -3, 3) - srgb(kTone[0][0])) <= 2);
+	CHECK(std::abs(at(img, 3, -3) - srgb(kTone[0][3])) <= 2);
+	const auto ahead = g.render(list(*cla), 0, turned(0, 0, {-0.0395f, 1.6f, 0}));
+	CHECK(std::abs(at(ahead, -22, -22) - srgb(kTone[0][0])) <= 2); // above and left of where the camera looks
+	CHECK(std::abs(at(ahead, -5, -38) - srgb(kTone[0][3])) <= 2);
+}
+
+TEST_CASE("Passthrough GPU: pictures keep coming, the newest one shows")
+{
+	NEED_GPU(g);
+	const auto p = picture();
+	for (int n = 0; n < 12; n++) {
+		std::vector<uint16_t> q(p.size(), (uint16_t)(3000 + 5000 * n));
+		auto f = frame_of(q);
+		g.source.sink(g.source.user, &f);
+		const auto cla = g.layers(XRT_BACKGROUND_CAMERA);
+		REQUIRE(cla->layer_count == 2);
+		const auto img = g.render(list(*cla), 0, f.poses[0]);
+		CHECK(std::abs(at(img, 10, 10) - srgb(3000.0f + 5000 * n)) <= 2);
+	}
+	// Cameras that stopped: not the old picture for ever.
+	std::vector<uint16_t> q(p.size(), 30000);
+	auto f = frame_of(q);
+	f.exposure_ns -= 2000000000LL;
+	g.source.sink(g.source.user, &f);
+	CHECK(g.layers(XRT_BACKGROUND_CAMERA)->layer_count == 0);
+	CHECK(g.layers(XRT_BACKGROUND_CAMERA_OR_SKY)->layer_count == 1);
+}
+
+TEST_CASE("Passthrough GPU: nothing when nothing is asked for, and below the app's layers otherwise")
+{
+	NEED_GPU(g);
+	const auto p = picture();
+	auto f = frame_of(p);
+	g.source.sink(g.source.user, &f);
+	CHECK(g.layers(XRT_BACKGROUND_NONE)->layer_count == 0);
+	CHECK(g.source.alive == 0);
+	auto cla = std::make_unique<comp_layer_accum>();
+	memset(cla.get(), 0, sizeof(*cla));
+	cla->layer_count = 1;
+	cla->layers[0].data.type = XRT_LAYER_QUAD;
+	comp_passthrough_add_layers(g.cp, cla.get(), XRT_BACKGROUND_CAMERA, 0);
+	REQUIRE(cla->layer_count == 3);
+	CHECK(cla->layers[0].data.type == XRT_LAYER_EQUIRECT2);
+	CHECK(cla->layers[1].data.type == XRT_LAYER_EQUIRECT2);
+	CHECK(cla->layers[2].data.type == XRT_LAYER_QUAD);
+}
+
+TEST_CASE("Passthrough GPU: every sky can be chosen, with the terrace on the floor")
+{
+	NEED_GPU(g);
+	// A stage whose floor is 1.6 m under the head.
+	xrt_space_overseer xso = {};
+	xrt_space stage = {};
+	xso.semantic.stage = &stage;
+	xso.locate_device = [](xrt_space_overseer *, xrt_space *, const xrt_pose *, int64_t at, xrt_device *xdev,
+	                       xrt_space_relation *out) -> xrt_result_t {
+		const xrt_result_t r = xrt_device_get_tracked_pose(xdev, XRT_INPUT_GENERIC_HEAD_POSE, at, out);
+		out->relation_flags = (xrt_space_relation_flags)(out->relation_flags |
+		                                                 XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+		                                                 XRT_SPACE_RELATION_POSITION_VALID_BIT);
+		return r;
+	};
+	CHECK(g.layers(XRT_BACKGROUND_SKY)->layer_count == 1); // the floor isn't known: the sky alone
+	g.source.base.xso = &xso;
+	const auto cla = g.layers(XRT_BACKGROUND_SKY);
+	REQUIRE(cla->layer_count == 2);
+	CHECK(g.source.alive == 0); // the sky doesn't need the cameras
+
+	// What the driver chose by itself: the lake. Its sky is opaque, dark, and not one colour.
+	const xrt_pose middle = {{0, 0, 0, 1}, {0, 1.6f, 0}};
+	const auto img = g.render(list(*cla), 0, middle);
+	int lo = 255, hi = 0;
+	for (float x = -40; x <= 40; x += 2) {
+		for (float y = 5; y <= 40; y += 2) {
+			CHECK(at(img, x, y, 3) == 255);
+			lo = std::min(lo, at(img, x, y, 1));
+			hi = std::max(hi, at(img, x, y, 1));
+		}
+	}
+	CHECK(hi > lo + 30);
+	// Looking straight down at the terrace, 1.6 m below: the joint of the first ring, 0.75 m out, is 25.1 degrees.
+	const auto down = g.render(list(*cla), 0, turned(0, -89.9f, {0, 1.6f, 0}));
+	int joint = 255;
+	for (float d = 24.4f; d < 25.9f; d += 0.1f) {
+		joint = std::min(joint, at(down, d, 4, 1));
+	}
+	CHECK(joint < at(down, 20, 4, 1));
+	// From 5 m away it's behind: not underfoot.
+	const auto away = g.render(list(*cla), 0, turned(0, -89.9f, {5, 1.6f, 0}));
+	CHECK(std::abs(at(away, 0, 5, 1) - at(down, 0, 5, 1)) + std::abs(at(away, 0, 5, 2) - at(down, 0, 5, 2)) > 2);
+	if (const char *dir = getenv("PASSTHROUGH_TEST_IMAGES")) {
+		const std::vector<std::pair<std::string, const std::vector<uint8_t> *>> all = {{"sky", &img}, {"floor", &down}};
+		for (const auto &a : all) {
+			FILE *f = fopen((std::string(dir) + "/" + a.first + ".ppm").c_str(), "wb");
+			if (f != nullptr) {
+				fprintf(f, "P6\n%u %u\n255\n", kSize, kSize);
+				for (size_t i = 0; i < a.second->size(); i += 4) {
+					fwrite(a.second->data() + i, 1, 3, f);
+				}
+				fclose(f);
+			}
+		}
+	}
+}
+
+TEST_CASE("Passthrough: the sky pictures are there, 6144x3072, and the choice falls back to the lake")
+{
+	CHECK(std::string(comp_sky_find(nullptr)->name) == "lake");
+	CHECK(std::string(comp_sky_find("")->name) == "lake");
+	CHECK(std::string(comp_sky_find("no such sky")->name) == "lake");
+	CHECK(comp_sky_get(COMP_SKY_COUNT) == nullptr);
+	std::vector<std::vector<uint8_t>> seen;
+	for (uint32_t i = 0; i < COMP_SKY_COUNT; i++) {
+		const comp_sky_choice *s = comp_sky_get(i);
+		CHECK(comp_sky_find(s->name) == s);
+		uint32_t w = 0, h = 0;
+		uint8_t *rgba = comp_sky_load(s, &w, &h);
+#ifdef XRT_HAVE_JPEG
+		REQUIRE(rgba != nullptr);
+		CHECK(w == 6144);
+		CHECK(h == 3072);
+		std::vector<uint8_t> some;
+		double sum = 0;
+		for (size_t p = 0; p < (size_t)w * h; p += 997) {
+			some.push_back(rgba[4 * p + 1]);
+			sum += rgba[4 * p + 1];
+			REQUIRE(rgba[4 * p + 3] == 255);
+		}
+		CHECK(sum / some.size() > 5);  // not black
+		CHECK(sum / some.size() < 90); // a night
+		for (const auto &other : seen) {
+			CHECK(other != some);
+		}
+		seen.push_back(some);
+		// No seam behind: the first and last columns meet.
+		double seam = 0;
+		for (uint32_t y = 0; y < h; y++) {
+			seam += std::abs((int)rgba[4 * ((size_t)y * w) + 1] - (int)rgba[4 * ((size_t)y * w + w - 1) + 1]);
+		}
+		CHECK(seam / h < 6);
+#else
+		CHECK(rgba == nullptr);
+#endif
+		free(rgba);
+	}
+}

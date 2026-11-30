@@ -422,7 +422,14 @@ ipc_handle_session_create(volatile struct ipc_client_state *ics,
 	// This is false in headless sessions, don't create a native compositor.
 	xcn_ptr = create_native_compositor ? &xcn : NULL;
 
-	xrt_result_t xret = xrt_system_create_session(ics->server->xsys, xsi, &xs, xcn_ptr);
+	// The headset's button is a passthrough switch for WayVR only. The client's own flag isn't used.
+	struct xrt_session_info session_info = *xsi;
+	char name[sizeof(ics->client_state.info.application_name)];
+	memcpy(name, (const char *)ics->client_state.info.application_name, sizeof(name));
+	name[sizeof(name) - 1] = '\0';
+	session_info.is_wayvr = xsi->is_overlay && strcmp(name, "wayvr") == 0;
+
+	xrt_result_t xret = xrt_system_create_session(ics->server->xsys, &session_info, &xs, xcn_ptr);
 	if (xret != XRT_SUCCESS) {
 		return xret;
 	}
