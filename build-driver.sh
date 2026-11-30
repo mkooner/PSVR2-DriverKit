@@ -166,6 +166,11 @@ echo "STEP 2/5 configure"
 OFF=(-DXRT_HAVE_GST=OFF -DXRT_HAVE_SDL2=OFF -DXRT_OPENCV_HIGHGUI=OFF
 	-DXRT_FEATURE_DEBUG_GUI=OFF -DXRT_FEATURE_SLAM=OFF -DXRT_FEATURE_RENDERDOC=OFF
 	-DXRT_HAVE_BLUETOOTH=OFF -DXRT_HAVE_HIDAPI=OFF -DXRT_HAVE_REALSENSE=OFF -DXRT_BUILD_DRIVER_EUROC=OFF)
+# cJSON from our own source: Steam's runtimes (sniper and 4) have no libcjson, so the OpenXR runtime couldn't load in the
+# container Proton games run in (tried in both, 2026-11-30). Not for releases (--ref) from before that: they don't link.
+if grep -q XRT_HAVE_SYSTEM_CJSON "$SRC/src/xrt/targets/steamvr_hand_view/CMakeLists.txt" 2>/dev/null; then
+	OFF+=(-DXRT_HAVE_SYSTEM_CJSON=OFF)
+fi
 # Steam's sniper runtime, looked for in every Steam library before compiling: the bundling at the very end needs it.
 # A release from before that option (--ref) does its own search, in ~/.local/share/Steam only.
 RUNTIME=auto
@@ -267,11 +272,12 @@ fi
 for f in steamvr_frame_shift.py steamvr_probe.py steamvr_timeline.py; do
 	[ -f "$HERE/analysis/$f" ] && cp -f "$HERE/analysis/$f" "$KIT/analysis/"
 done
+[ -f "$HERE/tools/openvr_paths.py" ] && cp -f "$HERE/tools/openvr_paths.py" "$KIT/tools/"
 [ -f "$HERE/tools/cpusample.py" ] && cp -f "$HERE/tools/cpusample.py" "$KIT/tools/"
 [ -f "$HERE/tools/gesture_prompts.py" ] && cp -f "$HERE/tools/gesture_prompts.py" "$KIT/tools/"
 [ -d "$HERE/tools/xr_frame_log" ] && cp -rf "$HERE/tools/xr_frame_log" "$KIT/tools/"
 # The OpenVR tools (background clients: room setup, probes, timing): built against SteamVR's own libopenvr_api.
-STEAMVR_DIR="${STEAMVR_DIR:-$HOME/.local/share/Steam/steamapps/common/SteamVR}"
+STEAMVR_DIR="$(python3 -I "$HERE/tools/openvr_paths.py" find-steamvr 2>/dev/null || echo "${STEAMVR_DIR:-$HOME/.local/share/Steam/steamapps/common/SteamVR}")"
 HDR="$SRC/src/external/openvr_includes"
 for t in vrlaunch vrprobe vrframetiming vrposelog vrhandlog vrposeprobe vrdisplaydump; do
 	[ -f "$HERE/tools/$t.cpp" ] || continue
