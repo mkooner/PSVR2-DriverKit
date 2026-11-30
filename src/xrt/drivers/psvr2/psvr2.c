@@ -189,12 +189,37 @@ psvr2_usb_stop(struct psvr2_hmd *hmd);
 static void
 psvr2_usb_destroy(struct psvr2_hmd *hmd);
 
+/*!
+ * Tells the headset to stop sending: eye tracking and cameras off. It used to be left sending, with nobody reading. While
+ * its streams are still being read; what's on the way gets 150 ms. Not from a transfer's callback.
+ */
+static void
+psvr2_tell_stop(struct psvr2_hmd *hmd)
+{
+	const bool gaze = send_psvr2_control(hmd, PSVR2_REPORT_ID_SET_GAZE_STREAM, PSVR2_GAZE_STREAM_SUBCMD_DISABLE, NULL, 0);
+	const bool camera = psvr2_set_camera_mode(hmd, PSVR2_CAMERA_MODE_OFF);
+	PSVR2_INFO(hmd, "Headset told to stop: eye tracking %s, cameras %s", gaze ? "ok" : "failed",
+	           camera ? "ok" : "failed");
+}
+
 static void
 psvr2_hmd_destroy(struct xrt_device *xdev)
 {
 	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
 
-	psvr2_free_et_data(hmd);
+	psvr2_stop_et_thread(hmd);
+
+	// The USB thread still reads the streams and finishes what it's told here.
+	if (hmd->xfer_lock_ok) {
+		os_mutex_lock(&hmd->xfer_lock);
+		const bool started = hmd->usb_started;
+		hmd->streams_off = true;
+		os_mutex_unlock(&hmd->xfer_lock);
+		if (started && hmd->dev != NULL) {
+			psvr2_tell_stop(hmd);
+			os_nanosleep(150 * U_TIME_1MS_IN_NS);
+		}
+	}
 
 	// A failed create can get here before the mutex exists (and before the USB thread does).
 	if (hmd->xfer_lock_ok) {
@@ -214,6 +239,7 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 		libusb_interrupt_event_handler(hmd->ctx);
 	}
 	os_thread_helper_destroy(&hmd->usb_thread);
+	psvr2_free_et_data(hmd);            // likewise: its eye data callback uses it
 	psvr2_basalt_destroy(&hmd->basalt); // after the USB thread: nothing feeds it any more
 
 	psvr2_usb_destroy(hmd);
@@ -1710,6 +1736,9 @@ psvr2_watch_start(struct psvr2_hmd *hmd, struct psvr2_start_watch *watch)
 	}
 }
 
+static void
+psvr2_release_interfaces(struct psvr2_hmd *hmd);
+
 static void *
 psvr2_usb_thread(void *ptr)
 {
@@ -1770,6 +1799,7 @@ psvr2_usb_thread(void *ptr)
 		PSVR2_WARN(hmd, "USB shutdown: %d transfers still not cancelled after 1 s", left);
 	} else {
 		PSVR2_INFO(hmd, "USB shutdown: all streams stopped");
+		psvr2_release_interfaces(hmd);
 	}
 
 	return NULL;
@@ -1791,6 +1821,29 @@ struct psvr2_interface_info interface_list[] = {
     {.interface_no = PSVR2_RP_INTERFACE, .altmode = 0, .name = "Relocalizer"},
     {.interface_no = PSVR2_VD_INTERFACE, .altmode = 0, .name = "VD"},
 };
+
+/*!
+ * Puts every interface back to the setting it has without us (the status one to 0: its stream ends) and lets go of it,
+ * once nothing is being read any more. The device itself stays open, see psvr2_hmd_destroy.
+ */
+static void
+psvr2_release_interfaces(struct psvr2_hmd *hmd)
+{
+	int failed = 0;
+	for (size_t i = 0; i < sizeof(interface_list) / sizeof(interface_list[0]); i++) {
+		const int no = interface_list[i].interface_no;
+		const int alt = interface_list[i].altmode == 0 ? 0 : libusb_set_interface_alt_setting(hmd->dev, no, 0);
+		const int res = libusb_release_interface(hmd->dev, no);
+		if (alt < 0 || res < 0) {
+			PSVR2_WARN(hmd, "USB shutdown: letting go of the %s interface: %s", interface_list[i].name,
+			           libusb_error_name(alt < 0 ? alt : res));
+			failed++;
+		}
+	}
+	if (failed == 0) {
+		PSVR2_INFO(hmd, "USB shutdown: every interface released");
+	}
+}
 
 static bool
 psvr2_usb_open(struct psvr2_hmd *hmd, struct xrt_prober_device *xpdev)
@@ -1912,6 +1965,13 @@ psvr2_set_camera_mode(struct psvr2_hmd *hmd, enum psvr2_camera_mode mode)
 	{
 		__le32 data[2];
 	} cmd;
+
+	os_mutex_lock(&hmd->xfer_lock);
+	const bool streams_off = hmd->streams_off;
+	os_mutex_unlock(&hmd->xfer_lock);
+	if (streams_off && mode != PSVR2_CAMERA_MODE_OFF) {
+		return true; // shutting down: hand tracking, for one, gives its camera mode back after this
+	}
 
 	cmd.data[0] = __cpu_to_le32(0x1);
 	cmd.data[1] = __cpu_to_le32(mode);
@@ -2269,6 +2329,14 @@ psvr2_usb_stop(struct psvr2_hmd *hmd)
 static void
 psvr2_usb_restart(struct psvr2_hmd *hmd, bool reset)
 {
+	// Off first, so that it's turned on again below and not just told what it is already doing.
+	psvr2_tell_stop(hmd);
+	const timepoint_ns quiet_ns = os_monotonic_get_ns() + 150 * U_TIME_1MS_IN_NS;
+	while (os_monotonic_get_ns() < quiet_ns) {
+		struct timeval wait = {0, 20 * 1000};
+		libusb_handle_events_timeout(hmd->ctx, &wait);
+	}
+
 	os_mutex_lock(&hmd->xfer_lock);
 	hmd->usb_restarting = true;
 	os_mutex_unlock(&hmd->xfer_lock);
@@ -2308,6 +2376,9 @@ psvr2_usb_restart(struct psvr2_hmd *hmd, bool reset)
 		PSVR2_WARN(hmd, "USB reset: %s", res == 0 ? "ok" : libusb_error_name(res));
 	}
 	for (size_t i = 0; i < ARRAY_SIZE(interface_list); i++) {
+		if (interface_list[i].altmode != 0) {
+			(void)libusb_set_interface_alt_setting(hmd->dev, interface_list[i].interface_no, 0);
+		}
 		const int res = libusb_set_interface_alt_setting(hmd->dev, interface_list[i].interface_no,
 		                                                 interface_list[i].altmode);
 		if (res < 0) {

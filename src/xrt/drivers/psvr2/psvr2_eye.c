@@ -296,12 +296,16 @@ psvr2_get_combined_gaze(struct xrt_device *xdev,
 }
 
 void
+psvr2_stop_et_thread(struct psvr2_hmd *hmd)
+{
+	os_thread_helper_destroy(&hmd->et_data.eye_tracking_thread);
+}
+
+//! After the USB thread: its eye data callback uses what is freed here.
+void
 psvr2_free_et_data(struct psvr2_hmd *hmd)
 {
 	u_var_remove_root(&hmd->et_data);
-
-	// stop the ET thread
-	os_thread_helper_destroy(&hmd->et_data.eye_tracking_thread);
 
 	m_relation_history_destroy(&hmd->et_data.gaze_relation_history);
 
