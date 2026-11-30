@@ -2722,6 +2722,12 @@ SensorFusion::writeSampleToKeyframe(Keyframe &keyframe, const DeviceObservation 
 t_constellation_tracker_trace_log_fusion_sample_result
 SensorFusion::processCameraSampleLocked(const constellation::CameraSample &sample, Keyframe **out_keyframe)
 {
+	// Asked to start over. With a sample at hand, so the new window starts right away.
+	if (this->restart_requested.exchange(false)) {
+		SF_WARN(this, "Device %d: starting the pose fusion over, its rotation was wrong", this->device.id);
+		this->resetLocked();
+	}
+
 	Keyframe *keyframe = nullptr;
 
 	const constellation::DeviceState *device_state = nullptr;
