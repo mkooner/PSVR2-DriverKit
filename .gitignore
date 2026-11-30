@@ -60,3 +60,10 @@ appimage/.tools/
 
 # Website build output (site/build.py)
 site/_site/
+hands/gesture_mp_probe
+hands/gesture_probe
+hands/hand_sim
+hands/hand_sim_combo
+tools/psvr2statuswatch
+tools/vrhandlog
+tools/xrhandtest

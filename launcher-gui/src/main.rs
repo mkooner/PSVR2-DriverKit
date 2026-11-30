@@ -168,7 +168,7 @@ fn default_settings() -> Vec<Setting> {
     v.extend(headset_settings(Target::SteamVR, true).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
             s.enabled = true;
-            s.help = "Experimental, on by default (in a driver compiled with hand tracking). Tracks your bare hands with the headset's cameras while a Sense controller is off.".into();
+            s.help = "Experimental, on by default (in a driver compiled with hand tracking). Tracks your bare hands with the headset's cameras while a Sense controller is off, and shows them as 3D hands in SteamVR's dashboard.".into();
         }
         s
     }));
