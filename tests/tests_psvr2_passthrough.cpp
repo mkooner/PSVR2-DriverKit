@@ -36,15 +36,19 @@ struct Switch
 	}
 };
 
-TEST_CASE("Passthrough: WayVR alone starts with the room, the button switches to the sky and back")
+TEST_CASE("Passthrough: WayVR alone starts with the sky and no cameras, the button switches to the room and back")
 {
 	Switch s;
+	for (int i = 0; i < 100; i++) {
+		const auto o = s.frame(true, false, true);
+		CHECK(o.background == XRT_BACKGROUND_SKY);
+		CHECK_FALSE(o.want_camera);
+	}
+	s.in.presses++;
+	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_CAMERA_OR_SKY);
 	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_CAMERA_OR_SKY);
 	s.in.presses++;
 	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_SKY);
-	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_SKY);
-	s.in.presses++;
-	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_CAMERA_OR_SKY);
 }
 
 TEST_CASE("Passthrough: a game starts uncovered, the button covers it, the next game starts uncovered again")
@@ -107,19 +111,31 @@ TEST_CASE("Passthrough: a second press before the room appears cancels it")
 
 TEST_CASE("Passthrough: a game that ends while covered leaves the room, the next one isn't covered")
 {
-	for (const bool sky : {false, true}) {
+	for (const bool room : {false, true}) {
 		Switch s;
-		s.in.presses += sky ? 1 : 0;
+		s.in.presses += room ? 1 : 0;
 		s.frame(true, false, true);
 		s.frame(true, true, false);
 		s.in.presses++;
 		CHECK(s.frame(true, true, false).hide_apps);
 		const auto o = s.frame(true, false, true);
-		CHECK(o.background == (sky ? XRT_BACKGROUND_SKY : XRT_BACKGROUND_CAMERA_OR_SKY));
+		CHECK(o.background == XRT_BACKGROUND_CAMERA_OR_SKY);
 		CHECK_FALSE(o.hide_apps);
 		CHECK_FALSE(s.frame(true, true, false).hide_apps);
 		CHECK_FALSE(s.frame(true, true, false).want_camera);
 	}
+}
+
+TEST_CASE("Passthrough: a game that ends uncovered leaves what was there before it")
+{
+	Switch s;
+	s.frame(true, false, true);
+	s.frame(true, true, false);
+	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_SKY);
+	s.in.presses++;
+	s.frame(true, false, true);
+	s.frame(true, true, false);
+	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_CAMERA_OR_SKY);
 }
 
 TEST_CASE("Passthrough: a game nobody covered doesn't keep the cameras on; without WayVR nothing does")
@@ -140,15 +156,6 @@ TEST_CASE("Passthrough: a picture is fresh for 400 ms, and what never came isn't
 	CHECK_FALSE(comp_multi_passthrough_is_fresh(t + 400 * ms, t));
 }
 
-TEST_CASE("Passthrough: the sky chosen without a game is still there after one")
-{
-	Switch s;
-	s.in.presses++;
-	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_SKY);
-	CHECK(s.frame(true, true, false).background == XRT_BACKGROUND_NONE);
-	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_SKY);
-}
-
 TEST_CASE("Passthrough: without WayVR the button does nothing, then or later")
 {
 	Switch s;
@@ -158,7 +165,7 @@ TEST_CASE("Passthrough: without WayVR the button does nothing, then or later")
 		CHECK(o.background == XRT_BACKGROUND_NONE);
 		CHECK_FALSE(o.hide_apps);
 	}
-	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_CAMERA_OR_SKY);
+	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_SKY);
 	// WayVR gone while a game was covered: the game is back.
 	s.frame(true, true, false);
 	s.in.presses++;
@@ -183,7 +190,7 @@ TEST_CASE("Passthrough: two presses between frames cancel out")
 {
 	Switch s;
 	s.in.presses += 2;
-	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_CAMERA_OR_SKY);
+	CHECK(s.frame(true, false, true).background == XRT_BACKGROUND_SKY);
 }
 
 TEST_CASE("Passthrough: BC4 blocks decode as bcdec's do")
