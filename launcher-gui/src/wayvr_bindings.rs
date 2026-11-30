@@ -38,7 +38,7 @@ pub fn block(hands: bool) -> String {
     pose: {{ left: "/user/hand/left/input/aim/pose", right: "/user/hand/right/input/aim/pose" }},
     click: {{ left: "/user/hand/left/input/pinch_ext/value", right: "/user/hand/right/input/pinch_ext/value", handsfree: "/user/hand/right/input/pinch_ext/value" }},
     grab: {{ left: "/user/hand/left/input/grasp_ext/value", right: "/user/hand/right/input/grasp_ext/value", handsfree: "/user/hand/left/input/pinch_ext/value" }},
-    // Show / hide WayVR: the left palm toward your face, open and raised for a second, or pinching.
+    // Show / hide WayVR: the left fist at eye level, its palm side toward your face, held for half a second.
     show_hide: {{ left: "/user/hand/left/input/system/click" }},
   }},
 "#
