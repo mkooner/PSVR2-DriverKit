@@ -39,7 +39,7 @@ at 15. During SteamVR's room setup it is always 15.
 
 1. DriverKit → Settings → **OpenXR service settings** → **Camera passthrough**. It takes effect the next
    time monado-service starts. Started by hand: set `PSVR2_PASSTHROUGH=1` for `monado-service`.
-2. Below it, pick the **sky** the button switches to: **Still lake** (default), **Ridgeline**, **Above the weather** or
+2. Below it, pick the **sky** WayVR starts with: **Still lake** (default), **Ridgeline**, **Above the weather** or
    **Ringed giant**, or **None** for black. By hand: `PSVR2_SKYBOX=lake`, `ridgeline`, `clouds`, `giant` or `none`.
 3. In WayVR, leave **Settings → Appearance → Enable passthrough** on (its default).
 4. Start monado-service, then WayVR.
@@ -50,10 +50,10 @@ While it's off, none of it is loaded and OpenXR apps are only offered the opaque
 
 | | Press | Press again |
 |---|---|---|
-| No game running | The sky you picked instead of your room | Your room |
+| No game running | Your room instead of the sky you picked | The sky |
 | A game running | Your room over the game, WayVR's windows on top | The game |
 
-- WayVR starts with your room. A game always starts uncovered.
+- WayVR starts with the sky, and the cameras stay off until you press the button. A game always starts uncovered.
 - The game stays visible until the cameras' first picture is there, and comes back if the cameras stop.
 - **The game keeps running while your room covers it, and still gets your controllers' input.**
 - With WayVR's **Enable passthrough** off, or without WayVR, the button does none of this.
