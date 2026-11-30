@@ -101,7 +101,8 @@ def focus_steps(group, rounds):
     """One gesture group at a time (GESTURE_PROMPTS_SET=<group>), so each can be made good before the next:
     pinch (pinch vs open hand: held, moving, high, low, palm up, slow pinches, quick taps and bursts of three; relaxed,
     half-open and moving open hands),
-    fist (held and quick fists vs open), pointclaw (point and claw, which must not click). Both hands, left first,
+    fist (held and quick fists vs open), pointclaw (point and claw, which must not click), fingers (the thumb to each of
+    the four fingers: held, three quick taps, palm up; then turning, relaxed, fist and point, which must not press). Both hands, left first,
     rounds times. Each step: (hand, gesture, orientation, seconds, spoken text, reaction seconds)."""
     steps = []
     for r in range(rounds):
@@ -164,8 +165,25 @@ def focus_steps(group, rounds):
                     ("open", "any", REST_S, "open"),
                 ):
                     steps.append((hand, gesture, orientation, hold, text, REACTION_S))
+            elif group == "fingers":
+                names = {"pinch": "index", "middle_pinch": "middle", "ring_pinch": "ring", "little_pinch": "little"}
+                for gesture, name in names.items():
+                    steps.append((hand, gesture, "hold", HOLD_S, f"touch your thumb to your {name} finger and hold", REACTION_S))
+                    steps.append((hand, "open", "any", REST_S, "open", REACTION_S))
+                    for _ in range(3):
+                        steps.append((hand, gesture, "tap", 0.9, name, 0.35))
+                        steps.append((hand, "open", "tap_release", 0.9, "open", 0.35))
+                    steps.append((hand, gesture, "palm_up", HOLD_S, f"palm up, thumb to {name} finger", REACTION_S))
+                    steps.append((hand, "open", "any", REST_S, "open", REACTION_S))
+                for gesture, orientation, hold, text in (
+                    ("open", "turning", 4.0, "open hand, keep turning it"),
+                    ("open", "relaxed", HOLD_S, "relax your hand, fingers loosely curled"),
+                    ("fist", "hold", HOLD_S, "make a fist"),
+                    ("point", "hold", HOLD_S, "point with your index finger"),
+                ):
+                    steps.append((hand, gesture, orientation, hold, text, REACTION_S))
             else:
-                raise SystemExit(f"unknown GESTURE_PROMPTS_SET {group!r} (pinch, fist, pointclaw)")
+                raise SystemExit(f"unknown GESTURE_PROMPTS_SET {group!r} (pinch, fist, pointclaw, fingers)")
             steps.append((hand, "open", "any", REST_S + 1, "let go, and lower your hand", REACTION_S))
     return steps
 

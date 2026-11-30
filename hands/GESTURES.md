@@ -117,7 +117,7 @@ against frames.
 | Point | below the bar | below the bar on one of the two held-out rounds | off |
 | Claw | below the bar | below the bar on one of the two held-out rounds | off |
 | Index pinch | formula: thumb tip to index tip ≤ 0.558 palm widths (off above 0.583) | ≤ 0.500 (off above 0.518) | **on by default.** The offline scores were poor (separation 0.45–0.63), but in the headset (2026-11-25) it worked best of the pinch options. The image detector "didn't work at all", so it isn't installed. The gesture mapping covers frames without a measurement. The thresholds are the midpoints of the pinch session's pinch and open medians (`configs/pinch-formula.json`, `configs/default.json`) |
-| Middle, ring and little finger pinches; two-finger grip; thumbs-up | no recorded examples | no recorded examples | off: needs a recording |
+| Two-finger grip; thumbs-up | no recorded examples | no recorded examples | off: needs a recording |
 | Open palm | not a rule: what's left when nothing else is active | the same | — |
 
 Limits:
@@ -127,3 +127,16 @@ Limits:
 - One person and one room.
 - The activation times are measured from the label's start, which is about 0.5 s after the spoken prompt ends, so
   they understate the true delay from the moment the hand closes.
+
+## Thumb to middle, ring and little finger
+
+`ovrn_finger_pinch.hpp` in the plugin (tests_ovrn_finger_pinch), on `/input/middle_pinch`, `ring_pinch` and
+`pinky_pinch` (value 1 while pinching, at most 0.6 otherwise). The distance is the mean over both cameras; the hand
+fitted in 3D and the nearest finger must agree. Limits are in the config's `params` (`finger_on_*`, `finger_off_*`,
+`finger_fit_*`, `finger_margin`, `finger_agree`). They were set on recordings **without** real middle, ring or little
+pinches: no false presses there, but how many real ones are caught isn't measured.
+
+- `OVRN_PINCH_DEBUG=1`: a line per press and release with its latency, and why a close finger isn't pinching.
+- `OVRN_PINCH_RECORD=<name>`: every camera frame's measurements and 3D joints to `<name>-left.csv` / `-right.csv`.
+- `GESTURE_PROMPTS=1 GESTURE_PROMPTS_SET=fingers`: spoken prompts with labels; `build_finger_score.sh`, then
+  `finger_score <name>-left.csv left <labels.csv>` runs the plugin's detector and prints the table per finger.
