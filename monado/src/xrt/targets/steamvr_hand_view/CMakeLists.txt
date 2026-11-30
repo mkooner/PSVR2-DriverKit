@@ -13,3 +13,7 @@ target_include_directories(
 target_link_libraries(
 	psvr2-hand-view PRIVATE xrt-external-openvr xrt-external-cjson Vulkan::Vulkan Threads::Threads ${CMAKE_DL_LIBS} rt
 	)
+# Everything else gets our own cJSON through aux_util, which this doesn't link.
+if(NOT XRT_HAVE_SYSTEM_CJSON)
+	target_sources(psvr2-hand-view PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
+endif()
