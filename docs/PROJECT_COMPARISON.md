@@ -31,7 +31,7 @@ Corrections are welcome: [open an issue](https://github.com/mkooner/PSVR2-Driver
 | Sense controller 6DoF | Yes | Not documented | 3DoF (per vronlinux.org) | Yes (per vronlinux.org; "custom LED sync") |
 | Controller haptics | Yes | Listed as a help-wanted area | Not documented | Yes ("PCM haptics"); adaptive triggers |
 | Eye tracking | Yes (SteamVR and OpenXR; no per-user calibration) | Yes (`/dev/psvr2-gaze`) | Yes, OpenXR (per vronlinux.org) | Yes, with calibration (some features need a headset jailbreak) |
-| Passthrough / Room View | Yes: SteamVR; Monado with WayVR (experimental) | Not documented (cameras exposed via V4L2) | No (per vronlinux.org) | Listed on Windows; "unsupported or unstable" on Linux |
+| Passthrough / Room View | Yes: SteamVR; Monado with WayVR | Not documented (cameras exposed via V4L2) | No (per vronlinux.org) | Listed on Windows; "unsupported or unstable" on Linux |
 | Needs Sony's PlayStation VR2 App | Optional (controller models and icons) | Not documented | Not documented | Yes |
 | Wayland | Works with DRM leasing (tested GNOME); WayVR integration | "Wayland display acquisition" is a help-wanted item | Wayland options documented | Not documented |
 | Installation | GUI app (AppImage or source): installs packages, compiles, registers | Scripts (DKMS), Arch PKGBUILD | Distribution packages or source | Manual steps (install script, DLL swap) |
