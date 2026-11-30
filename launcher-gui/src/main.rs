@@ -194,7 +194,7 @@ fn default_settings() -> Vec<Setting> {
     v.push(toggle("PSVR2_PASSTHROUGH", "Camera passthrough",
                   "Shows your room through the headset's cameras behind WayVR and over games.", false).monado());
     v.push(value("PSVR2_SKYBOX", "Passthrough sky",
-                 "The sky shown when passthrough is switched off with the headset's button.", "lake", true).monado());
+                 "The sky shown until you switch passthrough on with the headset's button.", "lake", true).monado());
     // The same switch as SteamVR's, but what it does there differs: its own description.
     v.extend(headset_settings(Target::Monado, false).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
@@ -699,6 +699,48 @@ mod compile_tests {
         assert_eq!(get(Target::SteamVR), None);
     }
 
+    /// Only a compile that worked and left a DriverKit asks to reload, and only once.
+    #[test]
+    fn reload_after_a_compile() {
+        let t = std::env::temp_dir().join(format!("driverkit-reload-{}", std::process::id()));
+        fs::create_dir_all(t.join("kit")).unwrap();
+        let dest = t.display().to_string();
+        assert_eq!(reload_target(&None), None);
+        assert_eq!(reload_target(&Some(Err("no".into()))), None);
+        assert_eq!(reload_target(&Some(Ok(dest.clone()))), None); // no DriverKit there
+        let app = t.join("kit").join("PSVR2-DriverKit");
+        fs::write(&app, "").unwrap();
+        assert_eq!(reload_target(&Some(Ok(dest))), Some(app));
+        assert!(!BuildState::default().reload_asked); // a new compile asks again
+        let e = replace_with(&t.join("not there"));
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound); // and it goes on
+        let _ = fs::remove_dir_all(&t);
+    }
+
+    /// Reloading: another program in this one's place (same process), run in a copy of this test.
+    #[test]
+    fn reload_replaces_the_process() {
+        if let Ok(new) = std::env::var("DRIVERKIT_TEST_RELOAD") {
+            let e = replace_with(Path::new(&new));
+            panic!("still here: {e}");
+        }
+        let t = std::env::temp_dir().join(format!("driverkit-replace-{}", std::process::id()));
+        fs::write(&t, "#!/bin/sh\necho new $$ $#\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&t, fs::Permissions::from_mode(0o755)).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "compile_tests::reload_replaces_the_process", "--nocapture"])
+            .env("DRIVERKIT_TEST_RELOAD", &t)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let out = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(out.status.success() && text.contains(&format!("new {pid} 0")), "{text}");
+        let _ = fs::remove_file(&t);
+    }
+
     #[test]
     fn ninja_progress_lines() {
         assert_eq!(ninja_progress("[12/345] Building CXX object foo.o"), Some((12, 345)));
@@ -921,6 +963,10 @@ struct Launcher {
     close_prompt: bool,
     /// DriverKit ends with the window.
     quit: bool,
+    /// A compile just finished: the DriverKit it made, asked about (reload_prompt).
+    reload_ask: Option<PathBuf>,
+    /// Answered yes: started in this one's place once the window has closed.
+    reload: Option<PathBuf>,
     /// registrable_plugin's last answer and when (ldd isn't run on every redraw).
     reg_cache: Option<(Instant, Option<PathBuf>)>,
 }
@@ -1039,6 +1085,8 @@ impl Launcher {
             pictures: [None, None, None],
             close_prompt: false,
             quit: false,
+            reload_ask: None,
+            reload: None,
         }
     }
 
@@ -1101,6 +1149,57 @@ impl Launcher {
                     }
                     if ui.button("Cancel").clicked() {
                         self.close_prompt = false;
+                    }
+                });
+            });
+    }
+
+    /// A finished compile's DriverKit, once per compile.
+    fn look_for_reload(&mut self) {
+        let mut b = self.build.lock().unwrap();
+        if !b.running && b.result.is_some() && !b.reload_asked {
+            b.reload_asked = true;
+            self.reload_ask = reload_target(&b.result);
+        }
+    }
+
+    fn reload_prompt(&mut self, ctx: &egui::Context) {
+        self.look_for_reload();
+        let Some(new) = self.reload_ask.clone() else {
+            return;
+        };
+        let st = self.status.lock().unwrap().clone();
+        // What was started from here ends with this DriverKit.
+        let busy = if st.steamvr || self.steamvr.is_some() {
+            Some("SteamVR")
+        } else if st.service || self.service.is_some() {
+            Some("monado-service")
+        } else {
+            None
+        };
+        egui::Window::new("Reload DriverKit?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("The compile is done.");
+                ui.label("Reload to use the new version now?");
+                if let Some(what) = busy {
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(format!("{what} is running: stop it first.")).color(theme::SLATE).size(12.0));
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(busy.is_none(), theme::primary("Yes")).clicked() {
+                        let _ = save_config(&self.cfg);
+                        self.reload_ask = None;
+                        self.reload = Some(new.clone());
+                        self.quit = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button("No").clicked() {
+                        self.reload_ask = None;
+                        self.message = "The new DriverKit opens the next time you start it.".into();
                     }
                 });
             });
@@ -1662,6 +1761,21 @@ struct BuildState {
     lines: Vec<String>,
     /// Ok(install folder) or Err(why)
     result: Option<Result<String, String>>,
+    /// Whether to reload was asked (or there's nothing to reload).
+    reload_asked: bool,
+}
+
+/// The DriverKit a compile that worked has put in its kit.
+fn reload_target(result: &Option<Result<String, String>>) -> Option<PathBuf> {
+    let dest = result.as_ref()?.as_ref().ok()?;
+    let app = Path::new(dest).join("kit").join("PSVR2-DriverKit");
+    app.is_file().then_some(app)
+}
+
+/// Starts `app` in this process's place; returns only if that failed.
+fn replace_with(app: &Path) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    Command::new(app).exec()
 }
 
 impl BuildState {
@@ -2084,6 +2198,7 @@ impl eframe::App for Window {
         }
         app.draw(ui);
         app.close_prompt(&ctx);
+        app.reload_prompt(&ctx);
     }
 }
 
@@ -3076,7 +3191,7 @@ fn main() -> eframe::Result<()> {
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| {
         let tab = match args.get(i + 2).map(String::as_str) {
             Some("settings") => Tab::Settings,
-            Some("compile") => Tab::Compile,
+            Some("compile") | Some("reload") => Tab::Compile,
             _ => Tab::Launcher,
         };
         args.get(i + 1).map(|p| (PathBuf::from(p), tab))
@@ -3093,12 +3208,23 @@ fn main() -> eframe::Result<()> {
         a.tab = tab;
         a.screenshot = Some((path, Instant::now(), false));
         a.quit = true;
+        if args.iter().any(|x| x == "reload") {
+            a.reload_ask = Some(PathBuf::from("PSVR2-DriverKit"));
+        }
     }
     // --background: start without a window (e.g. with the desktop).
     let mut window = !args.iter().any(|a| a == "--background");
     loop {
         if window {
             show_window(height, &app, &back, &wake)?;
+            let reload = app.borrow_mut().reload.take();
+            if let Some(new) = reload {
+                let e = replace_with(&new);
+                let mut a = app.borrow_mut();
+                a.message = format!("Couldn't start {}: {e}", new.display());
+                a.quit = false;
+                continue;
+            }
             if app.borrow().quit {
                 return Ok(());
             }
