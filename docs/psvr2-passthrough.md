@@ -1,22 +1,28 @@
-# PSVR2 passthrough on Linux: Room View and the wall camera
+# PSVR2 passthrough on Linux: SteamVR and Monado
 
-PSVR2-DriverKit gives SteamVR the PlayStation VR2's cameras, so you can see your room through the headset.
+PSVR2-DriverKit shows your room through the PlayStation VR2's cameras:
+
+- **In SteamVR:** Room View and the camera near your play-area walls. Stable.
+- **On Monado (OpenXR, without SteamVR):** your room behind [WayVR](https://github.com/wayvr-org/wayvr)'s windows, or
+  over a running game. Experimental, off by default.
 
 Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
-## What you get
+## SteamVR
+
+### What you get
 
 - **Room View:** SteamVR's camera view of your surroundings. Press the headset's **function button** (under the
   visor) to toggle it, or use the SteamVR dashboard.
 - **The camera near play-area walls:** when you get close to your boundary, SteamVR shows the camera picture there.
 - **Camera in room setup:** SteamVR's room setup can show the camera while you draw the play area.
 
-## Turn it on
+### Turn it on
 
 DriverKit → Compile Driver tab → **Turn on PS VR2 features**, once, with SteamVR closed. This switches on SteamVR's
 camera features for the PS VR2. **Undo** puts your previous SteamVR settings back.
 
-## Settings
+### Settings
 
 | Setting | Values | Use |
 |---|---|---|
@@ -27,11 +33,47 @@ The driver sends the camera picture 15 times a second while Room View is hidden 
 open it with the headset's function button, to keep SteamVR's uploads to the GPU small. Opened another way, it can stay
 at 15. During SteamVR's room setup it is always 15.
 
+## Monado (experimental)
+
+### Turn it on
+
+1. DriverKit → Settings → **OpenXR service settings** → **Camera passthrough (experimental)**. It takes effect the next
+   time monado-service starts. Started by hand: set `PSVR2_PASSTHROUGH=1` for `monado-service`.
+2. Below it, pick the **sky** the button switches to: **Still lake** (default), **Ridgeline**, **Above the weather** or
+   **Ringed giant**. By hand: `PSVR2_SKYBOX=lake`, `ridgeline`, `clouds` or `giant`.
+3. In WayVR, leave **Settings → Appearance → Enable passthrough** on (its default).
+4. Start monado-service, then WayVR.
+
+While it's off, none of it is loaded and OpenXR apps are only offered the opaque background.
+
+### The headset's function button (under the visor), while WayVR is running
+
+| | Press | Press again |
+|---|---|---|
+| No game running | The sky you picked instead of your room | Your room |
+| A game running | Your room over the game, WayVR's windows on top | The game |
+
+- WayVR starts with your room. A game always starts uncovered.
+- The game stays visible until the cameras' first picture is there, and comes back if the cameras stop.
+- **The game keeps running while your room covers it, and still gets your controllers' input.**
+- With WayVR's **Enable passthrough** off, or without WayVR, the button does none of this.
+
+Other OpenXR apps that ask for an alpha-blended background get the camera picture behind what they draw.
+`XR_FB_passthrough` isn't supported.
+
+### Cost
+
+The cameras deliver 60 pictures a second, and each one is moved to your newest head position on every display refresh.
+While your room is shown, the driver uses one CPU thread (about 10 ms per picture on our test PC). The cameras' passthrough mode
+stops about 2 seconds after the room was last shown.
+
 ## Limitations
 
-- **SteamVR only.** Monado has no passthrough for the PS VR2.
+- **Monado:** the room is drawn as if it were 2 m away, so things much nearer or farther look slightly off in size and
+  position. The cameras look down and outwards: the top of the view is black, lowest towards the nose.
+- **Monado:** not tested together with bare-hand tracking.
 - **Intel Arc GPUs:** SteamVR's compositor can crash while it builds the camera view (a Mesa driver issue). Set
   Headset cameras in SteamVR to `off` on those PCs.
 - The picture is the headset's grey tracking cameras, not colour.
 
-[Troubleshooting](troubleshooting.md) · [SteamVR](psvr2-steamvr-linux.md)
+[Troubleshooting](troubleshooting.md) · [SteamVR](psvr2-steamvr-linux.md) · [OpenXR](psvr2-openxr-linux.md)

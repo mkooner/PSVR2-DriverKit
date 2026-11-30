@@ -28,6 +28,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | Haptics | Stable |
 | Hand skeleton from the controllers' touch and distance sensors | Stable |
 | Room View passthrough and the camera near play-area walls (SteamVR) | Stable (not on Intel Arc) |
+| Camera passthrough on Monado: your room behind WayVR or over a game | Experimental, off by default |
 | Room setup in the headset (SteamVR Playspace menu) | Stable |
 | Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration yet |
 | Bare-hand tracking (Monado's Mercury tracker, MediaPipe's hand model) | Experimental, on by default |
@@ -38,7 +39,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **6DoF head tracking** from the headset's own inside-out tracking, smoothed by our pose filter.
 - **Display:** distortion correction, IPD from the headset's dial.
 - **Wear sensor:** SteamVR knows when the headset is on your head.
-- **Function button** (under the visor): opens Room View, SteamVR's camera passthrough.
+- **Function button** (under the visor): opens Room View in SteamVR; on Monado with WayVR, switches camera passthrough.
 - **Passthrough cameras:** Room View in SteamVR, the full camera picture; the camera view near your play-area walls.
 - **Eye tracking:** for OpenXR apps (`XR_EXT_eye_gaze_interaction`) and for SteamVR games (SteamVR's eye-tracking
   input). No per-user calibration yet. See [eye tracking](docs/psvr2-eye-tracking.md).
@@ -226,7 +227,8 @@ logs to issues (required; the form says where they are).
 - Controller tracking drops in bright sunlight.
 - The controllers' initial calibration takes about 5 seconds to start in SteamVR.
 - No async reprojection on Intel Arc GPUs; Room View can crash SteamVR's compositor on Intel Arc.
-- No passthrough on Monado / OpenXR.
+- Camera passthrough on Monado / OpenXR is experimental and off by default
+  ([limits](docs/psvr2-passthrough.md#limitations)).
 - Eye tracking has no per-user calibration yet.
 - SteamVR's own Desktop panel in the dashboard stays blank on Wayland
   ([a SteamVR bug](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/693)); use WayVR (Desktop in VR above).
