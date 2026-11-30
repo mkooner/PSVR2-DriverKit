@@ -115,7 +115,7 @@ public:
 			shareHand(nullptr, now_ns);
 			m_aim.reset();
 			m_fingers.reset();
-			m_dash.reset();
+			m_dash.lost(now_ns);
 			sendDash({});
 			logGestureEvents(m_mp.reset("hand not tracked"), now_ns);
 			setHandGestures(nullptr);
@@ -294,6 +294,14 @@ public:
 
 	/*!
 	 * The headset button while bare hands are in use (RunFrame thread, from the provider): pressed, it presses this
+		if (m_dash.state() != dash::Click::State::Idle) {
+			log("ovrn: %s hand: the dashboard %s during its click: let go\n", m_hand == Hand::Left ? "left" : "right",
+			    open ? "opened" : "closed");
+		}
+		m_dash.drop(now_ns());
+		if (m_dashClick != vr::k_ulInvalidInputComponentHandle) {
+			sendDash({});
+		}
 	 * hand's system button, which SteamVR's dashboard binding for the hands turns into "toggle dashboard".
 	 */
 	void
@@ -677,6 +685,10 @@ private:
 	sendDash(const dash::Click::Out &o)
 	{
 		m_dashOut = o;
+		if (m_dash.takeRefused() > 0) {
+			log("ovrn: %s hand: a pinch under %d ms didn't take the dashboard's laser\n",
+			    m_hand == Hand::Left ? "left" : "right", (int)(dash::Click::kTakeNs / 1000000));
+		}
 		vr::IVRDriverInput *in = vr::VRDriverInput();
 		in->UpdateBooleanComponent(m_dashSwitch, o.switch_hand, 0.0);
 		in->UpdateBooleanComponent(m_dashLock, o.lock, 0.0);
