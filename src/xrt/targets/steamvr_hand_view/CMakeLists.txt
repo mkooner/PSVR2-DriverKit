@@ -4,7 +4,7 @@
 # The tracked hands as 3D hands in SteamVR: a program of its own, next to the plugin (not inside vrserver).
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 spirv_shaders(HV_SHADERS SOURCES shaders/hand.vert shaders/hand.frag)
-add_executable(psvr2-hand-view main.cpp hv_gpu.cpp hv_gpu.hpp hv_clicks.hpp hv_config.hpp hv_even.hpp hv_math.hpp hv_model.hpp hv_place.hpp hv_ready.hpp hv_shake.hpp hv_track.hpp
+add_executable(psvr2-hand-view main.cpp hv_gpu.cpp hv_gpu.hpp hv_clicks.hpp hv_config.hpp hv_even.hpp hv_math.hpp hv_model.hpp hv_place.hpp hv_ready.hpp hv_rest.hpp hv_shake.hpp hv_track.hpp
 	${HV_SHADERS}
 	)
 target_include_directories(

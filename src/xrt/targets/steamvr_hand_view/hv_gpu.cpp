@@ -16,9 +16,9 @@ constexpr float kOutlineM = 0.0011f;
 struct Push
 {
 	float clip[16];
-	float eye[4], color[4], look[4];
+	float eye[4], color[4], look[4], glow[4];
 };
-static_assert(sizeof(Push) == 112);
+static_assert(sizeof(Push) == 128); // what every Vulkan GPU has
 
 std::vector<const char *>
 names(const std::vector<std::string> &list)
@@ -522,6 +522,7 @@ Gpu::draw(int hand, const Bone bones[kBones], const float clip[2][16], const V e
 		p.color[0] = look.rgb[0], p.color[1] = look.rgb[1], p.color[2] = look.rgb[2], p.color[3] = look.shown;
 		p.look[0] = look.opacity, p.look[1] = look.tips ? 1.0f : 0.0f, p.look[2] = look.wrist ? 1.0f : 0.0f;
 		p.look[3] = (float)look.style;
+		std::memcpy(p.glow, look.glow, sizeof(p.glow));
 		if (look.style == 2) {
 			// The back of a slightly larger hand: seen only around the hand itself, the same width everywhere.
 			p.eye[3] = kOutlineM;

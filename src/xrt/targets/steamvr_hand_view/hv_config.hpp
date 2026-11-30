@@ -33,6 +33,7 @@ struct Config
 	float rgb[3] = {0.18f, 0.55f, 1.0f};
 	float opacity = 0.22f; //!< of the body
 	bool tips = true, wrist = true;
+	bool feedback = true; //!< the fingertips say: pinch registered, the side menu not open yet, open
 	int px = 512, samples = 4;
 	TrackConfig track;
 	std::string bad; //!< lines not understood
@@ -149,6 +150,7 @@ private:
 		if (k == "GAMES") return flag(games);
 		if (k == "TIPS") return flag(tips);
 		if (k == "WRIST") return flag(wrist);
+		if (k == "FEEDBACK") return flag(feedback);
 		if (k == "OPACITY") return range(opacity, 0.05f, 1);
 		if (k == "SCALE") return range(track.scale, 0.5f, 2);
 		if (k == "SMOOTH_MS") return range(track.smooth_ms, 0, 200);

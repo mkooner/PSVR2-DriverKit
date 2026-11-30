@@ -3,7 +3,7 @@
 #version 450
 
 // look: x opacity, y 1 = mark the fingertips, z 1 = show the wrist, w 0 skin, 1 glass, 2 shadow; eye.w > 0: the outline
-layout(push_constant) uniform Push { mat4 clip; vec4 eye; vec4 color; vec4 look; } pc;
+layout(push_constant) uniform Push { mat4 clip; vec4 eye; vec4 color; vec4 look; vec4 glow; } pc;
 
 layout(location = 0) in vec3 in_normal;
 layout(location = 1) in vec3 in_to_eye;
@@ -11,6 +11,17 @@ layout(location = 2) in vec2 in_fade_tip;
 layout(location = 3) in vec3 in_rest;
 
 layout(location = 0) out vec4 out_color;
+
+// The fingertips' signal, in every look: pc.glow's color, its w the strength. Not on the outline.
+void glowing(inout vec3 c, inout float a, float there)
+{
+	if (pc.eye.w > 0.0) {
+		return;
+	}
+	float g = pc.glow.a * smoothstep(0.05, 0.75, in_fade_tip.y);
+	c = mix(c, pc.glow.rgb, g);
+	a = max(a, g * there);
+}
 
 // Glass: a faint body, a glowing outline, thin lines across the hand and its fingers, light at the fingertips.
 void glass(float facing, vec3 n, float fade)
@@ -32,6 +43,7 @@ void glass(float facing, vec3 n, float fade)
 	if (a < 0.004) {
 		discard;
 	}
+	glowing(c, a, fade * pc.color.a);
 	out_color = vec4(min(c, vec3(1)) * a, a);
 }
 
@@ -52,6 +64,7 @@ void shadow(float facing, vec3 n, float fade)
 	if (a < 0.004) {
 		discard;
 	}
+	glowing(c, a, fade * pc.color.a);
 	out_color = vec4(min(c, vec3(1)) * a, a);
 }
 
@@ -80,5 +93,6 @@ void main()
 	if (a < 0.004) {
 		discard;
 	}
+	glowing(c, a, fade * pc.color.a);
 	out_color = vec4(min(c, vec3(1)) * a, a);
 }
