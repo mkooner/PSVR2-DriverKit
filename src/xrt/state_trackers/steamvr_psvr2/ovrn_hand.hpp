@@ -29,6 +29,7 @@
 #include "ovrn_device.hpp"
 #include "ovrn_hand_gestures.hpp"
 #include "ovrn_finger_pinch.hpp"
+#include "ovrn_touch_pinch.hpp"
 #include "ovrn_gesture_state.hpp"
 #include "ovrn_dash_click.hpp"
 #include "ovrn_dash_fist.hpp"
@@ -116,6 +117,7 @@ public:
 			m_aim.reset();
 			m_fingers.reset();
 			m_dash.lost(now_ns);
+			m_touchPinch.reset();
 			sendDash({});
 			logGestureEvents(m_mp.reset("hand not tracked"), now_ns);
 			setHandGestures(nullptr);
@@ -172,7 +174,15 @@ public:
 			 * The calibrated rules (fitted on labelled recordings; ovrn_gesture_rules.hpp) on this frame's joint
 			 * features: an enabled fist rule decides the fist, an active point / claw rules out a pinch. The pinch
 			 * itself stays the custom mapping's (the joints don't carry it on these cameras).
+			 *
+			 * With the dashboard open a fist comes before the pinch only as a full one. In games as ever: there a loose
+			 * grip holds things, and a pinch would drop them.
 			 */
+			m_rules.setFist(m_dashboard != dash::Dashboard::Closed,
+			                !sample.tips_valid || dash::fullFist(sample.tip_reach, false, m_dashFist.config()));
+			// Games keep the pinch they have here too.
+			m_rules.setTouch(m_dashboard != dash::Dashboard::Closed,
+			                 sample.tips_valid && sample.tips_fit_valid ? sample.tip_fit[0] : NAN);
 			ruleChanges(m_rules.update(sample.features, sample.valid && sample.features_valid, sample.confidence,
 			                           sample.timestamp_ns, m_ruleChanges, kRuleChanges),
 			            &sample);
@@ -193,6 +203,7 @@ public:
 			    !sample.rule_pinch_decides && !sample.pinch_image_valid && sample.custom_valid ? 1 : 0;
 			// The middle, ring and little finger pinches; while one has the thumb, the index finger's doesn't begin.
 			updateFingers(j, sample, now_ns);
+			updateTouchPinch(sample);
 			sample.rule_block_pinch = sample.rule_block_pinch || (m_fingers.claimsThumb() && !m_mp.state().pinch);
 			logGestureEvents(m_mp.update(sample, now_ns), now_ns, &sample);
 			updateFormulaGestures(j, now_ns, sample);
@@ -283,6 +294,14 @@ public:
 	setDashboard(bool open)
 	{
 		m_dashboard = open ? dash::Dashboard::Open : dash::Dashboard::Closed;
+		if (m_dash.state() != dash::Click::State::Idle) {
+			log("ovrn: %s hand: the dashboard %s during its click: let go\n", m_hand == Hand::Left ? "left" : "right",
+			    open ? "opened" : "closed");
+		}
+		m_dash.drop(now_ns());
+		if (m_dashClick != vr::k_ulInvalidInputComponentHandle) {
+			sendDash({});
+		}
 	}
 
 	//! SteamVR said which device has the dashboard's laser (RunFrame thread); invalid index: not known any more.
@@ -294,14 +313,6 @@ public:
 
 	/*!
 	 * The headset button while bare hands are in use (RunFrame thread, from the provider): pressed, it presses this
-		if (m_dash.state() != dash::Click::State::Idle) {
-			log("ovrn: %s hand: the dashboard %s during its click: let go\n", m_hand == Hand::Left ? "left" : "right",
-			    open ? "opened" : "closed");
-		}
-		m_dash.drop(now_ns());
-		if (m_dashClick != vr::k_ulInvalidInputComponentHandle) {
-			sendDash({});
-		}
 	 * hand's system button, which SteamVR's dashboard binding for the hands turns into "toggle dashboard".
 	 */
 	void
@@ -674,6 +685,10 @@ private:
 		in->UpdateScalarComponent(m_trigger, g.pinch, 0.0);
 		in->UpdateBooleanComponent(m_triggerClick, m_triggerOn, 0.0);
 		sendDash(m_dash.update(now_ns(), m_triggerOn, m_laser.of(m_objectId.load())));
+		if (m_dash.takeRefused() > 0) {
+			log("ovrn: %s hand: a pinch under %d ms didn't take the dashboard's laser\n",
+			    m_hand == Hand::Left ? "left" : "right", (int)(dash::Click::kTakeNs / 1000000));
+		}
 		in->UpdateScalarComponent(m_grip, g.grab, 0.0);
 		in->UpdateBooleanComponent(m_gripClick, m_gripOn, 0.0);
 		for (int f = 0; f < 4; f++) {
@@ -685,10 +700,6 @@ private:
 	sendDash(const dash::Click::Out &o)
 	{
 		m_dashOut = o;
-		if (m_dash.takeRefused() > 0) {
-			log("ovrn: %s hand: a pinch under %d ms didn't take the dashboard's laser\n",
-			    m_hand == Hand::Left ? "left" : "right", (int)(dash::Click::kTakeNs / 1000000));
-		}
 		vr::IVRDriverInput *in = vr::VRDriverInput();
 		in->UpdateBooleanComponent(m_dashSwitch, o.switch_hand, 0.0);
 		in->UpdateBooleanComponent(m_dashLock, o.lock, 0.0);
@@ -798,6 +809,42 @@ private:
 	gest::fingers::Detector m_fingers = gest::fingers::Detector(
 	    gest::fingers::Params::fromMap(gestureRules().params[m_hand == Hand::Left ? 0 : 1]));
 	const bool m_fingerDebug = envFlag("OVRN_PINCH_DEBUG");
+	//! OVRN_PINCH_3D=1: with the dashboard open the hand fitted in 3D leads the index pinch (ovrn_touch_pinch.hpp).
+	const bool m_touchOn = envFlag("OVRN_PINCH_3D");
+	gest::TouchPinch m_touchPinch =
+	    gest::TouchPinch(m_hand == Hand::Left ? gest::TouchPinch::kOnLeft : gest::TouchPinch::kOnRight);
+
+	void
+	updateTouchPinch(gest::Sample &sample)
+	{
+		if (!m_touchOn || !sample.rule_pinch_decides || !sample.valid || !sample.features_valid) {
+			return;
+		}
+		namespace r = gest::rules;
+		gest::TouchPinch::Input in;
+		in.timestamp_ns = sample.timestamp_ns;
+		in.rules = sample.rule_pinch;
+		in.fist = sample.rule_fist;
+		in.reach = 0.0f;
+		for (int f = 0; f < 4; f++) {
+			in.reach += m_rules.smoothed()[r::geo::F_INDEX_REACH + f] / 4.0f;
+		}
+		in.other_finger = m_fingers.claimsThumb();
+		in.fit = sample.tips_valid && sample.tips_fit_valid ? sample.tip_fit[0] : NAN;
+		in.camera = m_rules.smoothed()[r::geo::F_THUMB_INDEX];
+		in.confidence = sample.confidence;
+		const bool was = m_touchWas, led = m_dashboard != dash::Dashboard::Closed;
+		m_touchWas = m_touchPinch.update(in, led);
+		if (led && m_touchWas) {
+			sample.rule_fist = false; // a pinch bends the finger the fist goes by
+		}
+		if (m_touchWas != was && m_fingerDebug) {
+			log("ovrn: %s 3D-led pinch %s: 3D %.2f, cameras %.2f, rules %s\n", m_hand == Hand::Left ? "left" : "right",
+			    m_touchWas ? "on" : "off", in.fit, in.camera, in.rules ? "on" : "off");
+		}
+		sample.rule_pinch = m_touchWas;
+	}
+	bool m_touchWas = false;
 	int64_t m_fingerFrameNs = 0, m_fingerLogNs = 0;
 	std::FILE *m_fingerFile = nullptr;
 	bool m_fingerFileTried = false;

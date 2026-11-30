@@ -8,6 +8,7 @@
  */
 
 #include "hg_gesture_geometry.hpp"
+#include "ovrn_touch_pinch.hpp"
 #include "ovrn_gesture_state.hpp"
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
@@ -683,6 +684,277 @@ TEST_CASE("gesture rules: one gesture at a time, higher priority takes over; dis
 	feedRules(none, kFistFeatures, 1000, 10);
 	CHECK(none.activeIndex() == -1);
 	CHECK_FALSE(none.decides(rl::Output::Grip));
+}
+
+TEST_CASE("gesture rules: a fist that isn't a full one neither blocks nor ends a pinch, where that's asked for")
+{
+	// One finger's fist and the pinch, as in the built-in config: the fist has priority.
+	const char *config = R"({"version":1,"smooth_frames":1,"grace_ms":100,"hands":{"left":{
+	  "fist":{"enabled":true,"output":"grip","priority":3,"min_confidence":0.5,"activate_ms":66,"release_ms":100,
+	    "terms":[{"feature":"index_reach","op":"<=","on":1.075,"off":1.217}]},
+	  "index_pinch":{"enabled":true,"output":"pinch","priority":1,"min_confidence":0.5,"activate_ms":33,"release_ms":33,
+	    "terms":[{"feature":"thumb_index","op":"<=","on":0.5,"off":0.6}]}}}})";
+	std::string err;
+	const rl::Config c = rl::parse(config, &err);
+	REQUIRE(c.valid);
+	float open[rl::kFeatures] = {}, bent[rl::kFeatures] = {}, pinch[rl::kFeatures] = {}, bent_pinch[rl::kFeatures] = {};
+	const int reach = rl::geo::featureIndex("index_reach"), thumb = rl::geo::featureIndex("thumb_index");
+	open[reach] = pinch[reach] = 1.8f;
+	bent[reach] = bent_pinch[reach] = 1.0f;
+	open[thumb] = bent[thumb] = 1.0f;
+	pinch[thumb] = bent_pinch[thumb] = 0.3f;
+
+	rl::Engine e(c.hands[0], 1, 100'000'000);
+	int64_t t = 1000;
+	const auto run = [&](const float *f, bool needed, bool full, int frames = 15) {
+		rl::Change ch[8];
+		for (int i = 0; i < frames; i++, t += 16) {
+			e.setFist(needed, full);
+			e.update(f, true, 0.9f, t * 1'000'000LL, ch, 8);
+		}
+	};
+	const auto grip = [&] { return e.activeOutput(rl::Output::Grip); };
+	const auto pinching = [&] { return e.activeOutput(rl::Output::Pinch); };
+
+	SECTION("in a game: the fist comes first, as ever")
+	{
+		run(bent, false, false);
+		CHECK(grip());
+		run(bent_pinch, false, false);
+		CHECK(grip());
+	}
+	SECTION("dashboard: a bent finger doesn't block a pinch, and is the grip again after it")
+	{
+		run(bent, true, false);
+		CHECK(grip());
+		run(bent_pinch, true, false);
+		CHECK(pinching());
+		run(bent, true, false);
+		CHECK(grip());
+	}
+	SECTION("dashboard: nor end one")
+	{
+		run(pinch, true, false);
+		CHECK(pinching());
+		run(bent_pinch, true, false);
+		CHECK(pinching());
+	}
+	SECTION("dashboard: a full fist does both")
+	{
+		run(pinch, true, false);
+		run(bent_pinch, true, true);
+		CHECK(grip());
+	}
+	SECTION("dashboard: opening from a full fist isn't a pinch until the fist has ended")
+	{
+		run(bent, true, true);
+		run(bent_pinch, true, false);
+		CHECK(grip());
+		run(open, true, false);
+		CHECK(!grip());
+		run(bent, true, false);
+		run(bent_pinch, true, false);
+		CHECK(pinching());
+	}
+}
+
+TEST_CASE("gesture rules: the 3D hand may begin a pinch the cameras just miss, where that's allowed")
+{
+	const char *config = R"({"version":1,"smooth_frames":3,"grace_ms":100,"hands":{"left":{
+	  "index_pinch":{"enabled":true,"output":"pinch","priority":1,"min_confidence":0.5,"activate_ms":33,"release_ms":33,
+	    "terms":[{"feature":"thumb_index","op":"<=","on":0.558,"off":0.64}]}}}})";
+	std::string err;
+	const rl::Config c = rl::parse(config, &err);
+	REQUIRE(c.valid);
+	rl::Engine e(c.hands[0], 3, 100'000'000);
+	int64_t t = 1000;
+	int presses = 0;
+	const auto run = [&](float thumb, float fit, float reach = 1.3f, bool allowed = true, int frames = 12) {
+		float f[rl::kFeatures] = {};
+		for (int k = 0; k < 4; k++) {
+			f[rl::geo::F_INDEX_REACH + k] = reach;
+		}
+		f[rl::geo::F_THUMB_INDEX] = thumb;
+		rl::Change ch[8];
+		for (int i = 0; i < frames; i++, t += 16) {
+			const bool was = e.activeOutput(rl::Output::Pinch);
+			e.setTouch(allowed, fit);
+			e.update(f, true, 0.9f, t * 1'000'000LL, ch, 8);
+			presses += !was && e.activeOutput(rl::Output::Pinch) ? 1 : 0;
+		}
+		return e.activeOutput(rl::Output::Pinch);
+	};
+	CHECK(!run(1.2f, 1.0f));
+
+	SECTION("touching in 3D, the cameras just over the limit") { CHECK(run(0.65f, 0.08f)); }
+	SECTION("not in a game") { CHECK(!run(0.65f, 0.08f, 1.3f, false)); }
+	SECTION("the dashboard closing ends it") { CHECK(run(0.65f, 0.08f)); CHECK(!run(0.65f, 0.08f, 1.3f, false)); }
+	SECTION("not while the 3D hand has them apart") { CHECK(!run(0.65f, 0.25f)); }
+	SECTION("not while the cameras read clearly open") { CHECK(!run(0.90f, 0.05f)); }
+	SECTION("also with the other fingers curled") { CHECK(run(0.65f, 0.08f, 1.0f)); }
+	SECTION("not when the 3D hand isn't measured") { CHECK(!run(0.65f, NAN)); }
+	SECTION("held, it's one press, and it ends with the fingers apart")
+	{
+		CHECK(run(0.65f, 0.08f, 1.3f, true, 120));
+		CHECK(presses == 1);
+		CHECK(!run(0.65f, 0.60f));
+	}
+	SECTION("a stuck 3D hand can't hold one the cameras see open")
+	{
+		CHECK(run(0.65f, 0.08f));
+		CHECK(!run(1.1f, 0.08f));
+	}
+	SECTION("touching in 3D, a pinch the cameras began goes on when their reading bounces over the limit")
+	{
+		CHECK(run(0.45f, 0.08f));
+		CHECK(run(0.70f, 0.08f, 1.3f, true, 60));
+		CHECK(presses == 1);
+	}
+	SECTION("in a game the cameras' limit ends it")
+	{
+		CHECK(run(0.45f, 0.08f, 1.3f, false));
+		CHECK(!run(0.70f, 0.08f, 1.3f, false));
+	}
+	SECTION("once the cameras have seen the pinch, their limit ends it when the 3D hand has them apart, and it isn't begun again")
+	{
+		CHECK(run(0.65f, 0.08f));
+		CHECK(run(0.45f, 0.08f));
+		CHECK(!run(0.68f, 0.20f, 1.3f, true, 60));
+		CHECK(!run(0.68f, 0.08f, 1.3f, true, 60));
+		CHECK(presses == 1);
+		CHECK(!run(1.2f, 1.0f));
+		CHECK(run(0.65f, 0.08f));
+		CHECK(presses == 2);
+	}
+	SECTION("the cameras' own pinch needs no 3D hand") { CHECK(run(0.45f, NAN)); }
+}
+
+TEST_CASE("3D-led pinch: the left hand's limit is wider, and it still opens and lets go")
+{
+	using TP = ovrn::gest::TouchPinch;
+	for (const bool left : {true, false}) {
+		TP p(left ? TP::kOnLeft : TP::kOnRight);
+		int64_t t = 1'000'000'000;
+		const auto run = [&](float fit, int frames) {
+			bool on = false;
+			for (int i = 0; i < frames; i++, t += 16'666'667) {
+				TP::Input in;
+				in.timestamp_ns = t;
+				in.confidence = 0.9f;
+				in.fit = fit;
+				in.camera = 0.7f;
+				on = p.update(in, true);
+			}
+			return on;
+		};
+		run(0.9f, 5);
+		CHECK(run(0.26f, 6) == left);
+		CHECK(!run(0.50f, 9));
+		CHECK(run(0.15f, 6));
+		CHECK(!run(0.60f, 9));
+		p.reset();
+		run(0.9f, 5);
+		CHECK(run(0.26f, 6) == left);
+	}
+}
+
+TEST_CASE("3D-led pinch: presses and lets go with the 3D hand")
+{
+	using TP = ovrn::gest::TouchPinch;
+	TP p;
+	int64_t t = 1'000'000'000;
+	int presses = 0;
+	bool on = false;
+	TP::Input in;
+	in.confidence = 0.9f;
+	const auto run = [&](float fit, float camera, int frames, bool led = true) {
+		in.fit = fit;
+		in.camera = camera;
+		for (int i = 0; i < frames; i++, t += 16'666'667) {
+			in.timestamp_ns = t;
+			const bool was = on;
+			on = p.update(in, led);
+			presses += on && !was ? 1 : 0;
+		}
+		return on;
+	};
+	CHECK(!run(0.9f, 1.2f, 5));
+
+	SECTION("two frames together press, though the cameras don't see it yet")
+	{
+		CHECK(!run(0.15f, 0.8f, 1));
+		CHECK(run(0.15f, 0.8f, 1));
+		CHECK(!run(0.45f, 0.8f, 1));
+		CHECK(presses == 1);
+	}
+	SECTION("taps, 100 ms down and 150 ms up, are a press each")
+	{
+		for (int k = 0; k < 5; k++) {
+			run(0.12f, 0.7f, 6);
+			run(0.60f, 0.8f, 9);
+		}
+		CHECK(presses == 5);
+	}
+	SECTION("a noisy camera reading doesn't split a held pinch")
+	{
+		for (int k = 0; k < 40; k++) {
+			CHECK((run(0.15f, k % 2 ? 0.35f : 0.75f, 1) || k == 0));
+		}
+		CHECK(presses == 1);
+	}
+	SECTION("the rules' pinch lasting longer isn't a second press")
+	{
+		in.rules = true;
+		run(0.12f, 0.5f, 10);
+		CHECK(!run(0.50f, 0.58f, 10));
+		CHECK(presses == 1);
+	}
+	SECTION("the rules' own pinch without the 3D hand")
+	{
+		in.rules = true;
+		CHECK(run(0.60f, 0.45f, 10));
+		in.rules = false;
+		CHECK(!run(0.60f, 0.70f, 1));
+	}
+	SECTION("not again without the fingers opening") { run(0.15f, 0.6f, 6); run(0.34f, 0.6f, 3); CHECK(!run(0.15f, 0.6f, 20)); }
+	SECTION("not while the cameras read open; a stuck 3D hand can't hold it")
+	{
+		CHECK(!run(0.10f, 1.2f, 10));
+		run(0.9f, 1.2f, 5);
+		CHECK(run(0.10f, 0.6f, 5));
+		CHECK(!run(0.10f, 1.2f, 4));
+	}
+	SECTION("not in a real fist, nor just after one")
+	{
+		in.fist = true;
+		in.reach = 0.85f;
+		CHECK(!run(0.10f, 0.5f, 10));
+		in.reach = 1.3f;
+		in.fist = false;
+		CHECK(!run(0.10f, 0.5f, 8));
+		CHECK(run(0.10f, 0.5f, 8));
+	}
+	SECTION("the rules' one-finger fist in a pinching hand is no fist") { in.fist = true; in.reach = 1.02f; CHECK(run(0.10f, 0.5f, 10)); }
+	SECTION("nor does it end a press; a real one does")
+	{
+		run(0.1f, 0.5f, 4);
+		in.fist = true;
+		in.reach = 1.02f;
+		CHECK(run(0.1f, 0.5f, 5));
+		in.reach = 0.85f;
+		CHECK(!run(0.1f, 0.5f, 1));
+	}
+	SECTION("fingers curled deeply without the rules' fist: no fist") { in.reach = 0.85f; CHECK(run(0.1f, 0.5f, 5)); }
+	SECTION("not while another finger has the thumb") { in.other_finger = true; CHECK(!run(0.1f, 0.5f, 10)); }
+	SECTION("the dashboard closed: the rules' own") { CHECK(!run(0.1f, 0.5f, 10, false)); in.rules = true; CHECK(run(0.1f, 0.5f, 1, false)); }
+	SECTION("not measured in 3D") { CHECK(!run(NAN, 0.6f, 10)); }
+	SECTION("the same frame again changes nothing")
+	{
+		CHECK(!run(0.1f, 0.5f, 1));
+		CHECK(!p.update(in, true));
+		CHECK(!p.update(in, true));
+	}
+	SECTION("a gap lets go") { run(0.1f, 0.5f, 5); t += 300'000'000; CHECK(!run(0.1f, 0.5f, 1)); }
 }
 
 TEST_CASE("gesture rules smoothing: the mean of the last frames")
