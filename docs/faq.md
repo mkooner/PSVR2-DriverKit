@@ -20,7 +20,8 @@ Yes, in SteamVR (its eye-tracking input) and in OpenXR (`XR_EXT_eye_gaze_interac
 calibration yet. See [eye tracking](psvr2-eye-tracking.md).
 
 ### Is there passthrough?
-In SteamVR: Room View and the camera near your play-area walls. Not on Monado. See [passthrough](psvr2-passthrough.md).
+In SteamVR: Room View and the camera near your play-area walls. On Monado: your room behind WayVR or over a game
+(experimental, off by default). See [passthrough](psvr2-passthrough.md).
 
 ### Does it work on Wayland?
 Yes, on compositors with DRM leasing. Tested on GNOME Wayland. See [Wayland](psvr2-wayland.md).

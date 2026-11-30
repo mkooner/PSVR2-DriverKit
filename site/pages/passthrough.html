@@ -1,10 +1,10 @@
 <!--
-{"path": "passthrough/", "title": "PSVR2 Passthrough on Linux: SteamVR Room View", "description": "See your room through the PlayStation VR2 on Linux: SteamVR Room View on the headset's function button, the wall camera, and the settings for slower PCs.", "breadcrumb": "Passthrough"}
+{"path": "passthrough/", "title": "PSVR2 Passthrough on Linux: SteamVR and Monado", "description": "See your room through the PlayStation VR2 on Linux: SteamVR Room View and the wall camera, or camera passthrough on Monado with WayVR.", "breadcrumb": "Passthrough"}
 -->
 <h1>PSVR2 passthrough on Linux</h1>
-<p class="lead">PSVR2-DriverKit gives SteamVR the headset's cameras, so Room View shows your surroundings.</p>
+<p class="lead">See your room through the headset's cameras: Room View in SteamVR, or behind WayVR and over games on Monado.</p>
 
-<h2>What you get <span class="status stable">Stable</span></h2>
+<h2>SteamVR <span class="status stable">Stable</span></h2>
 <ul>
   <li><strong>Room View:</strong> press the headset's function button (under the visor) or use the SteamVR dashboard.</li>
   <li><strong>The wall camera:</strong> the camera picture appears near your play-area boundary.</li>
@@ -13,15 +13,25 @@
 <p>Turn it on once: DriverKit → Compile Driver → <strong>Turn on PS VR2 features</strong> (SteamVR closed).
   <em>Undo</em> restores your previous SteamVR settings.</p>
 
-<h2>Settings</h2>
+<h3>Settings</h3>
 <ul>
   <li><strong>Headset cameras in SteamVR:</strong> <code>on</code>, <code>noimages</code> or <code>off</code>.</li>
   <li><strong>Lighter camera picture:</strong> half size for PCs where Room View stutters.</li>
 </ul>
 
+<h2>Monado <span class="status exp">Experimental</span></h2>
+<p>Off by default. Turn on DriverKit → Settings → <strong>Camera passthrough (experimental)</strong> under the OpenXR
+  service settings, then start monado-service and WayVR.</p>
+<ul>
+  <li><strong>No game running:</strong> your room is behind WayVR's windows. The headset's function button switches
+    between your room and a sky you pick in DriverKit (four to choose from).</li>
+  <li><strong>In a game:</strong> the button shows your room over the game, and the game again. The game keeps running
+    and still gets your controllers' input.</li>
+</ul>
+
 <h2>Limitations</h2>
 <ul>
-  <li>SteamVR only; there's no passthrough on Monado.</li>
+  <li>Monado: the room is drawn at a fixed 2 m, so near and far things look slightly off; the top of the view is black.</li>
   <li>On Intel Arc, SteamVR's compositor can crash building the camera view (a Mesa issue): set the cameras to <code>off</code>.</li>
   <li>The picture comes from the headset's black-and-white tracking cameras.</li>
 </ul>

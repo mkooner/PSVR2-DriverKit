@@ -51,6 +51,7 @@ Arch-based system (onnxruntime packages).
 | Finger skeleton from controller sensors | ✓ | – | Stable |
 | Eye tracking | ✓ | ✓ | Works; no per-user calibration |
 | Room View passthrough, wall camera | ✓ | – | Stable (not on Intel Arc) |
+| Camera passthrough on Monado (WayVR, over games) | – | ✓ | Experimental, off by default |
 | Room setup in the headset | ✓ | – | Stable |
 | Bare-hand tracking | ✓ | ✓ | Experimental |
 | Desktop in VR (WayVR) | ✓ | ✓ | Works |

@@ -14,7 +14,7 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 | Sense controllers: 6DoF, inputs, haptics | Stable |
 | Eye gaze (`XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration |
 | Bare-hand tracking | Experimental (driver compiled with hand tracking) |
-| Passthrough | Not available on Monado |
+| Camera passthrough (WayVR, over games, alpha-blending apps) | Experimental, off by default. See [passthrough](psvr2-passthrough.md#monado-experimental) |
 
 ## Run an OpenXR app
 
@@ -27,6 +27,9 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 The script checks that nothing else holds the headset (SteamVR, another monado-service), starts our
 `monado-service`, and runs the app with `XR_RUNTIME_JSON` pointing at our build's runtime manifest. It stops the
 service when the app exits and keeps the log in `logs/`.
+
+**When monado-service stops**, the Sense controllers are disconnected and turn off, as when SteamVR closes. Press their PS
+buttons to use them again. If the service is killed or crashes, they stay on.
 
 **By hand:** start `monado-service` from the build, then run the app with
 `XR_RUNTIME_JSON=<build>/openxr_monado-dev.json`.
@@ -41,6 +44,6 @@ Only one of them can use the headset at a time.
 ## Limitations
 
 - Native Linux OpenXR apps only. Windows games run through Proton and SteamVR instead.
-- No passthrough layer on Monado.
+- Passthrough is experimental and off by default; `XR_FB_passthrough` isn't supported.
 
 [Installation](psvr2-installation.md) · [SteamVR](psvr2-steamvr-linux.md) · [Troubleshooting](troubleshooting.md)
