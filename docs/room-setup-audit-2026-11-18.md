@@ -8,7 +8,7 @@ Sources: our code (`trial/src/xrt/state_trackers/steamvr_psvr2/`, `steamvr_drv/o
 (`~/.local/share/Steam/logs/vrclient_steamvr_room_setup.txt`, `psvr2-test/logs/steamvr-20261118-154331-vrserver.txt`),
 SteamVR's and Sony's chaperone files, 26 headset recordings, the OpenVR headers and driver documentation
 (`openvr/docs/Driver_API_Documentation.md`, "DOC"; `openvr_driver.h`, "DH"; ours is byte-identical to upstream,
-SteamVR 2.15.6 headers), ALVR, WiVRn, OpenVR-SpaceCalibrator, PSVR2Toolkit, and `strings` of SteamVR's binaries
+SteamVR 2.15.6 headers), ALVR, OpenVR-SpaceCalibrator, PSVR2Toolkit, and `strings` of SteamVR's binaries
 (marked BINARY: undocumented inference).
 
 ## 1. What our driver does today
@@ -55,7 +55,6 @@ SteamVR 2.15.6 headers), ALVR, WiVRn, OpenVR-SpaceCalibrator, PSVR2Toolkit, and 
   separate thread inside the driver, `ChaperoneUpdater.cpp`). It does not keep SteamVR Room Setup rooms.
 - SpaceCalibrator: moves devices between tracking systems by premultiplying an offset into `qWorldFromDriver` (the
   same mechanism our room transform uses), and re-applies saved bounds when SteamVR resets them.
-- WiVRn: no SteamVR driver (an OpenXR runtime).
 - Sony's driver: its own chaperone file (`Prop_DriverProvidedChaperonePath_String` =
   `~/.local/share/Steam/config/playstation_vr2/chaperone_info.vrchap`), universe 4, a room drawn in Room Setup
   stored there (7 walls, 1.84 x 1.91 m, Oct 29), with a standing pose at map coordinates (-33.8, 6.5, 25.6) m. It
