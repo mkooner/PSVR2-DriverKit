@@ -650,6 +650,29 @@ if ! pgrep -x vrserver >/dev/null; then
 else
 	echo "  vrserver running (pid $(pgrep -x vrserver | head -1))"
 	wayvr_start
+	# HAND_VIEW=1: the tracked hands drawn as 3D hands in SteamVR (psvr2-hand-view, next to the plugin's build). It waits
+	# for the driver's hands, so it can't start SteamVR, and ends with it. Settings: hand-view.conf in DriverKit's config.
+	HAND_VIEW_PID=""
+	# HAND_VIEW=glass, shadow or skin: with that profile (1: glass), unless hand-view.conf picks one (PROFILE=).
+	case "${HAND_VIEW:-0}" in
+	1) HAND_VIEW_PROFILE=glass ;;
+	glass | shadow | skin) HAND_VIEW_PROFILE="$HAND_VIEW" ;;
+	0) HAND_VIEW_PROFILE="" ;;
+	*)
+		HAND_VIEW_PROFILE=""
+		echo "  [??] HAND_VIEW=$HAND_VIEW: not 1, glass, shadow or skin; no 3D hands"
+		;;
+	esac
+	if [ -n "$HAND_VIEW_PROFILE" ]; then
+		HAND_VIEW_BIN="$BUILD/src/xrt/targets/steamvr_hand_view/psvr2-hand-view"
+		if [ -x "$HAND_VIEW_BIN" ]; then
+			"$HAND_VIEW_BIN" --profile "$HAND_VIEW_PROFILE" >"$LOGDIR/hand-view-$STAMP.log" 2>&1 &
+			HAND_VIEW_PID=$!
+			echo "  3D hands, profile $HAND_VIEW_PROFILE (log: $LOGDIR/hand-view-$STAMP.log)"
+		else
+			echo "  [??] HAND_VIEW=1: $HAND_VIEW_BIN isn't built"
+		fi
+	fi
 	FT_PID=""
 	if [ -n "${FRAMES_CSV:-}" ] && [ -x "$HERE/tools/vrframetiming" ]; then
 		"$HERE/tools/vrframetiming" 36000 "$FRAMES_CSV" "$LOGDIR/steamvr-vrposes-$STAMP.csv" \
@@ -743,7 +766,7 @@ else
 	[ -n "${POSELOG_PID:-}" ] && pkill -x vrposelog 2>/dev/null
 	[ -n "${HANDLOG_PID:-}" ] && pkill -x vrhandlog 2>/dev/null
 	[ -n "${PROMPTS_PID:-}" ] && pkill -f gesture_prompts.py 2>/dev/null
-	for pid in $FT_PID $CPU_PID $PROBE_PID ${POSELOG_PID:-} ${HANDLOG_PID:-}; do
+	for pid in $HAND_VIEW_PID $FT_PID $CPU_PID $PROBE_PID ${POSELOG_PID:-} ${HANDLOG_PID:-}; do
 		kill -INT "$pid" 2>/dev/null
 		wait "$pid" 2>/dev/null
 	done
