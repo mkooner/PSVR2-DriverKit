@@ -192,3 +192,72 @@ pssense_pose_check_update(struct pssense_pose_check *c, int64_t now_ns, const st
 	}
 	return PSSENSE_POSE_CHECK_NOTHING;
 }
+
+/*
+ * What to do about a wrong rotation.
+ *
+ * In both sessions with the fault (2026-11-29 16:13 and 17:47) losses of 0.6-1.5 s changed nothing, and it ended at a
+ * 2.2 s one, over which the fusion leaves out its IMU link and drops what it carried along (over 512 samples). So the
+ * carried state is what is wrong, and starting the fusion over ends it. How it gets wrong isn't known.
+ *
+ * Only while gravity says that the cameras are right and the fusion isn't: a run of wrong camera poses (the LED ring
+ * matched a step off) must not become the new state. In two healthy recordings the fused rotation was at most 17 deg
+ * from the cameras' (5943 comparisons); the fault's readings were 29-96.
+ *
+ * An error about the vertical only leaves the fused up right, so gravity can't tell which is wrong: not acted on.
+ */
+#define PSSENSE_POSE_FIX_FUSED_DEG 25.0f
+#define PSSENSE_POSE_FIX_OPTICAL_GRAVITY_DEG 15.0f
+//! The fusion's up must be this much further from gravity than the cameras'.
+#define PSSENSE_POSE_FIX_WORSE_DEG 12.0f
+#define PSSENSE_POSE_FIX_HOLD_NS (150 * 1000 * 1000LL)
+#define PSSENSE_POSE_FIX_AGAIN_NS (1000 * 1000 * 1000LL)
+
+struct pssense_pose_fix
+{
+	int64_t since_ns, last_ns, restarted_ns;
+	uint32_t restarts;
+};
+
+//! Whether the cameras' rotation is to be shown instead of the fused one; @p out_restart: start the fusion over.
+static inline bool
+pssense_pose_fix_update(struct pssense_pose_fix *f,
+                        int64_t now_ns,
+                        bool have_gravity,
+                        const struct pssense_pose_check_angles *a,
+                        bool *out_restart)
+{
+	*out_restart = false;
+	const bool wrong = have_gravity && a->fused_vs_optical > PSSENSE_POSE_FIX_FUSED_DEG &&
+	                   a->optical_vs_gravity < PSSENSE_POSE_FIX_OPTICAL_GRAVITY_DEG &&
+	                   a->fused_vs_gravity > a->optical_vs_gravity + PSSENSE_POSE_FIX_WORSE_DEG;
+	if (!wrong) {
+		f->since_ns = 0;
+		return false;
+	}
+	if (f->since_ns == 0 || now_ns < f->last_ns || now_ns - f->last_ns > PSSENSE_POSE_CHECK_GAP_NS) {
+		f->since_ns = now_ns;
+	}
+	f->last_ns = now_ns;
+	if (now_ns - f->since_ns < PSSENSE_POSE_FIX_HOLD_NS) {
+		return false;
+	}
+	if (f->restarted_ns == 0 || now_ns - f->restarted_ns >= PSSENSE_POSE_FIX_AGAIN_NS || now_ns < f->restarted_ns) {
+		f->restarted_ns = now_ns;
+		f->restarts++;
+		*out_restart = true;
+	}
+	return true;
+}
+
+//! The cameras' rotation moved on by the IMU's turn since.
+static inline struct xrt_quat
+pssense_pose_check_expected(const struct xrt_quat *q_optical, const struct xrt_quat *q_imu_then, const struct xrt_quat *q_imu_now)
+{
+	struct xrt_quat inv, turn, out;
+	math_quat_invert(q_imu_then, &inv);
+	math_quat_rotate(&inv, q_imu_now, &turn);
+	math_quat_rotate(q_optical, &turn, &out);
+	math_quat_normalize(&out);
+	return out;
+}

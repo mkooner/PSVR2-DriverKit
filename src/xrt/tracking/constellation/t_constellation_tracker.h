@@ -138,6 +138,13 @@ t_constellation_tracker_get_tracked_pose(struct t_constellation_tracker *tracker
                                          timepoint_ns when_ns,
                                          struct xrt_space_relation *out_relation);
 
+/*!
+ * Has a device's pose fusion start over from the cameras, on its own thread at its next turn (any thread, doesn't wait):
+ * for a fused pose known to be wrong.
+ */
+void
+t_constellation_tracker_restart_fusion(struct t_constellation_tracker *tracker, t_constellation_device_id_t device);
+
 #ifdef __cplusplus
 }
 #endif

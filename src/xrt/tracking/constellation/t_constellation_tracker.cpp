@@ -2691,6 +2691,22 @@ t_constellation_tracker_get_tracking_origin(t_constellation_tracker *raw_tracker
 	return &tracker->tracking_origin;
 }
 
+void
+t_constellation_tracker_restart_fusion(struct t_constellation_tracker *raw_tracker, t_constellation_device_id_t device)
+{
+	if (raw_tracker == nullptr) {
+		return;
+	}
+	ConstellationTracker *tracker = ConstellationTracker::Get(raw_tracker);
+
+	std::shared_lock lock(tracker->device_lock);
+	for (auto &d : tracker->devices) {
+		if (d->id == device) {
+			d->sensor_fusion->requestRestart();
+		}
+	}
+}
+
 int
 t_constellation_tracker_get_tracked_pose(struct t_constellation_tracker *raw_tracker,
                                          t_constellation_device_id_t device,
