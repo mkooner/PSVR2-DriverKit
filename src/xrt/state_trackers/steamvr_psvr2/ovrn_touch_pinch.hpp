@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  The index pinch led by the hand fitted in 3D, for the dashboard (experiment, OVRN_PINCH_3D=1). Plain logic, tested
+ * @brief  The index pinch led by the hand fitted in 3D, for the dashboard (on unless OVRN_PINCH_3D=0). Plain logic, tested
  *         on its own.
  *
  * The cameras' thumb to index distance jumps between 0.3 and 0.7 palm widths from frame to frame while the fingers touch
