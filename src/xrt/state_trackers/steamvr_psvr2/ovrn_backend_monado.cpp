@@ -824,6 +824,16 @@ public:
 		for (int f = 0; f < 22; f++) {
 			out->features[f] = g.joint_features[f];
 		}
+		out->tips_valid = g.tips_valid;
+		out->tips_cameras = g.tips_cameras;
+		out->tips_fit_valid = g.tips_fit_valid;
+		for (int f = 0; f < 4; f++) {
+			out->tip_distance[f] = g.tip_distance[f];
+			out->tip_spread[f] = g.tip_spread[f];
+			out->tip_reach[f] = g.tip_reach[f];
+			out->tip_fit[f] = g.tip_fit[f];
+		}
+		out->fit_palm_m = g.fit_palm_m;
 		out->custom_valid = g.custom_valid;
 		out->custom = (int)g.custom;
 		for (int c = 0; c < gest::CustomCount && c < T_HAND_CUSTOM_COUNT; c++) {

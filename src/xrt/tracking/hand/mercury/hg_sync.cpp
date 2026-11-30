@@ -944,6 +944,15 @@ run_gestures(void *ptr)
 						              (long long)hgt->current_frame_timestamp, hand_idx, v, g.valid ? 1 : 0,
 						              o.presence, g.pinch_distance_normalized, (int)g.category,
 						              g.category_score, hgt->mp_gesture_view[hand_idx]);
+						// "Q": the view's joint features (frame time ns, hand, view, presence, usable, gesture::Feature).
+						char line[512];
+						int n = snprintf(line, sizeof(line), "Q,%lld,%d,%d,%.3f,%d",
+						                 (long long)hgt->current_frame_timestamp, hand_idx, v, o.presence,
+						                 g.valid && g.joint_features_valid ? 1 : 0);
+						for (int f = 0; f < gesture::kFeatureCount && n < (int)sizeof(line); f++) {
+							n += snprintf(line + n, sizeof(line) - n, ",%.4f", g.joint_features[f]);
+						}
+						detection_log("%s\n", line);
 					}
 				}
 			} catch (const std::exception &e) {
@@ -1475,6 +1484,17 @@ callback_process_unsafe(HandTracking *hgt,
 		);
 
 		log_joints(hgt, hand_idx, asf);
+		{
+			// The fitted hand's own fingertip distances, with the gestures of the same frame.
+			struct t_hand_gestures &g = hgt->gestures_pending[hand_idx];
+			gesture::Landmarks lm;
+			for (int i = 0; i < 21; i++) {
+				lm.p[i] = {asf(0, i), asf(1, i), asf(2, i)};
+			}
+			lm.valid = true;
+			g.tips_fit_valid = gesture::tipDistances(lm, g.tip_fit);
+			g.fit_palm_m = gesture::palmWidth(lm).value;
+		}
 		hgt->history_hands[hand_idx].push_back(asf);
 		hgt->hand_tracked_for_num_frames[hand_idx]++;
 	}
