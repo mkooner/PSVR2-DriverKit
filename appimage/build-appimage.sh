@@ -8,7 +8,10 @@
 #
 #   appimage/build-appimage.sh            -> dist/PSVR2-DriverKit-x86_64.AppImage
 #
-# appimagetool is downloaded once into appimage/.tools (official release, github.com/AppImage/appimagetool).
+# The app is linked with zig against an old glibc (GLIBC below), so it starts on distributions older than the one it is
+# built on, and the paths of the PC it is built on are kept out of it. Both are checked before packing.
+#
+# Needs: cargo, zig, objdump (binutils). appimagetool is downloaded once into appimage/.tools (official release, github.com/AppImage/appimagetool).
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -16,10 +19,48 @@ TOOLS="$HERE/.tools"
 OUT="$ROOT/dist"
 APPDIR="$(mktemp -d)/PSVR2-DriverKit.AppDir"
 trap 'rm -rf "$(dirname "$APPDIR")"' EXIT
+GLIBC=2.31
+
+for tool in cargo zig objdump; do
+	command -v "$tool" >/dev/null || { echo "$tool is missing" >&2; exit 1; }
+done
 
 echo "== Building DriverKit"
-(cd "$ROOT/launcher-gui" && cargo build --release)
-BIN="$ROOT/launcher-gui/target/release/PSVR2-DriverKit"
+TARGET="$ROOT/launcher-gui/target/appimage"
+LINKER="$(dirname "$APPDIR")/zig-cc"
+cat >"$LINKER" <<EOF
+#!/usr/bin/env bash
+# zig has its own names for these
+args=()
+for a in "\$@"; do
+	case "\$a" in
+	-m64 | --target=* | -Wl,--no-undefined-version) ;;
+	*) args+=("\$a") ;;
+	esac
+done
+exec zig cc -target x86_64-linux-gnu.$GLIBC "\${args[@]}"
+EOF
+chmod +x "$LINKER"
+# The last matching prefix wins
+US=$'\x1f'
+FLAGS="-Clinker=$LINKER${US}-Clinker-flavor=gcc${US}--remap-path-prefix=$HOME=/home/user${US}--remap-path-prefix=$ROOT=/build"
+FLAGS+="${US}--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
+(cd "$ROOT/launcher-gui" && CARGO_ENCODED_RUSTFLAGS="$FLAGS" CARGO_TARGET_DIR="$TARGET" cargo build --release --locked)
+BIN="$TARGET/release/PSVR2-DriverKit"
+
+echo "== Checking"
+NEEDS="$(objdump -T "$BIN" | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -Vu | tail -1)"
+if [ -z "$NEEDS" ] || [ "$(printf '%s\n' "$NEEDS" "$GLIBC" | sort -V | tail -1)" != "$GLIBC" ]; then
+	echo "The app needs glibc ${NEEDS:-(unknown)}, not $GLIBC or older" >&2
+	exit 1
+fi
+for path in "$HOME" "$ROOT"; do
+	if grep -aqF "$path/" "$BIN"; then
+		echo "The app contains paths of this PC ($path/)" >&2
+		exit 1
+	fi
+done
+echo "   glibc $NEEDS or newer, no paths of this PC"
 
 echo "== Assembling the AppDir"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
