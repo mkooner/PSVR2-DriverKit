@@ -230,6 +230,9 @@ struct psvr2_hmd
 	//! The LED detector's gain and exposure the headset last echoed (LD header), to log changes. LD thread.
 	float ld_echo_gain, ld_echo_exposure;
 
+	//! monado-service's passthrough (psvr2_hmd_enable_passthrough) or NULL, atomic: the USB thread runs already.
+	struct psvr2_passthrough *passthrough;
+
 	//! Optical hand tracking device (psvr2_hand_tracking.h), or NULL. Set once by the builder, under data_lock.
 	struct xrt_device *hand_tracker;
 	//! Bottom pair (cameras 0, 1) calibration and poses in the head frame, for hand tracking; under data_lock.

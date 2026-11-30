@@ -7,7 +7,7 @@
 #
 
 add_library(
-	comp_multi STATIC comp_multi_compositor.c comp_multi_interface.h comp_multi_private.h
+	comp_multi STATIC comp_multi_compositor.c comp_multi_interface.h comp_multi_passthrough.h comp_multi_private.h
 			  comp_multi_system.c
 	)
 target_link_libraries(

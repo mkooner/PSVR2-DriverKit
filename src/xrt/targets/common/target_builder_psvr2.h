@@ -21,6 +21,13 @@ extern "C" {
 void
 t_builder_psvr2_set_service_hotplug(bool enable);
 
+/*!
+ * The Bluetooth addresses ("88:03:4C:C1:17:6F") of the Sense controllers used since the start, left and right, those that
+ * connected later included; empty for a side that had none. Once the system is destroyed.
+ */
+void
+t_builder_psvr2_get_sense_addresses(char out_addresses[2][18]);
+
 #ifdef __cplusplus
 }
 #endif

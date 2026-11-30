@@ -14,6 +14,11 @@ add_library(
 	comp_main_interface.h
 	comp_renderer.c
 	comp_frame_log.c
+	comp_passthrough.c
+	comp_passthrough.h
+	comp_sky.h
+	comp_sky_image.c
+	comp_sky_image.h
 	comp_frame_log.h
 	comp_renderer.h
 	comp_settings.c
@@ -37,6 +42,20 @@ target_link_libraries(
 		aux_render
 		aux_render_cache
 	)
+# The sky pictures are built in.
+set(COMP_SKY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sky")
+set_source_files_properties(
+	comp_sky_image.c
+	PROPERTIES
+		COMPILE_DEFINITIONS
+		COMP_SKY_DIR="${COMP_SKY_DIR}"
+		OBJECT_DEPENDS
+		"${COMP_SKY_DIR}/lake.jpg;${COMP_SKY_DIR}/ridgeline.jpg;${COMP_SKY_DIR}/clouds.jpg;${COMP_SKY_DIR}/giant.jpg"
+	)
+if(XRT_HAVE_JPEG)
+	target_link_libraries(comp_main PRIVATE ${JPEG_LIBRARIES})
+	target_include_directories(comp_main SYSTEM PRIVATE ${JPEG_INCLUDE_DIRS})
+endif()
 
 if(XRT_HAVE_XCB)
 	target_sources(comp_main PRIVATE comp_window_xcb.c)

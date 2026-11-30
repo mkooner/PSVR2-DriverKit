@@ -78,6 +78,8 @@ psvr2_builder(struct xrt_builder *xb)
  */
 
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
+//! monado-service: the headset's cameras as OpenXR apps' background. Off: nothing of it is made, no alpha blending.
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_passthrough, "PSVR2_PASSTHROUGH", false)
 
 #undef PSVR2_ERROR
 #undef PSVR2_DEBUG
@@ -92,6 +94,26 @@ t_builder_psvr2_set_service_hotplug(bool enable)
 {
 	service_hotplug = enable;
 }
+
+//! See t_builder_psvr2_get_sense_addresses. Written by the builder, then by the hotplug thread.
+static char sense_addresses[2][18];
+
+void
+t_builder_psvr2_get_sense_addresses(char out_addresses[2][18])
+{
+	memcpy(out_addresses, sense_addresses, sizeof(sense_addresses));
+}
+
+#ifdef XRT_BUILD_DRIVER_PSSENSE
+static void
+remember_sense_address(int side, struct xrt_prober *xp, struct xrt_prober_device *xpdev)
+{
+	unsigned char serial[XRT_DEVICE_NAME_LEN] = {0};
+	if (xrt_prober_get_string_descriptor(xp, xpdev, XRT_PROBER_STRING_SERIAL_NUMBER, serial, sizeof(serial) - 1) > 0) {
+		snprintf(sense_addresses[side], sizeof(sense_addresses[side]), "%s", (const char *)serial);
+	}
+}
+#endif
 
 static const char *driver_list[] = {
     "psvr2",
@@ -241,6 +263,12 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		}
 		pb->timing_event_source = psvr2_hmd_get_timing_event_source((struct psvr2_hmd *)head_xdev);
 		xsysd->static_xdevs[xsysd->static_xdev_count++] = head_xdev;
+
+		// monado-service only: the SteamVR plugin has its own camera path.
+		if (service_hotplug && debug_get_bool_option_psvr2_passthrough() &&
+		    !psvr2_hmd_enable_passthrough(head_xdev)) {
+			PSVR2_ERROR(pb, "PS VR2 passthrough couldn't be set up, OpenXR apps get none");
+		}
 	}
 
 	tbo->head = head_xdev;
@@ -296,6 +324,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			PSVR2_ERROR(psvr2_builder(xb), "PS Sense left controller device creation failed");
 		} else {
 			xsysd->static_xdevs[xsysd->static_xdev_count++] = left_xdev;
+			remember_sense_address(0, xp, left_xpdev);
 			t_timing_event_source_add_sink(pb->timing_event_source, timing_sink);
 			// pssense_add_to_constellation_tracker(left_xdev, pb->constellation_tracker);
 		}
@@ -311,6 +340,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			PSVR2_ERROR(psvr2_builder(xb), "PS Sense right controller device creation failed");
 		} else {
 			xsysd->static_xdevs[xsysd->static_xdev_count++] = right_xdev;
+			remember_sense_address(1, xp, right_xpdev);
 			t_timing_event_source_add_sink(pb->timing_event_source, timing_sink);
 			// pssense_add_to_constellation_tracker(right_xdev, pb->constellation_tracker);
 		}
@@ -431,6 +461,7 @@ hotplug_scan(void)
 		struct xrt_prober_device *dev =
 		    want[i] ? u_builder_find_prober_device(devs, count, PSSENSE_VID, pids[i], XRT_BUS_TYPE_ANY) : NULL;
 		if (dev != NULL && pssense_reconnect(hp.hand[i], hp.xp, dev) > 0) {
+			remember_sense_address(i, hp.xp, dev);
 			U_LOG_I("%s Sense controller connected while running", i == 0 ? "Left" : "Right");
 		}
 	}
