@@ -138,6 +138,7 @@ fn choices(key: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("ridgeline", "Ridgeline"),
             ("clouds", "Above the weather"),
             ("giant", "Ringed giant"),
+            ("none", "None"),
         ]),
         _ => None,
     }
@@ -190,10 +191,10 @@ fn default_settings() -> Vec<Setting> {
                   "Off (default). On: Start monado-service also starts WayVR (a separate desktop overlay program you install yourself). Sense controllers: press Options (right) or Create (left) to show or hide it.", false).monado());
     v.push(value("OXR_VIEWPORT_SCALE_PERCENTAGE", "Render size (%)",
                  "Recommended render size for apps on monado-service, on top of Monado's own 140% (100, the default: 2800x2856 per eye).", "100", true).monado());
-    v.push(toggle("PSVR2_PASSTHROUGH", "Camera passthrough (experimental)",
-                  "Experimental, off by default. On: WayVR shows your room through the headset's cameras behind its windows, and the headset's function button switches between the room and a night sky, or shows the room over a running game. Needs WayVR's own passthrough setting on (its default). Takes effect when monado-service starts.", false).monado());
-    v.push(value("PSVR2_SKYBOX", "Sky for camera passthrough",
-                 "What WayVR has behind it when the headset's function button switches from your room to the sky. Takes effect when monado-service starts.", "lake", true).monado());
+    v.push(toggle("PSVR2_PASSTHROUGH", "Camera passthrough",
+                  "Shows your room through the headset's cameras behind WayVR and over games.", false).monado());
+    v.push(value("PSVR2_SKYBOX", "Passthrough sky",
+                 "The sky shown when passthrough is switched off with the headset's button.", "lake", true).monado());
     // The same switch as SteamVR's, but what it does there differs: its own description.
     v.extend(headset_settings(Target::Monado, false).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
@@ -690,7 +691,7 @@ mod compile_tests {
         let at = |k: &str| all.iter().position(|s| s.key == k).unwrap();
         assert_eq!(at("PSVR2_SKYBOX"), at("PSVR2_PASSTHROUGH") + 1);
         let names: Vec<_> = choices("PSVR2_SKYBOX").unwrap().iter().map(|(v, _)| *v).collect();
-        assert_eq!(names, ["lake", "ridgeline", "clouds", "giant"]);
+        assert_eq!(names, ["lake", "ridgeline", "clouds", "giant", "none"]);
         assert!(choices("PSVR2_PASSTHROUGH").is_none());
         let c = Config { settings: all.clone(), ..Config::default() };
         let get = |t| c.env(t).into_iter().find(|(k, _)| k == "PSVR2_SKYBOX").map(|(_, v)| v);
@@ -1395,7 +1396,8 @@ impl Launcher {
             signal(&c, "-INT");
             let mut c = c;
             thread::spawn(move || {
-                for _ in 0..50 {
+                // It turns the controllers off at the end: 2 s normally, up to 8 s.
+                for _ in 0..120 {
                     if let Ok(Some(_)) = c.try_wait() {
                         return;
                     }
@@ -2624,10 +2626,19 @@ impl Launcher {
             };
             ui.horizontal(|ui| {
                 ui.label("Version:");
-                let shown = if self.cfg.compile_ref.is_empty() { "Nightly (latest on GitHub)".to_string() } else { format!("Release {}", self.cfg.compile_ref) };
+                let shown = if self.cfg.compile_ref.is_empty() { "Nightly".to_string() } else { format!("Release {}", self.cfg.compile_ref) };
+                // As wide as its longest entry.
+                let mut names = vec!["Nightly".to_string(), shown.clone()];
+                names.extend(tags.iter().map(|t| format!("Release {t}")));
+                let text = names
+                    .into_iter()
+                    .map(|n| egui::WidgetText::from(n).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button).size().x)
+                    .fold(0.0, f32::max);
+                let space = ui.spacing();
+                let width = (text + 2.0 * space.button_padding.x + space.icon_spacing + space.icon_width).ceil();
                 ui.add_enabled_ui(!running, |ui| {
-                    egui::ComboBox::from_id_salt("compile_ref").selected_text(shown).width(230.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.cfg.compile_ref, String::new(), "Nightly (latest on GitHub)");
+                    egui::ComboBox::from_id_salt("compile_ref").selected_text(shown).width(width).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.cfg.compile_ref, String::new(), "Nightly");
                         // The saved choice stays selectable even when the list couldn't be fetched (offline).
                         let mut all = tags.clone();
                         if !self.cfg.compile_ref.is_empty() && !all.contains(&self.cfg.compile_ref) {
