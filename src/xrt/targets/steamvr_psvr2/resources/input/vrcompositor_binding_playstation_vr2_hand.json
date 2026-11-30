@@ -4,7 +4,7 @@
 	"app_key": "openvr.component.vrcompositor",
 	"category": "steamvr_input",
 	"controller_type": "playstation_vr2_hand",
-	"description": "Tracked hands in SteamVR's dashboard, laid out as Valve's own tracked-hand binding (vrlink svl_hand_interaction_augmented): the hand's tip pose is the laser pointer; the pinch (the trigger's click: the driver's debounced thumb-and-index pinch, as games get it) moves the laser to the pinching hand and holds it still (LockMousePosition) for selecting and click-drag scrolling; the click is the same pinch 60 ms later (dashboard_click), when the laser is on that hand; a little finger pinch right-clicks; the left hand's system button (its dashboard gestures, or the headset button) opens and closes the dashboard, as SteamVR's own tracked hands.",
+	"description": "Tracked hands in SteamVR's dashboard, laid out as Valve's own tracked-hand binding (vrlink svl_hand_interaction_augmented): the hand's tip pose is the laser pointer; a pinch asks for the laser (dashboard_switch, only from a hand not known to have it), holds the pointer still (dashboard_lock) and then clicks (dashboard_click), each at its time (the driver's ovrn_dash_click.hpp); a little finger pinch right-clicks; the left hand's system button (its dashboard gestures, or the headset button) opens and closes the dashboard, as SteamVR's own tracked hands.",
 	"name": "SteamVR dashboard bindings for PS VR2 tracked hands",
 	"options": {},
 	"simulated_actions": [],
@@ -21,20 +21,8 @@
 					}
 				},
 				{
-					"path": "/user/hand/left/input/dashboard_click",
+					"path": "/user/hand/left/input/dashboard_lock",
 					"mode": "button",
-					"inputs": {
-						"click": {
-							"output": "/actions/lasermouse/in/LockMousePosition"
-						}
-					},
-					"parameters": {
-						"haptic_amplitude": "0"
-					}
-				},
-				{
-					"path": "/user/hand/left/input/trigger",
-					"mode": "trigger",
 					"inputs": {
 						"click": {
 							"output": "/actions/lasermouse/in/LockMousePosition"
@@ -54,20 +42,8 @@
 					}
 				},
 				{
-					"path": "/user/hand/right/input/dashboard_click",
+					"path": "/user/hand/right/input/dashboard_lock",
 					"mode": "button",
-					"inputs": {
-						"click": {
-							"output": "/actions/lasermouse/in/LockMousePosition"
-						}
-					},
-					"parameters": {
-						"haptic_amplitude": "0"
-					}
-				},
-				{
-					"path": "/user/hand/right/input/trigger",
-					"mode": "trigger",
 					"inputs": {
 						"click": {
 							"output": "/actions/lasermouse/in/LockMousePosition"
@@ -118,8 +94,8 @@
 		"/actions/lasermouse_secondary": {
 			"sources": [
 				{
-					"path": "/user/hand/left/input/trigger",
-					"mode": "trigger",
+					"path": "/user/hand/left/input/dashboard_switch",
+					"mode": "button",
 					"inputs": {
 						"click": {
 							"output": "/actions/lasermouse_secondary/in/switchlaserhand"
@@ -130,8 +106,8 @@
 					}
 				},
 				{
-					"path": "/user/hand/right/input/trigger",
-					"mode": "trigger",
+					"path": "/user/hand/right/input/dashboard_switch",
+					"mode": "button",
 					"inputs": {
 						"click": {
 							"output": "/actions/lasermouse_secondary/in/switchlaserhand"

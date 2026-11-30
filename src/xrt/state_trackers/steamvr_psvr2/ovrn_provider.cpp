@@ -186,6 +186,26 @@ public:
 				}
 				continue;
 			}
+			/*
+			 * Which device has the dashboard's laser, for the hands' click (ovrn_dash_click.hpp). Logged: no saved log
+			 * shows whether a driver gets these.
+			 */
+			if (event.eventType == vr::VREvent_PrimaryDashboardDeviceChanged ||
+			    event.eventType == vr::VREvent_DashboardActivated ||
+			    event.eventType == vr::VREvent_DashboardDeactivated) {
+				const bool changed = event.eventType == vr::VREvent_PrimaryDashboardDeviceChanged;
+				const uint32_t device = changed ? event.trackedDeviceIndex : vr::k_unTrackedDeviceIndexInvalid;
+				for (auto &h : m_hands) {
+					h->setLaserDevice(device);
+					if (!changed) {
+						h->setDashboard(event.eventType == vr::VREvent_DashboardActivated);
+					}
+				}
+				log("ovrn: dashboard %s (device %d)\n",
+				    changed ? "laser" : (event.eventType == vr::VREvent_DashboardActivated ? "opened" : "closed"),
+				    (int)event.trackedDeviceIndex);
+				continue;
+			}
 			if (event.eventType == vr::VREvent_RoomViewShown || event.eventType == vr::VREvent_RoomViewHidden) {
 				const bool on = event.eventType == vr::VREvent_RoomViewShown;
 				if (m_hmd) {
