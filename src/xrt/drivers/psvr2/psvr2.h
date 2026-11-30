@@ -315,6 +315,8 @@ struct psvr2_hmd
 	int usb_active_xfers;
 	//! The streams are being cancelled to be started again (xfer_lock), as usb_complete for the callbacks.
 	bool usb_restarting;
+	//! The headset was told to stop for good (psvr2_hmd_destroy): nothing turns its cameras on again (xfer_lock).
+	bool streams_off;
 	//! All transfers were submitted (xfer_lock): the start is watched from then on.
 	bool usb_started;
 	//! Status reports received, whether the headset's own calibration block and SLAM data came (USB thread).
@@ -475,6 +477,10 @@ psvr2_free_et_data(struct psvr2_hmd *hmd);
 
 int
 psvr2_start_gaze_tracking(struct psvr2_hmd *hmd);
+
+//! Ends the thread that keeps eye tracking on, before the headset is told to stop it.
+void
+psvr2_stop_et_thread(struct psvr2_hmd *hmd);
 
 xrt_result_t
 psvr2_get_face_tracking(struct xrt_device *xdev,
