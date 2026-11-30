@@ -22,6 +22,7 @@ struct Look
 	float opacity; //!< the hand's own
 	float shown;   //!< 0 to 1: coming and going
 	bool tips, wrist;
+	float glow[4]; //!< the fingertips' signal: color, strength
 	int style; //!< 0 skin, 1 glass, 2 shadow (with its outline)
 };
 

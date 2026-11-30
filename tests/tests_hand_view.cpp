@@ -9,6 +9,7 @@
 #include "hv_even.hpp"
 #include "hv_place.hpp"
 #include "hv_ready.hpp"
+#include "hv_rest.hpp"
 #include "hv_shake.hpp"
 #include "hv_track.hpp"
 #include "ovrn_hand_share.hpp"
@@ -596,6 +597,122 @@ TEST_CASE("even: the first one at once, nothing joined over a gap, a missing joi
 	e.lost();
 	e.get(1300 * ms, valid, out);
 	CHECK(valid == 0);
+}
+
+TEST_CASE("side menu: opens after half a second on it, not while it's pinched again and again")
+{
+	Rest r;
+	int64_t t = 1000 * ms;
+	auto run = [&](int for_ms, bool on, bool down) {
+		for (int64_t e = t + for_ms * ms; t < e; t += 11 * ms) {
+			r.update(t, on, 0.5f, 0.5f, down);
+		}
+	};
+	run(200, false, false);
+	CHECK_FALSE(r.open(t));
+	run(450, true, false);
+	CHECK_FALSE(r.open(t));
+	run(200, true, false);
+	CHECK_FALSE(r.open(t)); // opening
+	run(300, true, false);
+	CHECK(r.open(t));
+	CHECK(r.restedNs(t) > 900 * ms);
+	// Stays through a press, and a short slip.
+	run(150, true, true);
+	run(100, true, false);
+	CHECK(r.open(t));
+	run(400, false, false);
+	CHECK(r.open(t));
+	CHECK(r.slips() == 1);
+	run(50, true, false);
+	run(1000, true, false);
+	CHECK(r.open(t));
+	// Off for longer: collapsed.
+	run(900, false, false);
+	CHECK_FALSE(r.open(t));
+	CHECK(r.restedNs(t) == 0);
+	// The 20:33 try: three quick pinches, each before it opened, 0.3 s apart.
+	run(3000, false, false);
+	run(300, true, false);
+	for (int i = 0; i < 3; i++) {
+		run(100, true, true);
+		run(220, true, false);
+		CHECK_FALSE(r.open(t));
+	}
+	run(1200, true, false);
+	CHECK_FALSE(r.open(t));
+	run(600, true, false);
+	CHECK(r.open(t));
+}
+
+TEST_CASE("side menu: how steady the laser was")
+{
+	Rest r;
+	int64_t t = 1000 * ms;
+	for (int i = 0; i < 60; i++, t += 11 * ms) {
+		r.update(t, true, 0.5f + 0.05f * (float)(i % 2), 0.5f, false);
+	}
+	CHECK(std::fabs(r.wander() - 0.05f) < 1e-4f);
+	for (int i = 0; i < 3; i++) {
+		r.update(t += 11 * ms, false, 0, 0, false);
+		r.update(t += 11 * ms, true, 0.5f, 0.5f, false);
+	}
+	CHECK(r.slips() == 3);
+	CHECK(r.wander() == 0); // what was before a slip doesn't count
+	for (int i = 0; i < 300; i++) {
+		r.update(t += 11 * ms, true, 0.5f, 0.5f, false);
+	}
+	CHECK(r.slips() == 0);
+}
+
+TEST_CASE("the fingertips' signal")
+{
+	CHECK(glow(false, false, false) == Glow::None);
+	CHECK(glow(false, false, true) == Glow::None); // still open, the laser elsewhere
+	CHECK(glow(false, true, false) == Glow::Waiting);
+	CHECK(glow(false, true, true) == Glow::Ready);
+	CHECK(glow(true, true, false) == Glow::Pinch);
+	CHECK(glow(true, false, false) == Glow::Pinch);
+	float a[4], b[4];
+	glowColor(Glow::None, a);
+	CHECK(a[3] == 0);
+	glowColor(Glow::Waiting, a);
+	glowColor(Glow::Ready, b);
+	CHECK(a[3] > 0.5f);
+	CHECK(std::fabs(a[0] - b[0]) + std::fabs(a[1] - b[1]) > 0.5f);
+	CHECK_FALSE(Config::parse("FEEDBACK=0").feedback);
+	CHECK(Config::parse("").feedback);
+}
+
+TEST_CASE("back: the driver hears which device has the laser, and nothing once nobody says")
+{
+	const std::string name = "/psvr2_hands_back_test_" + std::to_string(getpid());
+	share::BackReader r(name);
+	int64_t t = 1000 * ms;
+	CHECK(r.laser(t) == share::kNoDevice);
+	{
+		share::BackWriter w(name);
+		t += 600 * ms;
+		CHECK(r.laser(t) == share::kNoDevice); // nothing said yet
+		w.put(t, 3);
+		t += 600 * ms;
+		w.put(t, 3);
+		CHECK(r.laser(t) == 3);
+		w.put(t += 10 * ms, 4);
+		CHECK(r.laser(t) == 4);
+		w.put(t += 10 * ms, share::kNoDevice);
+		CHECK(r.laser(t) == share::kNoDevice);
+		w.put(t += 10 * ms, 4);
+		CHECK(r.laser(t + 100 * ms) == 4);
+		CHECK(r.laser(t + 200 * ms) == share::kNoDevice); // hung
+		w.put(t += 300 * ms, 5);
+		CHECK(r.laser(t) == 5);
+	}
+	CHECK(r.laser(t) == share::kNoDevice);
+	share::BackWriter again(name);
+	t += 1000 * ms;
+	again.put(t, 7);
+	CHECK(r.laser(t) == 7);
 }
 
 TEST_CASE("connects only to a SteamVR that has been up for a while")

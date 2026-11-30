@@ -171,7 +171,7 @@ snapshot(const char *path, const Config &c)
 			Square sq;
 			float clip[2][16];
 			Gpu::Image image;
-			Look look = {{c.rgb[0], c.rgb[1], c.rgb[2]}, c.opacity, 1, c.tips, c.wrist, c.style};
+			Look look = {{c.rgb[0], c.rgb[1], c.rgb[2]}, c.opacity, 1, c.tips, c.wrist, {}, c.style};
 			if (!bones(rest, poses[hand], b) || !view(poses[hand], eye, {0, 1, 0}, sq, clip) ||
 			    !gpu.draw(hand, b, clip, eye, look, image) || !gpu.read(hand, rgba)) {
 				std::fprintf(stderr, "hand view: pose %d failed %s\n", row, gpu.error.c_str());
@@ -205,7 +205,7 @@ snapshot(const char *path, const Config &c)
 			Square sq;
 			float clip[2][16];
 			Gpu::Image image;
-			Look look = {{c.rgb[0], c.rgb[1], c.rgb[2]}, c.opacity, 1, c.tips, c.wrist, c.style};
+			Look look = {{c.rgb[0], c.rgb[1], c.rgb[2]}, c.opacity, 1, c.tips, c.wrist, {}, c.style};
 			bones(restPose(hand == 0), poses[hand], b);
 			view(poses[hand], eye, {0, 1, 0}, sq, clip);
 			if (!gpu.draw(hand, b, clip, eye, look, image)) {
@@ -311,6 +311,7 @@ run(const std::string &config_path, const std::string &profile)
 	             config.profile.c_str());
 
 	ClickLog clicks;
+	share::BackWriter back;
 	Shown hands[2] = {Shown(true), Shown(false)};
 	const Pose rest[2] = {restPose(true), restPose(false)};
 	for (int h = 0; h < 2; h++) {
@@ -384,7 +385,11 @@ run(const std::string &config_path, const std::string &profile)
 		const float hz = std::max(30.0f, sys->GetFloatTrackedDeviceProperty(0, vr::Prop_DisplayFrequency_Float));
 		// The picture is on the panel from the next refresh on.
 		sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 1.5f / hz, &head, 1);
-		const bool off = !config.shownWith(over->IsDashboardVisible());
+		const bool dashboard = over->IsDashboardVisible();
+		const bool off = !config.shownWith(dashboard);
+		const uint32_t laser = dashboard ? over->GetPrimaryDashboardDevice() : share::kNoDevice;
+		back.put(now, laser);
+		clicks.menu(now, dashboard, laser, hands[0].joints, hands[1].joints, over, sys);
 		V eye[2], up;
 		if (head.bPoseIsValid) {
 			for (int k = 0; k < 2; k++) {
@@ -434,8 +439,11 @@ run(const std::string &config_path, const std::string &profile)
 			}
 			if (show) {
 				Gpu::Image image;
-				const Look look = {{config.rgb[0], config.rgb[1], config.rgb[2]}, config.opacity, s.track.opacity,
-				                   config.tips, config.wrist, config.style};
+				Look look = {{config.rgb[0], config.rgb[1], config.rgb[2]}, config.opacity, s.track.opacity,
+				                   config.tips, config.wrist, {}, config.style};
+				if (config.feedback) {
+					glowColor(clicks.glowOf(now, h), look.glow);
+				}
 				if (!gpu->draw(h, b, clip, eye, look, image)) {
 					std::fprintf(stderr, "hand view: Vulkan: %s\n", gpu->error.c_str());
 					result = 1;

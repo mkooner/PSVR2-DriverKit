@@ -242,4 +242,146 @@ private:
 	int64_t m_next = 0;
 };
 
+/*!
+ * The other way: what the hand renderer, a client of SteamVR, can ask and the driver can't. Its own memory, so each end
+ * writes only its own.
+ */
+struct BackBlock
+{
+	std::atomic<uint32_t> magic;
+	std::atomic<uint32_t> version;
+	std::atomic<int64_t> alive_ns;
+	std::atomic<uint32_t> laser; //!< the device with the dashboard's laser; kNoDevice: none
+};
+constexpr uint32_t kNoDevice = 0xffffffffu;
+constexpr uint32_t kBackVersion = 1;
+
+inline std::string
+backName()
+{
+	return "/psvr2_hands_back_" + std::to_string(getuid());
+}
+
+//! The renderer's end.
+class BackWriter
+{
+public:
+	explicit BackWriter(std::string name = backName()) : m_name(std::move(name))
+	{
+		shm_unlink(m_name.c_str());
+		const int fd = shm_open(m_name.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
+		if (fd < 0) {
+			return;
+		}
+		if (ftruncate(fd, sizeof(BackBlock)) == 0) {
+			void *p = mmap(nullptr, sizeof(BackBlock), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+			m_block = p == MAP_FAILED ? nullptr : static_cast<BackBlock *>(p);
+		}
+		close(fd);
+		if (m_block == nullptr) {
+			shm_unlink(m_name.c_str());
+			return;
+		}
+		m_block->laser.store(kNoDevice);
+		m_block->version.store(kBackVersion);
+		m_block->magic.store(kMagic, std::memory_order_release);
+	}
+	~BackWriter()
+	{
+		if (m_block != nullptr) {
+			m_block->alive_ns.store(0);
+			munmap(m_block, sizeof(BackBlock));
+			shm_unlink(m_name.c_str());
+		}
+	}
+	BackWriter(const BackWriter &) = delete;
+	BackWriter &
+	operator=(const BackWriter &) = delete;
+
+	void
+	put(int64_t now, uint32_t laser)
+	{
+		if (m_block != nullptr) {
+			m_block->laser.store(laser, std::memory_order_relaxed);
+			m_block->alive_ns.store(now, std::memory_order_release);
+		}
+	}
+
+private:
+	std::string m_name;
+	BackBlock *m_block = nullptr;
+};
+
+//! The driver's end, read only. Never waits; without a renderer it looks for one now and then.
+class BackReader
+{
+public:
+	explicit BackReader(std::string name = backName()) : m_name(std::move(name)) {}
+	~BackReader()
+	{
+		drop();
+	}
+	BackReader(const BackReader &) = delete;
+	BackReader &
+	operator=(const BackReader &) = delete;
+
+	//! The device with the laser; kNoDevice: none, or nobody says (any more).
+	uint32_t
+	laser(int64_t now)
+	{
+		if (m_block != nullptr && now - m_block->alive_ns.load(std::memory_order_acquire) > kStaleNs) {
+			if (now >= m_next) {
+				drop(); // perhaps a new one has taken its place
+			} else {
+				return kNoDevice;
+			}
+		}
+		if (m_block == nullptr) {
+			if (now < m_next) {
+				return kNoDevice;
+			}
+			m_next = now + 500000000;
+			open();
+			if (m_block == nullptr || now - m_block->alive_ns.load(std::memory_order_acquire) > kStaleNs) {
+				return kNoDevice;
+			}
+		}
+		return m_block->laser.load(std::memory_order_relaxed);
+	}
+
+private:
+	static constexpr int64_t kStaleNs = 150000000;
+
+	void
+	open()
+	{
+		const int fd = shm_open(m_name.c_str(), O_RDONLY | O_CLOEXEC, 0);
+		if (fd < 0) {
+			return;
+		}
+		struct stat st = {};
+		if (fstat(fd, &st) == 0 && st.st_uid == getuid() && st.st_size == (off_t)sizeof(BackBlock)) {
+			void *p = mmap(nullptr, sizeof(BackBlock), PROT_READ, MAP_SHARED, fd, 0);
+			m_block = p == MAP_FAILED ? nullptr : static_cast<const BackBlock *>(p);
+		}
+		close(fd);
+		if (m_block != nullptr && (m_block->magic.load(std::memory_order_acquire) != kMagic ||
+		                           m_block->version.load() != kBackVersion)) {
+			drop();
+		}
+	}
+	void
+	drop()
+	{
+		if (m_block != nullptr) {
+			munmap(const_cast<BackBlock *>(m_block), sizeof(BackBlock));
+			m_block = nullptr;
+		}
+	}
+
+	std::string m_name;
+	const BackBlock *m_block = nullptr;
+	int64_t m_next = 0;
+};
+
 } // namespace ovrn::share

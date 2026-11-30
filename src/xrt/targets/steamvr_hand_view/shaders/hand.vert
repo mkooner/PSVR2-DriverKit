@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 #version 450
 
-layout(push_constant) uniform Push { mat4 clip; vec4 eye; vec4 color; vec4 look; } pc;
+layout(push_constant) uniform Push { mat4 clip; vec4 eye; vec4 color; vec4 look; vec4 glow; } pc;
 layout(set = 0, binding = 0) uniform Bones { vec4 row[60]; } bones;
 
 layout(location = 0) in vec3 in_pos;
