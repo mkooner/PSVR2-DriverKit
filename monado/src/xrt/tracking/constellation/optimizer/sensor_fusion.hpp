@@ -521,6 +521,9 @@ public: // Fields
 	//! Whether the current state is dirty and we need to run an optimization
 	bool dirty{false};
 
+	//! Start over at the next tick (requestRestart).
+	std::atomic<bool> restart_requested{false};
+
 	//! How many camera samples have been dropped for turning up after their keyframe was already sealed.
 	uint64_t num_late_samples_dropped{0};
 
@@ -592,6 +595,13 @@ private: // Methods
 	resetLocked();
 
 public: // Methods
+	//! Start over from the cameras at the next turn: the fused pose is known to be wrong. Any thread, takes no lock.
+	void
+	requestRestart()
+	{
+		this->restart_requested.store(true);
+	}
+
 	/*!
 	 * Constructs a new constellation tracker.
 	 *
