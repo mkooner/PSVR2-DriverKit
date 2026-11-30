@@ -16,7 +16,7 @@ extern "C" {
 
 /*!
  * Disconnects the controllers with these Bluetooth addresses (anything else is skipped); they turn themselves off then.
- * Once nothing reads them any more. Takes about a second at most.
+ * Once nothing reads them any more. Takes 2 s, up to about 8 s if the Bluetooth service doesn't do it at once.
  */
 void
 sense_disconnect(const char addresses[][SENSE_ADDRESS_SIZE], int count);
