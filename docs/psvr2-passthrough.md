@@ -4,7 +4,7 @@ PSVR2-DriverKit shows your room through the PlayStation VR2's cameras:
 
 - **In SteamVR:** Room View and the camera near your play-area walls. Stable.
 - **On Monado (OpenXR, without SteamVR):** your room behind [WayVR](https://github.com/wayvr-org/wayvr)'s windows, or
-  over a running game. Experimental, off by default.
+  over a running game. Off by default.
 
 Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
@@ -33,14 +33,14 @@ The driver sends the camera picture 15 times a second while Room View is hidden 
 open it with the headset's function button, to keep SteamVR's uploads to the GPU small. Opened another way, it can stay
 at 15. During SteamVR's room setup it is always 15.
 
-## Monado (experimental)
+## Monado
 
 ### Turn it on
 
-1. DriverKit → Settings → **OpenXR service settings** → **Camera passthrough (experimental)**. It takes effect the next
+1. DriverKit → Settings → **OpenXR service settings** → **Camera passthrough**. It takes effect the next
    time monado-service starts. Started by hand: set `PSVR2_PASSTHROUGH=1` for `monado-service`.
 2. Below it, pick the **sky** the button switches to: **Still lake** (default), **Ridgeline**, **Above the weather** or
-   **Ringed giant**. By hand: `PSVR2_SKYBOX=lake`, `ridgeline`, `clouds` or `giant`.
+   **Ringed giant**, or **None** for black. By hand: `PSVR2_SKYBOX=lake`, `ridgeline`, `clouds`, `giant` or `none`.
 3. In WayVR, leave **Settings → Appearance → Enable passthrough** on (its default).
 4. Start monado-service, then WayVR.
 

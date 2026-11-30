@@ -14,7 +14,7 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 | Sense controllers: 6DoF, inputs, haptics | Stable |
 | Eye gaze (`XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration |
 | Bare-hand tracking | Experimental (driver compiled with hand tracking) |
-| Camera passthrough (WayVR, over games, alpha-blending apps) | Experimental, off by default. See [passthrough](psvr2-passthrough.md#monado-experimental) |
+| Camera passthrough (WayVR, over games, alpha-blending apps) | Works, off by default. See [passthrough](psvr2-passthrough.md#monado) |
 
 ## Run an OpenXR app
 
@@ -44,6 +44,6 @@ Only one of them can use the headset at a time.
 ## Limitations
 
 - Native Linux OpenXR apps only. Windows games run through Proton and SteamVR instead.
-- Passthrough is experimental and off by default; `XR_FB_passthrough` isn't supported.
+- Passthrough is off by default; `XR_FB_passthrough` isn't supported.
 
 [Installation](psvr2-installation.md) · [SteamVR](psvr2-steamvr-linux.md) · [Troubleshooting](troubleshooting.md)

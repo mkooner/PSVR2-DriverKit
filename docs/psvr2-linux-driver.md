@@ -39,7 +39,7 @@ See the full table with status in [compatibility](compatibility.md). In short:
 | SteamVR driver, headset 6DoF, Sense controllers 6DoF, all inputs, haptics, finger skeleton | Stable |
 | OpenXR apps on Monado without SteamVR | Stable |
 | Room View passthrough and the camera near play-area walls (SteamVR) | Stable, not on Intel Arc |
-| Camera passthrough on Monado (behind WayVR, over games) | Experimental, off by default |
+| Camera passthrough on Monado (behind WayVR, over games) | Works, off by default |
 | Eye tracking (SteamVR and OpenXR) | Works, no per-user calibration yet |
 | Bare-hand tracking | Experimental, on by default in SteamVR |
 | Desktop in VR through WayVR | Works, off by default |

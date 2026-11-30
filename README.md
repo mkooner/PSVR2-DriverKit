@@ -28,7 +28,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | Haptics | Stable |
 | Hand skeleton from the controllers' touch and distance sensors | Stable |
 | Room View passthrough and the camera near play-area walls (SteamVR) | Stable (not on Intel Arc) |
-| Camera passthrough on Monado: your room behind WayVR or over a game | Experimental, off by default |
+| Camera passthrough on Monado: your room behind WayVR or over a game | Works, off by default |
 | Room setup in the headset (SteamVR Playspace menu) | Stable |
 | Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration yet |
 | Bare-hand tracking (Monado's Mercury tracker, MediaPipe's hand model) | Experimental, on by default |
@@ -227,7 +227,7 @@ logs to issues (required; the form says where they are).
 - Controller tracking drops in bright sunlight.
 - The controllers' initial calibration takes about 5 seconds to start in SteamVR.
 - No async reprojection on Intel Arc GPUs; Room View can crash SteamVR's compositor on Intel Arc.
-- Camera passthrough on Monado / OpenXR is experimental and off by default
+- Camera passthrough on Monado / OpenXR is off by default
   ([limits](docs/psvr2-passthrough.md#limitations)).
 - Eye tracking has no per-user calibration yet.
 - SteamVR's own Desktop panel in the dashboard stays blank on Wayland
