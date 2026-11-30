@@ -5,8 +5,12 @@
  * @brief  Bare hands as OpenXR hand interaction devices (XR_EXT_hand_interaction) for monado-service.
  *
  * The gestures are the SteamVR driver's (ovrn_hand.hpp's MediaPipe path), through the same header-only code and the same
- * tuning: the calibrated rules, the pinch / fist state machine, and the left hand's dashboard gesture (an open palm
- * toward the face, raised, held about 1 s; or a pinch with the palm toward the face) as the system button.
+ * tuning: the calibrated rules, the pinch led by the hand fitted in 3D, the finger pinches' claim on the thumb, the laser
+ * from the shoulder, and the left hand's full fist at eye level as the system button.
+ *
+ * There it's the dashboard being open that lets the 3D hand lead and a pinch come before a loose fist (games keep theirs).
+ * Here nothing says whether an app's menu or an overlay is pointed at, so it's always so: a loose grip with the thumb on
+ * the index finger is a pinch. OVRN_PINCH_3D=0: the rules' pinch and fist alone.
  *
  * @ingroup drv_psvr2
  */
@@ -16,22 +20,28 @@
 #include "ovrn_gesture_state.hpp"
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
-#include "ovrn_microgestures.hpp"
+#include "ovrn_dash_fist.hpp"
+#include "ovrn_finger_pinch.hpp"
+#include "ovrn_hand_aim.hpp"
+#include "ovrn_touch_pinch.hpp"
 
 #include "math/m_api.h"
 #include "os/os_time.h"
 #include "util/u_device.h"
 #include "util/u_logging.h"
 
+#include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <mutex>
 
 namespace {
 
 namespace gest = ovrn::gest;
+namespace aim = ovrn::aim;
+namespace dash = ovrn::dash;
 using gest::rules::Output;
-using gest::micro::Vec3;
 
 enum Input
 {
@@ -51,8 +61,13 @@ enum Input
 	IN_COUNT,
 };
 
-//! As ovrn_hand.hpp's kSystemMinHeightMpM: how far below the head the raised open palm may be (metres).
-constexpr float kSystemMinHeight = -0.20f;
+//! As ovrn_hand.hpp's envOn: on unless the variable says otherwise (0, n, f).
+bool
+env_on(const char *name)
+{
+	const char *v = getenv(name);
+	return v == NULL || !(v[0] == '0' || v[0] == 'n' || v[0] == 'f');
+}
 
 constexpr int kPoseFlags =
     XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT;
@@ -64,6 +79,9 @@ rulesConfig()
 		std::string note;
 		gest::rules::Config cfg = gest::rules::loadConfig(gest::rules::kDefaultConfig, &note);
 		U_LOG_I("Hand gesture rules: %s", note.c_str());
+		if (env_on("OVRN_PINCH_GAP")) {
+			gest::rules::widenPinch(&cfg);
+		}
 		return cfg;
 	}();
 	return c;
@@ -81,15 +99,62 @@ public:
 	explicit HandGestures(int hand)
 	    : m_left(hand == 0),
 	      m_rules(rulesConfig().hands[hand], rulesConfig().smooth_frames, rulesConfig().grace_ns),
-	      m_params(gest::micro::Params::fromMap(hand, rulesConfig().params[hand]))
-	{}
+	      m_fingers(gest::fingers::Params::fromMap(rulesConfig().params[hand])),
+	      m_touch(hand == 0 ? gest::TouchPinch::kOnLeft : gest::TouchPinch::kOnRight),
+	      m_aim(hand == 0), m_pinchOn(gest::rules::pinchOn(rulesConfig(), hand))
+	{
+		m_aim.from_shoulder = env_on("OVRN_HAND_AIM");
+		m_aim.hold_on_pinch = env_on("OVRN_HAND_HOLD");
+	}
 
-	void
-	reset(int64_t now_ns)
+	//! The hand is lost, or (@p gone false) only its measurements. The dashboard fist bridges a short loss.
+	Outputs
+	reset(int64_t now_ns, bool gone = true)
 	{
 		m_rules.reset(now_ns, "hand not tracked", m_changes, kChanges);
 		m_machine.reset("hand not tracked");
-		m_system.reset();
+		m_fingers.reset();
+		m_touch.reset();
+		if (gone) {
+			m_aim.reset();
+		}
+		Outputs out;
+		out.system = m_left && m_fist.update(now_ns, false, false);
+		return out;
+	}
+
+	//! The aim pose, in the palm's frame, as the laser from the shoulder; false: none (no head pose, switched off).
+	bool
+	laser(const struct t_hand_gestures *g,
+	      const struct xrt_pose joint[XRT_HAND_JOINT_COUNT],
+	      const struct xrt_pose *head,
+	      int64_t now_ns,
+	      struct xrt_pose *out)
+	{
+		if (head == NULL || !(m_aim.from_shoulder || m_aim.hold_on_pinch)) {
+			return false;
+		}
+		const auto v = [](const struct xrt_vec3 &p) { return aim::V{p.x, p.y, p.z}; };
+		const auto q = [](const struct xrt_quat &r) { return aim::Q{r.w, r.x, r.y, r.z}; };
+		const struct xrt_pose &palm = joint[XRT_HAND_JOINT_PALM];
+		aim::In in;
+		in.t_ns = now_ns;
+		in.head = v(head->position);
+		in.head_rot = q(head->orientation);
+		in.knuckle = v(joint[XRT_HAND_JOINT_INDEX_PROXIMAL].position);
+		in.palm_rot = q(palm.orientation);
+		in.pinch_known = g != NULL && g->valid && g->joint_features_valid;
+		in.thumb_index = in.pinch_known ? g->joint_features[gest::rules::geo::F_THUMB_INDEX] : 0.0f;
+		in.pinch_on = m_pinchOn;
+		in.pinched = g != NULL && m_machine.state().pinch;
+		const aim::Ray ray = m_aim.update(in);
+		const aim::Q inv = aim::conj(in.palm_rot);
+		const aim::V p = aim::rotate(inv, ray.pos - v(palm.position));
+		const aim::Q r = inv * aim::looking(ray.dir);
+		out->position = {p.x, p.y, p.z};
+		out->orientation = {r.x, r.y, r.z, r.w};
+		math_quat_normalize(&out->orientation);
+		return true;
 	}
 
 	/*!
@@ -121,7 +186,22 @@ public:
 		for (int c = 0; c < gest::CustomCount && c < T_HAND_CUSTOM_COUNT; c++) {
 			s.custom_scores[c] = g.custom_scores[c];
 		}
+		s.tips_valid = g.tips_valid;
+		s.tips_cameras = g.tips_cameras;
+		s.tips_fit_valid = g.tips_fit_valid;
+		for (int f = 0; f < 4; f++) {
+			s.tip_distance[f] = g.tip_distance[f];
+			s.tip_spread[f] = g.tip_spread[f];
+			s.tip_reach[f] = g.tip_reach[f];
+			s.tip_fit[f] = g.tip_fit[f];
+		}
+		s.fit_palm_m = g.fit_palm_m;
 
+		const float fit = s.tips_valid && s.tips_fit_valid ? s.tip_fit[0] : NAN;
+		if (m_led) {
+			m_rules.setFist(true, !s.tips_valid || dash::fullFist(s.tip_reach, false, m_fist.config()));
+			m_rules.setTouch(true, fit);
+		}
 		m_rules.update(s.features, s.valid && s.features_valid, s.confidence, s.timestamp_ns, m_changes, kChanges);
 		s.rule_fist_decides = m_rules.decides(Output::Grip);
 		s.rule_fist = m_rules.activeOutput(Output::Grip);
@@ -129,6 +209,11 @@ public:
 		s.rule_pinch = m_rules.activeOutput(Output::Pinch);
 		s.rule_pinch_decides =
 		    m_rules.decides(Output::Pinch) && ((s.valid && s.features_valid) || s.rule_pinch);
+		updateFingers(s, now_ns);
+		if (m_led && s.rule_pinch_decides && s.valid && s.features_valid) {
+			updateTouch(s, fit);
+		}
+		s.rule_block_pinch = s.rule_block_pinch || (m_fingers.claimsThumb() && !m_machine.state().pinch);
 		m_machine.update(s, now_ns);
 
 		const gest::State &st = m_machine.state();
@@ -136,64 +221,91 @@ public:
 		out.pinch = st.pinch;
 		out.fist = st.fist;
 		if (!m_left) {
-			return out; // the dashboard gesture is the left hand's, as in SteamVR
+			return out; // the system gesture is the left hand's, as in SteamVR
 		}
 
-		bool raised_open_pose = false, palm_pinch = false;
+		// Nothing says whether what it opens is open: as if it were, the palm has to face the head too.
+		bool in_place = false;
 		if (head != NULL) {
 			const struct xrt_pose &palm = joint[XRT_HAND_JOINT_PALM];
-			const struct xrt_vec3 down = {0, -1, 0};
-			struct xrt_vec3 inner;
+			const struct xrt_vec3 down = {0, -1, 0}, forward = {0, 0, -1};
+			struct xrt_vec3 inner, ahead;
 			math_quat_rotate_vec3(&palm.orientation, &down, &inner);
-			const Vec3 in = {inner.x, inner.y, inner.z}, eye = v(head->position);
-			Vec3 to_eye;
-			raised_open_pose = gest::micro::geo::normalized(gest::micro::geo::sub(eye, v(palm.position)), &to_eye) &&
-			                   gest::micro::geo::dot(in, to_eye) > 0.65f &&
-			                   palm.position.y - head->position.y > kSystemMinHeight;
-			palm_pinch = st.valid && st.pinch && palmFaces(joint, in, eye);
+			math_quat_rotate_vec3(&head->orientation, &forward, &ahead);
+			struct xrt_vec3 to_eye = {head->position.x - palm.position.x, head->position.y - palm.position.y,
+			                          head->position.z - palm.position.z};
+			const float l = std::sqrt(to_eye.x * to_eye.x + to_eye.y * to_eye.y + to_eye.z * to_eye.z);
+			const bool facing =
+			    l > 1e-3f && (inner.x * to_eye.x + inner.y * to_eye.y + inner.z * to_eye.z) / l > kFacing;
+			const bool level = dash::atEyeLevel({palm.position.x, palm.position.y, palm.position.z},
+			                                    {head->position.x, head->position.y, head->position.z},
+			                                    {ahead.x, ahead.y, ahead.z}, m_fist.config());
+			in_place = dash::inPlace(level, facing, dash::Dashboard::Unknown);
 		}
-		const gest::Config &c = m_machine.config();
-		const bool cat_ok = s.valid && s.category_score >= c.min_category_score;
-		const bool open = cat_ok && s.category == gest::OpenPalm;
-		const bool bad = (cat_ok && s.category == gest::ClosedFist) ||
-		                 (s.valid && s.pinch_distance_normalized < c.pinch_on);
-		const bool held = m_system.update(now_ns, raised_open_pose, s.valid, open, bad);
-		out.system = held || palm_pinch;
-		// The palm pinch is the dashboard's: not also a click.
-		out.pinch = out.pinch && !palm_pinch;
+		const bool full = s.valid && s.tips_valid && s.confidence >= m_machine.config().min_confidence &&
+		                  dash::fullFist(s.tip_reach, m_fist.holding(), m_fist.config());
+		out.system = m_fist.update(now_ns, full, in_place);
 		return out;
 	}
 
 private:
-	static Vec3
-	v(const struct xrt_vec3 &p)
+	//! The middle, ring and little finger pinches: no inputs for them here, but the index finger's doesn't begin then.
+	void
+	updateFingers(const gest::Sample &s, int64_t now_ns)
 	{
-		return Vec3{p.x, p.y, p.z};
+		gest::fingers::Input in;
+		in.valid = s.valid && s.tips_valid;
+		in.timestamp_ns = s.timestamp_ns;
+		in.confidence = s.confidence;
+		in.cameras = s.tips_cameras;
+		in.fit_valid = s.tips_fit_valid;
+		in.fit_palm_m = s.fit_palm_m;
+		for (int t = 0; t < gest::fingers::kTips; t++) {
+			in.distance[t] = s.tip_distance[t];
+			in.spread[t] = s.tip_spread[t];
+			in.fit[t] = s.tip_fit[t];
+		}
+		in.fist = m_machine.state().fist;
+		in.index_pinch = m_machine.state().pinch;
+		m_fingers.update(in, now_ns);
 	}
 
-	//! The palm's plane (wrist and knuckles) within the palm pinch's angle of the direction to the headset.
-	bool
-	palmFaces(const struct xrt_pose joint[XRT_HAND_JOINT_COUNT], const Vec3 &inner, const Vec3 &eye) const
+	//! The pinch led by the 3D hand, as ovrn_hand.hpp's updateTouchPinch.
+	void
+	updateTouch(gest::Sample &s, float fit)
 	{
-		namespace geo = gest::micro::geo;
-		const Vec3 w = v(joint[XRT_HAND_JOINT_WRIST].position), i = v(joint[XRT_HAND_JOINT_INDEX_PROXIMAL].position),
-		           m = v(joint[XRT_HAND_JOINT_MIDDLE_PROXIMAL].position),
-		           r = v(joint[XRT_HAND_JOINT_RING_PROXIMAL].position),
-		           l = v(joint[XRT_HAND_JOINT_LITTLE_PROXIMAL].position);
-		const Vec3 center = geo::scale(geo::add(geo::add(geo::add(w, i), geo::add(m, r)), l), 0.2f);
-		Vec3 n;
-		float angle = 0.0f;
-		return gest::micro::palmNormal(w, i, l, inner, &n) &&
-		       gest::micro::palmAngleDeg(n, center, eye, &angle) && angle < m_params.palm_angle_deg;
+		namespace geo = gest::rules::geo;
+		gest::TouchPinch::Input in;
+		in.timestamp_ns = s.timestamp_ns;
+		in.rules = s.rule_pinch;
+		in.fist = s.rule_fist;
+		in.reach = 0.0f;
+		for (int f = 0; f < 4; f++) {
+			in.reach += m_rules.smoothed()[geo::F_INDEX_REACH + f] / 4.0f;
+		}
+		in.other_finger = m_fingers.claimsThumb();
+		in.fit = fit;
+		in.camera = m_rules.smoothed()[geo::F_THUMB_INDEX];
+		in.confidence = s.confidence;
+		s.rule_pinch = m_touch.update(in, true);
+		if (s.rule_pinch) {
+			s.rule_fist = false; // a pinch bends the finger the fist goes by
+		}
 	}
 
+	//! As skel::palm_faces: the palm's inner side within about 50 degrees of the direction to the eyes.
+	static constexpr float kFacing = 0.65f;
 	static constexpr int kChanges = 16;
 	const bool m_left;
 	gest::rules::Change m_changes[kChanges];
 	gest::rules::Engine m_rules;
-	gest::micro::Params m_params;
 	gest::Machine m_machine;
-	gest::SystemGesture m_system;
+	gest::fingers::Detector m_fingers;
+	gest::TouchPinch m_touch;
+	dash::Fist m_fist;
+	aim::Aim m_aim;
+	float m_pinchOn;
+	const bool m_led = env_on("OVRN_PINCH_3D");
 };
 
 //! The device's C++ side (struct Hand is C allocated).
@@ -204,6 +316,8 @@ struct State
 	HandGestures gestures;
 	Outputs was;
 	bool tracked = false;
+	bool have_aim = false;
+	struct xrt_pose aim = XRT_POSE_IDENTITY; //!< in the palm's frame
 };
 
 struct Hand
@@ -251,17 +365,20 @@ hand_update_inputs(struct xrt_device *xdev)
 	const bool tracked = get_joints(h, now, joint); // also what the gesture measurements' validity goes by
 	Outputs o;
 	struct t_hand_gestures g = {};
+	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
+	const bool have_head =
+	    tracked && xrt_device_get_tracked_pose(h->head, XRT_INPUT_GENERIC_HEAD_POSE, now, &head) == XRT_SUCCESS &&
+	    (head.relation_flags & kPoseFlags) == kPoseFlags;
+	h->state->have_aim = false;
 	if (!tracked) {
-		h->state->gestures.reset(now);
+		o = h->state->gestures.reset(now);
 	} else if (h->get_gestures(h->ht, h->index, &g)) {
-		struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
-		const bool have_head =
-		    xrt_device_get_tracked_pose(h->head, XRT_INPUT_GENERIC_HEAD_POSE, now, &head) == XRT_SUCCESS &&
-		    (head.relation_flags & kPoseFlags) == kPoseFlags;
 		o = h->state->gestures.update(g, joint, have_head ? &head.pose : NULL, now);
+		h->state->have_aim =
+		    h->state->gestures.laser(&g, joint, have_head ? &head.pose : NULL, now, &h->state->aim);
 	} else {
 		// No measurements (MediaPipe's models missing): the emulated controller's joint pinch, no fist or system.
-		h->state->gestures.reset(now);
+		o = h->state->gestures.reset(now, false);
 		if (xrt_device_update_inputs(h->inner) == XRT_SUCCESS) {
 			for (uint32_t i = 0; i < h->inner->input_count; i++) {
 				if (h->inner->inputs[i].name == XRT_INPUT_HAND_CTRL_EMU_PINCH_BOOL) {
@@ -319,6 +436,23 @@ hand_get_tracked_pose(struct xrt_device *xdev,
 	if (!aim && !grip) {
 		U_LOG_XDEV_UNSUPPORTED_INPUT(&h->base, U_LOGGING_WARN, name);
 		return XRT_ERROR_INPUT_UNSUPPORTED;
+	}
+	if (name == XRT_INPUT_HAND_AIM_POSE) {
+		// The laser as of the last inputs, carried by the palm's pose now (as SteamVR's tip pose).
+		bool have_aim;
+		struct xrt_pose in_palm;
+		{
+			std::lock_guard<std::mutex> lock(h->state->mutex);
+			have_aim = h->state->have_aim;
+			in_palm = h->state->aim;
+		}
+		struct xrt_pose joint[XRT_HAND_JOINT_COUNT];
+		if (have_aim && get_joints(h, at_ns, joint)) {
+			math_pose_transform(&joint[XRT_HAND_JOINT_PALM], &in_palm, &out->pose);
+			out->relation_flags = (enum xrt_space_relation_flags)(
+			    kPoseFlags | XRT_SPACE_RELATION_POSITION_TRACKED_BIT | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT);
+			return XRT_SUCCESS;
+		}
 	}
 	xrt_result_t xret = xrt_device_get_tracked_pose(
 	    h->inner, aim ? XRT_INPUT_HAND_CTRL_EMU_AIM_POSE : XRT_INPUT_HAND_CTRL_EMU_GRIP_POSE, at_ns, out);
