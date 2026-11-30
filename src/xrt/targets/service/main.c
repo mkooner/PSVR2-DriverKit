@@ -28,6 +28,7 @@
 #include "xrt/xrt_config_drivers.h"
 #ifdef XRT_BUILD_DRIVER_PSVR2
 #include "target_builder_psvr2.h"
+#include "sense_disconnect.h"
 #endif
 
 DEBUG_GET_ONCE_BOOL_OPTION(exit_on_disconnect, "IPC_EXIT_ON_DISCONNECT", false)
@@ -63,6 +64,13 @@ main(int argc, char *argv[])
 #endif
 
 	int ret = ipc_server_main(argc, argv, &ismi);
+
+#ifdef XRT_BUILD_DRIVER_PSVR2
+	// Everything is closed: the controllers would stay on until their own time out.
+	char sense[2][SENSE_ADDRESS_SIZE] = {{0}};
+	t_builder_psvr2_get_sense_addresses(sense);
+	sense_disconnect(sense, 2);
+#endif
 
 	u_metrics_close();
 
