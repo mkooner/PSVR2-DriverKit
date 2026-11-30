@@ -150,3 +150,105 @@ TEST_CASE("pose check: time without fresh poses doesn't count")
 	CHECK_FALSE(pssense_pose_check_due(&c, c.last_check_ns + 5 * ms));
 	CHECK(pssense_pose_check_due(&c, c.last_check_ns + 20 * ms));
 }
+
+namespace {
+
+pssense_pose_check_angles
+angles(float fused_optical, float fused_gravity, float optical_gravity)
+{
+	pssense_pose_check_angles a = {};
+	a.fused_vs_optical = fused_optical;
+	a.fused_vs_gravity = fused_gravity;
+	a.optical_vs_gravity = optical_gravity;
+	return a;
+}
+
+//! For @p for_ms, every 20 ms; the restarts asked for, and whether the last one shows the cameras' rotation.
+int
+fix(pssense_pose_fix &f, int64_t &t, pssense_pose_check_angles a, int64_t for_ms, bool *shown, bool gravity = true)
+{
+	int n = 0;
+	for (int64_t e = t + for_ms * ms; t < e; t += 20 * ms) {
+		bool restart = false;
+		*shown = pssense_pose_fix_update(&f, t, gravity, &a, &restart);
+		n += restart ? 1 : 0;
+	}
+	return n;
+}
+
+} // namespace
+
+TEST_CASE("pose fix: the readings of 2026-11-29 17:47 restart the fusion, where the cameras were right")
+{
+	// fused from the cameras, fused off gravity, cameras off gravity: as logged.
+	const float wrong[4][3] = {{96, 91, 1}, {31, 24, 1}, {33, 20, 1}, {29, 29, 0}};
+	for (const auto &r : wrong) {
+		pssense_pose_fix f = {};
+		int64_t t = 1000 * ms;
+		bool shown = false;
+		CHECK(fix(f, t, angles(r[0], r[1], r[2]), 300, &shown) == 1);
+		CHECK(shown);
+	}
+	// The cameras' pose wrong too (34 deg off gravity), or right again: nothing.
+	for (const auto &r : {angles(5, 32, 34), angles(1, 0, 1)}) {
+		pssense_pose_fix f = {};
+		int64_t t = 1000 * ms;
+		bool shown = true;
+		CHECK(fix(f, t, r, 5000, &shown) == 0);
+		CHECK_FALSE(shown);
+	}
+}
+
+TEST_CASE("pose fix: a run of wrong camera poses is never taken over")
+{
+	for (const auto &a : {angles(96, 2, 90), angles(60, 3, 34), angles(96, 1, 16), angles(170, 2, 4), angles(72, 6, 10),
+	                      angles(96, 80, 34), angles(60, 50, 16)}) {
+		pssense_pose_fix f = {};
+		int64_t t = 1000 * ms;
+		bool shown = true;
+		CHECK(fix(f, t, a, 5000, &shown) == 0);
+		CHECK_FALSE(shown);
+	}
+}
+
+TEST_CASE("pose fix: healthy differences, short ones and no gravity do nothing")
+{
+	pssense_pose_fix f = {};
+	int64_t t = 1000 * ms;
+	bool shown = true;
+	CHECK(fix(f, t, angles(17, 18, 2), 5000, &shown) == 0);
+	CHECK(fix(f, t, angles(24, 40, 1), 5000, &shown) == 0);
+	for (int i = 0; i < 20; i++) {
+		CHECK(fix(f, t, angles(96, 91, 1), 100, &shown) == 0);
+		CHECK_FALSE(shown);
+		CHECK(fix(f, t, angles(2, 2, 1), 20, &shown) == 0);
+	}
+	CHECK(fix(f, t, angles(96, 91, 1), 5000, &shown, false) == 0);
+	CHECK_FALSE(shown);
+	// Nor do short ones with gaps between them add up.
+	for (int i = 0; i < 20; i++) {
+		CHECK(fix(f, t, angles(96, 91, 1), 100, &shown) == 0);
+		t += 500 * ms;
+	}
+}
+
+TEST_CASE("pose fix: one restart, shown right until it has worked; again only after a while")
+{
+	pssense_pose_fix f = {};
+	int64_t t = 1000 * ms;
+	bool shown = false;
+	CHECK(fix(f, t, angles(96, 91, 1), 1000, &shown) == 1);
+	CHECK(shown);
+	CHECK(fix(f, t, angles(96, 91, 1), 2000, &shown) == 2);
+	CHECK(f.restarts == 3);
+	CHECK(fix(f, t, angles(1, 1, 1), 20, &shown) == 0);
+	CHECK_FALSE(shown);
+}
+
+TEST_CASE("pose fix: the rotation shown is the cameras', turned on with the hand")
+{
+	const xrt_quat optical = turn(30, {0, 1, 0}), then = turn(10, {1, 0, 0}), turned = turn(40, {0, 0, 1});
+	const xrt_quat now = mul(then, turned);
+	const xrt_quat e = pssense_pose_check_expected(&optical, &then, &now), want = mul(optical, turned);
+	CHECK(pssense_pose_check_quat_deg(&e, &want) < 0.1f);
+}

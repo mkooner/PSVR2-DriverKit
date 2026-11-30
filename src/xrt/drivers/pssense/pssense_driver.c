@@ -338,6 +338,9 @@ struct pssense_device
 		struct pssense_imu_rest rest;
 		//! Says when the shown rotation is wrong (log only).
 		struct pssense_pose_check pose_check;
+		//! Acts on it: shows the cameras' rotation, starts the fusion over.
+		struct pssense_pose_fix pose_fix;
+		bool show_optical_rotation;
 		struct xrt_pose pose;
 
 		uint32_t received_frames;
@@ -1849,15 +1852,17 @@ pssense_use_imu_orientation(struct pssense_device *pssense, int64_t at_timestamp
 }
 
 /*!
- * Says when the fused rotation @p fused, the cameras' and gravity disagree for a while (pssense_pose_check.h). Only
- * logs. Called with the thread lock held and a recent optical fix.
+ * Checks the fused rotation @p fused against the cameras' and gravity (pssense_pose_check.h): says when they disagree for
+ * a while, has the fusion started over when it's the one that's wrong, and puts the cameras' rotation in its place until
+ * then. Called with the thread lock held and a recent optical fix.
  */
 static void
-pssense_check_pose(struct pssense_device *pssense, int64_t at_timestamp_ns, const struct xrt_quat *fused)
+pssense_check_pose(struct pssense_device *pssense, int64_t at_timestamp_ns, struct xrt_quat *fused)
 {
 	struct pssense_pose_check *c = &pssense->tracking.pose_check;
 	timepoint_ns imu_now_ts, imu_then_ts;
-	if (!pssense_pose_check_due(c, at_timestamp_ns) ||
+	const bool due = pssense_pose_check_due(c, at_timestamp_ns);
+	if ((!due && !pssense->tracking.show_optical_rotation) ||
 	    !pssense_host_ts_to_imu(pssense, at_timestamp_ns, &imu_now_ts) ||
 	    !pssense_host_ts_to_imu(pssense, pssense->tracking.last_optical_fix_ns, &imu_then_ts)) {
 		return;
@@ -1868,10 +1873,31 @@ pssense_check_pose(struct pssense_device *pssense, int64_t at_timestamp_ns, cons
 	if ((now.relation_flags & then.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) == 0) {
 		return;
 	}
+	const struct xrt_quat expected = pssense_pose_check_expected(
+	    &pssense->tracking.last_optical_fix_pose.orientation, &then.pose.orientation, &now.pose.orientation);
+	if (!due) {
+		*fused = expected;
+		return;
+	}
 	const struct pssense_pose_check_angles a =
 	    pssense_pose_check_measure(c, fused, &now.pose.orientation,
 	                               &pssense->tracking.last_optical_fix_pose.orientation, &then.pose.orientation);
+	bool restart = false;
+	pssense->tracking.show_optical_rotation = pssense_pose_fix_update(
+	    &pssense->tracking.pose_fix, at_timestamp_ns, pssense_pose_check_have_gravity(c), &a, &restart);
+	if (restart) {
+		PSSENSE_WARN(pssense,
+		             "[%s] Fused rotation %.0f deg from the cameras' pose, its up %.0f deg off gravity (cameras' %.0f): "
+		             "starting the fusion over (#%u)",
+		             pssense->hand == XRT_HAND_LEFT ? "left" : "right", a.fused_vs_optical, a.fused_vs_gravity,
+		             a.optical_vs_gravity, pssense->tracking.pose_fix.restarts);
+		t_constellation_tracker_restart_fusion(pssense->tracking.constellation_tracker,
+		                                       pssense->tracking.constellation_device_id);
+	}
 	const enum pssense_pose_check_event event = pssense_pose_check_update(c, at_timestamp_ns, &a);
+	if (pssense->tracking.show_optical_rotation) {
+		*fused = expected;
+	}
 	if (event == PSSENSE_POSE_CHECK_NOTHING) {
 		return;
 	}
