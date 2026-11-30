@@ -70,6 +70,7 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_hand_joints)
 	list(APPEND tests tests_ovrn_presence)
 	list(APPEND tests tests_ovrn_gestures)
+	list(APPEND tests tests_ovrn_finger_pinch tests_ovrn_dash_click tests_ovrn_dash_fist)
 	list(APPEND tests tests_ovrn_hand_aim)
 	if(XRT_BUILD_DRIVER_PSVR2)
 		list(APPEND tests tests_ovrn_camera)
@@ -78,6 +79,7 @@ endif()
 if(XRT_BUILD_DRIVER_PSVR2)
 	list(APPEND tests tests_psvr2_slam_carry)
 	list(APPEND tests tests_psvr2_pose_filter)
+	list(APPEND tests tests_psvr2_start_watch)
 endif()
 if(TARGET ipc_server)
 	list(APPEND tests tests_ipc_thread_shutdown)
@@ -143,6 +145,7 @@ target_link_libraries(tests_quat_change_of_basis PRIVATE aux_math)
 target_link_libraries(tests_quat_swing_twist PRIVATE aux_math)
 target_link_libraries(tests_vec3_angle PRIVATE aux_math)
 if(XRT_BUILD_DRIVER_PSVR2)
+	target_link_libraries(tests_psvr2_start_watch PRIVATE drv_includes)
 	target_sources(tests_psvr2_slam_carry PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_pose_filter.c)
 	target_include_directories(tests_psvr2_slam_carry PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	target_link_libraries(tests_psvr2_slam_carry PRIVATE aux_math xrt-interfaces)
@@ -198,11 +201,20 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	target_link_libraries(tests_ovrn_hand_joints PRIVATE xrt-external-openvr xrt-external-cjson aux_util)
 	target_include_directories(tests_ovrn_presence PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
 	target_include_directories(tests_ovrn_hand_aim PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
+	target_include_directories(tests_ovrn_dash_click PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
+	target_include_directories(
+		tests_ovrn_dash_fist PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+					     ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
 	target_include_directories(
 		tests_ovrn_gestures PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
 					    ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)
 	target_link_libraries(tests_ovrn_gestures PRIVATE xrt-external-cjson aux_util)
+	target_include_directories(
+		tests_ovrn_finger_pinch PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+						${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
 	if(XRT_BUILD_DRIVER_PSVR2)
 		target_include_directories(
 			tests_ovrn_camera PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2

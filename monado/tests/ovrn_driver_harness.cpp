@@ -873,6 +873,18 @@ main(int argc, char **argv)
 				}
 			}
 			check(inputs, "hands: per-finger pinches, the grip and a system button, as SteamVR's own tracked hands");
+			bool dash = true;
+			float dash_max = -1e9f;
+			for (uint64_t c : {1001ull, 1002ull}) {
+				dash = dash && has(c, "/input/dashboard_click/click", 0);
+			}
+			for (const Component &c : g_components) {
+				if (c.container == 1001 && c.path == "/input/dashboard_click/click") {
+					dash_max = c.max_value;
+				}
+			}
+			check(dash && dash_max == 1.0f, "hands: the dashboard's own click, pressed by a pinch");
+			check(!has(1001, "/output/haptic", 2) && !has(1002, "/output/haptic", 2), "hands: no vibration output");
 			check(poses, "hands: the driver gives /pose/raw, /pose/grip and /pose/tip (the dashboard's laser)");
 			float tip_z = 0.0f;
 			for (const Component &c : g_components) {

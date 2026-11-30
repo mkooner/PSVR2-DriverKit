@@ -205,6 +205,15 @@
       ],
       "order": 5
     },
+    "/input/dashboard_click": {
+      "type": "button",
+      "click": true,
+      "binding_image_point": [
+        15,
+        25
+      ],
+      "order": 6
+    },
     "/pose/raw": {
       "type": "pose",
       "binding_image_point": [
