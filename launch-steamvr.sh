@@ -6,16 +6,16 @@
 #   ./launch-steamvr.sh --restore  only restore the OpenVR config (if a previous run was killed)
 #
 # What it does:
-#   1. Backs up ~/.config/openvr/openvrpaths.vrpath and registers ONLY our build's SteamVR plugin
-#      (build/steamvr-monado-psvr2, driver_monado_psvr2), so Sony's PlayStation VR2 App driver doesn't fight over the
-#      headset.
+#   1. Registers ONLY our build's SteamVR plugin (build/steamvr-monado-psvr2, driver_monado_psvr2) for the session
+#      (openvrpaths.vrpath, tools/openvr_paths.py), so Sony's PlayStation VR2 App driver doesn't fight over the headset,
+#      and SteamVR as the runtime games get. What it changed is taken back afterwards; what others changed stays.
 #   2. Starts SteamVR normally, inside Steam's Linux Runtime container, with the container-ready plugin from
 #      ../trial/build-steamvr (a minimal build with its libraries bundled next to it, OVRN_BUNDLE_LIBS): Steam games
 #      run inside that container too and can only connect to a SteamVR running there (2026-11-19). Without that
 #      build, or with HOST_STEAMVR=1, SteamVR runs on the host (VALVE_SKIP_RUNTIME_SAFETY, the old way: the full
 #      build's libraries aren't in the container) and Steam games can't connect.
 #   3. Enables the PS VR2 / Sense / constellation debug logs.
-#   4. When SteamVR exits (or on Ctrl+C), restores the original config and copies + summarizes the logs.
+#   4. When SteamVR exits (or on Ctrl+C), takes the registration back and copies + summarizes the logs.
 #
 # Monado runs inside SteamVR's vrserver with this plugin, so don't run monado-service at the same time.
 
@@ -47,26 +47,29 @@ export ASYNC="${ASYNC:-0}"
 LINUX_FIXES="${LINUX_FIXES:-0}"
 [ "$ASYNC" = 1 ] && export OVRN_ASYNC=1
 [ "$LINUX_FIXES" = 1 ] && export OVRN_LINUX_FIXES=1
-VRPATH="$HOME/.config/openvr/openvrpaths.vrpath"
-BACKUP="$VRPATH.psvr2-test-backup"
+command -v python3 >/dev/null || { echo "  [!!] python3 is needed to edit the OpenVR config"; exit 1; }
+openvr_paths() { python3 -I "$HERE/tools/openvr_paths.py" "$@"; }
+[ -f "$HERE/tools/openvr_paths.py" ] || { echo "  [!!] tools/openvr_paths.py is missing next to this script: compile the driver again"; exit 1; }
+VRPATH="$(openvr_paths path)"
+BACKUP="$VRPATH.psvr2-test-backup" # left by launchers before 2026-11-30 that were killed
+SESSION="$VRPATH.psvr2-driverkit-session"
+# Steam and SteamVR where they are (any Steam library); SteamVR's own config and log folders from openvrpaths.vrpath.
+STEAMVR="$(openvr_paths find-steamvr)" || STEAMVR="${STEAMVR_DIR:-${STEAM_ROOT:-$HOME/.local/share/Steam}/steamapps/common/SteamVR}"
 STEAM_ROOT="${STEAM_ROOT:-$HOME/.local/share/Steam}"
-STEAMVR="${STEAMVR_DIR:-$STEAM_ROOT/steamapps/common/SteamVR}"
-STEAM_LOGS="$STEAM_ROOT/logs"
+STEAM_LOGS="$(openvr_paths dir log)" || STEAM_LOGS="$STEAM_ROOT/logs"
+STEAM_CONFIG="$(openvr_paths dir config)" || STEAM_CONFIG="$STEAM_ROOT/config"
 LOGDIR="$HERE/logs"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 LOG="$LOGDIR/steamvr-$STAMP.log"
 
 restore_config() {
-	if [ -f "$BACKUP" ]; then
-		mv -f "$BACKUP" "$VRPATH"
-		echo "Restored original OpenVR config ($VRPATH)."
-	fi
+	openvr_paths end --state "$SESSION" --old-backup "$BACKUP"
 	async_restore
 }
 
 # ASYNC=1 writes enableLinuxVulkanAsync into SteamVR's settings for this session only: take it out again when SteamVR
 # has closed, so other drivers (Sony's) keep SteamVR's default.
-ASYNC_MARK="$HOME/.config/openvr/psvr2-test-async-set"
+ASYNC_MARK="$(dirname "$VRPATH")/psvr2-test-async-set"
 async_restore() {
 	[ -f "$ASYNC_MARK" ] || return 0
 	pgrep -x vrserver >/dev/null && return 0 # SteamVR still running
@@ -133,7 +136,6 @@ fail() { echo "  [!!] $*"; exit 1; }
 [ -f "$PLUGIN/bin/linux64/$DRIVER.so" ] || fail "$DRIVER.so missing in $PLUGIN"
 [ -x "$STEAMVR/bin/vrstartup.sh" ] || fail "SteamVR not found at $STEAMVR (set STEAMVR_DIR)"
 [ -f "$VRPATH" ] || fail "no OpenVR config at $VRPATH: run SteamVR once normally first"
-command -v python3 >/dev/null || fail "python3 is needed to edit the OpenVR config"
 if pgrep -x vrserver >/dev/null || pgrep -x vrmonitor >/dev/null; then
 	fail "SteamVR is already running, close it first"
 fi
@@ -163,6 +165,11 @@ case "$rc" in
 esac
 echo "  [ok] plugin: $PLUGIN"
 echo "  [ok] SteamVR: $STEAMVR"
+if [ -f "$SESSION" ] || [ -f "$BACKUP" ]; then
+	echo "  [!!] a previous run was killed before it took its registration back; doing that first"
+	restore_config
+fi
+openvr_paths check --steamvr "$STEAMVR" || fail "SteamVR's registration can't be used (see above)"
 lsusb | grep -qi '054c:0cde' && echo "  [ok] PS VR2 headset on USB" || echo "  [??] PS VR2 headset not seen on USB (054c:0cde)"
 pgrep -x steam >/dev/null && echo "  [ok] Steam is running" || echo "  [??] Steam isn't running; start it first if SteamVR complains"
 # The Sense controllers reach the driver over Bluetooth only: say which are paired and connected (a user's 2026-11-23
@@ -278,37 +285,18 @@ if [ "$WAYVR" = 1 ]; then
 elif [ -n "$WAYVR_BIN" ]; then
 	echo "  [--] WayVR installed ($WAYVR_BIN); DriverKit Settings: Start WayVR with SteamVR to start it with each session"
 fi
-if [ -f "$BACKUP" ]; then
-	echo "  [!!] a backup from a previous run exists; restoring it before continuing"
-	restore_config
-fi
-
 echo
 echo "== Registering our plugin (Sony's driver disabled for this session)"
-cp -f "$VRPATH" "$BACKUP"
 trap 'restore_config; controllers_off; declare -F wayvr_stop >/dev/null && wayvr_stop' EXIT
 trap 'echo; echo "Interrupted, stopping SteamVR..."; pkill -INT -x vrmonitor; pkill -INT -x vrserver; sleep 3' INT TERM
 
-python3 -I - "$BACKUP" "$VRPATH" "$PLUGIN" <<'EOF'
-import json, sys
-src, dst, plugin = sys.argv[1:4]
-with open(src) as f:
-    cfg = json.load(f)
-old = cfg.get("external_drivers") or []
-cfg["external_drivers"] = [plugin]
-with open(dst, "w") as f:
-    json.dump(cfg, f, indent="\t")
-for d in old:
-    if d != plugin:
-        print(f"  disabled for this session: {d}")
-print(f"  registered: {plugin}")
-EOF
+openvr_paths start --plugin "$PLUGIN" --steamvr "$STEAMVR" --state "$SESSION" || exit 1
 
 mkdir -p "$LOGDIR"
 
 # SteamVR blocks drivers after a crash ("safe mode"), e.g. after Sony's driver times out. A blocked monado driver
 # is silently skipped, so clear that flag for it (SteamVR is closed at this point, so the edit sticks).
-VRSETTINGS="$STEAM_ROOT/config/steamvr.vrsettings"
+VRSETTINGS="$STEAM_CONFIG/steamvr.vrsettings"
 if [ -f "$VRSETTINGS" ]; then
 	cp -f "$VRSETTINGS" "$LOGDIR/steamvr.vrsettings.backup-$STAMP"
 	python3 -I - "$VRSETTINGS" "$DRIVER" <<'EOF'

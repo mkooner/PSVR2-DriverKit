@@ -476,7 +476,10 @@ fn detect_steam() -> (Option<PathBuf>, Option<PathBuf>, String) {
         home.join(".local/share/Steam"),
         home.join(".steam/steam"),
         home.join(".steam/root"),
+        home.join(".steam/debian-installation"),
         home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        home.join(".var/app/com.valvesoftware.Steam/data/Steam"),
+        home.join("snap/steam/common/.local/share/Steam"),
         PathBuf::from("/usr/share/steam"),
     ];
     let mut tried = Vec::new();
@@ -682,6 +685,62 @@ mod compile_tests {
     }
 
     /// Register replaces Sony's PS VR2 driver with ours and keeps the others; Unregister removes only ours. Run in a
+    /// The registration file is found where SteamVR looks for it, replaced in one step and through a symlink, and a
+    /// runtime that isn't SteamVR is said.
+    #[test]
+    fn registration_file() {
+        let _turn = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved: Vec<(&str, Option<String>)> =
+            ["HOME", "XDG_CONFIG_HOME", "VR_PATHREG_OVERRIDE"].iter().map(|k| (*k, std::env::var(k).ok())).collect();
+        let home = std::env::temp_dir().join(format!("dk-reg-{}", std::process::id()));
+        let (xdg, dots) = (home.join("xdg"), home.join("dotfiles"));
+        let (steamvr, other) = (home.join("lib/SteamVR"), home.join("other-runtime"));
+        for d in [&xdg.join("openvr"), &dots, &steamvr.join("bin"), &other] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(steamvr.join("bin/vrstartup.sh"), "").unwrap();
+        std::env::set_var("HOME", &home);
+        std::env::remove_var("XDG_CONFIG_HOME");
+        std::env::remove_var("VR_PATHREG_OVERRIDE");
+        assert_eq!(openvrpaths_file(), home.join(".config/openvr/openvrpaths.vrpath"));
+        std::env::set_var("XDG_CONFIG_HOME", &xdg);
+        assert_eq!(openvrpaths_file(), xdg.join("openvr/openvrpaths.vrpath"));
+        std::env::set_var("VR_PATHREG_OVERRIDE", dots.join("v"));
+        assert_eq!(openvrpaths_file(), dots.join("v"));
+        std::env::remove_var("VR_PATHREG_OVERRIDE");
+
+        let start = serde_json::json!({"external_drivers": [], "runtime": [steamvr.display().to_string()], "config": ["/c"]});
+        fs::write(dots.join("v"), start.to_string()).unwrap();
+        std::os::unix::fs::symlink(dots.join("v"), openvrpaths_file()).unwrap();
+        let plugin = home.join("build/steamvr-monado-psvr2");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::write(plugin.join("driver.vrdrivermanifest"), "{}").unwrap();
+        let said = register_driver(&plugin).unwrap();
+        assert!(!said.contains("Games"), "{said}");
+        assert!(fs::symlink_metadata(openvrpaths_file()).unwrap().file_type().is_symlink());
+        let (v, list) = external_drivers().unwrap();
+        assert_eq!(list, vec![plugin.display().to_string()]);
+        assert_eq!(v["config"][0], "/c");
+        assert_eq!(fs::read_dir(&dots).unwrap().count(), 1, "no temporary file is left");
+
+        for (runtime, word) in [(other.display().to_string(), "instead of SteamVR"), ("/gone/SteamVR".into(), "gone"), (String::new(), "No OpenVR runtime")] {
+            let problem = runtime_problem(&serde_json::json!({"runtime": [runtime]})).unwrap();
+            assert!(problem.contains(word), "{problem}");
+        }
+        assert!(runtime_problem(&serde_json::json!({})).is_some());
+        fs::write(dots.join("v"), "{\"external_drivers\": [").unwrap();
+        assert!(register_driver(&plugin).is_err(), "a broken file is reported, not replaced");
+        assert_eq!(fs::read_to_string(dots.join("v")).unwrap(), "{\"external_drivers\": [");
+
+        let _ = fs::remove_dir_all(&home);
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+
     /// temporary HOME so the real SteamVR config isn't touched.
     #[test]
     fn register_and_unregister() {
@@ -1048,7 +1107,7 @@ impl Launcher {
     /// driver moves over once. SteamVR's config folder from ~/.config/openvr/openvrpaths.vrpath as the driver finds it.
     fn chaperone_file(&self) -> PathBuf {
         let home = std::env::var("HOME").unwrap_or_default();
-        let vrpath = Path::new(&home).join(".config/openvr/openvrpaths.vrpath");
+        let vrpath = openvrpaths_file();
         let from_vrpath = fs::read_to_string(&vrpath)
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
@@ -1100,7 +1159,7 @@ impl Launcher {
             self.message = format!("Can't back up {} (nothing changed)", path.display());
             return;
         }
-        match fs::write(&path, new_text) {
+        match replace_file(&path, &new_text) {
             Ok(()) => {
                 self.message = format!(
                     "Default play area set: the next SteamVR start uses the {size} m square from Settings (your drawn room is backed up in {}).",
@@ -1581,8 +1640,48 @@ fn ninja_progress(line: &str) -> Option<(u32, u32)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
+/// SteamVR's registration file, where SteamVR and Proton look for it (as the launcher's tools/openvr_paths.py).
 fn openvrpaths_file() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/openvr/openvrpaths.vrpath")
+    let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(file) = set("VR_PATHREG_OVERRIDE") {
+        return file;
+    }
+    let config = set("XDG_CONFIG_HOME").unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
+    config.join("openvr/openvrpaths.vrpath")
+}
+
+/// Replaces a file in one step: a reader (SteamVR, a Proton game starting) never sees half of it, and neither does anyone
+/// after a crash in between. A symlink stays one, the mode is kept.
+fn replace_file(path: &Path, text: &str) -> std::io::Result<()> {
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = real.with_file_name(format!(".psvr2-{}-{}", std::process::id(), real.file_name().unwrap_or_default().to_string_lossy()));
+    let done = fs::write(&tmp, text)
+        .and_then(|_| match fs::metadata(&real) {
+            Ok(m) => fs::set_permissions(&tmp, m.permissions()),
+            Err(_) => Ok(()),
+        })
+        .and_then(|_| fs::File::open(&tmp)?.sync_all())
+        .and_then(|_| fs::rename(&tmp, &real));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// Why OpenVR games wouldn't reach SteamVR: they (and Proton) take the first runtime in the registration file. None: they do.
+fn runtime_problem(v: &serde_json::Value) -> Option<String> {
+    let first = v["runtime"].get(0).and_then(|r| r.as_str()).unwrap_or("");
+    if first.is_empty() {
+        return Some("No OpenVR runtime is set in SteamVR's registration file: start SteamVR once from Steam.".into());
+    }
+    if Path::new(first).join("bin/vrstartup.sh").is_file() {
+        return None;
+    }
+    Some(if Path::new(first).is_dir() {
+        format!("Games use {first} instead of SteamVR (the first OpenVR runtime in {}).", openvrpaths_file().display())
+    } else {
+        format!("Games look for SteamVR in {first}, which is gone: start SteamVR once from Steam.")
+    })
 }
 
 /// SteamVR's external drivers (openvrpaths.vrpath "external_drivers").
@@ -1599,7 +1698,8 @@ fn external_drivers() -> Result<(serde_json::Value, Vec<String>), String> {
 fn write_external_drivers(mut v: serde_json::Value, list: &[String]) -> Result<(), String> {
     v["external_drivers"] = serde_json::Value::from(list.to_vec());
     let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    fs::write(openvrpaths_file(), text).map_err(|e| e.to_string())
+    let file = openvrpaths_file();
+    replace_file(&file, &text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 /// Sony's PS VR2 plugin, or another copy of ours: two PS VR2 headset drivers can't both be registered.
@@ -1732,15 +1832,20 @@ fn register_driver(plugin: &Path) -> Result<String, String> {
         return Err(format!("no plugin at {} (compile first)", plugin.display()));
     }
     let (v, list) = external_drivers()?;
+    let runtime = runtime_problem(&v);
     let ours = plugin.display().to_string();
     let replaced: Vec<String> = list.iter().filter(|p| is_psvr2_driver(p) && **p != ours).cloned().collect();
     let mut new: Vec<String> = list.into_iter().filter(|p| !is_psvr2_driver(p)).collect();
     new.push(ours.clone());
     write_external_drivers(v, &new)?;
-    Ok(if replaced.is_empty() {
+    let said = if replaced.is_empty() {
         format!("Registered {ours} with SteamVR.")
     } else {
         format!("Registered {ours} with SteamVR; taken off SteamVR's list: {} (two PS VR2 drivers can't both run the headset).", replaced.join(", "))
+    };
+    Ok(match runtime {
+        Some(problem) => format!("{said} {problem}"),
+        None => said,
     })
 }
 
@@ -1834,7 +1939,7 @@ fn apply_psvr2_settings(file: &Path) -> Result<String, String> {
         }
         v[sec][key] = setting_value(key, val);
     }
-    fs::write(file, serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    replace_file(file, &serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(format!("SteamVR's camera and Room View are on for the PS VR2 (backup: {}).", backup.display()))
 }
 
@@ -1842,7 +1947,7 @@ fn apply_psvr2_settings(file: &Path) -> Result<String, String> {
 fn undo_psvr2_settings(file: &Path) -> Result<String, String> {
     let backup = config_dir().join("steamvr.vrsettings.before-psvr2");
     let text = fs::read_to_string(&backup).map_err(|_| "no backup to restore (the features were never turned on from here)".to_string())?;
-    fs::write(file, text).map_err(|e| e.to_string())?;
+    replace_file(file, &text).map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&backup);
     Ok("SteamVR's settings are back as they were before Turn on PS VR2 features.".to_string())
 }
