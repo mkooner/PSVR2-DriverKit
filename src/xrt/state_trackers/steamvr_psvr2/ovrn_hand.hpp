@@ -809,8 +809,8 @@ private:
 	gest::fingers::Detector m_fingers = gest::fingers::Detector(
 	    gest::fingers::Params::fromMap(gestureRules().params[m_hand == Hand::Left ? 0 : 1]));
 	const bool m_fingerDebug = envFlag("OVRN_PINCH_DEBUG");
-	//! OVRN_PINCH_3D=1: with the dashboard open the hand fitted in 3D leads the index pinch (ovrn_touch_pinch.hpp).
-	const bool m_touchOn = envFlag("OVRN_PINCH_3D");
+	//! With the dashboard open the hand fitted in 3D leads the index pinch (ovrn_touch_pinch.hpp); OVRN_PINCH_3D=0: not.
+	const bool m_touchOn = envOn("OVRN_PINCH_3D");
 	gest::TouchPinch m_touchPinch =
 	    gest::TouchPinch(m_hand == Hand::Left ? gest::TouchPinch::kOnLeft : gest::TouchPinch::kOnRight);
 
