@@ -14,6 +14,19 @@
  * released; after such a loss the hand starts from idle with fresh smoothing (re-found). The features are averaged
  * over the last smooth_frames measurements.
  *
+ * A fist rule goes by one finger, and a pinching hand can bend that one too (2026-11-29 22:48: the left "fist" was on for
+ * 42 of 53 s, all four fingers were curled for 4; it blocked the pinch). With setFist(true, ...) a grip that isn't a full
+ * fist neither blocks a pinch nor ends one. A grip that has been a full fist keeps its priority until it ends: the hand
+ * opening from it passes a pinch's distance.
+ *
+ * With setTouch(true, ...) a pinch may also begin when the hand fitted in 3D has the fingers touching and the cameras'
+ * distance is not far off (2026-11-29 22:58: 8 of about 10 left pinches read 0.53 to 0.65 with the limit at 0.558, the 3D
+ * hand 0.06 to 0.29), and goes on as long as the 3D hand has them touching: the cameras' distance bounces over the limit in
+ * a held pinch. After any pinch the fingers must open before the 3D hand may begin another (the 3D hand gets stuck).
+ * Not asked: how far the other fingers are curled. A guard against fists at a mean reach of 1.10 blocked 9 of 12 touching
+ * right pinches (23:11): 42% of the frames of real ones are under it, and a half-curled hand at rest read 0.15 never.
+ * Simulated on the two recordings: no pinch lost, merged or split.
+ *
  * Config ($XDG_CONFIG_HOME/monado/psvr2-gestures.json, else the built-in one, ovrn_gesture_rules_default.hpp; same
  * format): {"smooth_frames": N, "grace_ms": ms, "hands": {"left": {"<id>": {"enabled": bool, "output": "grip" |
  * "block_pinch" | "none", "priority": n, "min_confidence": c, "activate_ms": ms, "release_ms": ms, "status": "...",
@@ -213,6 +226,27 @@ public:
 	{}
 
 	/*!
+	 * Whether a grip needs a full fist to come before a pinch, and whether the hand makes one now. Before update().
+	 */
+	void
+	setFist(bool needed, bool full)
+	{
+		m_fistNeeded = needed;
+		m_fullNow = full;
+	}
+
+	/*!
+	 * Whether the hand fitted in 3D may begin a pinch, and its thumb to index distance (palm widths; not finite: not
+	 * measured). Before update().
+	 */
+	void
+	setTouch(bool allowed, float fit)
+	{
+		m_touchAllowed = allowed;
+		m_fitNow = std::isfinite(fit) ? fit : kNoFit;
+	}
+
+	/*!
 	 * One camera frame's measurement (@p features valid or not, the hand presence @p confidence) at @p t_ns. Fills
 	 * @p changes (up to its capacity, returns how many happened).
 	 */
@@ -241,6 +275,7 @@ public:
 				for (size_t g = 0; g < m_phase.size(); g++) {
 					note((int)g, Phase::Idle, "tracking lost");
 				}
+				resetTouch();
 				m_count = m_next = 0;
 				m_lastValid = 0;
 			}
@@ -251,6 +286,7 @@ public:
 			for (size_t g = 0; g < m_phase.size(); g++) {
 				note((int)g, Phase::Idle, "tracking found again");
 			}
+			resetTouch();
 			m_count = m_next = 0;
 		}
 		m_lastValid = t_ns;
@@ -269,13 +305,18 @@ public:
 			m_smoothed[i] = s / (float)m_count;
 		}
 
+		const bool touching = updateTouch();
 		int active = activeIndex();
+		m_wasFull = active >= 0 && m_hand.gestures[active].output == Output::Grip && (m_wasFull || m_fullNow);
 		for (size_t gi = 0; gi < m_hand.gestures.size(); gi++) {
 			const Gesture &g = m_hand.gestures[gi];
 			const int i = (int)gi;
 			const bool usable = g.enabled && !g.terms.empty() && confidence >= g.min_confidence;
-			const bool on = usable && holds(g, true);
-			const bool keep = usable && holds(g, false);
+			const bool rule = holds(g, true);
+			const bool pinch = g.output == Output::Pinch;
+			m_touch = m_touch && !(pinch && rule);
+			const bool on = usable && (rule || (pinch && touching));
+			const bool keep = usable && (holds(g, false) || (pinch && touchHolds()));
 			switch (m_phase[i]) {
 			case Phase::Idle:
 				if (on) {
@@ -286,13 +327,17 @@ public:
 				if (!on) {
 					note(i, Phase::Idle, "on condition stopped holding");
 				} else if (t_ns - m_since[i] >= g.activate_ns) {
-					if (active >= 0 && active != i && m_hand.gestures[active].priority >= g.priority) {
+					if (active >= 0 && active != i && !before(g, m_hand.gestures[active])) {
 						break; // another gesture of at least this priority is active: stay a candidate
 					}
 					if (active >= 0 && active != i) {
 						note(active, Phase::Idle, "replaced by a higher-priority gesture");
 					}
-					note(i, Phase::Active, "held long enough");
+					note(i, Phase::Active, pinch && !rule ? "held long enough (3D hand)" : "held long enough");
+					if (pinch) {
+						m_touch = !rule;
+						m_opened = false;
+					}
 					active = i;
 				}
 				break;
@@ -328,6 +373,7 @@ public:
 			m_phase[g] = Phase::Idle;
 			m_since[g] = t_ns;
 		}
+		resetTouch();
 		m_count = m_next = 0;
 		m_lastValid = 0;
 		m_lastT = 0;
@@ -383,6 +429,61 @@ public:
 	}
 
 private:
+	static constexpr float kTouchOn = 0.70f, kTouchOff = 0.80f; //!< the cameras' distance, smoothed
+	static constexpr float kFitOn = 0.15f, kFitOff = 0.30f;     //!< the 3D hand's, the middle of three
+	static constexpr float kNoFit = 9.0f;
+	static constexpr int kFitFrames = 3;
+
+	void
+	resetTouch()
+	{
+		m_touch = false;
+		m_opened = true;
+		m_fitCount = m_fitNext = 0;
+		m_fit = kNoFit;
+	}
+
+	//! The fingers are apart, as a pinch the 3D hand began sees it.
+	bool
+	fingersOpen() const
+	{
+		return m_smoothed[geo::F_THUMB_INDEX] > kTouchOff || m_fit > kFitOff;
+	}
+
+	//! A new frame: whether the 3D hand may begin a pinch.
+	bool
+	updateTouch()
+	{
+		m_fitHist[m_fitNext] = m_fitNow;
+		m_fitNext = (m_fitNext + 1) % kFitFrames;
+		m_fitCount += m_fitCount < kFitFrames ? 1 : 0;
+		const float a = m_fitHist[0], b = m_fitHist[1], c = m_fitHist[2];
+		m_fit = m_fitCount < kFitFrames ? kNoFit : std::fmax(std::fmin(a, b), std::fmin(std::fmax(a, b), c));
+		m_opened = m_opened || fingersOpen();
+		return m_touchAllowed && m_opened && m_smoothed[geo::F_THUMB_INDEX] <= kTouchOn && m_fit <= kFitOn;
+	}
+
+	//! The 3D hand keeps the pinch that's on.
+	bool
+	touchHolds() const
+	{
+		return m_touchAllowed &&
+		       ((m_touch && !fingersOpen()) || (m_smoothed[geo::F_THUMB_INDEX] <= kTouchOff && m_fit <= kFitOn));
+	}
+
+	//! Whether @p g may take over from the active @p a.
+	bool
+	before(const Gesture &g, const Gesture &a) const
+	{
+		if (m_fistNeeded && g.output == Output::Pinch && a.output == Output::Grip && !m_wasFull) {
+			return true;
+		}
+		if (m_fistNeeded && g.output == Output::Grip && a.output == Output::Pinch && !m_fullNow) {
+			return false;
+		}
+		return g.priority > a.priority;
+	}
+
 	bool
 	holds(const Gesture &g, bool on) const
 	{
@@ -407,6 +508,13 @@ private:
 	float m_smoothed[kFeatures] = {};
 	int64_t m_lastValid = 0;
 	int64_t m_lastT = 0;
+	bool m_fistNeeded = false, m_fullNow = false;
+	bool m_wasFull = false; //!< the active grip has been a full fist
+	bool m_touchAllowed = false;
+	bool m_touch = false;  //!< the active pinch was begun by the 3D hand and hasn't reached its own "on"
+	bool m_opened = true;  //!< the fingers were apart since the last pinch began
+	float m_fitNow = kNoFit, m_fit = kNoFit, m_fitHist[kFitFrames] = {};
+	int m_fitCount = 0, m_fitNext = 0;
 };
 
 //! The formula pinch's thumb-to-index thresholds (nullptr: none).
