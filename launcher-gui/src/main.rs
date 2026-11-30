@@ -130,6 +130,19 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
     ]
 }
 
+/// What a setting can be, where that's a short list (shown as a dropdown): its value and its name.
+fn choices(key: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    match key {
+        "PSVR2_SKYBOX" => Some(&[
+            ("lake", "Still lake"),
+            ("ridgeline", "Ridgeline"),
+            ("clouds", "Above the weather"),
+            ("giant", "Ringed giant"),
+        ]),
+        _ => None,
+    }
+}
+
 /// The options we use, with their defaults (as in the drivers and the launch scripts), in two sections: the SteamVR
 /// plugin (driver_monado_psvr2, launched through launch-steamvr.sh) and OpenXR (monado-service and its apps).
 fn default_settings() -> Vec<Setting> {
@@ -177,6 +190,10 @@ fn default_settings() -> Vec<Setting> {
                   "Off (default). On: Start monado-service also starts WayVR (a separate desktop overlay program you install yourself). Sense controllers: press Options (right) or Create (left) to show or hide it.", false).monado());
     v.push(value("OXR_VIEWPORT_SCALE_PERCENTAGE", "Render size (%)",
                  "Recommended render size for apps on monado-service, on top of Monado's own 140% (100, the default: 2800x2856 per eye).", "100", true).monado());
+    v.push(toggle("PSVR2_PASSTHROUGH", "Camera passthrough (experimental)",
+                  "Experimental, off by default. On: WayVR shows your room through the headset's cameras behind its windows, and the headset's function button switches between the room and a night sky, or shows the room over a running game. Needs WayVR's own passthrough setting on (its default). Takes effect when monado-service starts.", false).monado());
+    v.push(value("PSVR2_SKYBOX", "Sky for camera passthrough",
+                 "What WayVR has behind it when the headset's function button switches from your room to the sky. Takes effect when monado-service starts.", "lake", true).monado());
     // The same switch as SteamVR's, but what it does there differs: its own description.
     v.extend(headset_settings(Target::Monado, false).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
@@ -647,6 +664,38 @@ mod compile_tests {
         let on = |t: Target| all.iter().find(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == t).unwrap().enabled;
         assert!(on(Target::SteamVR) && !on(Target::Monado));
         assert!(Config::default().compile_hand_tracking);
+    }
+
+    /// Monado's camera passthrough is a switch of its own, off for everyone until turned on, and not SteamVR's.
+    #[test]
+    fn passthrough_is_behind_a_toggle() {
+        let all = default_settings();
+        let found: Vec<_> = all.iter().filter(|s| s.key == "PSVR2_PASSTHROUGH").collect();
+        assert_eq!(found.len(), 1);
+        assert!(found[0].target == Target::Monado && !found[0].enabled);
+        let mut c = Config { settings: all.clone(), ..Config::default() };
+        let env = |c: &Config, t| c.env(t).into_iter().find(|(k, _)| k == "PSVR2_PASSTHROUGH").map(|(_, v)| v);
+        assert_ne!(env(&c, Target::Monado).as_deref(), Some("1"));
+        for s in c.settings.iter_mut().filter(|s| s.key == "PSVR2_PASSTHROUGH") {
+            s.enabled = true;
+        }
+        assert_eq!(env(&c, Target::Monado).as_deref(), Some("1"));
+        assert_eq!(env(&c, Target::SteamVR), None);
+    }
+
+    /// The sky is a dropdown right after the passthrough switch: the lake by default, every choice one the driver has.
+    #[test]
+    fn sky_choices() {
+        let all = default_settings();
+        let at = |k: &str| all.iter().position(|s| s.key == k).unwrap();
+        assert_eq!(at("PSVR2_SKYBOX"), at("PSVR2_PASSTHROUGH") + 1);
+        let names: Vec<_> = choices("PSVR2_SKYBOX").unwrap().iter().map(|(v, _)| *v).collect();
+        assert_eq!(names, ["lake", "ridgeline", "clouds", "giant"]);
+        assert!(choices("PSVR2_PASSTHROUGH").is_none());
+        let c = Config { settings: all.clone(), ..Config::default() };
+        let get = |t| c.env(t).into_iter().find(|(k, _)| k == "PSVR2_SKYBOX").map(|(_, v)| v);
+        assert_eq!(get(Target::Monado).as_deref(), Some("lake"));
+        assert_eq!(get(Target::SteamVR), None);
     }
 
     #[test]
@@ -2875,9 +2924,32 @@ impl Launcher {
             theme::section(ui, title, |ui| {
                 theme::note(ui, what);
                 egui::Grid::new(title).num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+                    let passthrough = self.cfg.settings.iter().any(|s| s.key == "PSVR2_PASSTHROUGH" && s.enabled);
                     for s in self.cfg.settings.iter_mut().filter(|s| s.target == target) {
-                        ui.checkbox(&mut s.enabled, &s.label).on_hover_text(format!("{}\n\n{}", s.help, s.key));
+                        let list = choices(&s.key);
+                        let hint = format!("{}\n\n{}", s.help, s.key);
+                        if list.is_some() {
+                            // A dropdown: always one of the list, nothing to switch off.
+                            s.enabled = true;
+                            ui.label(&s.label).on_hover_text(hint);
+                        } else {
+                            ui.checkbox(&mut s.enabled, &s.label).on_hover_text(hint);
+                        }
                         match &mut s.kind {
+                            Kind::Value { value } if list.is_some() => {
+                                let list = list.unwrap_or(&[]);
+                                if !list.iter().any(|(v, _)| v == value) {
+                                    *value = list[0].0.to_string();
+                                }
+                                let name = list.iter().find(|(v, _)| v == value).map_or("", |(_, n)| *n);
+                                ui.add_enabled_ui(passthrough, |ui| {
+                                    egui::ComboBox::from_id_salt(&s.key).selected_text(name).width(220.0).show_ui(ui, |ui| {
+                                        for (v, n) in list {
+                                            ui.selectable_value(value, v.to_string(), *n);
+                                        }
+                                    });
+                                });
+                            }
                             Kind::Value { value } => {
                                 ui.add_enabled(s.enabled, egui::TextEdit::singleline(value).desired_width(220.0));
                             }
