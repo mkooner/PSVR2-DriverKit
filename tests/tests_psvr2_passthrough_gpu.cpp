@@ -368,7 +368,7 @@ TEST_CASE("Passthrough GPU: pictures keep coming, the newest one shows")
 	f.exposure_ns -= 2000000000LL;
 	g.source.sink(g.source.user, &f);
 	CHECK(g.layers(XRT_BACKGROUND_CAMERA)->layer_count == 0);
-	CHECK(g.layers(XRT_BACKGROUND_CAMERA_OR_SKY)->layer_count == 1);
+	CHECK(g.layers(XRT_BACKGROUND_CAMERA_OR_SKY)->layer_count == (comp_sky_is_none(getenv("PSVR2_SKYBOX")) ? 0 : 1));
 }
 
 TEST_CASE("Passthrough GPU: nothing when nothing is asked for, and below the app's layers otherwise")
@@ -390,21 +390,94 @@ TEST_CASE("Passthrough GPU: nothing when nothing is asked for, and below the app
 	CHECK(cla->layers[2].data.type == XRT_LAYER_QUAD);
 }
 
-TEST_CASE("Passthrough GPU: every sky can be chosen, with the terrace on the floor")
+static xrt_pose g_origin_in_stage;
+
+//! As the space overseer: where the device's tracking origin is, whatever the device does.
+static xrt_result_t
+locate_origin(xrt_space_overseer *, xrt_space *, const xrt_pose *, int64_t, xrt_device *, xrt_space_relation *out)
+{
+	*out = {};
+	out->pose = g_origin_in_stage;
+	out->relation_flags = (xrt_space_relation_flags)(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+	                                                 XRT_SPACE_RELATION_POSITION_VALID_BIT);
+	return XRT_SUCCESS;
+}
+
+TEST_CASE("Passthrough GPU: the sky and the terrace stay in place while the head moves, all the way round")
 {
 	NEED_GPU(g);
-	// A stage whose floor is 1.6 m under the head.
+	if (comp_sky_is_none(getenv("PSVR2_SKYBOX"))) {
+		return;
+	}
 	xrt_space_overseer xso = {};
 	xrt_space stage = {};
 	xso.semantic.stage = &stage;
-	xso.locate_device = [](xrt_space_overseer *, xrt_space *, const xrt_pose *, int64_t at, xrt_device *xdev,
-	                       xrt_space_relation *out) -> xrt_result_t {
-		const xrt_result_t r = xrt_device_get_tracked_pose(xdev, XRT_INPUT_GENERIC_HEAD_POSE, at, out);
-		out->relation_flags = (xrt_space_relation_flags)(out->relation_flags |
-		                                                 XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+	xso.locate_device = locate_origin;
+	g.source.base.xso = &xso;
+	g_origin_in_stage = turned(30, 0, {0.4f, 0.1f, -0.7f});
+	xrt_pose want;
+	math_pose_invert(&g_origin_in_stage, &want);
+
+	// The headset turns and tips between frames; nothing of that is in where the layers are.
+	static xrt_pose head;
+	const auto keep = g.xdev->get_tracked_pose;
+	g.xdev->get_tracked_pose = [](xrt_device *, xrt_input_name, int64_t, xrt_space_relation *out) -> xrt_result_t {
+		*out = {};
+		out->pose = head;
+		out->relation_flags = (xrt_space_relation_flags)(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
 		                                                 XRT_SPACE_RELATION_POSITION_VALID_BIT);
-		return r;
+		return XRT_SUCCESS;
 	};
+	std::vector<std::vector<uint8_t>> views;
+	for (int yaw = 0; yaw < 360; yaw += 45) {
+		head = turned((float)yaw, yaw % 90 == 0 ? 20.0f : -20.0f, {0.01f * yaw, 1.6f, -0.005f * yaw});
+		const auto cla = g.layers(XRT_BACKGROUND_SKY);
+		REQUIRE(cla->layer_count == 2);
+		const xrt_pose &sky = cla->layers[0].data.equirect2.pose;
+		CHECK(std::abs(sky.position.x - want.position.x) < 1e-4f);
+		CHECK(std::abs(sky.position.y - want.position.y) < 1e-4f);
+		CHECK(std::abs(sky.position.z - want.position.z) < 1e-4f);
+		CHECK(std::abs(sky.orientation.x - want.orientation.x) < 1e-4f);
+		CHECK(std::abs(sky.orientation.y - want.orientation.y) < 1e-4f);
+		CHECK(std::abs(sky.orientation.z - want.orientation.z) < 1e-4f);
+		CHECK(std::abs(sky.orientation.w - want.orientation.w) < 1e-4f);
+		CHECK(std::abs(cla->layers[1].data.quad.pose.position.y - want.position.y) < 1e-4f);
+		// There's sky in every direction, and it's a different part of it.
+		const auto img = g.render(list(*cla), 0, turned((float)yaw, 0, {0, 1.6f, 0}));
+		for (float x = -40; x <= 40; x += 8) {
+			REQUIRE(at(img, x, 30, 3) == 255);
+			REQUIRE(at(img, x, 3, 3) == 255);
+		}
+		for (const auto &other : views) {
+			const bool differs = other != img; // not printed: a whole picture
+			CHECK(differs);
+		}
+		views.push_back(img);
+	}
+	g.xdev->get_tracked_pose = keep;
+}
+
+TEST_CASE("Passthrough GPU: every sky can be chosen, with the terrace on the floor")
+{
+	NEED_GPU(g);
+	// The stage is the headset's tracking origin here, as without a recenter: what's located is that origin.
+	xrt_space_overseer xso = {};
+	xrt_space stage = {};
+	xso.semantic.stage = &stage;
+	xso.locate_device = locate_origin;
+	g_origin_in_stage = XRT_POSE_IDENTITY;
+	if (comp_sky_is_none(getenv("PSVR2_SKYBOX"))) {
+		// Nothing: black, and the room as ever.
+		g.source.base.xso = &xso;
+		CHECK(g.layers(XRT_BACKGROUND_SKY)->layer_count == 0);
+		CHECK(g.layers(XRT_BACKGROUND_CAMERA_OR_SKY)->layer_count == 0);
+		const auto p = picture();
+		auto f = frame_of(p);
+		g.source.sink(g.source.user, &f);
+		CHECK(g.layers(XRT_BACKGROUND_CAMERA_OR_SKY)->layer_count == 2);
+		CHECK(g.layers(XRT_BACKGROUND_SKY)->layer_count == 0);
+		return;
+	}
 	CHECK(g.layers(XRT_BACKGROUND_SKY)->layer_count == 1); // the floor isn't known: the sky alone
 	g.source.base.xso = &xso;
 	const auto cla = g.layers(XRT_BACKGROUND_SKY);
@@ -454,6 +527,10 @@ TEST_CASE("Passthrough: the sky pictures are there, 6144x3072, and the choice fa
 	CHECK(std::string(comp_sky_find("")->name) == "lake");
 	CHECK(std::string(comp_sky_find("no such sky")->name) == "lake");
 	CHECK(comp_sky_get(COMP_SKY_COUNT) == nullptr);
+	CHECK(comp_sky_is_none("none"));
+	CHECK_FALSE(comp_sky_is_none("lake"));
+	CHECK_FALSE(comp_sky_is_none(""));
+	CHECK_FALSE(comp_sky_is_none(nullptr));
 	std::vector<std::vector<uint8_t>> seen;
 	for (uint32_t i = 0; i < COMP_SKY_COUNT; i++) {
 		const comp_sky_choice *s = comp_sky_get(i);
@@ -474,7 +551,8 @@ TEST_CASE("Passthrough: the sky pictures are there, 6144x3072, and the choice fa
 		CHECK(sum / some.size() > 5);  // not black
 		CHECK(sum / some.size() < 90); // a night
 		for (const auto &other : seen) {
-			CHECK(other != some);
+			const bool differs = other != some;
+			CHECK(differs);
 		}
 		seen.push_back(some);
 		// No seam behind: the first and last columns meet.

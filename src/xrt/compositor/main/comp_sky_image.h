@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -22,6 +23,10 @@ struct comp_sky_choice
 };
 
 #define COMP_SKY_COUNT 4
+
+//! Whether no sky at all was chosen: black, without the terrace.
+bool
+comp_sky_is_none(const char *name);
 
 //! The sky called @p name, the default (still lake) if there's none of that name or it's NULL.
 const struct comp_sky_choice *

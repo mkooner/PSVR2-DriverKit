@@ -375,7 +375,10 @@ put_equirect(struct comp_layer *layers,
 	eq->lower_vertical_angle = -vertical_angle / 2;
 }
 
-//! The stage (its floor) in the headset's tracking origin, where layers are placed.
+/*!
+ * The stage (its floor) in the headset's tracking origin, where layers are placed: the same wherever the head is. What
+ * the space overseer locates for a device is its tracking origin, not the device.
+ */
 static bool
 get_stage(struct comp_passthrough *cp, int64_t at_ns, struct xrt_pose *out_stage)
 {
@@ -384,19 +387,16 @@ get_stage(struct comp_passthrough *cp, int64_t at_ns, struct xrt_pose *out_stage
 		return false;
 	}
 	const struct xrt_pose identity = XRT_POSE_IDENTITY;
-	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO, head_in_stage = XRT_SPACE_RELATION_ZERO;
+	struct xrt_space_relation origin_in_stage = XRT_SPACE_RELATION_ZERO;
 	const enum xrt_space_relation_flags need =
 	    (enum xrt_space_relation_flags)(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
 	                                    XRT_SPACE_RELATION_POSITION_VALID_BIT);
-	if (xrt_space_overseer_locate_device(xso, xso->semantic.stage, &identity, at_ns, cp->xdev, &head_in_stage) !=
+	if (xrt_space_overseer_locate_device(xso, xso->semantic.stage, &identity, at_ns, cp->xdev, &origin_in_stage) !=
 	        XRT_SUCCESS ||
-	    xrt_device_get_tracked_pose(cp->xdev, XRT_INPUT_GENERIC_HEAD_POSE, at_ns, &head) != XRT_SUCCESS ||
-	    (head.relation_flags & need) != need || (head_in_stage.relation_flags & need) != need) {
+	    (origin_in_stage.relation_flags & need) != need) {
 		return false;
 	}
-	struct xrt_pose inverse;
-	math_pose_invert(&head_in_stage.pose, &inverse);
-	math_pose_transform(&head.pose, &inverse, out_stage);
+	math_pose_invert(&origin_in_stage.pose, out_stage);
 	return true;
 }
 
@@ -488,8 +488,9 @@ comp_passthrough_create(struct vk_bundle *vk, struct xrt_device *xdev)
 		comp_passthrough_destroy(&cp);
 		return NULL;
 	}
-	cp->sky_ok = make_sky(cp);
-	if (!cp->sky_ok) {
+	if (comp_sky_is_none(debug_get_option_skybox())) {
+		U_LOG_I("Passthrough: no sky");
+	} else if (!(cp->sky_ok = make_sky(cp))) {
 		U_LOG_W("Passthrough: the sky couldn't be made, black instead");
 	}
 	cp->source->set_sink(cp->source, on_picture, cp);
