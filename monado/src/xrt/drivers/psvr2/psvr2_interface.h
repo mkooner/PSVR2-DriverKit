@@ -98,6 +98,15 @@ psvr2_get_bottom_cameras(struct xrt_device *xdev,
                          bool tracker_poses);
 
 
+/*!
+ * The bottom cameras as the background of OpenXR apps that ask for alpha blending, which the headset then offers
+ * (second to opaque). For monado-service, before the compositor is made. False if it couldn't be set up.
+ *
+ * @ingroup drv_psvr2
+ */
+bool
+psvr2_hmd_enable_passthrough(struct xrt_device *hmd_xdev);
+
 struct t_timing_event_source *
 psvr2_hmd_get_timing_event_source(struct psvr2_hmd *hmd);
 

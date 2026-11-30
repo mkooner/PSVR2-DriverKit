@@ -81,6 +81,11 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	list(APPEND tests tests_psvr2_slam_carry)
 	list(APPEND tests tests_psvr2_pose_filter)
 	list(APPEND tests tests_psvr2_start_watch)
+	list(APPEND tests tests_psvr2_passthrough)
+	list(APPEND tests tests_psvr2_passthrough_source)
+	if(XRT_HAVE_VULKAN AND XRT_MODULE_COMPOSITOR_MAIN AND XRT_BUILD_DRIVER_SIMULATED)
+		list(APPEND tests tests_psvr2_passthrough_gpu)
+	endif()
 endif()
 if(TARGET ipc_server)
 	list(APPEND tests tests_ipc_thread_shutdown)
@@ -119,6 +124,34 @@ target_link_libraries(tests_rational PRIVATE aux_math)
 target_link_libraries(tests_relation_chain PRIVATE aux_math)
 target_link_libraries(tests_relation_history PRIVATE aux_math)
 target_link_libraries(tests_pose PRIVATE aux_math)
+if(XRT_BUILD_DRIVER_PSVR2)
+	target_include_directories(
+		tests_psvr2_passthrough PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor ${PROJECT_SOURCE_DIR}/src/xrt/drivers
+		)
+	target_link_libraries(
+		tests_psvr2_passthrough PRIVATE xrt-interfaces aux_tracking aux_math aux_util tracking-includes
+						xrt-external-bcdec
+		)
+	target_sources(
+		tests_psvr2_passthrough_source
+		PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_passthrough.c
+		)
+	target_include_directories(tests_psvr2_passthrough_source PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers)
+	target_link_libraries(
+		tests_psvr2_passthrough_source PRIVATE xrt-interfaces aux_tracking aux_math aux_util aux_os
+							tracking-includes Threads::Threads
+		)
+	if(TARGET tests_psvr2_passthrough_gpu)
+		target_include_directories(
+			tests_psvr2_passthrough_gpu PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor
+								${PROJECT_SOURCE_DIR}/src/xrt/drivers
+			)
+		target_link_libraries(
+			tests_psvr2_passthrough_gpu PRIVATE comp_main comp_util aux_render aux_vk drv_simulated aux_math
+								aux_os xrt-interfaces
+			)
+	endif()
+endif()
 if(XRT_BUILD_DRIVER_PSSENSE)
 	target_include_directories(tests_pssense_late PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking)
 	target_link_libraries(tests_pssense_late PRIVATE drv_pssense drv_includes aux_hid aux_os aux_util)

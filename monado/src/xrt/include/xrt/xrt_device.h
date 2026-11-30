@@ -15,6 +15,7 @@
 #include "xrt/xrt_defines.h"
 #include "xrt/xrt_plane_detector.h"
 #include "xrt/xrt_visibility_mask.h"
+#include "xrt/xrt_passthrough.h"
 #include "xrt/xrt_limits.h"
 
 #ifdef __cplusplus
@@ -163,6 +164,9 @@ struct xrt_device_compositor_mode
  */
 struct xrt_hmd_parts
 {
+	//! The headset's cameras as a background, NULL: none. Never in a client.
+	struct xrt_passthrough_source *passthrough;
+
 	/*!
 	 * @brief The hmd screen as an unrotated display, like the HMD presents
 	 * it to the OS.

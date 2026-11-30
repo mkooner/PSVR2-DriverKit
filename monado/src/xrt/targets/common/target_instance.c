@@ -8,6 +8,8 @@
  * @author Rylie Pavlik <rylie.pavlik@collabora.com>
  */
 
+#include "xrt/xrt_device.h"
+#include "xrt/xrt_passthrough.h"
 #include "xrt/xrt_space.h"
 #include "xrt/xrt_system.h"
 #include "xrt/xrt_config_build.h"
@@ -111,6 +113,11 @@ t_instance_create_system(struct xrt_instance *xinst,
 	}
 
 	b_system_fill_properties(bsys, head->str);
+
+	// For the floor of the passthrough's sky.
+	if (head->hmd != NULL && head->hmd->passthrough != NULL) {
+		head->hmd->passthrough->xso = xso;
+	}
 
 	bool use_null = debug_get_bool_option_use_null();
 

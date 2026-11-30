@@ -45,6 +45,16 @@ comp_multi_create_system_compositor(struct xrt_compositor_native *xcn,
                                     bool do_warm_start,
                                     struct xrt_system_compositor **out_xsysc);
 
+struct xrt_passthrough_source;
+
+/*!
+ * The headset's cameras, as the background of frames (it must outlive the system compositor). Before any client.
+ *
+ * @public @memberof multi_system_compositor
+ */
+void
+comp_multi_set_passthrough_source(struct xrt_system_compositor *xsysc, struct xrt_passthrough_source *source);
+
 
 #ifdef __cplusplus
 }

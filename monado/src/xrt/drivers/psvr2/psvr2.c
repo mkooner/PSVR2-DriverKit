@@ -68,6 +68,7 @@
 #include "psvr2.h"
 #include "psvr2_camera_recorder.h"
 #include "psvr2_interface.h"
+#include "psvr2_passthrough.h"
 #include "psvr2_start_watch.h"
 #include "xrt/xrt_config_drivers.h"
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
@@ -209,6 +210,10 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 
 	psvr2_stop_et_thread(hmd);
 
+	if (hmd->passthrough != NULL) {
+		psvr2_passthrough_stop(hmd->passthrough);
+	}
+
 	// The USB thread still reads the streams and finishes what it's told here.
 	if (hmd->xfer_lock_ok) {
 		os_mutex_lock(&hmd->xfer_lock);
@@ -241,6 +246,7 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 	os_thread_helper_destroy(&hmd->usb_thread);
 	psvr2_free_et_data(hmd);            // likewise: its eye data callback uses it
 	psvr2_basalt_destroy(&hmd->basalt); // after the USB thread: nothing feeds it any more
+	psvr2_passthrough_destroy(&hmd->passthrough);
 
 	psvr2_usb_destroy(hmd);
 	psvr2_camera_recorder_destroy(&hmd->camera_recorder);
@@ -545,6 +551,10 @@ process_status_report(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read, timep
 	hmd->dprx_status = hdr->dprx_status;
 	hmd->proximity_sensor = hdr->prox_sensor_flag;
 	hmd->function_button = hdr->function_button;
+	struct psvr2_passthrough *pt = __atomic_load_n(&hmd->passthrough, __ATOMIC_ACQUIRE);
+	if (pt != NULL) {
+		psvr2_passthrough_button(pt, hmd->function_button, received_ns);
+	}
 
 	hmd->ipd_updated |= (hmd->ipd_mm != hdr->ipd_dial_mm);
 	hmd->ipd_mm = hdr->ipd_dial_mm;
@@ -767,10 +777,11 @@ img_xfer_cb(struct libusb_transfer *xfer)
 			os_mutex_lock(&hmd->data_lock);
 			psvr2_camera_image_cb cb = hmd->camera_image_cb;
 			void *user = hmd->camera_image_user;
+			struct psvr2_passthrough *pt = __atomic_load_n(&hmd->passthrough, __ATOMIC_ACQUIRE);
 			const time_duration_ns hw2mono = hmd->hw2mono_vts;
 			const int64_t imu_us_now = hmd->last_imu_vts_ns / 1000;
 			os_mutex_unlock(&hmd->data_lock);
-			if (cb != NULL) {
+			if (cb != NULL || pt != NULL) {
 				uint32_t vts32;
 				memcpy(&vts32, xfer->buffer + 8, sizeof(vts32));
 				vts32 = __le32_to_cpu(vts32);
@@ -780,7 +791,13 @@ img_xfer_cb(struct libusb_transfer *xfer)
 				} else if (imu_us_now - us > ((int64_t)1 << 31)) {
 					us += (int64_t)1 << 32;
 				}
-				cb(user, xfer->buffer + 256, (size_t)xfer->actual_length - 256, us * 1000 + hw2mono);
+				const size_t size = (size_t)xfer->actual_length - 256;
+				if (cb != NULL) {
+					cb(user, xfer->buffer + 256, size, us * 1000 + hw2mono);
+				}
+				if (pt != NULL) {
+					psvr2_passthrough_push(pt, xfer->buffer + 256, size, us * 1000 + hw2mono);
+				}
 			}
 		}
 
@@ -2610,6 +2627,27 @@ psvr2_hmd_offer_hand_tracking_cameras(struct psvr2_hmd *hmd,
 #else
 	(void)ht;
 #endif
+}
+
+bool
+psvr2_hmd_enable_passthrough(struct xrt_device *hmd_xdev)
+{
+	struct psvr2_hmd *hmd = (struct psvr2_hmd *)hmd_xdev;
+	struct xrt_hmd_parts *parts = hmd->base.hmd;
+	if (hmd->passthrough != NULL) {
+		return true;
+	}
+	struct psvr2_passthrough *pt = NULL;
+	if (parts->blend_mode_count < XRT_MAX_DEVICE_BLEND_MODES) {
+		pt = psvr2_passthrough_create(hmd_xdev);
+	}
+	if (pt == NULL) {
+		return false;
+	}
+	parts->passthrough = psvr2_passthrough_source(pt);
+	parts->blend_modes[parts->blend_mode_count++] = XRT_BLEND_MODE_ALPHA_BLEND;
+	__atomic_store_n(&hmd->passthrough, pt, __ATOMIC_RELEASE);
+	return true;
 }
 
 void

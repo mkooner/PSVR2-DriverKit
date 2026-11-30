@@ -976,7 +976,7 @@ vk_buffer_init(struct vk_bundle *vk,
 	};
 
 	VkResult res = vk->vkCreateBuffer(vk->device, &buffer_info, NULL, out_buffer);
-	VK_CHK_WITH_RET(res, "vkCreateBuffer", false);
+	VK_CHK_WITH_RET(res, "vkCreateBuffer", res);
 
 	VkMemoryRequirements requirements;
 	vk->vkGetBufferMemoryRequirements(vk->device, *out_buffer, &requirements);
@@ -1000,12 +1000,12 @@ vk_buffer_init(struct vk_bundle *vk,
 	};
 
 	res = vk->vkAllocateMemory(vk->device, &alloc_info, NULL, out_mem);
-	VK_CHK_WITH_RET(res, "vkAllocateMemory", false);
+	VK_CHK_WITH_RET(res, "vkAllocateMemory", res);
 
 	res = vk->vkBindBufferMemory(vk->device, *out_buffer, *out_mem, 0);
-	VK_CHK_WITH_RET(res, "vkBindBufferMemory", false);
+	VK_CHK_WITH_RET(res, "vkBindBufferMemory", res);
 
-	return true;
+	return VK_SUCCESS;
 }
 
 void

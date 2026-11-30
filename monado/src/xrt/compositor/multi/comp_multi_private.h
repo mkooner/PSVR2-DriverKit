@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "comp_multi_passthrough.h"
 #include "xrt/xrt_compiler.h"
 #include "xrt/xrt_defines.h"
 #include "xrt/xrt_limits.h"
@@ -378,6 +379,11 @@ struct multi_system_compositor
 
 	//! Chroma key parameters in HSV space
 	struct xrt_layer_chroma_key_data chroma_key;
+
+	//! The headset's cameras, NULL: none.
+	struct xrt_passthrough_source *passthrough_source;
+	//! Protected by list_and_timing_lock.
+	struct comp_multi_passthrough passthrough;
 };
 
 /*!
