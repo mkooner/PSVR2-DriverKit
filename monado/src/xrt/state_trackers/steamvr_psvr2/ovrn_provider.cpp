@@ -134,6 +134,15 @@ public:
 			c->updateInputs();
 		}
 		addHandsIfTracked();
+		// Which device has the dashboard's laser: SteamVR tells its clients only (2026-11-29), so from the hand renderer.
+		const uint32_t laser = m_hands.empty() ? share::kNoDevice : m_handsBack.laser(now);
+		if (laser != m_laserDevice) {
+			m_laserDevice = laser;
+			log("ovrn: dashboard laser: device %d\n", (int)laser);
+		}
+		for (auto &h : m_hands) {
+			h->setLaserDevice(laser);
+		}
 		/*
 		 * While a bare hand is in use, the headset button opens the dashboard through that hand's system button (the
 		 * left hand's when both are in use: SteamVR's own tracked-hand dashboard binding toggles the dashboard from the
@@ -184,6 +193,14 @@ public:
 				if (m_hmd) {
 					m_hmd->setRoomSetup(event.eventType == vr::VREvent_ChaperoneRoomSetupStarting, now);
 				}
+				continue;
+			}
+			if (event.eventType == vr::VREvent_DashboardActivated || event.eventType == vr::VREvent_DashboardDeactivated) {
+				const bool open = event.eventType == vr::VREvent_DashboardActivated;
+				for (auto &h : m_hands) {
+					h->setDashboard(open);
+				}
+				log("ovrn: dashboard %s\n", open ? "opened" : "closed");
 				continue;
 			}
 			if (event.eventType == vr::VREvent_RoomViewShown || event.eventType == vr::VREvent_RoomViewHidden) {
@@ -572,6 +589,8 @@ private:
 	std::vector<std::unique_ptr<HandDevice>> m_hands;               //!< owned; added on the Init / RunFrame thread
 	std::atomic<HandDevice *> m_liveHands[2] = {{nullptr}, {nullptr}}; //!< by hand, for the pose thread
 	uint64_t m_universe = 0; //!< RunFrame thread
+	share::BackReader m_handsBack;                //!< (RunFrame thread)
+	uint32_t m_laserDevice = share::kNoDevice; //!< (RunFrame thread) as last logged
 	std::atomic<bool> m_running{false};
 	std::thread m_poseThread;
 };

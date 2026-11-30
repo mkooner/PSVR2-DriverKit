@@ -724,6 +724,7 @@ private:
 		}
 		info.no_images = mode == CameraMode::NoImages;
 		m_camera.reset(new Camera(m_backend, info));
+		m_camera->setRingLog(RingLog::defaultPath());
 		m_camera->setProperties(m_container);
 	}
 

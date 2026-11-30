@@ -8,116 +8,261 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <algorithm>
+#include <vector>
+
 using namespace ovrn::dash;
 
 namespace {
 
 constexpr int64_t ms = 1000000;
 
-struct Result
+struct Frame
 {
-	int presses = 0;
-	int64_t first = -1, last = -1; //!< ms, down
-	bool down = false;
+	int64_t t; //!< ms
+	Click::Out o;
 };
 
-//! @p pinches of @p held ms, @p gap apart, at @p hz, followed until 300 ms after.
-Result
-run(Click &c, int64_t held, int pinches = 1, int64_t gap = 100, int hz = 90, int64_t t0 = 1000)
+struct Hand
 {
-	Result r;
-	const int64_t step = 1000000000LL / hz, all = pinches * (held + gap) + 300;
-	for (int64_t t = 0; t < all * ms; t += step) {
-		const int64_t in = t / ms;
-		const bool pinched = in < pinches * (held + gap) && in % (held + gap) < held;
-		const bool down = c.update(t0 * ms + t, pinched);
-		r.presses += down && !r.down ? 1 : 0;
-		if (down) {
-			r.first = r.first < 0 ? in : r.first;
-			r.last = in;
+	Click c;
+	std::vector<Frame> f;
+	int64_t t = 1000 * ms;
+	int hz = 90;
+	Laser laser = Laser::This;
+
+	void
+	go(bool pinched, int64_t for_ms)
+	{
+		for (int64_t end = t + for_ms * ms; t < end; t += 1000000000LL / hz) {
+			f.push_back({t / ms, c.update(t, pinched, laser)});
 		}
-		r.down = down;
 	}
-	return r;
-}
+	int
+	count(bool Click::Out::*what) const
+	{
+		int n = 0;
+		bool was = false;
+		for (const Frame &x : f) {
+			n += x.o.*what && !was ? 1 : 0;
+			was = x.o.*what;
+		}
+		return n;
+	}
+	int64_t
+	first(bool Click::Out::*what) const
+	{
+		for (const Frame &x : f) {
+			if (x.o.*what) {
+				return x.t;
+			}
+		}
+		return -1;
+	}
+	int64_t
+	last(bool Click::Out::*what) const
+	{
+		int64_t r = -1;
+		for (const Frame &x : f) {
+			r = x.o.*what ? x.t : r;
+		}
+		return r;
+	}
+	//! Whatever happens: never down unless locked; locked before the press and after the release.
+	void
+	sound() const
+	{
+		for (size_t i = 0; i < f.size(); i++) {
+			const bool before = i > 0 && f[i - 1].o.down;
+			CHECK((!f[i].o.down || f[i].o.lock));
+			if (f[i].o.down && !before) {
+				CHECK((i > 0 && f[i - 1].o.lock));
+			}
+			if (!f[i].o.down && before) {
+				CHECK(f[i].o.lock);
+			}
+		}
+	}
+};
 
 } // namespace
 
-TEST_CASE("dash click: a pinch clicks once, a little later, as long")
+TEST_CASE("dash click: the hand with the laser: locked, then pressed and released once, as long as the pinch")
 {
-	for (int hz : {60, 72, 90, 120}) {
-		for (int64_t held : {50, 100, 400, 3000}) {
-			Click c;
-			const Result r = run(c, held, 1, 100, hz);
-			CHECK(r.presses == 1);
-			CHECK(r.first >= 59);
-			CHECK(r.first <= 59 + 2 * 1000 / hz);
-			CHECK(r.last - r.first >= held - 2 * 1000 / hz - 1);
-			CHECK(r.last - r.first <= held + 1000 / hz + 1);
-			CHECK_FALSE(r.down);
+	for (int hz : {60, 72, 90, 111, 120}) {
+		for (int64_t held : {50, 100, 170, 400, 3000}) {
+			Hand h;
+			h.hz = hz;
+			h.go(false, 50);
+			const int64_t begin = h.t / ms;
+			h.go(true, held);
+			h.go(false, 300);
+			CHECK(h.count(&Click::Out::down) == 1);
+			CHECK(h.count(&Click::Out::lock) == 1);
+			CHECK(h.count(&Click::Out::switch_hand) == 0);
+			CHECK(h.first(&Click::Out::lock) - begin <= 1000 / hz + 1);
+			const int64_t press = h.first(&Click::Out::down) - begin;
+			CHECK(press >= 19);
+			CHECK(press <= 21 + 2 * 1000 / hz);
+			CHECK(h.last(&Click::Out::down) - h.first(&Click::Out::down) >= std::min<int64_t>(held - press, 40) - 1000 / hz - 1);
+			CHECK(h.last(&Click::Out::down) <= begin + std::max<int64_t>(held, press + 40) + 2 * 1000 / hz + 1);
+			CHECK(h.last(&Click::Out::lock) >= h.last(&Click::Out::down) + 29);
+			CHECK(h.c.state() == Click::State::Idle);
+			h.sound();
 		}
 	}
 }
 
-TEST_CASE("dash click: the click begins only after the pinch has, at any rate")
+TEST_CASE("dash click: the other hand asks for the laser and clicks once it has it")
 {
-	// What makes one pinch enough: the trigger (which moves the laser) is down for a while before the click.
-	Click c;
-	CHECK_FALSE(c.update(1000 * ms, false));
-	for (int64_t t = 1000; t < 1060; t += 5) {
-		CHECK_FALSE(c.update(t * ms, true));
-	}
-	CHECK(c.update(1060 * ms, true));
+	Hand h;
+	h.laser = Laser::Other;
+	h.go(true, 20);
+	CHECK(h.count(&Click::Out::switch_hand) == 1);
+	CHECK(h.count(&Click::Out::down) == 0);
+	h.laser = Laser::This; // 20 ms later SteamVR says so
+	h.go(true, 100);
+	h.go(false, 200);
+	CHECK(h.count(&Click::Out::down) == 1);
+	CHECK(h.first(&Click::Out::down) - 1000 >= 39);
+	CHECK(h.first(&Click::Out::down) - 1000 < 60);
+	CHECK(h.count(&Click::Out::switch_hand) == 1);
+	h.sound();
+	// The next one has it already.
+	h.f.clear();
+	h.go(true, 100);
+	h.go(false, 200);
+	CHECK(h.count(&Click::Out::switch_hand) == 0);
+	CHECK(h.count(&Click::Out::down) == 1);
 }
 
-TEST_CASE("dash click: quick pinches each click, also shorter than the delay")
+TEST_CASE("dash click: SteamVR never says: 60 ms, as before")
 {
-	for (int64_t held : {20, 33, 45}) {
-		for (int n : {1, 2, 3, 5}) {
-			Click c;
-			const Result r = run(c, held, n, 45);
-			CHECK(r.presses == n);
-			CHECK_FALSE(r.down);
+	for (Laser l : {Laser::Unknown, Laser::Other}) {
+		Hand h;
+		h.laser = l;
+		h.go(true, 150);
+		h.go(false, 300);
+		CHECK(h.count(&Click::Out::down) == 1);
+		CHECK(h.count(&Click::Out::switch_hand) == 1);
+		CHECK(h.first(&Click::Out::down) - 1000 >= 59);
+		CHECK(h.first(&Click::Out::down) - 1000 <= 84);
+		h.sound();
+	}
+}
+
+TEST_CASE("dash click: every pinch is one click, quick ones and short ones too")
+{
+	for (Laser l : {Laser::This, Laser::Unknown}) {
+		for (int64_t held : {22, 33, 45, 100}) {
+			for (int n : {1, 2, 3, 5}) {
+				Hand h;
+				h.laser = l;
+				for (int i = 0; i < n; i++) {
+					h.go(true, held);
+					h.go(false, 80);
+				}
+				h.go(false, 1000);
+				CHECK(h.count(&Click::Out::down) == n);
+				CHECK(h.c.state() == Click::State::Idle);
+				h.sound();
+			}
 		}
 	}
 }
 
-TEST_CASE("dash click: a slow frame doesn't swallow a click")
+TEST_CASE("dash click: a press is never too short for SteamVR, held doesn't repeat")
 {
-	Click c;
-	c.update(1000 * ms, true);
-	c.update(1033 * ms, false);
-	// Nothing for 200 ms: press, then release on the next frame.
-	CHECK(c.update(1233 * ms, false));
-	CHECK_FALSE(c.update(1244 * ms, false));
-	CHECK_FALSE(c.update(1255 * ms, false));
+	Hand s;
+	s.go(true, 15);
+	s.go(false, 300);
+	CHECK(s.count(&Click::Out::down) == 1);
+	CHECK(s.last(&Click::Out::down) - s.first(&Click::Out::down) >= 27); // 40 ms of frames 11 ms apart
+	Hand h;
+	h.go(true, 10000);
+	CHECK(h.count(&Click::Out::down) == 1);
+	CHECK(h.f.back().o.down);
+	h.go(false, 100);
+	CHECK_FALSE(h.f.back().o.down);
 }
 
-TEST_CASE("dash click: a lost hand lets go and what was to come doesn't")
+TEST_CASE("dash click: a pinch that began while the last was still at work and is held is a press that's held")
 {
-	Click c;
-	c.update(1000 * ms, true);
-	c.reset();
-	for (int64_t t = 1010; t < 1200; t += 11) {
-		CHECK_FALSE(c.update(t * ms, false));
+	Hand h;
+	h.go(true, 22);
+	h.go(false, 22);
+	h.go(true, 500);
+	CHECK(h.count(&Click::Out::down) == 2);
+	CHECK(h.f.back().o.down);
+	h.go(false, 200);
+	CHECK(h.count(&Click::Out::down) == 2);
+	CHECK_FALSE(h.f.back().o.down);
+	h.sound();
+}
+
+TEST_CASE("dash click: a lost hand lets go of everything, in every state, and nothing comes after")
+{
+	for (int64_t after : {5, 15, 30, 100, 200}) {
+		Hand h;
+		h.go(true, after < 200 ? after : 100);
+		if (after == 200) {
+			h.go(false, 25); // settling
+		}
+		h.c.reset();
+		h.f.clear();
+		h.go(false, 400);
+		CHECK(h.count(&Click::Out::down) == 0);
+		CHECK(h.count(&Click::Out::lock) == 0);
+		CHECK(h.count(&Click::Out::switch_hand) == 0);
+		h.go(true, 100);
+		h.go(false, 300);
+		CHECK(h.count(&Click::Out::down) == 1);
 	}
-	c.update(1300 * ms, true);
-	CHECK(c.update(1400 * ms, true));
-	c.reset();
-	CHECK_FALSE(c.update(1411 * ms, false));
-	// And it works again after.
-	CHECK(run(c, 100, 1, 100, 90, 2000).presses == 1);
 }
 
-TEST_CASE("dash click: a flickering pinch never leaves it down")
+TEST_CASE("dash click: a flickering pinch never leaves it down, slow frames neither")
 {
-	Click c;
+	Hand h;
+	h.hz = 300;
 	for (int i = 0; i < 101; i++) {
-		c.update((1000 + i * 3) * ms, i % 2 == 0);
+		h.go(i % 2 == 0, 3);
 	}
-	bool down = true;
-	for (int i = 0; i < 40; i++) {
-		down = c.update((1400 + i * 11) * ms, false);
+	h.go(false, 1500);
+	CHECK_FALSE(h.f.back().o.lock);
+	CHECK(h.c.state() == Click::State::Idle);
+	Hand s;
+	s.hz = 6; // 167 ms a frame
+	s.go(true, 160);
+	s.go(false, 2000);
+	CHECK(s.count(&Click::Out::down) == 1);
+	CHECK_FALSE(s.f.back().o.lock);
+}
+
+TEST_CASE("dash click: two hands don't share anything")
+{
+	Hand l, r;
+	l.laser = Laser::This;
+	r.laser = Laser::Other;
+	for (int i = 0; i < 12; i++) {
+		l.go(true, 11);
+		r.go(false, 11);
 	}
-	CHECK_FALSE(down);
+	CHECK(l.f.back().o.down);
+	CHECK(r.count(&Click::Out::lock) == 0);
+}
+
+TEST_CASE("dash click: which hand has the laser")
+{
+	LaserHand h;
+	CHECK(h.of(3) == Laser::Unknown);
+	h.set(3);
+	CHECK(h.of(3) == Laser::This);
+	CHECK(h.of(4) == Laser::Other);
+	CHECK(h.of(0xffffffffu) == Laser::Unknown);
+	h.set(4);
+	CHECK(h.of(3) == Laser::Other);
+	h.forget();
+	CHECK(h.of(4) == Laser::Unknown);
+	h.set(0xffffffffu);
+	CHECK(h.of(4) == Laser::Unknown);
 }

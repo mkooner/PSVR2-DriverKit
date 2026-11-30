@@ -33,6 +33,25 @@ struct FistConfig
 	float share = 0.6f;              //!< of the hold's frames that must read the fist
 };
 
+//! The dashboard, as SteamVR has said.
+enum class Dashboard
+{
+	Unknown, //!< nothing yet: it's open at SteamVR's start
+	Open,
+	Closed,
+};
+
+/*!
+ * Whether a fist here counts. Opening: at eye level. Closing: the palm toward the head as well. In the 2026-11-29 20:32
+ * session all three presses that closed it unasked had the palm elsewhere (17-20 cm below the eyes, the hand at rest or
+ * busy with the dashboard).
+ */
+inline bool
+inPlace(bool eye_level, bool palm_toward_head, Dashboard d)
+{
+	return eye_level && (palm_toward_head || d == Dashboard::Closed);
+}
+
 struct Point
 {
 	double x = 0, y = 0, z = 0;

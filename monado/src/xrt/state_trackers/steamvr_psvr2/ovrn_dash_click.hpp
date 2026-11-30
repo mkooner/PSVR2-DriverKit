@@ -2,12 +2,21 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  A bare hand's click in SteamVR's dashboard (/input/dashboard_click): the pinch, a little later. Plain logic,
- *         tested on its own.
+ * @brief  A bare hand's pinch as SteamVR's laser mouse takes it: which hand has the laser, hold the pointer still, press,
+ *         release. Plain logic, one for each hand, tested on its own.
  *
- * Only the hand SteamVR's laser is on clicks; a pinch of the other one moves the laser there (SwitchLaserHand) and was
- * lost as a click. The dashboard binding has the laser move on the trigger and the click come from this input, so by
- * then the laser is on the pinching hand, whichever had it. Nothing needs to know which. Apps get the trigger as ever.
+ * SteamVR's dashboard binding has three actions for it, each its own input here: SwitchLaserHand (an action set of the
+ * hand that doesn't have the laser), LockMousePosition and LeftClick. With SteamVR's own tracked hands the pointer is
+ * locked before the click (at a tenth of the pull) and stays so until after it. Here:
+ *
+ *   Idle -> Arming: the pinch. The pointer is locked; a hand not known to have the laser asks for it.
+ *   Arming -> Down: the press, kLockLeadNs after the lock where the hand has the laser, once it has got it where not, at
+ *           the latest kSwitchNs after the pinch (SteamVR may not tell us).
+ *   Down -> Settling: the release, with the pinch's, but never sooner than kMinDownNs. A held pinch stays down (a drag).
+ *   Settling -> Idle: the pointer stays locked kUnlockNs longer, so the release lands where the press did.
+ *
+ * A pinch that begins before the last one's click is over clicks after it (kMaxWaiting of them). A lost hand lets go of
+ * everything at once. Apps get the trigger as ever, untouched by this.
  *
  * @ingroup st_ovrn
  */
@@ -17,55 +26,143 @@
 
 namespace ovrn::dash {
 
+enum class Laser
+{
+	Unknown,
+	This,
+	Other,
+};
+
 class Click
 {
 public:
-	static constexpr int64_t kDelayNs = 60'000'000;
+	static constexpr int64_t kLockLeadNs = 20'000'000;
+	static constexpr int64_t kSwitchNs = 60'000'000;
+	static constexpr int64_t kMinDownNs = 40'000'000;
+	static constexpr int64_t kUnlockNs = 30'000'000;
+	static constexpr int kMaxWaiting = 4;
 
-	//! Once a frame: whether the click is down, @p pinched kDelayNs ago.
-	bool
-	update(int64_t now, bool pinched)
+	enum class State
 	{
-		if (pinched != m_in) {
-			m_in = pinched;
-			// More changes than fit within the delay don't happen (a pinch lasts 33 ms or more); then the oldest goes.
-			if (m_count == kMax) {
-				pop();
+		Idle,
+		Arming,
+		Down,
+		Settling,
+	};
+
+	struct Out
+	{
+		bool switch_hand = false, lock = false, down = false;
+	};
+
+	//! Once a frame. At most one change of state each, so no step is ever too short to be seen.
+	Out
+	update(int64_t now, bool pinched, Laser laser)
+	{
+		if (pinched && !m_in && m_state != State::Idle) {
+			m_waiting += m_waiting < kMaxWaiting ? 1 : 0;
+		}
+		const bool begins = pinched && !m_in;
+		m_in = pinched;
+		switch (m_state) {
+		case State::Idle:
+			if (begins || m_waiting > 0) {
+				m_waiting -= begins ? 0 : 1;
+				go(State::Arming, now);
+				m_asked = laser != Laser::This;
+				m_switched = false;
+				// One that came while the last was still at work and is over already: a short click.
+				m_released = !pinched;
 			}
-			m_at[(m_first + m_count) % kMax] = now + kDelayNs;
-			m_on[(m_first + m_count) % kMax] = pinched;
-			m_count++;
+			break;
+		case State::Arming: {
+			m_released = m_released || !pinched;
+			if (m_asked && laser == Laser::This && !m_switched) {
+				m_switched = true;
+				m_gotNs = now;
+			}
+			const int64_t since = now - m_since;
+			const bool ready = !m_asked ? since >= kLockLeadNs
+			                            : (m_switched && now - m_gotNs >= kLockLeadNs) || since >= kSwitchNs;
+			if (ready) {
+				go(State::Down, now);
+			}
+			break;
 		}
-		// One change a frame, so a click shorter than the gap between two frames is still seen.
-		if (m_count > 0 && now >= m_at[m_first]) {
-			pop();
+		case State::Down:
+			m_released = m_released || !pinched;
+			if (m_released && now - m_since >= kMinDownNs) {
+				go(State::Settling, now);
+			}
+			break;
+		case State::Settling:
+			if (now - m_since >= kUnlockNs) {
+				go(State::Idle, now);
+			}
+			break;
 		}
-		return m_out;
+		Out out;
+		out.down = m_state == State::Down;
+		out.lock = m_state != State::Idle;
+		out.switch_hand = m_asked && (m_state == State::Arming || m_state == State::Down);
+		return out;
 	}
 
 	//! The hand was lost: let go at once, and nothing that was still to come.
 	void
 	reset()
 	{
-		m_in = m_out = false;
-		m_first = m_count = 0;
+		*this = Click();
+	}
+
+	State
+	state() const
+	{
+		return m_state;
 	}
 
 private:
-	static constexpr int kMax = 8;
-
 	void
-	pop()
+	go(State s, int64_t now)
 	{
-		m_out = m_on[m_first];
-		m_first = (m_first + 1) % kMax;
-		m_count--;
+		m_state = s;
+		m_since = now;
 	}
 
-	bool m_in = false, m_out = false;
-	int64_t m_at[kMax] = {};
-	bool m_on[kMax] = {};
-	int m_first = 0, m_count = 0;
+	State m_state = State::Idle;
+	int64_t m_since = 0, m_gotNs = 0;
+	bool m_in = false, m_released = false;
+	bool m_asked = false;    //!< this click asks for the laser
+	bool m_switched = false; //!< and has got it
+	int m_waiting = 0;       //!< pinches to click after this one
+};
+
+/*!
+ * Which device has the dashboard's laser, as far as SteamVR has said (VREvent_PrimaryDashboardDeviceChanged). Forgotten
+ * when the dashboard closes: it may open with another one.
+ */
+class LaserHand
+{
+public:
+	void
+	set(uint32_t device)
+	{
+		m_device = device;
+	}
+	void
+	forget()
+	{
+		m_device = kNone;
+	}
+	Laser
+	of(uint32_t device) const
+	{
+		return m_device == kNone || device == kNone ? Laser::Unknown : (m_device == device ? Laser::This : Laser::Other);
+	}
+
+private:
+	static constexpr uint32_t kNone = 0xffffffffu; //!< OpenVR's invalid index
+	uint32_t m_device = kNone;
 };
 
 } // namespace ovrn::dash

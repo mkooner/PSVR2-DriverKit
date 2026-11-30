@@ -20,6 +20,7 @@ add_library(
 	ovrn_log.hpp
 	ovrn_steamvr_internal.hpp
 	ovrn_provider.cpp
+	ovrn_ring_log.hpp
 	ovrn_room.cpp
 	ovrn_room.hpp
 	ovrn_room_log.hpp

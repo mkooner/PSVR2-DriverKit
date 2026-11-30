@@ -33,6 +33,7 @@
 #include "ovrn_dash_click.hpp"
 #include "ovrn_dash_fist.hpp"
 #include "ovrn_hand_aim.hpp"
+#include "ovrn_hand_share.hpp"
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
 #include "ovrn_microgestures.hpp"
@@ -111,9 +112,11 @@ public:
 		m_stat.frames++;
 		if (!inUse() || !m_backend->handJoints(m_hand, now_ns, &j) || !j.active || !j.joint_valid[0]) {
 			m_tracked = false;
+			shareHand(nullptr, now_ns);
 			m_aim.reset();
 			m_fingers.reset();
 			m_dash.reset();
+			sendDash({});
 			logGestureEvents(m_mp.reset("hand not tracked"), now_ns);
 			setHandGestures(nullptr);
 			releaseFormulaGestures();
@@ -126,6 +129,7 @@ public:
 			return;
 		}
 		m_stat.tracked++;
+		shareHand(&j, now_ns);
 		const skel::Joints in_root = inPalm(j);
 		vr::VRBoneTransform_t bones[skel::kBoneCount];
 		if (m_joints.convert(in_root, bones)) {
@@ -232,7 +236,7 @@ public:
 			fist = g.grab >= 0.95f;
 		}
 		const bool dash_was = m_dashFist.down();
-		const bool dash_down = m_hand == Hand::Left && m_dashFist.update(now_ns, fist, eye_level);
+		const bool dash_down = m_hand == Hand::Left && m_dashFist.update(now_ns, fist, dash::inPlace(eye_level, facing_head, m_dashboard));
 		if (dash_down && !dash_was) {
 			log("ovrn: left fist: dashboard; palm %.0f cm %s the eyes, %s the head, reach %.2f %.2f %.2f %.2f, %.2f s\n",
 			    std::fabs(100.0 * fist_up), fist_up >= 0 ? "above" : "below", facing_head ? "toward" : "not toward",
@@ -272,6 +276,20 @@ public:
 			return;
 		}
 		setGestures(out);
+	}
+
+	//! SteamVR opened or closed the dashboard (RunFrame thread).
+	void
+	setDashboard(bool open)
+	{
+		m_dashboard = open ? dash::Dashboard::Open : dash::Dashboard::Closed;
+	}
+
+	//! SteamVR said which device has the dashboard's laser (RunFrame thread); invalid index: not known any more.
+	void
+	setLaserDevice(uint32_t device)
+	{
+		m_laser.set(device);
 	}
 
 	/*!
@@ -352,6 +370,8 @@ protected:
 		}
 		in->CreateBooleanComponent(m_container, "/input/system/click", &m_system);
 		in->CreateBooleanComponent(m_container, "/input/dashboard_click/click", &m_dashClick);
+		in->CreateBooleanComponent(m_container, "/input/dashboard_lock/click", &m_dashLock);
+		in->CreateBooleanComponent(m_container, "/input/dashboard_switch/click", &m_dashSwitch);
 		for (int i = 0; i < kHandGestureCount; i++) {
 			in->CreateBooleanComponent(m_container, kHandGestures[i].path, &m_handGesture[i]);
 		}
@@ -424,6 +444,36 @@ private:
 		return d;
 	}
 
+	/*!
+	 * The joints for the hand renderer (targets/steamvr_hand_view), in SteamVR's raw tracking universe, as every device
+	 * pose is there: the room transform applied. @p j null: no hand now.
+	 */
+	void
+	shareHand(const HandJoints *j, int64_t now_ns)
+	{
+		static share::Writer writer; // both hands' (RunFrame thread)
+		share::Hand out;
+		out.stored_ns = now_ns;
+		if (j != nullptr) {
+			out.active = 1;
+			out.seen_ns = j->timestamp_ns;
+			const WorldTransform t = m_backend->worldFromDriver();
+			for (int i = 0; i < share::kJoints; i++) {
+				share::toWorld(t.rotation, t.translation, j->joint[i].position, out.pos[i]);
+				out.valid |= j->joint_valid[i] ? 1u << i : 0;
+			}
+			// As last sent to SteamVR (this frame's aren't known yet).
+			const Vec3 pos{m_ray.pos.x, m_ray.pos.y, m_ray.pos.z}, dir{m_ray.dir.x, m_ray.dir.y, m_ray.dir.z};
+			share::toWorld(t.rotation, t.translation, pos, out.ray_pos);
+			share::toWorld(t.rotation, Vec3{}, dir, out.ray_dir);
+			out.ray_held = m_aim.holding() ? 1 : 0;
+			out.click_down = m_dashOut.down ? 1 : 0;
+			out.pinch_down = m_triggerOn ? 1 : 0;
+			out.lock_down = m_dashOut.lock ? 1 : 0;
+		}
+		writer.put(m_hand == Hand::Left ? 0 : 1, out);
+	}
+
 	//! The joints in the palm's frame (the skeleton's root).
 	static skel::Joints
 	inPalm(const HandJoints &j)
@@ -485,6 +535,7 @@ private:
 		in.pinched = mp_on && m_mp.state().pinch;
 		const bool held = m_aim.holding();
 		const aim::Ray ray = m_aim.update(in);
+		m_ray = ray;
 		m_aimHolds += !held && m_aim.holding() ? 1 : 0;
 		const aim::Q inv = aim::conj(in.palm_rot);
 		const aim::V p = aim::rotate(inv, ray.pos - v(j.joint[0].position));
@@ -614,12 +665,22 @@ private:
 		vr::IVRDriverInput *in = vr::VRDriverInput();
 		in->UpdateScalarComponent(m_trigger, g.pinch, 0.0);
 		in->UpdateBooleanComponent(m_triggerClick, m_triggerOn, 0.0);
-		in->UpdateBooleanComponent(m_dashClick, m_dash.update(now_ns(), m_triggerOn), 0.0);
+		sendDash(m_dash.update(now_ns(), m_triggerOn, m_laser.of(m_objectId.load())));
 		in->UpdateScalarComponent(m_grip, g.grab, 0.0);
 		in->UpdateBooleanComponent(m_gripClick, m_gripOn, 0.0);
 		for (int f = 0; f < 4; f++) {
 			in->UpdateScalarComponent(m_pinch[f], g.finger_pinch[f], 0.0);
 		}
+	}
+
+	void
+	sendDash(const dash::Click::Out &o)
+	{
+		m_dashOut = o;
+		vr::IVRDriverInput *in = vr::VRDriverInput();
+		in->UpdateBooleanComponent(m_dashSwitch, o.switch_hand, 0.0);
+		in->UpdateBooleanComponent(m_dashLock, o.lock, 0.0);
+		in->UpdateBooleanComponent(m_dashClick, o.down, 0.0);
 	}
 
 	static bool
@@ -709,6 +770,8 @@ private:
 	                                           vr::k_ulInvalidInputComponentHandle, vr::k_ulInvalidInputComponentHandle};
 	vr::VRInputComponentHandle_t m_system = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t m_dashClick = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t m_dashLock = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t m_dashSwitch = vr::k_ulInvalidInputComponentHandle;
 	dash::Click m_dash; //!< SteamVR's dashboard's own click (RunFrame thread)
 
 	// ---------------------------------------------------------------- formula gestures (ovrn_microgestures.hpp)
@@ -1041,6 +1104,9 @@ private:
 	aim::Aim m_aim = makeAim(m_hand == Hand::Left);
 	const bool m_aimOn = envOn("OVRN_HAND_AIM") || envOn("OVRN_HAND_HOLD");
 	float m_pinchOn = gest::rules::pinchOn(gestureRules(), m_hand == Hand::Left ? 0 : 1); //!< the formula pinch's threshold (thumb_index)
+	aim::Ray m_ray;          //!< the laser as last sent (RunFrame thread)
+	dash::Click::Out m_dashOut; //!< the dashboard inputs as last sent (RunFrame thread)
+	dash::LaserHand m_laser;    //!< which hand has the dashboard's laser (RunFrame thread)
 	uint32_t m_aimHolds = 0;   //!< times the laser was held for a pinch (10 s log)
 	skel::detail::V m_tipPos{0.0f, 0.0f, -0.08f};
 	bool m_triggerOn = false, m_gripOn = false, m_tracked = false, m_systemOn = false;
@@ -1121,6 +1187,7 @@ private:
 	gest::rules::Engine m_rules = gest::rules::Engine(gestureRules().hands[m_hand == Hand::Left ? 0 : 1],
 	                                                  gestureRules().smooth_frames, gestureRules().grace_ns);
 	const bool m_mpDebug; //!< OVRN_GESTURE_DEBUG
+	dash::Dashboard m_dashboard = dash::Dashboard::Unknown; //!< RunFrame thread
 	dash::Fist m_dashFist; //!< RunFrame thread: the dashboard gesture
 	std::string m_gestureProfile;        //!< RunFrame thread: the profile the gesture tuning is for
 	bool m_systemIgnored = false;         //!< this hand's gesture press started while the other hand held it
