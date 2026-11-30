@@ -340,6 +340,65 @@ indexFrame(const Landmarks &lm, Vec3 *x, Vec3 *y, Vec3 *z)
 	return true;
 }
 
+//! Thumb tip to each fingertip (index, middle, ring, little) / palm width; false (and @p out untouched) if not measurable.
+inline bool
+tipDistances(const Landmarks &lm, float out[4])
+{
+	float d[4];
+	for (int f = 0; f < 4; f++) {
+		const Value v = normalizedDistance(lm, THUMB_TIP, INDEX_TIP + 4 * f);
+		if (!v.valid) {
+			return false;
+		}
+		d[f] = v.value;
+	}
+	for (int f = 0; f < 4; f++) {
+		out[f] = d[f];
+	}
+	return true;
+}
+
+//! Each finger's reach (index, middle, ring, little), as jointFeatures(); false (and @p out untouched) if not measurable.
+inline bool
+fingerReaches(const Landmarks &lm, float out[4])
+{
+	float r[4];
+	for (int f = 0; f < 4; f++) {
+		const Value tip = lm.valid ? distance(lm.p[INDEX_TIP + 4 * f], lm.p[WRIST]) : Value{};
+		const Value base = lm.valid ? distance(lm.p[INDEX_MCP + 4 * f], lm.p[WRIST]) : Value{};
+		if (!tip.valid || !base.valid || !(base.value > kEpsilon)) {
+			return false;
+		}
+		r[f] = tip.value / base.value;
+	}
+	for (int f = 0; f < 4; f++) {
+		out[f] = r[f];
+	}
+	return true;
+}
+
+/*!
+ * @p n cameras' tipDistances() together: the mean, and the largest difference between two of them.
+ */
+inline bool
+meanTips(const float (*views)[4], int n, float mean[4], float spread[4])
+{
+	if (n <= 0) {
+		return false;
+	}
+	for (int f = 0; f < 4; f++) {
+		float sum = 0.0f, lo = views[0][f], hi = views[0][f];
+		for (int v = 0; v < n; v++) {
+			sum += views[v][f];
+			lo = std::fmin(lo, views[v][f]);
+			hi = std::fmax(hi, views[v][f]);
+		}
+		mean[f] = sum / (float)n;
+		spread[f] = hi - lo;
+	}
+	return true;
+}
+
 //! All joint features of one hand; false (and @p out untouched) when any can't be measured.
 inline bool
 jointFeatures(const Landmarks &lm, float out[kFeatureCount])

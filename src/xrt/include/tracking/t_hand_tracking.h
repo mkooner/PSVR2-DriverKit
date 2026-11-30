@@ -162,6 +162,18 @@ struct t_hand_gestures
 	//! The joint features of MediaPipe's landmarks (Mercury's gesture::jointFeatures order and units), from the
 	//! camera with the highest hand presence: what calibrated gesture rules read.
 	float joint_features[22];
+	//! Thumb tip to the index, middle, ring and little fingertips, / palm width: the mean over the cameras that are sure
+	//! of the hand, and how far their readings are apart (0 with one camera). False: not meaningful.
+	bool tips_valid;
+	int tips_cameras; //!< how many cameras that was
+	float tip_distance[4];
+	float tip_spread[4];
+	//! Those fingers' reach (tip to wrist / knuckle to wrist; curled in about 1, straight 1.7-2), mean over the cameras.
+	float tip_reach[4];
+	//! The same distances in the hand fitted in 3D this frame, and its palm width (m). False: not meaningful.
+	bool tips_fit_valid;
+	float tip_fit[4];
+	float fit_palm_m;
 	bool custom_valid;                     //!< false: the custom mapping below isn't meaningful
 	enum t_hand_custom_gesture custom;     //!< the custom mapping's gesture (over its last frames)
 	float custom_scores[T_HAND_CUSTOM_COUNT]; //!< its probability per gesture, 0..1

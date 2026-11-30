@@ -72,6 +72,11 @@ struct Sample
 	//! MediaPipe's joint features (Mercury's gesture::jointFeatures), for the calibrated rules.
 	bool features_valid = false;
 	float features[22] = {};
+	//! Thumb tip to the four fingertips (t_hand_gestures: over both cameras, and in the hand fitted in 3D).
+	bool tips_valid = false, tips_fit_valid = false;
+	int tips_cameras = 0;
+	float tip_distance[4] = {}, tip_spread[4] = {}, tip_reach[4] = {}, tip_fit[4] = {};
+	float fit_palm_m = 0.0f;
 	//! The calibrated rules' results this frame (ovrn_gesture_rules.hpp; set by the hand before update()).
 	bool rule_fist_decides = false; //!< an enabled fist rule decides the fist (else the custom mapping / category)
 	bool rule_fist = false;         //!< it is active

@@ -845,6 +845,27 @@ compute_hand_gestures(HandTracking *hgt, int hand, struct t_hand_gestures *out, 
 	              "t_hand_gestures joint_features size");
 	out->joint_features_valid = gesture::jointFeatures(lm, out->joint_features);
 	if (only_view < 0) {
+		// All four fingers' distances over both cameras: which camera is surer changes 12-17 times a second, and their
+		// readings are 0.2-0.3 palm widths apart (median, 2026-11-28 recordings).
+		float views[2][4], reach[2][4];
+		int seen = 0;
+		for (int v = 0; v < 2; v++) {
+			const HandTracking::mp_view_output &w = hgt->mp_outputs[hand][v];
+			if (!w.valid || w.presence < hgt->tuneable_values.mediapipe_presence) {
+				continue;
+			}
+			gesture::Landmarks l;
+			for (int i = 0; i < 21; i++) {
+				l.p[i] = {w.world[i * 3], w.world[i * 3 + 1], w.world[i * 3 + 2]};
+			}
+			l.valid = true;
+			seen += gesture::tipDistances(l, views[seen]) && gesture::fingerReaches(l, reach[seen]) ? 1 : 0;
+		}
+		out->tips_cameras = seen;
+		float reach_spread[4];
+		out->tips_valid = gesture::meanTips(views, seen, out->tip_distance, out->tip_spread) &&
+		                  gesture::meanTips(reach, seen, out->tip_reach, reach_spread);
+
 		// The image pinch detector: the mean over the cameras that saw the hand.
 		float sum = 0.0f;
 		int n = 0;
