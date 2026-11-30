@@ -4,6 +4,7 @@
 //! SteamVR with our Monado plugin, monado-service, and any OpenXR app on monado-service, shows the environment an app
 //! needs to use Monado, and keeps the driver settings we use (with their defaults) switchable.
 
+mod background;
 mod theme;
 mod wayvr_bindings;
 
@@ -12,7 +13,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::cell::RefCell;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -205,10 +208,20 @@ struct Config {
     /// the default), or a release tag such as v0.2 (build-driver.sh --ref).
     #[serde(default)]
     compile_ref: String,
+    /// Closing the window leaves DriverKit running (tray icon, or start it again to get the window back).
+    #[serde(default = "default_true")]
+    keep_running: bool,
+    /// The user was told how to get the window back where there is no tray.
+    #[serde(default)]
+    told_background: bool,
     /// Settings format: 2 = async reprojection off by default (SteamVR's own choice); 3 = SteamVR render scale 170;
 /// 4 = smooth SLAM corrections on.
     #[serde(default)]
     version: u32,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 const CONFIG_VERSION: u32 = 9;
@@ -228,6 +241,8 @@ impl Default for Config {
             install_dir: default_install_dir(),
             compile_hand_tracking: true,
             compile_ref: String::new(),
+            keep_running: true,
+            told_background: false,
             version: CONFIG_VERSION,
         }
     }
@@ -793,6 +808,10 @@ struct Launcher {
     screenshot: Option<(PathBuf, Instant, bool)>,
     /// The device pictures (assets/): headset, left and right Sense controller.
     pictures: [Option<egui::TextureHandle>; 3],
+    /// The question shown when the window is closed and there is no tray.
+    close_prompt: bool,
+    /// DriverKit ends with the window.
+    quit: bool,
     /// registrable_plugin's last answer and when (ldd isn't run on every redraw).
     reg_cache: Option<(Instant, Option<PathBuf>)>,
 }
@@ -878,15 +897,13 @@ fn wayvr_running() -> bool {
 }
 
 impl Launcher {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::install(&cc.egui_ctx);
+    fn new(wake: background::Wake) -> Self {
         let status = Arc::new(Mutex::new(Status::default()));
         let s2 = status.clone();
-        let ctx = cc.egui_ctx.clone();
         thread::spawn(move || loop {
             let st = poll_status();
             *s2.lock().unwrap() = st;
-            ctx.request_repaint();
+            wake.wake();
             thread::sleep(Duration::from_secs(1));
         });
         Launcher {
@@ -910,12 +927,74 @@ impl Launcher {
             high_priority: None,
             screenshot: None,
             reg_cache: None,
-            pictures: [
-                theme::texture(&cc.egui_ctx, "headset", include_bytes!("../assets/headset.png")),
-                theme::texture(&cc.egui_ctx, "controller_left", include_bytes!("../assets/controller_left.png")),
-                theme::texture(&cc.egui_ctx, "controller_right", include_bytes!("../assets/controller_right.png")),
-            ],
+            pictures: [None, None, None],
+            close_prompt: false,
+            quit: false,
         }
+    }
+
+    /// A new window (the first, or again after it was closed): the theme and the pictures are its own.
+    fn attach(&mut self, cc: &eframe::CreationContext<'_>) {
+        theme::install(&cc.egui_ctx);
+        self.close_prompt = false;
+        self.pictures = [
+            theme::texture(&cc.egui_ctx, "headset", include_bytes!("../assets/headset.png")),
+            theme::texture(&cc.egui_ctx, "controller_left", include_bytes!("../assets/controller_left.png")),
+            theme::texture(&cc.egui_ctx, "controller_right", include_bytes!("../assets/controller_right.png")),
+        ];
+    }
+
+    /// The tray's line: what is running.
+    fn tray_text(&self) -> &'static str {
+        let st = self.status.lock().unwrap();
+        background::summary(st.steamvr, st.service, self.build.lock().unwrap().running)
+    }
+
+    /// The window was asked to close: whether it may (and whether DriverKit ends with it: quit).
+    fn closing(&mut self, tray_shown: bool) -> bool {
+        match background::on_close(self.cfg.keep_running, tray_shown, self.cfg.told_background) {
+            background::OnClose::Quit => {
+                self.quit = true;
+                true
+            }
+            background::OnClose::Background => true,
+            background::OnClose::Ask => {
+                self.close_prompt = true;
+                false
+            }
+        }
+    }
+
+    fn close_prompt(&mut self, ctx: &egui::Context) {
+        if !self.close_prompt {
+            return;
+        }
+        egui::Window::new("Keep DriverKit running?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.label("Your desktop shows no tray icons, so DriverKit would run without a window.");
+                ui.label("To get the window back, start DriverKit again.");
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("On GNOME, the AppIndicator extension adds a tray. This isn't asked again; see Settings.").color(theme::SLATE).size(12.0));
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.add(theme::primary("Keep running")).clicked() {
+                        self.cfg.told_background = true;
+                        let _ = save_config(&self.cfg);
+                        self.close_prompt = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button("Quit").clicked() {
+                        self.quit = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.close_prompt = false;
+                    }
+                });
+            });
     }
 
     fn logs_dir(&self) -> PathBuf {
@@ -1815,8 +1894,45 @@ fn copy_row(ui: &mut egui::Ui, text: &str) {
         });
 }
 
-impl eframe::App for Launcher {
+/// One window of the app. The app itself outlives it.
+struct Window {
+    app: Rc<RefCell<Launcher>>,
+    back: Rc<RefCell<background::Background>>,
+}
+
+impl eframe::App for Window {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let mut app = self.app.borrow_mut();
+        {
+            let mut back = self.back.borrow_mut();
+            while let Ok(m) = back.rx.try_recv() {
+                match m {
+                    background::Msg::Show => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+                    }
+                    background::Msg::Quit => {
+                        app.quit = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+            let text = app.tray_text();
+            back.set_text(text);
+            // The screenshot mode ends with its window.
+            if ctx.input(|i| i.viewport().close_requested()) && !app.quit && app.screenshot.is_none() && !app.closing(back.tray_shown()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+        app.draw(ui);
+        app.close_prompt(&ctx);
+    }
+}
+
+impl Launcher {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         self.reap();
         self.take_screenshot(ui.ctx());
         theme::paint_background(ui);
@@ -2622,6 +2738,11 @@ impl Launcher {
     }
 
     fn settings_tab(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Window", |ui| {
+            ui.checkbox(&mut self.cfg.keep_running, "Keep running when the window is closed").on_hover_text(
+                "DriverKit stays in the tray (KDE, Hyprland and Sway bars, Cinnamon, XFCE, GNOME with the AppIndicator extension). Without a tray, start it again to get the window back. What it started keeps running either way only while DriverKit does: monado-service ends with it.",
+            );
+        });
         theme::section(ui, "Folders", |ui| {
             let w = (ui.available_width() - 200.0).max(240.0);
             egui::Grid::new("paths").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -2763,10 +2884,6 @@ fn main() -> eframe::Result<()> {
     }
     // --screenshot: a tall window, so a whole tab fits in the picture.
     let height = if std::env::args().any(|a| a == "--screenshot") { 1500.0 } else { 760.0 };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, height]).with_min_inner_size([720.0, 520.0]).with_title("PSVR2-DriverKit"),
-        ..Default::default()
-    };
     let args: Vec<String> = std::env::args().collect();
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| {
         let tab = match args.get(i + 2).map(String::as_str) {
@@ -2776,16 +2893,73 @@ fn main() -> eframe::Result<()> {
         };
         args.get(i + 1).map(|p| (PathBuf::from(p), tab))
     });
-    eframe::run_native(
+    if shot.is_none() && background::show_running(&background::socket_path()) {
+        println!("DriverKit is running already: its window was asked to show");
+        return Ok(());
+    }
+    let back = Rc::new(RefCell::new(background::start()));
+    let wake = back.borrow().wake.clone();
+    let app = Rc::new(RefCell::new(Launcher::new(wake.clone())));
+    if let Some((path, tab)) = shot {
+        let mut a = app.borrow_mut();
+        a.tab = tab;
+        a.screenshot = Some((path, Instant::now(), false));
+        a.quit = true;
+    }
+    // --background: start without a window (e.g. with the desktop).
+    let mut window = !args.iter().any(|a| a == "--background");
+    loop {
+        if window {
+            show_window(height, &app, &back, &wake)?;
+            if app.borrow().quit {
+                return Ok(());
+            }
+        }
+        window = match wait_without_window(&app, &back) {
+            background::Msg::Show => true,
+            background::Msg::Quit => return Ok(()),
+        };
+    }
+}
+
+/// Until the window is closed.
+fn show_window(
+    height: f32,
+    app: &Rc<RefCell<Launcher>>,
+    back: &Rc<RefCell<background::Background>>,
+    wake: &background::Wake,
+) -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, height]).with_min_inner_size([720.0, 520.0]).with_title("PSVR2-DriverKit"),
+        ..Default::default()
+    };
+    let (app, back, wake2) = (app.clone(), back.clone(), wake.clone());
+    let result = eframe::run_native(
         "PSVR2-DriverKit",
         options,
         Box::new(move |cc| {
-            let mut app = Launcher::new(cc);
-            if let Some((path, tab)) = shot {
-                app.tab = tab;
-                app.screenshot = Some((path, Instant::now(), false));
-            }
-            Ok(Box::new(app))
+            app.borrow_mut().attach(cc);
+            wake2.set(Some(cc.egui_ctx.clone()));
+            Ok(Box::new(Window { app, back }))
         }),
-    )
+    );
+    wake.set(None);
+    result
+}
+
+/// No window: what was started is looked after, until the tray or another DriverKit wants something.
+fn wait_without_window(app: &Rc<RefCell<Launcher>>, back: &Rc<RefCell<background::Background>>) -> background::Msg {
+    loop {
+        let m = back.borrow().rx.recv_timeout(Duration::from_millis(500));
+        match m {
+            Ok(m) => return m,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let mut a = app.borrow_mut();
+                a.reap();
+                a.pictures = [None, None, None];
+                back.borrow_mut().set_text(a.tray_text());
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return background::Msg::Show,
+        }
+    }
 }
