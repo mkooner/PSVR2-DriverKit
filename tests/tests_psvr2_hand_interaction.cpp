@@ -45,6 +45,8 @@ struct World
 	float thumb_index = 1.2f;      // MediaPipe's, over the palm width
 	float reach = 1.9f;            // every finger: 1.9 straight, 1.0 curled
 	float bend = 0.1f;             // every finger joint's angle (rad)
+	float fit = 0.0f;              // the 3D hand's thumb to index tip over the palm width (0: none)
+	float middle = 1.3f;           // MediaPipe's thumb to middle tip
 	int category = 0;
 	int destroyed = 0;
 } w;
@@ -130,6 +132,14 @@ gestures(struct xrt_device *, int hand, struct t_hand_gestures *g)
 		g->joint_features[geo::F_THUMB_INDEX + f] = w.thumb_index;
 	}
 	g->joint_features[geo::F_THUMB_INDEX_SIDE] = 1.0f;
+	g->tips_valid = true;
+	g->tips_cameras = 2;
+	g->tips_fit_valid = w.fit > 0.0f;
+	for (int f = 0; f < 4; f++) {
+		g->tip_distance[f] = f == 0 ? w.thumb_index : f == 1 ? w.middle : 1.5f;
+		g->tip_reach[f] = w.reach;
+		g->tip_fit[f] = f == 0 ? w.fit : w.fit > 0.0f && f == 1 ? w.middle : 1.5f;
+	}
 	return true;
 }
 
@@ -201,6 +211,8 @@ open_hand()
 	w.thumb_index = 1.2f;
 	w.reach = 1.9f;
 	w.bend = 0.1f;
+	w.fit = 0.0f;
+	w.middle = 1.3f;
 	w.category = 0;
 }
 
@@ -269,34 +281,110 @@ TEST_CASE("hand_interaction_lost_hand_lets_go")
 	}
 }
 
-TEST_CASE("hand_interaction_open_palm_is_the_left_hands_system_gesture")
+TEST_CASE("hand_interaction_fist_at_eye_level_is_the_left_hands_system_gesture")
 {
 	Rig r;
 	w.palm_to_face = true;
-	w.category = ovrn::gest::OpenPalm;
-	r.run(600);
+	w.reach = 0.8f;
+	w.bend = 1.6f;
+	r.run(250);
 	CHECK_FALSE(r.system(0)); // not held long enough
-	r.run(800);
+	r.run(600);
 	CHECK(r.system(0));
 	CHECK_FALSE(r.system(1));
+	open_hand();
+	r.run(500);
+	CHECK_FALSE(r.system(0));
+	// Not with the palm elsewhere, nor for an open palm held up.
 	w.palm_to_face = false;
+	w.reach = 0.8f;
 	r.run(900);
+	CHECK_FALSE(r.system(0));
+	open_hand();
+	w.palm_to_face = true;
+	w.category = ovrn::gest::OpenPalm;
+	r.run(1500);
 	CHECK_FALSE(r.system(0));
 }
 
-TEST_CASE("hand_interaction_left_palm_pinch_is_system_not_click")
+TEST_CASE("hand_interaction_palm_pinch_is_a_click")
 {
 	Rig r;
 	w.palm_to_face = true;
 	w.thumb_index = 0.3f;
 	r.run(300);
-	CHECK(r.system(0));
-	CHECK_FALSE(r.pinch(0));
-	CHECK_FALSE(r.system(1));
+	for (int h = 0; h < 2; h++) {
+		CHECK(r.pinch(h));
+		CHECK_FALSE(r.system(h));
+	}
+}
+
+TEST_CASE("hand_interaction_the_3d_hand_leads_the_pinch")
+{
+	Rig r;
+	r.run(150);
+	w.fit = 0.9f;
+	r.run(100);
+	// The cameras read it open still; the left hand's limit is wider.
+	w.thumb_index = 0.85f;
+	w.fit = 0.25f;
+	r.run(150);
+	CHECK(r.pinch(0));
+	CHECK_FALSE(r.pinch(1));
+	w.fit = 0.15f;
+	r.run(150);
+	CHECK(r.pinch(0));
 	CHECK(r.pinch(1));
-	open_hand();
-	r.run(250);
-	CHECK_FALSE(r.system(0));
+	// The finger the rules' fist goes by is bent (about 1.0, as in a real pinch): still a pinch, no grasp.
+	w.reach = 1.02f;
+	r.run(300);
+	for (int h = 0; h < 2; h++) {
+		CHECK(r.pinch(h));
+		CHECK_FALSE(r.grasp(h));
+	}
+	w.reach = 1.9f;
+	w.fit = 0.7f;
+	r.run(150);
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.pinch(1));
+}
+
+TEST_CASE("hand_interaction_the_thumb_on_the_middle_finger_is_no_click")
+{
+	Rig r;
+	w.fit = 0.9f;
+	r.run(150);
+	w.middle = 0.2f;
+	w.thumb_index = 0.48f;
+	w.fit = 0.45f;
+	r.run(300);
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.pinch(1));
+}
+
+TEST_CASE("hand_interaction_aim_is_from_the_shoulder")
+{
+	Rig r;
+	r.run(400);
+	for (int h = 0; h < 2; h++) {
+		const struct xrt_space_relation a = r.pose(h, XRT_INPUT_HAND_AIM_POSE);
+		CHECK((a.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) != 0);
+		// The index knuckle in joints(), the shoulder of a head at 1.6 m looking along -Z (ovrn_hand_aim.hpp).
+		const float k[3] = {h == 1 ? -0.03f : 0.03f, 1.55f, -0.43f};
+		const float s[3] = {h == 1 ? 0.17f : -0.17f, 1.6f - 0.22f, 0.05f};
+		float d[3], l = 0;
+		for (int i = 0; i < 3; i++) {
+			d[i] = k[i] - s[i];
+			l += d[i] * d[i];
+		}
+		l = std::sqrt(l);
+		const struct xrt_quat &q = a.pose.orientation; // its -Z
+		const float f[3] = {-2 * (q.x * q.z + q.w * q.y), -2 * (q.y * q.z - q.w * q.x), -(1 - 2 * (q.x * q.x + q.y * q.y))};
+		CHECK(f[0] * d[0] / l + f[1] * d[1] / l + f[2] * d[2] / l > 0.995f);
+		CHECK(std::fabs(a.pose.position.x - k[0]) < 0.01f);
+		CHECK(std::fabs(a.pose.position.y - k[1]) < 0.01f);
+		CHECK(std::fabs(a.pose.position.z - k[2]) < 0.01f);
+	}
 }
 
 TEST_CASE("hand_interaction_without_measurements_pinches_by_the_joints")
@@ -572,11 +660,12 @@ TEST_CASE("hand_interaction_openxr_app_gets_the_hands")
 	CHECK_FALSE(app.on(grab_r));
 	CHECK_FALSE(app.on(menu, true));
 	w.palm_to_face = true;
-	w.category = ovrn::gest::OpenPalm;
-	app.run(1400);
+	w.reach = 0.8f;
+	w.bend = 1.6f;
+	app.run(900);
 	CHECK(app.on(menu, true));
 	w.tracked[0] = false;
-	app.run(50);
+	app.run(400); // a short loss is bridged
 	CHECK_FALSE(app.on(menu, true));
 	loc = {XR_TYPE_SPACE_LOCATION};
 	REQUIRE(oxr_xrLocateSpace(space, app.local, os_monotonic_get_ns(), &loc) == XR_SUCCESS);
