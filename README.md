@@ -55,8 +55,8 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **Bare-hand tracking** with the headset's cameras, using Monado's Mercury hand tracker and MediaPipe's hand model,
   while a Sense controller is off. On by default in SteamVR; DriverKit's Settings tab turns it off. It uses several CPU
   cores while it runs.
-- **Finger tracking** in SteamVR games, a pinch as the trigger, a closed hand as the grip; raise an open palm toward
-  your face, then close it into a fist, for the dashboard.
+- **Finger tracking** in SteamVR games, a pinch as the trigger, a closed hand as the grip, the thumb on the middle,
+  ring and little finger as inputs of their own; hold your left fist up in front of you for the dashboard.
 - Compiled in by default (Compile hand tracking on DriverKit's Compile Driver tab); a distribution without onnxruntime
   gets the driver without it.
 
