@@ -56,8 +56,8 @@ comp_multi_passthrough_is_fresh(int64_t now_ns, int64_t exposure_ns)
 struct comp_multi_passthrough
 {
 	uint32_t last_presses;
-	//! With no app: the sky instead of the room (the room is WayVR's default).
-	bool sky;
+	//! With no app: the room instead of the sky. The cameras are only shown once the button was pressed.
+	bool room;
 	//! With an app: the room instead of it. Off again when the app goes.
 	bool room_over_app;
 };
@@ -74,6 +74,9 @@ comp_multi_passthrough_update(struct comp_multi_passthrough *p, const struct com
 	if (!in->have_source) {
 		return out;
 	}
+	if (!in->app && in->wayvr && p->room_over_app) {
+		p->room = true; // the app ended under the room: still the room
+	}
 	if (!in->app || !in->wayvr) {
 		p->room_over_app = false;
 	}
@@ -87,12 +90,12 @@ comp_multi_passthrough_update(struct comp_multi_passthrough *p, const struct com
 		if (in->app) {
 			p->room_over_app = !p->room_over_app;
 		} else {
-			p->sky = !p->sky;
+			p->room = !p->room;
 		}
 	}
 
 	if (!in->app) {
-		out.background = p->sky ? XRT_BACKGROUND_SKY : XRT_BACKGROUND_CAMERA_OR_SKY;
+		out.background = p->room ? XRT_BACKGROUND_CAMERA_OR_SKY : XRT_BACKGROUND_SKY;
 	} else if (p->room_over_app && in->have_picture) {
 		out.background = XRT_BACKGROUND_CAMERA;
 		out.hide_apps = true;
