@@ -117,15 +117,18 @@ TEST_CASE("dash click: the other hand asks for the laser and clicks once it has 
 {
 	Hand h;
 	h.laser = Laser::Other;
-	h.go(true, 20);
+	h.go(true, 30);
+	CHECK(h.count(&Click::Out::switch_hand) == 0);
+	CHECK(h.count(&Click::Out::lock) == 0); // the other hand is pointing
+	h.go(true, 30);
 	CHECK(h.count(&Click::Out::switch_hand) == 1);
 	CHECK(h.count(&Click::Out::down) == 0);
 	h.laser = Laser::This; // 20 ms later SteamVR says so
 	h.go(true, 100);
 	h.go(false, 200);
 	CHECK(h.count(&Click::Out::down) == 1);
-	CHECK(h.first(&Click::Out::down) - 1000 >= 39);
-	CHECK(h.first(&Click::Out::down) - 1000 < 60);
+	CHECK(h.first(&Click::Out::down) - 1000 >= 74);
+	CHECK(h.first(&Click::Out::down) - 1000 < 115);
 	CHECK(h.count(&Click::Out::switch_hand) == 1);
 	h.sound();
 	// The next one has it already.
@@ -145,8 +148,9 @@ TEST_CASE("dash click: SteamVR never says: 60 ms, as before")
 		h.go(false, 300);
 		CHECK(h.count(&Click::Out::down) == 1);
 		CHECK(h.count(&Click::Out::switch_hand) == 1);
-		CHECK(h.first(&Click::Out::down) - 1000 >= 59);
-		CHECK(h.first(&Click::Out::down) - 1000 <= 84);
+		const int64_t take = l == Laser::Other ? 35 : 0;
+		CHECK(h.first(&Click::Out::down) - 1000 >= take + 59);
+		CHECK(h.first(&Click::Out::down) - 1000 <= take + 96);
 		h.sound();
 	}
 }
@@ -200,6 +204,62 @@ TEST_CASE("dash click: a pinch that began while the last was still at work and i
 	h.sound();
 }
 
+TEST_CASE("dash click: a pinch too short takes nothing from the other hand and clicks nothing")
+{
+	for (int hz : {72, 90, 111, 120}) {
+		Hand h;
+		h.hz = hz;
+		h.laser = Laser::Other;
+		h.go(true, 22);
+		h.go(false, 500);
+		CHECK(h.count(&Click::Out::switch_hand) == 0);
+		CHECK(h.count(&Click::Out::lock) == 0);
+		CHECK(h.count(&Click::Out::down) == 0);
+		CHECK(h.c.takeRefused() == 1);
+		CHECK(h.c.takeRefused() == 0);
+		h.go(true, 77);
+		h.go(false, 300);
+		CHECK(h.count(&Click::Out::down) == 1);
+	}
+}
+
+TEST_CASE("dash click: a pinch held while the dashboard opens or closes is no press in what comes after")
+{
+	for (Laser l : {Laser::This, Laser::Other, Laser::Unknown}) {
+		for (int64_t held : {5, 30, 100, 684}) {
+			Hand h;
+			h.laser = l;
+			h.go(true, held);
+			h.c.drop(h.t);
+			h.f.clear();
+			h.go(true, 600);
+			h.go(false, 300);
+			CHECK(h.count(&Click::Out::down) == 0);
+			CHECK(h.count(&Click::Out::lock) == 0);
+			CHECK(h.count(&Click::Out::switch_hand) == 0);
+			h.go(true, 120);
+			h.go(false, 300);
+			CHECK(h.count(&Click::Out::down) == 1);
+			h.sound();
+		}
+	}
+}
+
+TEST_CASE("dash click: a pinch held through a short loss doesn't click again, one after a long loss does")
+{
+	for (int64_t gone : {22, 200, 450, 700}) {
+		Hand h;
+		h.go(true, 200);
+		for (int64_t end = h.t + gone * ms; h.t < end; h.t += 11 * ms) {
+			h.c.lost(h.t);
+		}
+		h.f.clear();
+		h.go(true, 300);
+		h.go(false, 300);
+		CHECK(h.count(&Click::Out::down) == (gone > 500 ? 1 : 0));
+	}
+}
+
 TEST_CASE("dash click: a lost hand lets go of everything, in every state, and nothing comes after")
 {
 	for (int64_t after : {5, 15, 30, 100, 200}) {
@@ -208,7 +268,7 @@ TEST_CASE("dash click: a lost hand lets go of everything, in every state, and no
 		if (after == 200) {
 			h.go(false, 25); // settling
 		}
-		h.c.reset();
+		h.c.lost(h.t);
 		h.f.clear();
 		h.go(false, 400);
 		CHECK(h.count(&Click::Out::down) == 0);
