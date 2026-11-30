@@ -20,6 +20,8 @@ using Marks = std::array<Mark, 21>;
  * One Euro filter (Casiez et al. 2012) on one hand's 21 marks in one camera, as camera directions. Only the hand's shape
  * is smoothed: each mark relative to the marks' middle, which passes as it is. Smoothed in the camera's frame, the
  * whole hand would lag behind every turn of the head.
+ *
+ * The speed has a direction: a mark shaking back and forth isn't a fast one (its size alone opened the filter then).
  */
 class MarkFilter
 {
@@ -50,17 +52,17 @@ public:
 				for (int k = 0; k < 3; k++) {
 					m_shape[i][k] = marks[i][k] - c[k];
 				}
-				m_speed[i] = 0;
+				m_velocity[i] = {};
 				continue;
 			}
 			Mark step;
-			float len = 0;
+			float speed2 = 0;
 			for (int k = 0; k < 3; k++) {
 				step[k] = marks[i][k] - c[k] - m_shape[i][k];
-				len += step[k] * step[k];
+				m_velocity[i][k] += alpha(kSpeedCutoffHz, dt) * (step[k] / dt - m_velocity[i][k]);
+				speed2 += m_velocity[i][k] * m_velocity[i][k];
 			}
-			m_speed[i] += alpha(kSpeedCutoffHz, dt) * (std::sqrt(len) / dt - m_speed[i]);
-			const float a = alpha(kMinCutoffHz + kBeta * m_speed[i], dt);
+			const float a = alpha(kMinCutoffHz + kBeta * std::sqrt(speed2), dt);
 			for (int k = 0; k < 3; k++) {
 				m_shape[i][k] += a * step[k];
 			}
@@ -103,7 +105,7 @@ private:
 	}
 
 	Marks m_shape{}; //!< each mark, smoothed, from the marks' middle
-	std::array<float, 21> m_speed{};
+	Marks m_velocity{}; //!< smoothed, per second
 	int64_t m_last_ns = 0;
 };
 

@@ -110,6 +110,24 @@ TEST_CASE("Mark filter: a closing finger follows within two frames")
 	CHECK(behind > 0.0f);
 }
 
+TEST_CASE("Mark filter: a finger shaking back and forth doesn't open the filter")
+{
+	// As a speed without direction 0.02 rad back and forth every frame was 1.2 rad/s and more: let through at 0.5 or more.
+	MarkFilter f;
+	const Marks still = hand(0, 0);
+	float raw = 0, smooth = 0;
+	for (int i = 0; i < 90; i++) {
+		Marks m = hand(0, 0, i % 2 ? 0.02f : -0.02f);
+		const Marks before = m;
+		f.filter(kFrame * (i + 1), m);
+		if (i >= 30) {
+			raw += dist(before[20], still[20]);
+			smooth += dist(m[20], still[20]);
+		}
+	}
+	CHECK(smooth < 0.4f * raw);
+}
+
 TEST_CASE("Mark filter: a hand found again doesn't start from its old shape")
 {
 	MarkFilter f;
