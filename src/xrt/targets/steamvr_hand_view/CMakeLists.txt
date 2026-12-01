@@ -3,7 +3,7 @@
 
 # The tracked hands as 3D hands in SteamVR: a program of its own, next to the plugin (not inside vrserver).
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders")
-spirv_shaders(HV_SHADERS SOURCES shaders/hand.vert shaders/hand.frag)
+spirv_shaders(HV_SHADERS SOURCES shaders/hand.vert shaders/hand.frag shaders/model.vert shaders/model.frag)
 add_executable(psvr2-hand-view main.cpp hv_gpu.cpp hv_gpu.hpp hv_clicks.hpp hv_config.hpp hv_even.hpp hv_math.hpp hv_model.hpp hv_place.hpp hv_ready.hpp hv_rest.hpp hv_shake.hpp hv_track.hpp
 	${HV_SHADERS}
 	)
@@ -16,4 +16,17 @@ target_link_libraries(
 # Everything else gets our own cJSON through aux_util, which this doesn't link.
 if(NOT XRT_HAVE_SYSTEM_CJSON)
 	target_sources(psvr2-hand-view PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
+endif()
+
+# The same hands and the controllers over WayVR, on monado-service.
+add_executable(
+	psvr2-xr-models xr_main.cpp xr_side.hpp hv_gpu.cpp hv_gpu.hpp hv_model_file.hpp ${HV_SHADERS}
+	)
+target_include_directories(psvr2-xr-models PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(
+	psvr2-xr-models PRIVATE xrt-external-openxr xrt-external-stb xrt-external-cjson Vulkan::Vulkan Threads::Threads
+				${CMAKE_DL_LIBS}
+	)
+if(NOT XRT_HAVE_SYSTEM_CJSON)
+	target_sources(psvr2-xr-models PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
 endif()

@@ -19,6 +19,9 @@ extern "C" {
 #endif
 
 
+//! psvr2-xr-models' application name.
+#define IPC_MODELS_APP_NAME "psvr2-xr-models"
+
 /*
  *
  * IO blocking.

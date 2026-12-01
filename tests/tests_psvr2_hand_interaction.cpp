@@ -281,6 +281,92 @@ TEST_CASE("hand_interaction_lost_hand_lets_go")
 	}
 }
 
+TEST_CASE("hand_interaction_gives_way_to_a_controller")
+{
+	Rig r;
+	w.thumb_index = 0.3f;
+	r.run(300);
+	REQUIRE(r.pinch(0));
+	REQUIRE(r.pinch(1));
+	psvr2_hand_interaction_set_replaced(r.hand[0], true);
+	r.run(20);
+	CHECK_FALSE(r.pinch(0));
+	CHECK(r.pinch(1));
+	CHECK(r.pose(0, XRT_INPUT_HAND_AIM_POSE).relation_flags == XRT_SPACE_RELATION_BITMASK_NONE);
+	CHECK(r.pose(0, XRT_INPUT_HAND_GRIP_POSE).relation_flags == XRT_SPACE_RELATION_BITMASK_NONE);
+	struct xrt_hand_joint_set set;
+	int64_t ts = 0;
+	REQUIRE(xrt_device_get_hand_tracking(r.hand[0], XRT_INPUT_HT_UNOBSTRUCTED_LEFT, 5, &set, &ts) == XRT_SUCCESS);
+	CHECK_FALSE(set.is_active);
+	REQUIRE(xrt_device_get_hand_tracking(r.hand[1], XRT_INPUT_HT_UNOBSTRUCTED_RIGHT, 5, &set, &ts) == XRT_SUCCESS);
+	CHECK(set.is_active);
+	psvr2_hand_interaction_set_replaced(r.hand[0], false);
+	r.run(300);
+	CHECK(r.pinch(0));
+	CHECK(r.pose(0, XRT_INPUT_HAND_GRIP_POSE).relation_flags != XRT_SPACE_RELATION_BITMASK_NONE);
+}
+
+TEST_CASE("hand_interaction_nothing_held_goes_on_once_a_controller_is_there")
+{
+	// Every gesture, held while its controller connects: let go with the very next update.
+	const auto nothing = [](Rig &r) {
+		const struct xrt_device *d = r.hand[0];
+		for (uint32_t i = 0; i < d->input_count; i++) {
+			CAPTURE(i);
+			const struct xrt_input &in = d->inputs[i];
+			switch (XRT_GET_INPUT_TYPE(in.name)) {
+			case XRT_INPUT_TYPE_BOOLEAN: CHECK_FALSE(in.value.boolean); break;
+			case XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE: CHECK(in.value.vec1.x == 0.0f); break;
+			case XRT_INPUT_TYPE_POSE:
+				CHECK(r.pose(0, in.name).relation_flags == XRT_SPACE_RELATION_BITMASK_NONE);
+				break;
+			default: break;
+			}
+		}
+	};
+	const auto fist = [] {
+		w.palm_to_face = true;
+		w.reach = 0.8f;
+		w.bend = 1.6f;
+		w.category = ovrn::gest::ClosedFist;
+	};
+	SECTION("pinch")
+	{
+		Rig r;
+		w.thumb_index = 0.3f;
+		r.run(300);
+		REQUIRE(r.pinch(0));
+		psvr2_hand_interaction_set_replaced(r.hand[0], true);
+		xrt_device_update_inputs(r.hand[0]);
+		nothing(r);
+	}
+	SECTION("fist and system gesture")
+	{
+		Rig r;
+		fist();
+		r.run(1500);
+		REQUIRE(r.system(0));
+		psvr2_hand_interaction_set_replaced(r.hand[0], true);
+		xrt_device_update_inputs(r.hand[0]);
+		nothing(r);
+		// Off again: a new hand, nothing half held from before.
+		psvr2_hand_interaction_set_replaced(r.hand[0], false);
+		xrt_device_update_inputs(r.hand[0]);
+		CHECK_FALSE(r.system(0));
+	}
+	SECTION("the joints' pinch, without measurements")
+	{
+		Rig r;
+		w.have_gestures = false;
+		w.tip_gap_m = 0.02f;
+		r.run(100);
+		REQUIRE(r.pinch(0));
+		psvr2_hand_interaction_set_replaced(r.hand[0], true);
+		xrt_device_update_inputs(r.hand[0]);
+		nothing(r);
+	}
+}
+
 TEST_CASE("hand_interaction_fist_at_eye_level_is_the_left_hands_system_gesture")
 {
 	Rig r;
@@ -413,6 +499,35 @@ TEST_CASE("hand_interaction_without_measurements_pinches_by_the_joints")
 namespace {
 
 Rig *g_rig = nullptr;
+//! With these, a side is its Sense controller's or its hand's, as the PS VR2 builder's swap_get_roles.
+struct xrt_device *g_sense[2];
+bool g_connected[2];
+uint64_t g_generation;
+xrt_result_t (*g_static_roles)(struct xrt_system_devices *, struct xrt_system_roles *);
+
+xrt_result_t
+swapping_roles(struct xrt_system_devices *d, struct xrt_system_roles *out)
+{
+	const xrt_result_t ret = g_static_roles(d, out);
+	out->generation_id = g_generation;
+	out->left = g_connected[0] ? 3 : 1;
+	out->right = g_connected[1] ? 4 : 2;
+	return ret;
+}
+
+void
+connect(bool left, bool right)
+{
+	const bool now[2] = {left, right};
+	for (int i = 0; i < 2; i++) {
+		g_connected[i] = now[i];
+		for (uint32_t k = 0; k < g_sense[i]->input_count; k++) {
+			g_sense[i]->inputs[k].active = now[i];
+		}
+		psvr2_hand_interaction_set_replaced(g_rig->hand[i], now[i]);
+	}
+	g_generation++;
+}
 
 xrt_result_t
 fake_create_system(struct xrt_instance *,
@@ -424,14 +539,19 @@ fake_create_system(struct xrt_instance *,
 	struct b_system *bsys = b_system_create();
 	struct b_system_devices_static *s = b_system_devices_static_allocate();
 	struct xrt_system_devices *d = &s->base.base;
-	struct xrt_device *xdevs[3] = {g_rig->head, g_rig->hand[0], g_rig->hand[1]};
-	for (struct xrt_device *x : xdevs) {
-		d->static_xdevs[d->static_xdev_count++] = x;
+	struct xrt_device *xdevs[5] = {g_rig->head, g_rig->hand[0], g_rig->hand[1], g_sense[0], g_sense[1]};
+	const uint32_t xdev_count = g_sense[0] != NULL ? 5 : 3;
+	for (uint32_t i = 0; i < xdev_count; i++) {
+		d->static_xdevs[d->static_xdev_count++] = xdevs[i];
 	}
 	d->static_roles.head = g_rig->head;
 	d->static_roles.hand_tracking.unobstructed.left = g_rig->hand[0];
 	d->static_roles.hand_tracking.unobstructed.right = g_rig->hand[1];
 	b_system_devices_static_finalize(s, g_rig->hand[0], g_rig->hand[1], NULL);
+	if (g_sense[0] != NULL) {
+		g_static_roles = d->get_roles;
+		d->get_roles = swapping_roles;
+	}
 	// The rig owns the devices.
 	d->destroy = [](struct xrt_system_devices *x) {
 		for (size_t i = 0; i < x->static_xdev_count; i++) {
@@ -443,7 +563,7 @@ fake_create_system(struct xrt_instance *,
 	b_system_fill_properties(bsys, "fake");
 	struct b_space_overseer *so = b_space_overseer_create(&bsys->broadcast);
 	struct xrt_pose id = XRT_POSE_IDENTITY;
-	b_space_overseer_legacy_setup(so, xdevs, 3, g_rig->head, &id, false, false);
+	b_space_overseer_legacy_setup(so, xdevs, xdev_count, g_rig->head, &id, false, false);
 	static struct xrt_system_compositor sysc;
 	sysc = {};
 	sysc.info.view_type_count = 1;
@@ -704,5 +824,97 @@ TEST_CASE("hand_interaction_openxr_system_click_needs_its_extension")
 	App app({"XR_EXT_hand_interaction"});
 	app.action("menu", XR_ACTION_TYPE_BOOLEAN_INPUT, "/user/hand/left/input/system/click");
 	CHECK(app.suggest(kHandProfile) == XR_ERROR_PATH_UNSUPPORTED);
+}
+
+TEST_CASE("hand_interaction_openxr_live_swap_with_the_sense_controllers")
+{
+	for (int i = 0; i < 2; i++) {
+		g_sense[i] = U_DEVICE_ALLOCATE(struct xrt_device, U_DEVICE_ALLOC_TRACKING_NONE, 1, 0);
+		g_sense[i]->name = XRT_DEVICE_PSSENSE;
+		g_sense[i]->device_type =
+		    i == 0 ? XRT_DEVICE_TYPE_LEFT_HAND_CONTROLLER : XRT_DEVICE_TYPE_RIGHT_HAND_CONTROLLER;
+		g_sense[i]->inputs[0].name = XRT_INPUT_PSSENSE_GRIP_POSE;
+		g_sense[i]->update_inputs = u_device_noop_update_inputs;
+		g_sense[i]->get_tracked_pose = [](struct xrt_device *, enum xrt_input_name, int64_t,
+		                                  struct xrt_space_relation *out) {
+			*out = XRT_SPACE_RELATION_ZERO;
+			out->pose.orientation.w = 1;
+			out->pose.position = {0.5f, 1, 0};
+			out->relation_flags = (enum xrt_space_relation_flags)(
+			    XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT);
+			return XRT_SUCCESS;
+		};
+	}
+	g_generation = 2;
+	g_connected[0] = g_connected[1] = false;
+	{
+		// psvr2-xr-models' actions: the grip is the Sense controller's only, the pinch the hand's.
+		App app({"XR_EXT_hand_interaction", "XR_MNDX_psvr2_interaction", "XR_EXT_hand_tracking"});
+		const char *const kSense = "/interaction_profiles/mndx/pssense_controller_mndx";
+		XrPath side[2] = {app.path("/user/hand/left"), app.path("/user/hand/right")};
+		XrAction grip, pinch;
+		XrActionCreateInfo ci = {XR_TYPE_ACTION_CREATE_INFO, NULL, "grip", XR_ACTION_TYPE_POSE_INPUT, 2, side, "grip"};
+		REQUIRE(oxr_xrCreateAction(app.set, &ci, &grip) == XR_SUCCESS);
+		ci = {XR_TYPE_ACTION_CREATE_INFO, NULL, "pinch", XR_ACTION_TYPE_FLOAT_INPUT, 2, side, "pinch"};
+		REQUIRE(oxr_xrCreateAction(app.set, &ci, &pinch) == XR_SUCCESS);
+		app.binds = {{grip, app.path("/user/hand/left/input/grip/pose")},
+		             {grip, app.path("/user/hand/right/input/grip/pose")}};
+		REQUIRE(app.suggest(kSense) == XR_SUCCESS);
+		app.binds = {{pinch, app.path("/user/hand/left/input/pinch_ext/value")},
+		             {pinch, app.path("/user/hand/right/input/pinch_ext/value")}};
+		REQUIRE(app.suggest(kHandProfile) == XR_SUCCESS);
+		XrHandTrackerEXT tracker[2];
+		for (int i = 0; i < 2; i++) {
+			XrHandTrackerCreateInfoEXT hc = {XR_TYPE_HAND_TRACKER_CREATE_INFO_EXT, NULL,
+			                                 i == 0 ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT,
+			                                 XR_HAND_JOINT_SET_DEFAULT_EXT};
+			REQUIRE(oxr_xrCreateHandTrackerEXT(app.ses, &hc, &tracker[i]) == XR_SUCCESS);
+		}
+		app.start();
+		XrSpace space[2];
+		for (int i = 0; i < 2; i++) {
+			XrActionSpaceCreateInfo sci = {XR_TYPE_ACTION_SPACE_CREATE_INFO, NULL, grip, side[i],
+			                               {{0, 0, 0, 1}, {0, 0, 0}}};
+			REQUIRE(oxr_xrCreateActionSpace(app.ses, &sci, &space[i]) == XR_SUCCESS);
+		}
+		const auto check = [&](bool left, bool right) {
+			CAPTURE(left, right);
+			app.run(60);
+			const bool controller[2] = {left, right};
+			for (int i = 0; i < 2; i++) {
+				CAPTURE(i);
+				const char *const user = i == 0 ? "/user/hand/left" : "/user/hand/right";
+				CHECK(app.profile(user) == (controller[i] ? kSense : kHandProfile));
+				XrActionStateGetInfo gi = {XR_TYPE_ACTION_STATE_GET_INFO, NULL, grip, side[i]};
+				XrActionStatePose p = {XR_TYPE_ACTION_STATE_POSE};
+				REQUIRE(oxr_xrGetActionStatePose(app.ses, &gi, &p) == XR_SUCCESS);
+				CHECK((p.isActive == XR_TRUE) == controller[i]);
+				gi.action = pinch;
+				XrActionStateFloat f = {XR_TYPE_ACTION_STATE_FLOAT};
+				REQUIRE(oxr_xrGetActionStateFloat(app.ses, &gi, &f) == XR_SUCCESS);
+				CHECK((f.isActive == XR_TRUE) == !controller[i]);
+				XrSpaceLocation loc = {XR_TYPE_SPACE_LOCATION};
+				REQUIRE(oxr_xrLocateSpace(space[i], app.local, os_monotonic_get_ns(), &loc) == XR_SUCCESS);
+				CHECK(((loc.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0) == controller[i]);
+				XrHandJointLocationEXT joint[XR_HAND_JOINT_COUNT_EXT] = {};
+				XrHandJointLocationsEXT out = {XR_TYPE_HAND_JOINT_LOCATIONS_EXT, NULL, XR_FALSE,
+				                               XR_HAND_JOINT_COUNT_EXT, joint};
+				XrHandJointsLocateInfoEXT li = {XR_TYPE_HAND_JOINTS_LOCATE_INFO_EXT, NULL, app.local,
+				                                os_monotonic_get_ns()};
+				REQUIRE(oxr_xrLocateHandJointsEXT(tracker[i], &li, &out) == XR_SUCCESS);
+				CHECK((out.isActive == XR_TRUE) == !controller[i]);
+			}
+		};
+		check(false, false);
+		const bool steps[][2] = {{true, true}, {false, false}, {true, false}, {false, true}, {true, true}, {false, true}, {false, false}};
+		for (const auto &s : steps) {
+			connect(s[0], s[1]);
+			check(s[0], s[1]);
+		}
+	}
+	for (struct xrt_device *&d : g_sense) {
+		u_device_free(d);
+		d = NULL;
+	}
 }
 #endif

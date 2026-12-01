@@ -352,12 +352,15 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 		pt_in.have_picture = comp_multi_passthrough_is_fresh(
 		    now_ns, __atomic_load_n(&msc->passthrough_source->shown_exposure_ns, __ATOMIC_RELAXED));
 	}
+	bool wayvr = false;
 	for (size_t k = 0; k < count; k++) {
 		const bool alpha = array[k]->delivered.data.env_blend_mode == XRT_BLEND_MODE_ALPHA_BLEND;
+		wayvr |= array[k]->xsi.is_wayvr;
 		pt_in.wayvr |= array[k]->xsi.is_wayvr && alpha;
 		pt_in.app |= !array[k]->xsi.is_overlay;
 	}
 	const struct comp_multi_passthrough_output pt = comp_multi_passthrough_update(&msc->passthrough, &pt_in);
+	const bool models_shown = comp_multi_models_shown(wayvr, &pt_in, pt.background);
 	if (pt.want_camera) {
 		msc->passthrough_source->keep_alive(msc->passthrough_source);
 	}
@@ -376,6 +379,9 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 		assert(mc != NULL);
 
 		if (pt.hide_apps && !mc->xsi.is_overlay) {
+			continue;
+		}
+		if (mc->xsi.is_models && !models_shown) {
 			continue;
 		}
 
