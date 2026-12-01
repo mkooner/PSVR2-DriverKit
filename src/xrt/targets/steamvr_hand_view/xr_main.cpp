@@ -931,7 +931,7 @@ private:
 	Track m_track[2] = {Track(true), Track(false)};
 	Side m_side[2];
 	Side::Show m_was[2] = {Side::Show::Nothing, Side::Show::Nothing};
-	const Pose m_rest[2] = {restPose(true), restPose(false)};
+	const Pose m_rest[2] = {bindPose(true), bindPose(false)};
 	bool m_hands = false, m_pinches = false, m_running = false, m_app = false, m_leaving = false, m_done = false;
 #define MEMBER(F) PFN_xr##F F = nullptr;
 	XR_FUNCTIONS(MEMBER)
@@ -999,7 +999,7 @@ main(int argc, char **argv)
 		}
 		// The hands look as in SteamVR's dashboard.
 		const std::string dir = env("XDG_CONFIG_HOME").empty() ? env("HOME") + "/.config" : env("XDG_CONFIG_HOME");
-		const Config config = Config::parse(fileText(dir + "/PSVR2-DriverKit/hand-view.conf"), "shadow");
+		const Config config = Config::parse(fileText(dir + "/PSVR2-DriverKit/hand-view.conf"));
 		{
 			App app(get, config, controllers);
 			if (app.start()) {

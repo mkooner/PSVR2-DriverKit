@@ -22,6 +22,14 @@ struct Push
 };
 static_assert(sizeof(Push) == 128); // what every Vulkan GPU has
 
+//! hand.vert's and hand.frag's.
+struct Uniforms
+{
+	Bone bones[kBones];
+	float joints[20][4]; //!< a right hand's, where the skin was made, and the radius there
+	float up[5][4];      //!< the nails' sides; [0][3]: -1 a left hand
+};
+
 struct ModelPush
 {
 	float clip[16];
@@ -276,7 +284,8 @@ Gpu::init(const Wants &wants)
 	pc.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
 	pc.queueFamilyIndex = family;
 	VK(vkCreateCommandPool(device, &pc, nullptr, &m_pool));
-	VkDescriptorSetLayoutBinding bind = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+	VkDescriptorSetLayoutBinding bind = {0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1,
+	                                     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
 	VkDescriptorSetLayoutCreateInfo lc = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
 	lc.bindingCount = 1;
 	lc.pBindings = &bind;
@@ -309,7 +318,7 @@ Gpu::init(const Wants &wants)
 	VK(vkCreateShaderModule(device, &sc, nullptr, &m_frag));
 
 	for (int hand = 0; hand < 2; hand++) {
-		const Mesh mesh = buildMesh(hand == 0);
+		const Mesh mesh = handMesh(hand == 0);
 		const size_t vb = mesh.vertices.size() * sizeof(Vertex), ib = mesh.indices.size() * sizeof(uint32_t);
 		if (!makeBuffer(vb, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, m_vertices[hand]) ||
 		    !makeBuffer(ib, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, m_indices[hand])) {
@@ -319,9 +328,14 @@ Gpu::init(const Wants &wants)
 		std::memcpy(m_indices[hand].map, mesh.indices.data(), ib);
 		m_count[hand] = (uint32_t)mesh.indices.size();
 		for (Frame &f : m_frames[hand]) {
-			if (!makeBuffer(sizeof(Bone) * kBones, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, f.bones)) {
+			if (!makeBuffer(sizeof(Uniforms), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, f.bones)) {
 				return false;
 			}
+			Uniforms u = {};
+			std::memcpy(u.joints, kHandJoints, sizeof(u.joints));
+			std::memcpy(u.up, kHandUp, sizeof(u.up));
+			u.up[0][3] = hand == 0 ? -1.0f : 1.0f;
+			std::memcpy(f.bones.map, &u, sizeof(u));
 			VkDescriptorSetAllocateInfo sa = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
 			sa.descriptorPool = m_sets;
 			sa.descriptorSetCount = 1;
@@ -447,7 +461,7 @@ Gpu::makePipeline()
 	    {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)},
 	    {2, 0, VK_FORMAT_R8G8B8A8_UINT, offsetof(Vertex, bone)},
 	    {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, weight)},
-	    {4, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, fade)},
+	    {4, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, fade)},
 	};
 	VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
 	vi.vertexBindingDescriptionCount = 1;
@@ -637,7 +651,7 @@ Gpu::draw(int hand, const Bone bones[kBones], const float clip[2][16], const V e
 		p.look[0] = look.opacity, p.look[1] = look.tips ? 1.0f : 0.0f, p.look[2] = look.wrist ? 1.0f : 0.0f;
 		p.look[3] = (float)look.style;
 		std::memcpy(p.glow, look.glow, sizeof(p.glow));
-		if (look.style == 2) {
+		if (look.style == 2 || look.style == 7) {
 			// The back of a slightly larger hand: seen only around the hand itself, the same width everywhere.
 			p.eye[3] = kOutlineM;
 			vkCmdBindPipeline(f.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_outline);
