@@ -8,6 +8,7 @@ mod background;
 mod battery;
 mod theme;
 mod wayvr_bindings;
+mod wayvr_watch;
 
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -196,6 +197,8 @@ fn default_settings() -> Vec<Setting> {
                   "Shows your room through the headset's cameras behind WayVR and over games.", false).monado());
     v.push(value("PSVR2_SKYBOX", "Passthrough sky",
                  "The sky shown until you switch passthrough on with the headset's button.", "lake", true).monado());
+    v.push(toggle("PSVR2_CONTROLLER_MODELS", "Controller Models",
+                  "Shows your controllers, or your hands while a controller is off, in WayVR.", false).monado());
     // The same switch as SteamVR's, but what it does there differs: its own description.
     v.extend(headset_settings(Target::Monado, false).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
@@ -1055,6 +1058,20 @@ fn wayvr_running() -> bool {
         .is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists())
 }
 
+/// WayVR's wrist display clear of the controller models (`down`), or back in WayVR's own place. Not while WayVR runs.
+fn place_wayvr_watch(down: bool) {
+    if wayvr_running() {
+        return;
+    }
+    let Some(dir) = wayvr_bindings::config_dir() else { return };
+    match wayvr_watch::apply(&dir, down) {
+        Ok(true) if down => eprintln!("[WayVR] Wrist display moved down the forearm (Controller Models)."),
+        Ok(true) => eprintln!("[WayVR] Wrist display back in its own place."),
+        Ok(false) => {}
+        Err(e) => eprintln!("[WayVR] Wrist display left as it is: {e}"),
+    }
+}
+
 impl Launcher {
     fn new(wake: background::Wake) -> Self {
         let status = Arc::new(Mutex::new(Status::default()));
@@ -1238,6 +1255,8 @@ impl Launcher {
             self.message = "Stop monado-service first: it holds the headset.".into();
             return;
         }
+        // SteamVR has no controller models of ours.
+        place_wayvr_watch(false);
         let script = Path::new(&self.cfg.test_kit).join("launch-steamvr.sh");
         let log = self.logs_dir().join(format!("launcher-steamvr-{}.log", stamp()));
         let Ok(f) = fs::File::create(&log) else {
@@ -1412,6 +1431,9 @@ impl Launcher {
                 let stdin = c.stdin.take().expect("piped stdin");
                 self.service = Some((c, stdin));
                 self.message = format!("monado-service starting (log {})", log.display());
+                // Before WayVR starts, whoever starts it.
+                let models = self.cfg.settings.iter().any(|s| s.key == "PSVR2_CONTROLLER_MODELS" && s.target == Target::Monado && s.enabled);
+                place_wayvr_watch(models);
                 self.start_wayvr_with_service();
                 // With hand tracking, the controllers being off is what makes the hands work.
                 let hands = self.cfg.settings.iter().any(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == Target::Monado && s.enabled);
