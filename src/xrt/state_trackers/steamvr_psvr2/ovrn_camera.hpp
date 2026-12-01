@@ -79,6 +79,16 @@ public:
 	static constexpr double kDrainMargin = 1.2;
 	//! Pictures sent after the last start over that are too few to matter (the ones under way then).
 	static constexpr uint64_t kDrainMinPictures = 4;
+	/*!
+	 * On a SteamVR that aborts: the buffer is also started over while Room View is closed, where nothing of ours would do
+	 * it (2026-12-01 16:45, 0 pictures sent: not once in 327 s, then the abort). SteamVR's own start alone leaves it some
+	 * 100 MB full. After the start, and then this often; not while the dashboard is open or a game has just changed.
+	 * SteamVR can still abort, it's only rarer.
+	 */
+	static constexpr int64_t kFirstRestartNs = 20 * 1000000000LL;
+	static constexpr int64_t kRestartNs = 120 * 1000000000LL;
+	static constexpr int64_t kStatusNs = 60 * 1000000000LL;
+	static constexpr int64_t kQuietNs = 10 * 1000000000LL; //!< after a game change, a controller added, the dashboard
 	static constexpr int64_t kRoomSetupNs = 180 * 1000000000LL; //!< room setup without an end: over after this
 
 	Camera(Backend *backend, const CameraInfo &info) : m_backend(backend), m_info(info)
@@ -635,6 +645,7 @@ public:
 	void
 	setRoomViewShown(bool on)
 	{
+		openedNow(on);
 		m_wantFull = on;
 		m_gameHidden = !on;
 		updateRate(on ? "Room View shown" : "Room View hidden");
@@ -649,6 +660,7 @@ public:
 	void
 	roomViewButton()
 	{
+		openedNow(!m_wantFull);
 		m_wantFull = !m_wantFull;
 		updateRate(m_wantFull ? "headset button" : "headset button again");
 	}
@@ -672,6 +684,7 @@ public:
 		m_construct = c;
 		if (!first) {
 			m_gameHidden = false;
+			openedNow(c == Construct::On);
 			if (c == Construct::Off) {
 				m_wantFull = false;
 			}
@@ -688,14 +701,19 @@ public:
 	setRoomSetup(bool on, int64_t now)
 	{
 		m_roomSetupUntilNs = on ? now + kRoomSetupNs : 0;
+		m_quietFromNs = now + kQuietNs;
 		updateRate(on ? "room setup" : "room setup done");
 	}
 
-	//! SteamVR is about to upload a lot itself (RunFrame thread): no picture for kUploadPauseNs.
+	//! SteamVR is about to upload a lot itself (RunFrame thread): no picture for kUploadPauseNs, or until Room View is opened.
 	void
 	pauseUploads(int64_t now, const char *why)
 	{
+		if (!m_protect) {
+			return;
+		}
 		m_pauseUntilNs = now + kUploadPauseNs;
+		m_quietFromNs = now + kQuietNs;
 		updateRate(why);
 	}
 
@@ -704,6 +722,25 @@ public:
 	setRingLog(std::string path)
 	{
 		m_ringLog.setPath(std::move(path));
+	}
+
+	/*!
+	 * Whether this SteamVR aborts on a full transfer buffer (RunFrame thread, at the start). One that doesn't needs none
+	 * of what protects from it. One that does has the buffer started over now and then as well (kRestartNs).
+	 */
+	void
+	setAborts(RingLog::Aborts a)
+	{
+		m_protect = a != RingLog::Aborts::No;
+		m_restarts = a == RingLog::Aborts::Yes;
+	}
+
+	//! SteamVR's dashboard (RunFrame thread): it uploads while it's open.
+	void
+	setDashboard(bool open, int64_t now)
+	{
+		m_dashboard = open;
+		m_quietFromNs = now + kQuietNs;
 	}
 
 	//! Once per RunFrame: a pause that is over, room setup that never reported its end, the last pictures' end.
@@ -720,12 +757,28 @@ public:
 		if (m_draining) {
 			if (m_drainUntilNs == 0) {
 				m_drainUntilNs = now + drainNs();
+				m_drainFromNs = now;
+				m_drainFromSeq = m_sequence.load();
 			}
 			const bool wrapped = m_ringLog.wrapped();
 			if (wrapped || now >= m_drainUntilNs) {
+				m_wraps += wrapped ? 1 : 0;
+				m_wrapNs = wrapped ? now : m_wrapNs;
+				const uint64_t sent = m_sequence.load() - m_drainFromSeq;
+				m_full = wrapped ? std::max(0.0, 100.0 * (1.0 - (double)sent * (double)m_frameBytes / RingLog::kRingBytes)) : -1;
+				log("ovrn: transfer buffer: %s after %.1f s, %llu pictures (%.0f MB): it was about %.0f%% full (-1: unknown)\n",
+				    wrapped ? "started over" : "no word of it starting over", (now - m_drainFromNs) * 1e-9,
+				    (unsigned long long)sent, (double)sent * (double)m_frameBytes / 1048576.0, m_full);
+				if (m_restarts && !wrapped) {
+					m_restarts = false; // its log doesn't tell: no use
+					log("ovrn: transfer buffer: no more restarts this session (SteamVR's log doesn't report them)\n");
+				}
 				endDrain(wrapped ? "SteamVR's transfer buffer is at its start" : "SteamVR didn't say its transfer buffer started over");
 			}
+		} else {
+			restartCheck(now);
 		}
+		status(now);
 	}
 
 	/*!
@@ -779,6 +832,15 @@ private:
 		Full,  //!< every one
 	};
 
+	//! Room View opened (RunFrame thread): a pause from before would show black in its place.
+	void
+	openedNow(bool on)
+	{
+		if (on) {
+			m_pauseUntilNs = 0;
+		}
+	}
+
 	//! RunFrame thread: the rate from what Room View, room setup and pauseUploads ask for.
 	void
 	updateRate(const char *why)
@@ -791,10 +853,11 @@ private:
 		} else if (m_construct != Construct::Off) {
 			rate = Rate::Reduced;
 		}
-		if (rate != Rate::None || m_pauseUntilNs != 0) {
+		// Room setup too: its own uploads on top of every picture overflowed the buffer (kSetupRate).
+		if (rate != Rate::None || m_pauseUntilNs != 0 || m_roomSetupUntilNs != 0) {
 			m_draining = false;
 			m_ringLog.close();
-		} else if (!m_draining && m_running.load() && m_sequence.load() > m_drainedSeq + kDrainMinPictures &&
+		} else if (m_protect && !m_draining && m_running.load() && m_sequence.load() > m_drainedSeq + kDrainMinPictures &&
 		           m_ringLog.start()) {
 			m_draining = true;
 			m_drainUntilNs = 0; // from the next frame() on
@@ -807,6 +870,72 @@ private:
 			log("ovrn: camera picture %s (%s)\n",
 			    rate == Rate::Full ? "at the full rate" : (rate == Rate::Reduced ? "at 15 a second" : "not sent"), why);
 		}
+	}
+
+	/*!
+	 * Starts the buffer over with pictures nobody sees (kRestartNs). Once begun it goes on to the end, also if the
+	 * dashboard opens: stopped halfway the buffer would stay nearly full. Only pauseUploads holds it up.
+	 */
+	void
+	restartCheck(int64_t now)
+	{
+		if (!m_restarts || !m_running.load()) {
+			m_restartNs = 0;
+			return;
+		}
+		if (m_restartNs == 0) {
+			m_restartNs = now + kFirstRestartNs;
+		}
+		if (now < m_restartNs || held(now) != nullptr) {
+			return;
+		}
+		m_restartNs = now + kRestartNs;
+		if (m_ringLog.start()) {
+			m_draining = true;
+			m_drainUntilNs = 0;
+			updateRate("starting SteamVR's transfer buffer over");
+		}
+	}
+
+	//! What keeps a restart that's due from beginning (nullptr: nothing).
+	const char *
+	held(int64_t now) const
+	{
+		return m_dashboard                        ? "the dashboard is open"
+		       : m_roomSetupUntilNs != 0          ? "room setup"
+		       : m_pauseUntilNs != 0              ? "SteamVR's own uploads"
+		       : m_rate.load() != Rate::None      ? "pictures are being sent"
+		       : now < m_quietFromNs              ? "a game, controller, the dashboard or room setup just changed"
+		                                          : nullptr;
+	}
+
+	//! Once a minute on a SteamVR that may abort: what there is to know if it does (vrcompositor.txt has the abort itself).
+	void
+	status(int64_t now)
+	{
+		if (!m_protect || !m_running.load()) {
+			return;
+		}
+		if (m_statusNs == 0) {
+			m_statusNs = now;
+			m_statusSeq = m_sequence.load();
+		}
+		if (now - m_statusNs < kStatusNs) {
+			return;
+		}
+		const uint64_t sent = m_sequence.load();
+		const char *why = held(now);
+		const bool due = m_restarts && m_restartNs != 0 && now >= m_restartNs;
+		log("ovrn: transfer buffer: %llu pictures (%.0f MB) sent in the last minute; started over %d times, last %.0f s ago "
+		    "(-1: never), about %.0f%% full then (-1: unknown); restarts %s%s%s; room setting %s, dashboard %s\n",
+		    (unsigned long long)(sent - m_statusSeq), (double)(sent - m_statusSeq) * (double)m_frameBytes / 1048576.0, m_wraps,
+		    m_wrapNs != 0 ? (now - m_wrapNs) * 1e-9 : -1.0, m_full,
+		    !m_restarts ? "off" : (m_draining ? "one under way" : (due ? "one due" : "waiting")),
+		    due && !m_draining && why != nullptr ? ", held back: " : "", due && !m_draining && why != nullptr ? why : "",
+		    m_construct == Construct::On ? "on" : (m_construct == Construct::Off ? "off" : "none"),
+		    m_dashboard ? "open" : "not known to be open");
+		m_statusNs = now;
+		m_statusSeq = sent;
 	}
 
 	//! How long the pictures take to fill the buffer once, with the margin.
@@ -975,6 +1104,15 @@ private:
 	int64_t m_pauseUntilNs = 0;          //!< (RunFrame thread) pauseUploads until then; 0 = not
 	RingLog m_ringLog;                   //!< (RunFrame thread)
 	bool m_draining = false;             //!< (RunFrame thread) Room View is closed, pictures until the buffer wraps
+	bool m_protect = true;               //!< (RunFrame thread) unless this SteamVR is known not to abort
+	bool m_restarts = false;             //!< (RunFrame thread) from here down to m_quietFromNs: restartCheck
+	bool m_dashboard = false;
+	int64_t m_restartNs = 0;   //!< the next one, 0 = not running
+	int64_t m_quietFromNs = 0; //!< not before
+	int64_t m_drainFromNs = 0, m_wrapNs = 0, m_statusNs = 0; //!< (RunFrame thread) for the log, as the rest here
+	uint64_t m_drainFromSeq = 0, m_statusSeq = 0;
+	int m_wraps = 0;
+	double m_full = -1;
 	int64_t m_drainUntilNs = 0;          //!< (RunFrame thread) at the latest; 0 = not set yet
 	uint64_t m_drainedSeq = 0;           //!< (RunFrame thread) m_sequence at the end of the last drain
 	int64_t m_lastDeliveredNs = 0; //!< (worker thread) exposure of the last pair sent to SteamVR

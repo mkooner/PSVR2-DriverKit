@@ -13,6 +13,7 @@
 
 #include <cjson/cJSON.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -38,6 +39,51 @@ public:
 	static std::string
 	defaultPath()
 	{
+		const std::string d = vrpath("log");
+		return d.empty() ? d : d + "/vrcompositor.txt";
+	}
+
+	//! SteamVR's compositor itself (empty: not found).
+	static std::string
+	compositorPath()
+	{
+		const std::string d = vrpath("runtime");
+		return d.empty() ? d : d + "/bin/linux64/vrcompositor";
+	}
+
+	enum class Aborts
+	{
+		No,
+		Yes,
+		Unknown, //!< It couldn't be read.
+	};
+
+	//! Whether this compositor aborts on a full buffer (2.18.4: the text is in it; 2.19.5 makes room, and it isn't).
+	static Aborts
+	aborts(const std::string &compositor)
+	{
+		static constexpr char kText[] = "transfer ring buffer overflow";
+		FILE *f = compositor.empty() ? nullptr : std::fopen(compositor.c_str(), "re");
+		if (f == nullptr) {
+			return Aborts::Unknown;
+		}
+		std::string b(1 << 20, '\0'), tail;
+		bool found = false, any = false;
+		for (size_t n; !found && (n = std::fread(&b[0], 1, b.size(), f)) > 0;) {
+			any = true;
+			tail.append(b, 0, n);
+			found = tail.find(kText) != std::string::npos;
+			tail.erase(0, tail.size() - std::min(tail.size(), sizeof(kText)));
+		}
+		std::fclose(f);
+		return found ? Aborts::Yes : (any ? Aborts::No : Aborts::Unknown);
+	}
+
+private:
+	//! The first directory of a list in openvrpaths.vrpath (empty: none).
+	static std::string
+	vrpath(const char *list)
+	{
 		const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
 		const std::string config = x != nullptr && *x ? x : std::string(h != nullptr ? h : "") + "/.config";
 		std::string text, out;
@@ -49,13 +95,15 @@ public:
 			std::fclose(f);
 		}
 		cJSON *json = cJSON_Parse(text.c_str());
-		const cJSON *dir = cJSON_GetArrayItem(cJSON_GetObjectItem(json, "log"), 0);
+		const cJSON *dir = cJSON_GetArrayItem(cJSON_GetObjectItem(json, list), 0);
 		if (cJSON_IsString(dir)) {
-			out = std::string(dir->valuestring) + "/vrcompositor.txt";
+			out = dir->valuestring;
 		}
 		cJSON_Delete(json);
 		return out;
 	}
+
+public:
 
 	void
 	setPath(std::string path)

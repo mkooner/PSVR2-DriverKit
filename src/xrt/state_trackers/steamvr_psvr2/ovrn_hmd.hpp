@@ -154,6 +154,15 @@ public:
 		}
 	}
 
+	//! SteamVR's dashboard (RunFrame thread), Camera::setDashboard.
+	void
+	setCameraDashboard(bool open, int64_t now)
+	{
+		if (m_camera) {
+			m_camera->setDashboard(open, now);
+		}
+	}
+
 	//! SteamVR is about to upload a lot itself (RunFrame thread), Camera::pauseUploads.
 	void
 	pauseCameraUploads(int64_t now, const char *why)
@@ -725,6 +734,13 @@ private:
 		info.no_images = mode == CameraMode::NoImages;
 		m_camera.reset(new Camera(m_backend, info));
 		m_camera->setRingLog(RingLog::defaultPath());
+		const RingLog::Aborts aborts = RingLog::aborts(RingLog::compositorPath());
+		m_camera->setAborts(aborts);
+		log("ovrn: this SteamVR %s\n",
+		    aborts == RingLog::Aborts::Yes  ? "aborts when its transfer buffer is full: pictures are held back for its uploads, "
+		                                      "the buffer is started over now and then"
+		    : aborts == RingLog::Aborts::No ? "doesn't abort when its transfer buffer is full"
+		                                    : "may abort when its transfer buffer is full (its compositor couldn't be read)");
 		m_camera->setProperties(m_container);
 	}
 
