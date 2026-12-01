@@ -166,7 +166,7 @@ snapshot(const char *path, const Config &c)
 			const M3 r = turn({1, 0, 0}, row >= 4 ? -1.9f : 1.0f) *
 			             (row >= 4 ? turn({0, 0, 1}, 0.0f) : turn({0, 1, 0}, hand == 0 ? -0.25f : 0.25f));
 			poses[hand] = demoPose(hand == 0, bends[row], {hand == 0 ? -0.15f : 0.15f, 1.42f, -0.42f}, r);
-			const Pose rest = restPose(hand == 0);
+			const Pose rest = bindPose(hand == 0);
 			Bone b[kBones];
 			Square sq;
 			float clip[2][16];
@@ -206,7 +206,7 @@ snapshot(const char *path, const Config &c)
 			float clip[2][16];
 			Gpu::Image image;
 			Look look = {{c.rgb[0], c.rgb[1], c.rgb[2]}, c.opacity, 1, c.tips, c.wrist, {}, c.style};
-			bones(restPose(hand == 0), poses[hand], b);
+			bones(bindPose(hand == 0), poses[hand], b);
 			view(poses[hand], eye, {0, 1, 0}, sq, clip);
 			if (!gpu.draw(hand, b, clip, eye, look, image)) {
 				std::fprintf(stderr, "hand view: %s\n", gpu.error.c_str());
@@ -217,7 +217,7 @@ snapshot(const char *path, const Config &c)
 		cpu += share::nowNs() - t0;
 		std::this_thread::sleep_for(std::chrono::microseconds(2000));
 	}
-	const Mesh mesh = buildMesh(false);
+	const Mesh mesh = handMesh(false);
 	std::printf("%s: %zu triangles a hand, %d px an eye, both hands: CPU %.3f ms, GPU %.3f ms a refresh\n",
 	            gpu.name.c_str(), mesh.indices.size() / 3, c.px, cpu * 1e-6 / n, gpu_ms / n);
 	return 0;
@@ -313,7 +313,7 @@ run(const std::string &config_path, const std::string &profile)
 	ClickLog clicks;
 	share::BackWriter back;
 	Shown hands[2] = {Shown(true), Shown(false)};
-	const Pose rest[2] = {restPose(true), restPose(false)};
+	const Pose rest[2] = {bindPose(true), bindPose(false)};
 	for (int h = 0; h < 2; h++) {
 		const std::string key = std::string("psvr2.handview.") + (h == 0 ? "left" : "right");
 		const vr::EVROverlayError oe =
@@ -547,7 +547,7 @@ main(int argc, char **argv)
 	setvbuf(stderr, nullptr, _IOLBF, 0);
 	signal(SIGINT, [](int) { g_stop = true; });
 	signal(SIGTERM, [](int) { g_stop = true; });
-	std::string profile = "glass", snapshot_path, config = configDir() + "/PSVR2-DriverKit/hand-view.conf";
+	std::string profile = "veil", snapshot_path, config = configDir() + "/PSVR2-DriverKit/hand-view.conf";
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		if (a == "--snapshot" && i + 1 < argc) {
@@ -557,7 +557,7 @@ main(int argc, char **argv)
 		} else if (a == "--config" && i + 1 < argc) {
 			config = argv[++i];
 		} else {
-			std::fprintf(stderr, "usage: psvr2-hand-view [--profile glass|shadow|skin] [--config FILE] [--snapshot FILE.ppm]\n");
+			std::fprintf(stderr, "usage: psvr2-hand-view [--profile veil|shadow|glass|skin|natural|clay|shell|ink] [--config FILE] [--snapshot FILE.ppm]\n");
 			return 2;
 		}
 	}
