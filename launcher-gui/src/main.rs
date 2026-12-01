@@ -5,6 +5,7 @@
 //! needs to use Monado, and keeps the driver settings we use (with their defaults) switchable.
 
 mod background;
+mod battery;
 mod theme;
 mod wayvr_bindings;
 
@@ -531,6 +532,8 @@ struct Status {
     right: Option<bool>,
     steamvr: bool,
     service: bool,
+    /// The controllers' charge in percent, left and right (battery.rs).
+    battery: [Option<u8>; 2],
 }
 
 fn usb_present(vid: &str, pid: &str) -> bool {
@@ -914,6 +917,7 @@ fn poll_status() -> Status {
         right,
         steamvr: process_running("vrserver"),
         service: process_running("monado-service"),
+        battery: [None, None], // Launcher::new's battery thread
     }
 }
 
@@ -1056,10 +1060,23 @@ impl Launcher {
         let status = Arc::new(Mutex::new(Status::default()));
         let s2 = status.clone();
         thread::spawn(move || loop {
-            let st = poll_status();
-            *s2.lock().unwrap() = st;
+            let mut st = poll_status();
+            let mut shown = s2.lock().unwrap();
+            st.battery = shown.battery;
+            *shown = st;
+            drop(shown);
             wake.wake();
             thread::sleep(Duration::from_secs(1));
+        });
+        let s3 = status.clone();
+        thread::spawn(move || {
+            let mut batteries = battery::Batteries::new();
+            let driver_runs = || process_running("vrserver") || process_running("monado-service");
+            loop {
+                let charge = batteries.update(&driver_runs);
+                s3.lock().unwrap().battery = charge;
+                thread::sleep(Duration::from_secs(1));
+            }
         });
         Launcher {
             cfg: load_config(),
@@ -2266,9 +2283,9 @@ impl Launcher {
                     // The three tiles share the rest of the row evenly.
                     let gap = ui.spacing().item_spacing.x;
                     let w = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
-                    theme::device(ui, w, self.pictures[0].as_ref(), Some(st.headset), "Headset");
-                    theme::device(ui, w, self.pictures[1].as_ref(), st.left, "Left controller");
-                    theme::device(ui, w, self.pictures[2].as_ref(), st.right, "Right controller");
+                    theme::device(ui, w, self.pictures[0].as_ref(), Some(st.headset), None, "Headset");
+                    theme::device(ui, w, self.pictures[1].as_ref(), st.left, st.battery[0], "Left controller");
+                    theme::device(ui, w, self.pictures[2].as_ref(), st.right, st.battery[1], "Right controller");
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
