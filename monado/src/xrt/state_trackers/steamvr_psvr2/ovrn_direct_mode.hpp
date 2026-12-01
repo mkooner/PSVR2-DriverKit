@@ -41,6 +41,7 @@
 #include "ovrn_steamvr_sync.hpp"
 #include "ovrn_vk_wait.hpp"
 #include "ovrn_frame_recorder.hpp"
+#include "ovrn_direct_room.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -130,6 +131,9 @@ public:
 	 * 0: off.
 	 */
 	double capture_after_s = 0.0;
+
+	//! The cameras in the game's place. Its source is set before start().
+	ovrn::DirectRoom room;
 
 	//! Before start(): the compositor to show the frames with.
 	void
@@ -957,6 +961,7 @@ private:
 				recordFrameLocked(woke, id, display, vsync_ns, p, sync_wait_ns, sync_state, 8);
 				continue;
 			}
+			lookForKey(p);
 			// Build the frame under m_mutex, but hand it to Monado without it: layer_commit renders the whole frame
 			// synchronously (comp_compositor.c), which must not block SteamVR's Present, the clock thread's pose
 			// and vsync, or the pose thread (audit 1).
@@ -1103,7 +1108,9 @@ private:
 	{
 		std::lock_guard<std::mutex> comp_lock(m_compMutex);
 		struct xrt_compositor *xc = &m_out.xcn->base;
-		if (m_last.n == 0) {
+		const ovrn::DirectRoom::Show show = room.frame(os_monotonic_get_ns(), m_last.n);
+		const bool in_room = show != ovrn::DirectRoom::Show::Game;
+		if (m_last.n == 0 && !in_room) {
 			discardFrameLocked(frame_id);
 			return false;
 		}
@@ -1113,21 +1120,26 @@ private:
 		struct xrt_layer_frame_data fd = {};
 		fd.frame_id = frame_id;
 		fd.display_time_ns = display_ns;
-		fd.env_blend_mode = XRT_BLEND_MODE_OPAQUE;
+		fd.env_blend_mode = in_room ? XRT_BLEND_MODE_ALPHA_BLEND : XRT_BLEND_MODE_OPAQUE;
 		if (xrt_comp_layer_begin(xc, &fd) != XRT_SUCCESS) {
 			xrt_comp_discard_frame(xc, frame_id);
 			return false;
 		}
 		int shown = 0;
 		for (int l = 0; l < m_last.n; l++) {
+			if (hidden(show, m_last.d[l])) {
+				shown++;
+				continue;
+			}
 			struct xrt_layer_data d = m_last.d[l];
 			d.timestamp = display_ns;
+			cutOut(show, &d);
 			struct xrt_swapchain *xsc[XRT_MAX_VIEWS] = {m_last.xsc[l][0], m_last.xsc[l][1]};
 			if (xrt_comp_layer_projection(xc, m_out.head, xsc, &d) == XRT_SUCCESS) {
 				shown++;
 			}
 		}
-		return xrt_comp_layer_commit(xc, XRT_GRAPHICS_SYNC_HANDLE_INVALID) == XRT_SUCCESS && shown > 0;
+		return xrt_comp_layer_commit(xc, XRT_GRAPHICS_SYNC_HANDLE_INVALID) == XRT_SUCCESS && (shown > 0 || in_room);
 	}
 
 	//! The frame just shown becomes the one repeatLast shows (its own swapchain references); under m_compMutex.
@@ -1176,18 +1188,26 @@ private:
 			return false;
 		}
 		*out_begun = true;
+		const ovrn::DirectRoom::Show show = room.frame(os_monotonic_get_ns(), prep.n);
+		const bool in_room = show != ovrn::DirectRoom::Show::Game;
 		struct xrt_layer_frame_data fd = {};
 		fd.frame_id = frame_id;
 		fd.display_time_ns = display_ns;
-		fd.env_blend_mode = XRT_BLEND_MODE_OPAQUE;
+		fd.env_blend_mode = in_room ? XRT_BLEND_MODE_ALPHA_BLEND : XRT_BLEND_MODE_OPAQUE;
 		if (xrt_comp_layer_begin(xc, &fd) != XRT_SUCCESS) {
 			xrt_comp_discard_frame(xc, frame_id);
 			return false;
 		}
 		int shown = 0;
 		for (int l = 0; l < prep.n; l++) {
+			if (hidden(show, prep.d[l])) {
+				shown++; // the room is in its place
+				continue;
+			}
 			struct xrt_swapchain *xsc[XRT_MAX_VIEWS] = {prep.xsc[l][0], prep.xsc[l][1]};
-			if (xrt_comp_layer_projection(xc, m_out.head, xsc, &prep.d[l]) == XRT_SUCCESS) {
+			struct xrt_layer_data d = prep.d[l];
+			cutOut(show, &d);
+			if (xrt_comp_layer_projection(xc, m_out.head, xsc, &d) == XRT_SUCCESS) {
 				shown++;
 			}
 		}
@@ -1209,6 +1229,84 @@ private:
 			}
 		}
 		prep->n = 0;
+	}
+
+	//! The game's layer (SteamVR's first, see prepareLocked); the others are blended over it.
+	static bool
+	isScene(const struct xrt_layer_data &d)
+	{
+		return (d.flags & XRT_LAYER_COMPOSITION_BLEND_TEXTURE_SOURCE_ALPHA_BIT) == 0;
+	}
+
+	//! The game's layer is left out: the room is in its place.
+	static bool
+	hidden(ovrn::DirectRoom::Show show, const struct xrt_layer_data &d)
+	{
+		return isScene(d) && (show == ovrn::DirectRoom::Show::Room || show == ovrn::DirectRoom::Show::Over);
+	}
+
+	//! The room behind SteamVR's only picture: the key colour is cut out of it.
+	static void
+	cutOut(ovrn::DirectRoom::Show show, struct xrt_layer_data *d)
+	{
+		if (show == ovrn::DirectRoom::Show::Keyed && isScene(*d)) {
+			// Not blended by its own alpha: what SteamVR or a game left in there isn't meant for this.
+			d->proj.chroma_key = ovrn::roomKey();
+		}
+	}
+
+	//! Looks for the key colour in SteamVR's only picture (DirectRoom::setPixels), after copyLayers.
+	void
+	lookForKey(const Pending &p)
+	{
+		const int64_t t0 = os_monotonic_get_ns();
+		if (!room.wantsPixels(t0, p.n)) {
+			return;
+		}
+		constexpr uint32_t kGrid = 32;
+		std::vector<uint8_t> px;
+		uint32_t format = 0;
+		bool ok = false;
+		if (test_pixels) {
+			ok = test_pixels(&px);
+		} else {
+			uint64_t key = 0;
+			uint32_t w = 0, h = 0;
+			{
+				std::lock_guard<std::mutex> lock(m_mutex);
+				auto it = m_handleToSet.find(p.layers[0].tex[0]);
+				if (it != m_handleToSet.end() && p.dstIndex[0][0] >= 0) {
+					const Set &set = m_sets[it->second];
+					key = dstKey(set.uid, (uint32_t)p.dstIndex[0][0]);
+					w = set.desc.nWidth;
+					h = set.desc.nHeight;
+					format = set.desc.nFormat;
+				}
+			}
+			const bool known = format == 37 || format == 43 || format == 44 || format == 50; // RGBA8 and BGRA8
+			ok = key != 0 && known && m_vk.readGrid(key, w, h, kGrid, &px);
+		}
+		const bool key = room.setPixels(ok ? px : std::vector<uint8_t>());
+		if (m_keyLogs < 8 && (m_keyLogs == 0 || key != m_keyWas)) {
+			m_keyLogs++;
+			m_keyWas = key;
+			const size_t n = px.size() / 4;
+			size_t found = 0;
+			double in[3] = {}, all[3] = {};
+			for (size_t i = 0; i < n; i++) {
+				const bool k = ovrn::DirectRoom::isKey(&px[4 * i]);
+				found += k;
+				for (int c = 0; c < 3; c++) {
+					all[c] += px[4 * i + c];
+					in[c] += k ? px[4 * i + c] : 0;
+				}
+			}
+			const double f = found > 0 ? (double)found : 1, m = n > 0 ? (double)n : 1;
+			ovrn::log("Direct mode: the room's key colour %s SteamVR's picture (%.0f%% of %zu points, there %.0f %.0f %.0f; all "
+			          "%.0f %.0f %.0f; format %u, read in %.2f ms)\n",
+			          key ? "is in" : "isn't in", 100.0 * found / m, n, in[0] / f, in[1] / f, in[2] / f, all[0] / m, all[1] / m,
+			          all[2] / m, format, (os_monotonic_get_ns() - t0) / 1e6);
+		}
 	}
 
 	//! Builds @p prep from @p p's layers (references the swapchains so a set destroyed meanwhile stays valid).
@@ -1569,11 +1667,16 @@ private:
 	uint64_t m_lastSrcKey = 0;           //!< and its source (SteamVR's image)
 	uint64_t m_setUid = 0;
 	bool m_flipWarned = false;
+	int m_keyLogs = 0;                   //!< (frame thread) lookForKey
+	bool m_keyWas = false;
 	Prepared m_last;                     //!< the last frame shown, for repeatLast (under m_compMutex)
 	std::mutex m_compMutex;              //!< serializes calls into Monado's compositor (never held with m_mutex
 	                                     //!< taken after it: m_mutex -> m_compMutex only)
 
 public:
+	//! For tests: the pixels instead of the GPU's (lookForKey).
+	std::function<bool(std::vector<uint8_t> *)> test_pixels;
+
 	//! OVRN_DIRECT_MODE_COPY (default on): copy SteamVR's images into Monado's own swapchains (see importLocked).
 	bool copy_mode = true;
 

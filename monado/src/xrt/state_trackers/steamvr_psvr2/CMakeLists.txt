@@ -22,6 +22,7 @@ add_library(
 	ovrn_provider.cpp
 	ovrn_ring_log.hpp
 	ovrn_room.cpp
+	ovrn_direct_room.hpp
 	ovrn_room.hpp
 	ovrn_room_log.hpp
 	ovrn_room_state.hpp

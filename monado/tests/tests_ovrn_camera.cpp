@@ -558,6 +558,183 @@ TEST_CASE("ovrn camera: closed, the pictures go on until SteamVR's transfer buff
 	cam.shutdown();
 }
 
+TEST_CASE("ring log: whether a compositor aborts on a full buffer")
+{
+	LogFile with, without;
+	const std::string filler((1 << 20) - 12, 'x'); // the text across the end of the first block read
+	with.add((filler + "Vulkan transfer ring buffer overflow; transfer size %u!\n" + filler).c_str());
+	without.add((filler + "No room in the transfer ring buffer for a %u byte upload; creating a staging buffer").c_str());
+	using Aborts = ovrn::RingLog::Aborts;
+	LogFile empty;
+	CHECK(ovrn::RingLog::aborts(with.path) == Aborts::Yes);
+	CHECK(ovrn::RingLog::aborts(without.path) == Aborts::No);
+	CHECK(ovrn::RingLog::aborts(empty.path) == Aborts::Unknown);
+	CHECK(ovrn::RingLog::aborts("") == Aborts::Unknown);
+	CHECK(ovrn::RingLog::aborts("/nonexistent/vrcompositor") == Aborts::Unknown);
+}
+
+TEST_CASE("ovrn camera: on a SteamVR that aborts, the transfer buffer is started over with Room View closed")
+{
+	LogFile file;
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	cam.setRingLog(file.path);
+	auto rate = [&] { return cam.deliveryRate() > 59.0 ? 60 : (cam.deliveryRate() > 0.0 ? 15 : 0); };
+	const int64_t ms = 1000000, s = 1000 * ms;
+	int64_t now = 100 * s;
+	// How long until pictures go, -1: not within that time.
+	auto until = [&](int64_t most) {
+		for (const int64_t from = now; now - from <= most; now += 100 * ms) {
+			cam.frame(now);
+			if (rate() != 0) {
+				return (now - from) / s;
+			}
+		}
+		return (int64_t)-1;
+	};
+	auto wrap = [&] {
+		file.add(kWrap);
+		cam.frame(now += 16 * ms);
+		return rate() == 0;
+	};
+	cam.constructRoomView(true, false);
+	cam.readerCheck(true, now);
+
+	CHECK(until(600 * s) == -1); // not on a SteamVR that doesn't
+	cam.setAborts(ovrn::RingLog::Aborts::Unknown);
+	CHECK(until(600 * s) == -1);
+	cam.setAborts(ovrn::RingLog::Aborts::Yes);
+	CHECK(until(600 * s) == 20);
+	CHECK(rate() == 60);
+	CHECK(wrap());
+	const int64_t next = until(600 * s); // from its beginning
+	CHECK(next >= 118);
+	CHECK(next <= 120);
+
+	// The dashboard opens meanwhile: to the end, it isn't left nearly full.
+	cam.setDashboard(true, now);
+	cam.frame(now += 100 * ms);
+	CHECK(rate() == 60);
+	CHECK(wrap());
+	CHECK(until(600 * s) == -1); // none while it's open
+	cam.setDashboard(false, now);
+	const int64_t quiet = until(600 * s);
+	CHECK(quiet >= 9);
+	CHECK(quiet <= 10);
+
+	// A game starts: stops at once, and to the end after that.
+	send(backend, 8);
+	cam.pauseUploads(now, "test");
+	CHECK(rate() == 0);
+	cam.frame(now += ovrn::Camera::kUploadPauseNs + ms);
+	CHECK(rate() == 60);
+	CHECK(wrap());
+
+	// Room View opened and closed is as before.
+	cam.constructRoomView(true, true);
+	CHECK(rate() == 60);
+	CHECK_FALSE(wrap());
+	send(backend, 8);
+	cam.constructRoomView(true, false);
+	CHECK(rate() == 60);
+	cam.frame(now += 16 * ms);
+	CHECK(wrap());
+
+	// Its log doesn't say: once, and not again.
+	CHECK(until(600 * s) >= 0);
+	for (const int64_t from = now; rate() == 60 && now - from < 10 * s;) {
+		cam.frame(now += 16 * ms);
+	}
+	CHECK(rate() == 0);
+	CHECK(until(600 * s) == -1);
+	cam.shutdown();
+}
+
+TEST_CASE("ovrn camera: room setup stops a restart of the transfer buffer at once")
+{
+	LogFile file;
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	cam.setRingLog(file.path);
+	cam.setAborts(ovrn::RingLog::Aborts::Yes);
+	const int64_t s = 1000000000;
+	int64_t now = 100 * s;
+	cam.constructRoomView(true, false);
+	cam.readerCheck(true, now);
+	for (int i = 0; i < 300 && cam.deliveryRate() == 0.0; i++) {
+		cam.frame(now += s / 10);
+	}
+	REQUIRE(cam.deliveryRate() > 59.0);
+	send(backend, 8);
+	cam.setRoomSetup(true, now);
+	CHECK(cam.deliveryRate() == 0.0);
+	for (int i = 0; i < 300; i++) {
+		cam.frame(now += s / 10);
+		REQUIRE(cam.deliveryRate() == 0.0);
+	}
+	// Done: it isn't left nearly full.
+	cam.setRoomSetup(false, now);
+	CHECK(cam.deliveryRate() > 59.0);
+	file.add(kWrap);
+	cam.frame(now += s / 10);
+	CHECK(cam.deliveryRate() == 0.0);
+	// Opened in it: at most 15 a second, as before.
+	cam.setRoomSetup(true, now);
+	cam.constructRoomView(true, true);
+	CHECK(cam.deliveryRate() > 14.0);
+	CHECK(cam.deliveryRate() < 15.1);
+	cam.shutdown();
+}
+
+TEST_CASE("ovrn camera: Room View opened during a pause shows the pictures at once")
+{
+	using Aborts = ovrn::RingLog::Aborts;
+	const int64_t s = 1000000000;
+	for (Aborts a : {Aborts::No, Aborts::Yes, Aborts::Unknown}) {
+		for (int how = 0; how < 3; how++) { // the dashboard's setting, the headset button, a game's event
+			CAPTURE((int)a, how);
+			LogFile file;
+			FakeBackend backend;
+			ovrn::Camera cam(&backend, info());
+			cam.setRingLog(file.path);
+			cam.setAborts(a);
+			auto open = [&](bool on) {
+				if (how == 0) {
+					cam.constructRoomView(true, on);
+				} else if (how == 1) {
+					cam.roomViewButton();
+				} else {
+					cam.setRoomViewShown(on);
+				}
+			};
+			cam.constructRoomView(true, false);
+			cam.readerCheck(true, 1 * s);
+			cam.pauseUploads(1 * s, "test"); // a program connects, then Room View is opened (2026-12-01 10:14:58)
+			cam.frame(1 * s + s / 2);
+			CHECK(cam.deliveryRate() == 0.0);
+			open(true);
+			CHECK(cam.deliveryRate() > 59.0);
+			cam.constructRoomView(true, how == 0); // read once a second: still open
+			cam.frame(2 * s);
+			CHECK(cam.deliveryRate() > 59.0);
+
+			// A game starts while it's open: held back only on a SteamVR that may abort, and reading the setting again
+			// doesn't end that.
+			cam.pauseUploads(3 * s, "test");
+			cam.constructRoomView(true, how == 0);
+			CHECK((cam.deliveryRate() > 59.0) == (a == Aborts::No));
+			cam.frame(3 * s + ovrn::Camera::kUploadPauseNs);
+			CHECK(cam.deliveryRate() > 59.0);
+
+			// Closed: nothing to wait for on one that doesn't abort.
+			send(backend, 8);
+			open(false);
+			CHECK((cam.deliveryRate() == 0.0) == (a == Aborts::No));
+			cam.shutdown();
+		}
+	}
+}
+
 TEST_CASE("ovrn camera: streams while SteamVR's frame queue has a reader (Room View never calls StartVideoStream)")
 {
 	FakeBackend backend;
@@ -668,14 +845,14 @@ TEST_CASE("ovrn camera: the headset button gives the full rate without SteamVR's
 	cam.frame(2 * s + ovrn::Camera::kUploadPauseNs);
 	CHECK(full());
 	CHECK(cam.deliveryCheck(3 * s)); // the full 60 a second again
-	// Hidden during a pause stays hidden after it; shown during one is shown after it.
+	// Hidden during a pause stays hidden after it; shown during one is shown at once (black until it was over, before).
 	cam.pauseUploads(4 * s, "test");
 	cam.roomViewButton();
 	cam.frame(4 * s + ovrn::Camera::kUploadPauseNs);
 	CHECK(cam.deliveryRate() == 0.0);
 	cam.pauseUploads(5 * s, "test");
 	cam.roomViewButton();
-	CHECK(cam.deliveryRate() == 0.0);
+	CHECK(full());
 	cam.frame(5 * s + ovrn::Camera::kUploadPauseNs);
 	CHECK(full());
 
