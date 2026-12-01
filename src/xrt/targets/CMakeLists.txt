@@ -44,6 +44,10 @@ if(XRT_FEATURE_SERVICE AND XRT_FEATURE_OPENXR)
 	endif()
 endif()
 
+if(XRT_FEATURE_RECOLOR_CAMERA)
+	add_subdirectory(recolor)
+endif()
+
 if(XRT_FEATURE_STEAMVR_PLUGIN)
 	add_subdirectory(steamvr_psvr2)
 	add_subdirectory(steamvr_hand_view)

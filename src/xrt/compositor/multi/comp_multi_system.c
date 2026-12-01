@@ -365,11 +365,18 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 		msc->passthrough_source->keep_alive(msc->passthrough_source);
 	}
 
+	enum xrt_background background = pt.background;
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	if (background == XRT_BACKGROUND_CAMERA && pt_in.app && pt_in.alpha_blend && !pt.hide_apps) {
+		background = XRT_BACKGROUND_CAMERA_MIXED;
+	}
+#endif
+
 	const struct xrt_layer_frame_data data = {
 	    .frame_id = system_frame_id,
 	    .display_time_ns = display_time_ns,
 	    .env_blend_mode = blend_mode,
-	    .background = pt.background,
+	    .background = background,
 	};
 	xrt_comp_layer_begin(xc, &data);
 
