@@ -12,7 +12,7 @@ body:
       value: |
         ## 📄 Your logs are required
         **Bug reports without logs can't be looked at.** Make the problem happen, close SteamVR or stop Monado, then find
-        your logs below and drag them into the **Logs** box.
+        your logs below and upload them in the **Logs** field. A report without a log file is closed automatically.
 
         | What went wrong | Logs folder | Files to attach |
         |---|---|---|
@@ -22,7 +22,7 @@ body:
         | **Monado, started from a terminal** | none: it prints to the terminal | add `2>&1 \| tee ~/monado.log` to the end of the command you start it with, then attach `monado.log` from your home folder |
         | **WayVR** | `~/.local/share/PSVR2-DriverKit/kit/logs/` | the newest `wayvr-*.log`, **and** the SteamVR or Monado logs above |
         | **Compile Driver fails** | `~/.local/share/PSVR2-DriverKit/` | `compile-output.log`, `configure.log`, `compile.log`, `download.log`, `driverkit-build.log`, `bundle.log` (those you have) |
-        | **DriverKit doesn't start, or Install dependencies fails** | none | start DriverKit from a terminal, or copy the message it shows, and paste that text into the **Logs** box |
+        | **DriverKit doesn't start, or Install dependencies fails** | none | start DriverKit from a terminal with `2>&1 \| tee ~/driverkit.log` at the end of the command, or save the message it shows as a text file, and upload that file |
 
         - **SteamVR crashes or our driver doesn't load?** Start SteamVR from DriverKit (Launcher → **Start SteamVR**) and attach those logs: they say the most.
         - **Changed the install location** on the Compile Driver tab? The folders are inside it instead: `kit/logs` and the compile logs.
@@ -35,21 +35,14 @@ body:
         cd ~/.local/share/PSVR2-DriverKit/kit/logs && ls -t | grep -E '\.(log|txt)$' | head -20 | tar czf ~/psvr2-logs.tar.gz -T -
         ```
         Issues are public, and logs contain your user name in paths, device serial numbers, Bluetooth addresses and your local network address. Edit out what you don't want to share.
-  - type: textarea
+  - type: upload
     id: logs
     attributes:
-      label: Logs (required)
-      description: "Drag your log files, or a zip or tar.gz of them, here. The table above says where they are."
-      placeholder: "Drag your logs here"
+      label: Logs
+      description: "The log files from the run where the problem happened, or a zip or tar.gz of them. The table above says where they are."
     validations:
       required: true
-  - type: checkboxes
-    id: logs-attached
-    attributes:
-      label: Logs attached
-      options:
-        - label: "I attached the logs from the run where the problem happened (or pasted the error text, if no log was written)."
-          required: true
+      accept: ".log,.txt,.zip,.gz,.tar.gz"
   - type: textarea
     id: what
     attributes:

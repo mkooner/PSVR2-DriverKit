@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A bug report needs its logs. GitHub requires them only in the form on its website, so every issue is checked here,
+"""A bug report needs its logs. GitHub requires the upload only in the form on its website, so every issue is checked here,
 however it was created: one without a log is closed, and opened again once its author adds one.
 
 An idea from the feature request form is left alone (GitHub's form sets its label; a visitor can't). So are issues the
@@ -16,28 +16,15 @@ import urllib.request
 MARK = "<!-- issue-logs -->"
 NEEDS, OK, IDEA = "needs-logs", "logs-ok", "enhancement"
 FORM = "https://github.com/{repo}/issues/new?template=bug_report.yml"
-MIN_LINES = 5  # of a pasted log
 
 ATTACHED = re.compile(
     r"https://github\.com/(?:user-attachments/files/\d+|[\w.-]+/[\w.-]+/files/\d+)/"
-    r"[^\s()<>\[\]\"']+\.(?:log|txt|zip|gz|tgz|xz|zst|7z|bz2|tar)(?=$|[\s()<>\[\]\"',;])", re.I)
+    r"[^\s()<>\[\]\"']+\.(?:log|txt|zip|gz)(?=$|[\s()<>\[\]\"',;])", re.I)
 COMMENTED_OUT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
-# What our logs, SteamVR's, WayVR's, compilers, package managers and the kernel print.
-LINE = re.compile(
-    r"^\W{0,3}(?:"
-    r"\w{3} \w{3} +\d{1,2} \d{4} \d\d:\d\d:\d\d|\w{3} +\d{1,2} \d\d:\d\d:\d\d |\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d|"
-    r"\[ *\d+\.\d{3,}\]|\[\d+/\d+\] |"
-    r"(?:TRACE|DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b ?[\[:]|STEP \d+/\d+|\[(?:ok|--|\?\?|!!)\] |"
-    r"CMake (?:Error|Warning)|-- \S|[^\s:]+\.(?:c|cc|cpp|h|hpp|rs|py|sh):\d+|(?:fatal )?error(?:\[E\d+\])?: |"
-    r"(?:/usr/bin/)?ld: |make: |ninja: |FAILED: |Traceback |thread '|error while loading)")
-
 
 def has_log(text):
-    """Whether @text has an attached log, or a pasted one."""
-    text = COMMENTED_OUT.sub("", text or "")
-    if ATTACHED.search(text):
-        return True
-    return len({line.strip() for line in text.splitlines() if LINE.match(line.strip())}) >= MIN_LINES
+    """Whether a log file is attached to @text. Pasted text doesn't count."""
+    return ATTACHED.search(COMMENTED_OUT.sub("", text or "")) is not None
 
 
 def decide(issue, texts, owner, sender, comments=()):
@@ -99,9 +86,9 @@ def run(event, repo, api):
         api.call("POST", f"/issues/{number}/labels", {"labels": [NEEDS]})
         if not any(MARK in (b or "") for b in said):
             api.call("POST", f"/issues/{number}/comments", {"body": MARK + "\n" + (
-                "Closed automatically: **there are no logs in this report**, and without them we can't look into it.\n\n"
-                "**Add them and it opens again by itself:** drag the log files (or a zip or tar.gz of them) into a comment "
-                "here, or edit the report. Quoting a few lines isn't enough. "
+                "Closed automatically: **there is no log file in this report**, and without them we can't look into it.\n\n"
+                "**Add one and it opens again by itself:** drag the log files (`.log`, `.txt`, or a `.zip` or `.tar.gz` of them) into "
+                "a comment here. Pasted text doesn't count. "
                 f"[The bug report form]({FORM.format(repo=repo)}) says which files to attach and where they are.\n\n"
                 "Logs contain your user name, device serial numbers and addresses: edit out what you don't want to "
                 f"share. A new idea goes in the [feature request form](https://github.com/{repo}/issues/new?template="
