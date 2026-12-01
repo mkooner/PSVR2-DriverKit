@@ -99,6 +99,15 @@ t_builder_psvr2_set_service_hotplug(bool enable)
 	service_hotplug = enable;
 }
 
+//! Set by the SteamVR plugin in direct mode.
+static bool force_passthrough = false;
+
+void
+t_builder_psvr2_set_passthrough(bool enable)
+{
+	force_passthrough = enable;
+}
+
 //! See t_builder_psvr2_get_sense_addresses. Written by the builder, then by the hotplug thread.
 static char sense_addresses[2][18];
 
@@ -268,8 +277,8 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		pb->timing_event_source = psvr2_hmd_get_timing_event_source((struct psvr2_hmd *)head_xdev);
 		xsysd->static_xdevs[xsysd->static_xdev_count++] = head_xdev;
 
-		// monado-service only: the SteamVR plugin has its own camera path.
-		if (service_hotplug && debug_get_bool_option_psvr2_passthrough() &&
+		// The SteamVR plugin has its own camera path, except in direct mode.
+		if ((force_passthrough || (service_hotplug && debug_get_bool_option_psvr2_passthrough())) &&
 		    !psvr2_hmd_enable_passthrough(head_xdev)) {
 			PSVR2_ERROR(pb, "PS VR2 passthrough couldn't be set up, OpenXR apps get none");
 		}

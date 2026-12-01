@@ -643,13 +643,21 @@ private:
 	bool
 	readPixelLocked(VkImage image, uint8_t out[4], bool external)
 	{
+		return readPixelsLocked(image, {{0, 0}}, out, external);
+	}
+
+	//! The pixels at @p at, 4 bytes each.
+	bool
+	readPixelsLocked(VkImage image, const std::vector<VkOffset2D> &at, uint8_t *out, bool external)
+	{
+		const VkDeviceSize bytes = 4 * (VkDeviceSize)at.size();
 		if (m_busy && vkWaitForFences(m_dev, 1, &m_fence, VK_TRUE, 1000000000ull) != VK_SUCCESS) {
 			return false;
 		}
 		m_busy = false;
 		VkBufferCreateInfo bci = {};
 		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-		bci.size = 4;
+		bci.size = bytes;
 		bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 		VkBuffer buf = VK_NULL_HANDLE;
 		VkDeviceMemory mem = VK_NULL_HANDLE;
@@ -688,10 +696,15 @@ private:
 			b.image = image;
 			vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL,
 			                     0, NULL, 1, &b);
-			VkBufferImageCopy reg = {};
-			reg.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-			reg.imageExtent = {1, 1, 1};
-			vkCmdCopyImageToBuffer(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &reg);
+			std::vector<VkBufferImageCopy> regs(at.size());
+			for (size_t i = 0; i < at.size(); i++) {
+				regs[i] = {};
+				regs[i].bufferOffset = 4 * i;
+				regs[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+				regs[i].imageOffset = {at[i].x, at[i].y, 0};
+				regs[i].imageExtent = {1, 1, 1};
+			}
+			vkCmdCopyImageToBuffer(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, (uint32_t)regs.size(), regs.data());
 			b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
 			b.dstAccessMask = 0;
 			b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -708,8 +721,8 @@ private:
 			ok = vkQueueSubmit(m_queue, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS && vkQueueWaitIdle(m_queue) == VK_SUCCESS;
 			if (ok) {
 				void *data = NULL;
-				vkMapMemory(m_dev, mem, 0, 4, 0, &data);
-				memcpy(out, data, 4);
+				vkMapMemory(m_dev, mem, 0, bytes, 0, &data);
+				memcpy(out, data, bytes);
 				vkUnmapMemory(m_dev, mem);
 			}
 		}
@@ -721,6 +734,25 @@ private:
 	}
 
 public:
+
+	//! @p n x @p n pixels spread evenly over an image copy() wrote (RGBA8), top left first.
+	bool
+	readGrid(uint64_t dst_key, uint32_t w, uint32_t h, uint32_t n, std::vector<uint8_t> *out)
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		auto it = m_dstImgs.find(dst_key);
+		if (it == m_dstImgs.end() || w < n || h < n) {
+			return false;
+		}
+		std::vector<VkOffset2D> at;
+		for (uint32_t y = 0; y < n; y++) {
+			for (uint32_t x = 0; x < n; x++) {
+				at.push_back({(int32_t)((2 * x + 1) * w / (2 * n)), (int32_t)((2 * y + 1) * h / (2 * n))});
+			}
+		}
+		out->resize(at.size() * 4);
+		return readPixelsLocked(it->second.image, at, out->data(), false);
+	}
 
 	//! Drops imported semaphores (SteamVR destroyed their textures).
 	void
