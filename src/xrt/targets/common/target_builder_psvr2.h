@@ -22,6 +22,13 @@ void
 t_builder_psvr2_set_service_hotplug(bool enable);
 
 /*!
+ * The headset's cameras for the compositor without PSVR2_PASSTHROUGH: call before the system is created. For the SteamVR
+ * plugin's direct mode, where Monado's compositor shows them.
+ */
+void
+t_builder_psvr2_set_passthrough(bool enable);
+
+/*!
  * The Bluetooth addresses ("88:03:4C:C1:17:6F") of the Sense controllers used since the start, left and right, those that
  * connected later included; empty for a side that had none. Once the system is destroyed.
  */

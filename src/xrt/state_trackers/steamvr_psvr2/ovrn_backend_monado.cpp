@@ -37,6 +37,7 @@
 #ifdef XRT_BUILD_DRIVER_PSVR2
 #include "ovrn_camera_fit.hpp"
 #include "psvr2/psvr2_interface.h"
+#include "../../targets/common/target_builder_psvr2.h"
 #include "psvr2/psvr2_hand_tracking.h"
 #include "tracking/t_hand_tracking.h"
 #endif
@@ -279,12 +280,24 @@ public:
 		// Devices only (SteamVR owns the display), except in driver direct mode: then with Monado's compositor too.
 		std::string direct_source;
 		const bool direct = direct_mode_wanted(&direct_source);
+#ifdef XRT_BUILD_DRIVER_PSVR2
+		// The cameras for that compositor (DirectRoom), without WayVR's sky.
+		std::string camera_source, camera_invalid;
+		const bool room = direct && camera_mode(&camera_source, &camera_invalid) == CameraMode::On;
+		t_builder_psvr2_set_passthrough(room);
+		if (room) {
+			setenv("PSVR2_SKYBOX", "none", 1);
+		}
+#endif
 		xrt_result_t xret = xrt_instance_create_system(m_xinst, &m_xsys, &m_xsysd, &m_xso, direct ? &m_xsysc : NULL);
 		if (direct && (xret < 0 || m_xsysc == NULL)) {
 			ovrd_log("ovrn: direct mode (%s): Monado's compositor didn't start (%d), SteamVR drives the display as "
 			         "usual\n",
 			         direct_source.c_str(), (int)xret);
 			destroySystem();
+#ifdef XRT_BUILD_DRIVER_PSVR2
+			t_builder_psvr2_set_passthrough(false);
+#endif
 			xret = xrt_instance_create_system(m_xinst, &m_xsys, &m_xsysd, &m_xso, NULL);
 		}
 		if (xret < 0 || m_xsysd == NULL || m_xsysd->static_roles.head == NULL || m_xsysd->static_roles.head->hmd == NULL) {
@@ -1560,6 +1573,9 @@ private:
 			out.eye_in_head[e] = toXrt(m_eyes[e]);
 		}
 		dm.setOutput(out);
+		dm.room.setSource(m_head->hmd->passthrough);
+		ovrd_log("ovrn: headset cameras in direct mode: %s\n",
+		         dm.room.available() ? "shown by Monado's compositor (the headset's button)" : "none");
 		ovrd_log("ovrn: direct mode on (%s): Monado's compositor shows SteamVR's frames on the headset\n",
 		         source.c_str());
 	}

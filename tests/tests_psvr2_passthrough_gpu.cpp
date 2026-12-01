@@ -25,8 +25,10 @@
 #include "render/render_interface.h"
 #include "util/comp_layer_accum.h"
 #include "util/comp_render.h"
+#include "util/comp_swapchain.h"
 #include "util/comp_vulkan.h"
 
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -565,6 +567,148 @@ TEST_CASE("Passthrough: the sky pictures are there, 6144x3072, and the choice fa
 		CHECK(rgba == nullptr);
 #endif
 		free(rgba);
+	}
+}
+
+#include "../src/xrt/state_trackers/steamvr_psvr2/ovrn_direct_room.hpp"
+
+namespace {
+//! A picture of SteamVR's as direct mode hands it over: an sRGB image of 4 x 4 plain squares, the view's 90 degrees.
+struct Squares
+{
+	Gpu &g;
+	VkImage image = VK_NULL_HANDLE;
+	VkDeviceMemory memory = VK_NULL_HANDLE;
+	VkImageView view = VK_NULL_HANDLE, solid = VK_NULL_HANDLE;
+	struct comp_swapchain sc = {};
+	Squares(Gpu &gpu, const std::vector<std::array<uint8_t, 3>> &colours, uint8_t alpha) : g(gpu)
+	{
+		vk_bundle *vk = &g.vk;
+		const VkExtent2D e = {256, 256};
+		const VkFormat f = VK_FORMAT_R8G8B8A8_SRGB;
+		const VkImageSubresourceRange r = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+		REQUIRE(vk_create_image_simple(vk, e, f, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &memory, &image) ==
+		        VK_SUCCESS);
+		REQUIRE(vk_create_view(vk, image, VK_IMAGE_VIEW_TYPE_2D, f, r, &view) == VK_SUCCESS);
+		const VkComponentMapping one = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B,
+		                                VK_COMPONENT_SWIZZLE_ONE};
+		REQUIRE(vk_create_view_swizzle(vk, image, VK_IMAGE_VIEW_TYPE_2D, f, r, one, &solid) == VK_SUCCESS);
+		VkBufferCreateInfo bi = {};
+		bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bi.size = 256 * 256 * 4;
+		bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		VkBuffer b = VK_NULL_HANDLE;
+		VkDeviceMemory m = VK_NULL_HANDLE;
+		REQUIRE(vk->vkCreateBuffer(vk->device, &bi, nullptr, &b) == VK_SUCCESS);
+		VkMemoryRequirements req;
+		vk->vkGetBufferMemoryRequirements(vk->device, b, &req);
+		VkMemoryAllocateInfo ai = {};
+		ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+		ai.allocationSize = req.size;
+		REQUIRE(vk_get_memory_type(vk, req.memoryTypeBits,
+		                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &ai.memoryTypeIndex));
+		REQUIRE(vk->vkAllocateMemory(vk->device, &ai, nullptr, &m) == VK_SUCCESS);
+		REQUIRE(vk->vkBindBufferMemory(vk->device, b, m, 0) == VK_SUCCESS);
+		uint8_t *p = nullptr;
+		REQUIRE(vk->vkMapMemory(vk->device, m, 0, VK_WHOLE_SIZE, 0, (void **)&p) == VK_SUCCESS);
+		for (int y = 0; y < 256; y++) {
+			for (int x = 0; x < 256; x++) {
+				const auto &c = colours[(size_t)(y / 64 * 4 + x / 64)];
+				const uint8_t px[4] = {c[0], c[1], c[2], alpha};
+				memcpy(p + 4 * (y * 256 + x), px, 4);
+			}
+		}
+		vk->vkUnmapMemory(vk->device, m);
+		VkCommandBuffer cmd = VK_NULL_HANDLE;
+		vk_cmd_pool_lock(&g.pool);
+		REQUIRE(vk_cmd_pool_create_and_begin_cmd_buffer_locked(vk, &g.pool, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, &cmd) ==
+		        VK_SUCCESS);
+		vk_cmd_image_barrier_locked(vk, cmd, image, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+		                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+		                            VK_PIPELINE_STAGE_TRANSFER_BIT, r);
+		VkBufferImageCopy c = {};
+		c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+		c.imageExtent = {256, 256, 1};
+		vk->vkCmdCopyBufferToImage(cmd, b, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+		vk_cmd_image_barrier_locked(vk, cmd, image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+		                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+		                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, r);
+		REQUIRE(vk_cmd_pool_end_submit_wait_and_free_cmd_buffer_locked(vk, &g.pool, cmd) == VK_SUCCESS);
+		vk_cmd_pool_unlock(&g.pool);
+		vk->vkDestroyBuffer(vk->device, b, nullptr);
+		vk->vkFreeMemory(vk->device, m, nullptr);
+		sc.images[0].views.alpha = &view;
+		sc.images[0].views.no_alpha = &solid;
+		sc.images[0].array_size = 1;
+	}
+	~Squares()
+	{
+		g.vk.vkDeviceWaitIdle(g.vk.device);
+		g.vk.vkDestroyImageView(g.vk.device, view, nullptr);
+		g.vk.vkDestroyImageView(g.vk.device, solid, nullptr);
+		g.vk.vkDestroyImage(g.vk.device, image, nullptr);
+		g.vk.vkFreeMemory(g.vk.device, memory, nullptr);
+	}
+	comp_layer
+	layer(const xrt_pose &eye, bool keyed)
+	{
+		comp_layer l = {};
+		l.sc_array[0] = l.sc_array[1] = &sc.base.base;
+		l.data.type = XRT_LAYER_PROJECTION;
+		l.data.view_count = 2;
+		l.data.color_scale = {1, 1, 1, 1};
+		const float q = (float)(M_PI / 4);
+		for (int e = 0; e < 2; e++) {
+			l.data.proj.v[e].fov = {-q, q, q, -q};
+			l.data.proj.v[e].pose = eye;
+			l.data.proj.v[e].sub.norm_rect = {0, 0, 1, 1};
+		}
+		if (keyed) {
+			l.data.proj.chroma_key = ovrn::roomKey();
+		}
+		return l;
+	}
+};
+} // namespace
+
+TEST_CASE("Direct mode: the key colour becomes the room, everything else stays, both eyes")
+{
+	NEED_GPU(g);
+	const std::vector<std::array<uint8_t, 3>> c = {
+	    {255, 0, 255}, {128, 0, 128}, {200, 8, 195}, {90, 0, 88},   // the key, dimmed too
+	    {0, 0, 0},     {255, 255, 255}, {40, 45, 60}, {23, 26, 33}, // the dashboard's
+	    {26, 159, 255}, {0, 120, 0},   {255, 60, 60}, {255, 200, 0}, {128, 128, 128}, {27, 40, 56}, {102, 192, 244}, {190, 238, 17}};
+	const uint8_t alpha = GENERATE(255, 0, 100); // whatever SteamVR or a game left in it
+	CAPTURE((int)alpha);
+	Squares s(g, c, alpha);
+	const uint16_t tone = 9000; // the room: plain grey
+	const std::vector<uint16_t> p(2 * kEye * kEye, tone);
+	const int room = srgb(tone);
+	auto f = frame_of(p);
+	for (int i = 0; i < 3; i++) {
+		(void)g.layers(XRT_BACKGROUND_CAMERA);
+		g.source.sink(g.source.user, &f);
+	}
+	for (uint32_t eye = 0; eye < 2; eye++) {
+		const xrt_pose at_eye = {{0, 0, 0, 1}, {eye ? 0.04f : -0.04f, 1.6f, 0}};
+		std::vector<comp_layer> layers = list(*g.layers(XRT_BACKGROUND_CAMERA));
+		layers.push_back(s.layer(at_eye, true));
+		const auto img = g.render(layers, eye, at_eye);
+		for (int i = 0; i < 16; i++) {
+			// The squares' centres; the view is 90 degrees as the picture.
+			const size_t x = (size_t)(i % 4) * 128 + 64, y = (size_t)(i / 4) * 128 + 64, o = 4 * (y * kSize + x);
+			CAPTURE(eye, i, (int)img[o], (int)img[o + 1], (int)img[o + 2], (int)c[i][0], (int)c[i][1], (int)c[i][2], room);
+			for (int k = 0; k < 3; k++) {
+				const int want = i < 4 ? room : c[(size_t)i][(size_t)k];
+				CHECK(std::abs((int)img[o + (size_t)k] - want) <= (i < 4 ? 4 : 3));
+			}
+		}
+		// Not keyed: SteamVR's picture as it is, the key colour and all.
+		layers.back() = s.layer(at_eye, false);
+		const auto plain = g.render(layers, eye, at_eye);
+		const size_t o = 4 * (64 * kSize + 64);
+		CHECK((int)plain[o] >= 250);
+		CHECK((int)plain[o + 1] <= 5);
 	}
 }
 

@@ -58,7 +58,8 @@ public:
 			return vr::VRInitError_Driver_HmdUnknown;
 		}
 		// After the backend: in driver direct mode there's no camera for SteamVR (ovrn_hmd.hpp setupCamera).
-		applySeeThroughSettings(m_backend->directMode() != nullptr && !direct_mode_camera_test());
+		applySeeThroughSettings(m_backend->directMode() != nullptr && !Hmd::directCameraPage(m_backend.get()) &&
+		                        !direct_mode_camera_test());
 		m_hmd.reset(new Hmd(m_backend.get()));
 		if (!m_hmd->registerDevice()) {
 			Cleanup();
@@ -95,6 +96,9 @@ public:
 		}
 		m_controllers.clear();
 		m_hands.clear();
+		if (m_hmd) {
+			m_hmd->restoreBackground();
+		}
 		m_hmd.reset();
 		if (m_backend) {
 			m_backend->stop();
@@ -153,6 +157,9 @@ public:
 			if (h->active() && h->inUse() && (button_hand == nullptr || h->hand() == Hand::Left)) {
 				button_hand = h.get();
 			}
+		}
+		if (m_hmd) {
+			m_hmd->directButton(button_hand != nullptr, now);
 		}
 		const bool head_down = m_hmd && button_hand != nullptr && m_hmd->headButtonDown();
 		for (auto &h : m_hands) {
@@ -224,6 +231,9 @@ public:
 				log("ovrn: SteamVR's scene application %s (process %u)\n", state ? "state changed" : "changed",
 				    state ? 0 : event.data.process.pid);
 				if (m_hmd) {
+					if (!state) {
+						m_hmd->setScene(event.data.process.pid != 0);
+					}
 					m_hmd->pauseCameraUploads(now, "scene application");
 				}
 				continue;
@@ -431,7 +441,7 @@ private:
 	}
 
 	void
-	applySeeThroughSettings(bool direct_mode)
+	applySeeThroughSettings(bool no_camera)
 	{
 		const char *e = getenv("OVRN_SEE_THROUGH");
 		vr::IVRSettings *settings = vr::VRSettings();
@@ -442,7 +452,7 @@ private:
 		}
 		vr::EVRSettingsError err = vr::VRSettingsError_None;
 		const bool noted = settings->GetBool(kOwnSection, kSeeThroughNoteKey, &err) && err == vr::VRSettingsError_None;
-		if (direct_mode || camera_mode(&source, &invalid) == CameraMode::Off) {
+		if (no_camera || camera_mode(&source, &invalid) == CameraMode::Off) {
 			// A session that ended without Cleanup left ours in place: put the user's back now.
 			if (noted) {
 				m_seeThroughSet = true;
@@ -549,12 +559,17 @@ private:
 		m_constructNextNs = now + 1000000000;
 		vr::EVRSettingsError err = vr::VRSettingsError_None;
 		const bool on = vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, "enableConstructRoomView", &err);
-		const char *state = err != vr::VRSettingsError_None ? "none in this SteamVR" : (on ? "on" : "off");
+		const bool known = err == vr::VRSettingsError_None;
+		const char *state = !known ? "none in this SteamVR" : (on ? "on" : "off");
 		if (m_constructLogged != state) {
 			m_constructLogged = state;
 			log("ovrn: SteamVR's Room View setting: %s\n", state);
 		}
-		m_hmd->constructRoomView(err == vr::VRSettingsError_None, on);
+		// SteamVR's "Enable camera": its own camera goes by it, in direct mode ours does.
+		err = vr::VRSettingsError_None;
+		const bool camera = vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, vr::k_pch_Camera_EnableCamera_Bool, &err);
+		m_hmd->directCamera(err != vr::VRSettingsError_None || camera);
+		m_hmd->constructRoomView(known, on);
 	}
 
 	int64_t m_constructNextNs = 0;
