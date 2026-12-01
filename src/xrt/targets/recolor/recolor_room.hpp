@@ -5,7 +5,8 @@
  * @brief  The room's colours: learned from many of the model's guesses, then locked.
  *
  * A place's colour is the mean of the guesses made of it. Once there are enough, and it looked the same all along, it's
- * locked: nothing changes it any more, so it can't blink. A place that looks different for long (a hand that was there
+ * locked: from then on the guesses, also those from elsewhere, change it only over minutes, so it can't blink, and a wrong
+ * start doesn't stay. A place that looks different for long (a hand that was there
  * while it was learned, furniture that moved) is learned again.
  */
 #pragma once
@@ -36,6 +37,8 @@ public:
 	float colour = 12; //!< How far apart the room's colours are made, RMS.
 	float bright = 0.48f; //!< The middle of the room's brightness is brought here.
 	float rest = 3;     //!< The model's runs a second when nothing in view is new. 0: never rests.
+	float soft = 120;   //!< Seconds in which guesses change what's locked (by two thirds). 0: not at all.
+	float most_gain = 2.5f; //!< The colours are made no further apart than this, however pale they were guessed.
 	bool styled = true; //!< Tint out, colours apart, brightness curve. Off: as guessed.
 	float angle = 2.617994f; //!< What a picture covers, both ways.
 
@@ -57,13 +60,17 @@ public:
 		m_styled_ms = m_last_ms = m_measured_ms = -1;
 	}
 
-	//! The room's own tint, spread of colours and brightness, from what's locked. Eases in, follows for 5 s, the brightness only a little, then is
-	//! locked as the colours are. True: it changed.
+	//! The room's own tint, spread of colours and brightness, from what's locked. Eases in, follows for 5 s, the brightness only a little. Then
+	//! the brightness is locked, and the tint and the spread follow over a minute, as the colours do. True: it changed.
 	bool
 	style(double now_ms)
 	{
-		if (!styled || (m_styled_ms >= 0 && now_ms - m_styled_ms > 5000)) {
+		if (!styled) {
 			return false;
+		}
+		if (m_styled_ms >= 0 && now_ms - m_styled_ms > 5000) {
+			follow(now_ms);
+			return false; // shown with the next guess
 		}
 		if (m_styled_ms < 0) {
 			if (learned < 0.9f) {
@@ -101,10 +108,12 @@ public:
 	bool
 	due(double now_ms)
 	{
+		m_since_ms = 0;
 		const bool settled = !styled || (m_styled_ms >= 0 && now_ms - m_styled_ms > 5000);
 		if (rest > 0 && settled && unknown <= 0.01f && m_ran_ms >= 0 && now_ms - m_ran_ms < 1000 / rest) {
 			return false;
 		}
+		m_since_ms = m_ran_ms >= 0 ? std::min(now_ms - m_ran_ms, 1000.0) : 0;
 		m_ran_ms = now_ms;
 		return true;
 	}
@@ -206,12 +215,22 @@ public:
 		}
 		const float mean = cnt > 0 ? (float)(sum / cnt) : 0;
 		const float gain = std::clamp(9.0f / std::max(mean, 1.0f), 0.4f, 2.5f);
+		const float slow = soft > 0 ? (float)std::min(m_since_ms / 1000 / soft, 1.0 / need) : 0;
 		for (int i = 0; i < ROOM; i++) {
-			if (m_n[i] >= need || !seen(i)) {
+			const bool locked = m_n[i] >= need;
+			if ((locked && slow <= 0) || !seen(i)) {
 				continue;
 			}
 			const float v = luma(i);
-			if (v < 0) {
+			if (v < 0 || (locked && fabsf(v - m_ref[i]) > 0.06f)) {
+				continue; // locked, and something else is there
+			}
+			if (locked) {
+				float a = 0, b = 0;
+				if (guess(ab, i, a, b)) {
+					m_a[i] += (a * gain - m_a[i]) * slow;
+					m_b[i] += (b * gain - m_b[i]) * slow;
+				}
 				continue;
 			}
 			if (m_ref[i] < 0) {
@@ -224,22 +243,13 @@ public:
 				m_ref[i] += (v - m_ref[i]) * 0.1f;
 			}
 			float a = 0, b = 0;
-			int k = 0;
-			for (int e = 0; e < 2; e++) {
-				const float u = m_u[e][i], w = m_v[e][i];
-				if (u >= 0) {
-					a += pick(&ab[e * 2 * PIXELS], u, w);
-					b += pick(&ab[(e * 2 + 1) * PIXELS], u, w);
-					k++;
-				}
-			}
-			if (k == 0) {
+			if (!guess(ab, i, a, b)) {
 				continue;
 			}
 			m_n[i] += 1;
 			m_tries[i] = std::min(m_tries[i] + 1, TRIED);
-			m_a[i] += (a / k * gain - m_a[i]) / std::max(m_n[i], 1.0f);
-			m_b[i] += (b / k * gain - m_b[i]) / std::max(m_n[i], 1.0f);
+			m_a[i] += (a * gain - m_a[i]) / std::max(m_n[i], 1.0f);
+			m_b[i] += (b * gain - m_b[i]) / std::max(m_n[i], 1.0f);
 		}
 	}
 
@@ -300,6 +310,45 @@ public:
 	float unknown = 1; //!< Of what's in view: not learned yet and new.
 
 private:
+	//! What's guessed of a place, the mean of both eyes. False: neither sees it.
+	bool
+	guess(const std::vector<float> &ab, int i, float &a, float &b) const
+	{
+		int k = 0;
+		a = b = 0;
+		for (int e = 0; e < 2; e++) {
+			const float u = m_u[e][i], w = m_v[e][i];
+			if (u >= 0) {
+				a += pick(&ab[e * 2 * PIXELS], u, w);
+				b += pick(&ab[(e * 2 + 1) * PIXELS], u, w);
+				k++;
+			}
+		}
+		if (k > 0) {
+			a /= k;
+			b /= k;
+		}
+		return k > 0;
+	}
+
+	//! After the first 5 s: the tint and the spread only, over a minute.
+	void
+	follow(double now_ms)
+	{
+		if (soft <= 0) {
+			return;
+		}
+		if (now_ms - m_measured_ms > 5000) {
+			m_measured_ms = now_ms;
+			measure();
+		}
+		const float k = std::clamp((float)(now_ms - m_last_ms) / 60000, 0.0f, 0.02f);
+		m_last_ms = now_ms;
+		for (int i = 0; i < 3; i++) {
+			m_style.v[i] += (m_goal.v[i] - m_style.v[i]) * k;
+		}
+	}
+
 	static constexpr float TRIED = 1e6f;
 	struct Style
 	{
@@ -329,7 +378,7 @@ private:
 		const float spread = sqrtf((float)std::max(aa / sum - a * a - b * b, 0.01));
 		m_goal.v[0] = (float)a * 0.85f;
 		m_goal.v[1] = (float)b * 0.85f;
-		m_goal.v[2] = std::clamp(colour / spread, 1.0f, 4.0f);
+		m_goal.v[2] = std::clamp(colour / spread, 1.0f, most_gain);
 		std::sort(l.begin(), l.end());
 		auto at = [&](double p) { return l[(size_t)(p * (l.size() - 1))]; };
 		// Not by the brightest thing seen, which changes with where one looks: a fixed range above the room's middle.
@@ -345,7 +394,7 @@ private:
 	Style m_style, m_goal, m_first_style;
 	float m_amount = 0;
 	double m_styled_ms = -1, m_last_ms = -1, m_measured_ms = -1;
-	double m_ran_ms = -1;
+	double m_ran_ms = -1, m_since_ms = 0;
 
 	bool
 	seen(int i) const

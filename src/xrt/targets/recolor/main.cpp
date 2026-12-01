@@ -115,9 +115,15 @@ main(int argc, char **argv)
 		if (const char *k = getenv("RECOLOR_REST")) {
 			room.rest = std::clamp((float)atof(k), 0.0f, 60.0f);
 		}
+		if (const char *k = getenv("RECOLOR_SOFT")) {
+			room.soft = std::clamp((float)atof(k), 0.0f, 3600.0f);
+		}
+		if (const char *k = getenv("RECOLOR_GAIN")) {
+			room.most_gain = std::clamp((float)atof(k), 0.5f, 10.0f);
+		}
 		room.styled = getenv("RECOLOR_LOOK") == nullptr || atoi(getenv("RECOLOR_LOOK")) != 0;
-		fprintf(stderr, "recolor: settings NEED=%g COLOUR=%g BRIGHT=%g LOOK=%d REST=%g\n", room.need, room.colour, room.bright,
-		        (int)room.styled, room.rest);
+		fprintf(stderr, "recolor: settings NEED=%g COLOUR=%g BRIGHT=%g LOOK=%d REST=%g SOFT=%g GAIN=%g\n", room.need, room.colour, room.bright,
+		        (int)room.styled, room.rest, room.soft, room.most_gain);
 		__atomic_store_n(&s->ready, 1, __ATOMIC_RELEASE);
 		uint32_t reset = __atomic_load_n(&s->reset, __ATOMIC_ACQUIRE);
 		float q[4] = {};
@@ -137,7 +143,9 @@ main(int argc, char **argv)
 				reset = r;
 			}
 			memcpy(q, s->q[0], sizeof(q));
-			const bool learn = room.look(*s) && room.due(since(t0));
+			// What's locked is still learned from, slowly.
+			const bool open = room.look(*s);
+			const bool learn = (open || room.soft > 0) && room.due(since(t0));
 			if (learn) {
 				room.input(in);
 				if (fake) {
