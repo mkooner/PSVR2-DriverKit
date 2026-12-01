@@ -561,10 +561,26 @@ fn controllers_warning(left: Option<bool>, right: Option<bool>) -> Option<String
     Some(format!("{which} connected: press the PS button."))
 }
 
+/// What bluetoothctl says, or None when it doesn't answer within 3 s: without a Bluetooth service it waits forever
+/// (GitHub issue 6).
+fn bluetoothctl(args: &[&str]) -> Option<String> {
+    let out = Command::new("timeout").args(["-k", "1", "3", "bluetoothctl"]).args(args).stdin(Stdio::null()).output().ok()?;
+    match out.status.code() {
+        Some(c) if c < 124 => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
+        _ => None,
+    }
+}
+
+/// Whether the PC has a Bluetooth adapter (@dir: /sys/class/bluetooth).
+fn bt_adapter(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("hci")))
+}
+
 fn bt_controllers() -> (Option<bool>, Option<bool>) {
-    let out = Command::new("bluetoothctl").arg("devices").output();
-    let Ok(out) = out else { return (None, None) };
-    let text = String::from_utf8_lossy(&out.stdout);
+    if !bt_adapter(Path::new("/sys/class/bluetooth")) {
+        return (None, None);
+    }
+    let Some(text) = bluetoothctl(&["devices"]) else { return (None, None) };
     let mut left = None;
     let mut right = None;
     for line in text.lines() {
@@ -574,8 +590,8 @@ fn bt_controllers() -> (Option<bool>, Option<bool>) {
         if !name.contains("Sense Controller") {
             continue;
         }
-        let info = Command::new("bluetoothctl").args(["info", mac]).output();
-        let connected = info.map(|o| String::from_utf8_lossy(&o.stdout).contains("Connected: yes")).unwrap_or(false);
+        let Some(info) = bluetoothctl(&["info", mac]) else { return (None, None) };
+        let connected = info.contains("Connected: yes");
         if name.contains("(L)") {
             left = Some(connected);
         } else if name.contains("(R)") {
@@ -906,18 +922,30 @@ mod tests {
         assert!(without_drawn_room("not json").is_err());
         assert!(without_drawn_room(r#"{"x":1}"#).is_err());
     }
+
+    #[test]
+    fn a_bluetooth_adapter() {
+        let d = std::env::temp_dir().join(format!("psvr2-dk-bt-{}", std::process::id()));
+        assert!(!super::bt_adapter(&d)); // no Bluetooth in the kernel at all
+        std::fs::create_dir_all(&d).unwrap();
+        assert!(!super::bt_adapter(&d)); // Bluetooth, but no adapter
+        std::fs::create_dir(d.join("hci0")).unwrap();
+        assert!(super::bt_adapter(&d));
+        std::fs::remove_dir(d.join("hci0")).unwrap();
+        std::fs::remove_dir(&d).unwrap();
+    }
 }
 
 fn process_running(name: &str) -> bool {
     Command::new("pgrep").args(["-x", name]).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+/// Everything but the controllers: they are asked of Bluetooth, which may take its time or not answer.
 fn poll_status() -> Status {
-    let (left, right) = bt_controllers();
     Status {
         headset: usb_present("054c", "0cde"),
-        left,
-        right,
+        left: None,
+        right: None,
         steamvr: process_running("vrserver"),
         service: process_running("monado-service"),
         battery: [None, None], // Launcher::new's battery thread
@@ -1080,9 +1108,18 @@ impl Launcher {
             let mut st = poll_status();
             let mut shown = s2.lock().unwrap();
             st.battery = shown.battery;
+            (st.left, st.right) = (shown.left, shown.right);
             *shown = st;
             drop(shown);
             wake.wake();
+            thread::sleep(Duration::from_secs(1));
+        });
+        let s4 = status.clone();
+        thread::spawn(move || loop {
+            let (left, right) = bt_controllers();
+            let mut shown = s4.lock().unwrap();
+            (shown.left, shown.right) = (left, right);
+            drop(shown);
             thread::sleep(Duration::from_secs(1));
         });
         let s3 = status.clone();
@@ -1396,8 +1433,13 @@ impl Launcher {
             // The script traps Ctrl+C: stops SteamVR, restores the OpenVR config, keeps the logs.
             signal(c, "-INT");
         } else {
-            let _ = Command::new("pkill").args(["-INT", "-x", "vrmonitor"]).status();
-            let _ = Command::new("pkill").args(["-INT", "-x", "vrserver"]).status();
+            // Not started by us: the same steps, in their own time.
+            let tool = Path::new(&self.cfg.test_kit).join("tools/stop-steamvr.sh");
+            thread::spawn(move || {
+                if !tool.exists() || Command::new("bash").arg(&tool).stdin(Stdio::null()).status().is_err() {
+                    let _ = Command::new("pkill").args(["-INT", "-x", "vrmonitor"]).status();
+                }
+            });
         }
         self.message = "Stopping SteamVR...".into();
     }
@@ -3205,7 +3247,8 @@ fn main() -> eframe::Result<()> {
     }
     if std::env::args().any(|a| a == "--status") {
         // What the launcher sees, without the window (for checks and scripts).
-        let st = poll_status();
+        let mut st = poll_status();
+        (st.left, st.right) = bt_controllers();
         let show = |s: Option<bool>| match s {
             Some(true) => "connected",
             Some(false) => "not connected",

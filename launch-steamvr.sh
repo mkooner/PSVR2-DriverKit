@@ -49,6 +49,7 @@ LINUX_FIXES="${LINUX_FIXES:-0}"
 [ "$LINUX_FIXES" = 1 ] && export OVRN_LINUX_FIXES=1
 command -v python3 >/dev/null || { echo "  [!!] python3 is needed to edit the OpenVR config"; exit 1; }
 openvr_paths() { python3 -I "$HERE/tools/openvr_paths.py" "$@"; }
+[ -f "$HERE/tools/stop-steamvr.sh" ] || { echo "  [!!] tools/stop-steamvr.sh is missing next to this script: compile the driver again"; exit 1; }
 [ -f "$HERE/tools/openvr_paths.py" ] || { echo "  [!!] tools/openvr_paths.py is missing next to this script: compile the driver again"; exit 1; }
 VRPATH="$(openvr_paths path)"
 BACKUP="$VRPATH.psvr2-test-backup" # left by launchers before 2026-11-30 that were killed
@@ -90,21 +91,38 @@ PYEOF
 	rm -f "$ASYNC_MARK"
 }
 
+# bluetoothctl with a time limit ($1, seconds): without a Bluetooth service it waits forever (GitHub issue 6). That's a PC
+# with no adapter, or one whose service is stopped. 124 or 137: it didn't answer.
+bt() {
+	local limit=$1
+	shift
+	timeout -k 1 "$limit" bluetoothctl "$@" </dev/null 2>/dev/null
+}
+bt_adapter() { compgen -G '/sys/class/bluetooth/hci*' >/dev/null; }
+
 # When SteamVR is closed, disconnect the Sense controllers over Bluetooth so they don't stay on (like Sony's
 # controllers do when the host drops them, they then power down). CONTROLLERS_OFF=0 leaves them connected.
 controllers_off() {
 	[ "${CONTROLLERS_OFF:-1}" = 1 ] || return 0
-	command -v bluetoothctl >/dev/null || return 0
+	command -v bluetoothctl >/dev/null && bt_adapter || return 0
 	pgrep -x vrserver >/dev/null && return 0 # SteamVR still running (e.g. --restore while it runs)
-	bluetoothctl devices 2>/dev/null | grep 'PlayStation VR2 Sense' | while read -r _ mac name; do
-		if bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
-			if bluetoothctl disconnect "$mac" >/dev/null 2>&1; then
-				echo "Disconnected $name ($mac)."
-			else
-				echo "Couldn't disconnect $name ($mac)."
-			fi
-		fi
-	done
+	local devices info mac name
+	devices=$(bt 3 devices) || return 0 # Bluetooth doesn't answer: nothing to ask it
+	while read -r _ mac name; do
+		[[ $name == *"PlayStation VR2 Sense"* ]] || continue
+		info=$(bt 3 info "$mac")
+		[ $? -lt 124 ] || return 0
+		[[ $info == *"Connected: yes"* ]] || continue
+		bt 5 disconnect "$mac" >/dev/null
+		case $? in
+		0) echo "Disconnected $name ($mac)." ;;
+		124 | 137)
+			echo "Couldn't disconnect $name ($mac): Bluetooth doesn't answer."
+			return 0
+			;;
+		*) echo "Couldn't disconnect $name ($mac)." ;;
+		esac
+	done <<<"$devices"
 }
 
 if [ "${1-}" = "--restore" ]; then
@@ -175,13 +193,23 @@ lsusb | grep -qi '054c:0cde' && echo "  [ok] PS VR2 headset on USB" || echo "  [
 pgrep -x steam >/dev/null && echo "  [ok] Steam is running" || echo "  [??] Steam isn't running; start it first if SteamVR complains"
 # The Sense controllers reach the driver over Bluetooth only: say which are paired and connected (a user's 2026-11-23
 # runs had none connected and the logs didn't show it). Only a warning: one turned on after the start is picked up.
-if command -v bluetoothctl >/dev/null; then
-	sense=$(bluetoothctl devices 2>/dev/null | grep 'PlayStation VR2 Sense' || true)
-	if [ -z "$sense" ]; then
+if ! bt_adapter; then
+	echo "  [??] no Bluetooth adapter: plug one in or turn it on, the Sense controllers need it (hand tracking works without)"
+elif command -v bluetoothctl >/dev/null; then
+	devices=$(bt 3 devices)
+	rc=$?
+	sense=$(grep 'PlayStation VR2 Sense' <<<"$devices" || true)
+	if [ "$rc" -ge 124 ]; then
+		echo "  [??] Bluetooth doesn't answer: is its service running? (systemctl status bluetooth)"
+	elif [ -z "$sense" ]; then
 		echo "  [??] no PS VR2 Sense controller paired over Bluetooth: pair each once (hold Create + PS until the light flashes, then pair it in the Bluetooth settings)"
 	else
 		while read -r _ mac name; do
-			if bluetoothctl info "$mac" 2>/dev/null | grep -q 'Connected: yes'; then
+			info=$(bt 3 info "$mac")
+			if [ $? -ge 124 ]; then
+				echo "  [??] Bluetooth doesn't answer: is its service running? (systemctl status bluetooth)"
+				break
+			elif [[ $info == *"Connected: yes"* ]]; then
 				echo "  [ok] $name ($mac) connected over Bluetooth"
 			else
 				echo "  [??] $name ($mac) paired but not connected: press its PS button"
@@ -289,7 +317,7 @@ fi
 echo
 echo "== Registering our plugin (Sony's driver disabled for this session)"
 trap 'restore_config; controllers_off; declare -F wayvr_stop >/dev/null && wayvr_stop' EXIT
-trap 'echo; echo "Interrupted, stopping SteamVR..."; pkill -INT -x vrmonitor; pkill -INT -x vrserver; sleep 3' INT TERM
+trap 'echo; echo "Interrupted, stopping SteamVR..."; bash "$HERE/tools/stop-steamvr.sh"' INT TERM
 
 openvr_paths start --plugin "$PLUGIN" --steamvr "$STEAMVR" --state "$SESSION" || exit 1
 
@@ -628,14 +656,25 @@ openssl10_library_path() {
 echo
 echo "== Starting SteamVR (close SteamVR or press Ctrl+C here when done)"
 echo "   Hold both Sense controllers in front of the headset after it shows up."
+# SteamVR's window needs Qt's xcb, the only platform its own Qt comes with: a desktop that asks every Qt program for
+# another one (CachyOS's niri: wayland) would keep it from starting (GitHub issue 5). For SteamVR only.
+STEAMVR_ENV=(env)
+case "${QT_QPA_PLATFORM:-}" in
+"" | xcb | xcb:*) ;;
+*)
+	STEAMVR_ENV=(env -u QT_QPA_PLATFORM)
+	echo "  QT_QPA_PLATFORM=$QT_QPA_PLATFORM: not for SteamVR, its window only works with xcb"
+	[ -n "${DISPLAY:-}" ] || echo "  [??] no X11 display (DISPLAY): SteamVR's window needs one (XWayland; on niri: xwayland-satellite)"
+	;;
+esac
 if [ "$IN_CONTAINER" = 1 ]; then
-	"$STEAMVR/bin/vrstartup.sh" >"$LOG" 2>&1 &
+	"${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" >"$LOG" 2>&1 &
 elif STEAMVR_LIBS=$(openssl10_library_path); then
 	echo "  OpenSSL 1.0 for SteamVR's window: from Steam's LegacySteamRuntime"
-	LD_LIBRARY_PATH="$STEAMVR_LIBS" "$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
+	LD_LIBRARY_PATH="$STEAMVR_LIBS" "${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
 else
 	echo "  [??] OpenSSL 1.0 not set up (Steam's LegacySteamRuntime): on some distros SteamVR can crash at the start"
-	"$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
+	"${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
 fi
 
 # Wait for vrserver to appear, then for it to exit.
