@@ -276,6 +276,7 @@ for f in steamvr_frame_shift.py steamvr_probe.py steamvr_timeline.py; do
 	[ -f "$HERE/analysis/$f" ] && cp -f "$HERE/analysis/$f" "$KIT/analysis/"
 done
 [ -f "$HERE/tools/openvr_paths.py" ] && cp -f "$HERE/tools/openvr_paths.py" "$KIT/tools/"
+[ -f "$HERE/tools/stop-steamvr.sh" ] && cp -f "$HERE/tools/stop-steamvr.sh" "$KIT/tools/"
 [ -f "$HERE/tools/cpusample.py" ] && cp -f "$HERE/tools/cpusample.py" "$KIT/tools/"
 [ -f "$HERE/tools/gesture_prompts.py" ] && cp -f "$HERE/tools/gesture_prompts.py" "$KIT/tools/"
 [ -d "$HERE/tools/xr_frame_log" ] && cp -rf "$HERE/tools/xr_frame_log" "$KIT/tools/"
