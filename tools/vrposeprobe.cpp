@@ -4,9 +4,9 @@
 // for the headset pose at fixed prediction times (GetDeviceToAbsoluteTrackingPose, standing) and logs what comes back.
 // analysis/steamvr_probe.py lines it up with the plugin's pose log (OVRD_POSE_LOG): for each answer, the moment of the
 // head's real motion it matches, i.e. how far ahead SteamVR really predicted, and whether that jumps or drifts.
-// Build: g++ -O2 -o vrposeprobe vrposeprobe.cpp -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
+// Build: g++ -O2 -o vrposeprobe vrposeprobe.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrposeprobe seconds out.csv   (SteamVR running; Ctrl+C ends it)
-#include <openvr/openvr.h>
+#include "openvr.h"
 #include <atomic>
 #include <chrono>
 #include <cmath>

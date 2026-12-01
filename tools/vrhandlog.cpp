@@ -13,10 +13,10 @@
 // button id): dashboard shown/hidden, button presses and releases, so a gesture's path through SteamVR can be read
 // afterwards without anyone watching the desktop.
 //
-// Build: see tools/build.sh (or g++ -O2 -o vrhandlog vrhandlog.cpp -L$STEAMVR/bin/linux64 -lopenvr_api
+// Build: see tools/build.sh (or g++ -O2 -o vrhandlog vrhandlog.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api
 //        -Wl,-rpath,$STEAMVR/bin/linux64)
 // Usage: vrhandlog seconds out.csv
-#include <openvr/openvr.h>
+#include "openvr.h"
 
 #include <chrono>
 #include <cmath>

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 // Logs SteamVR's per-frame compositor timing (IVRCompositor::GetFrameTimings) while a game runs, to tell whether
 // late/reprojected frames come from the game's GPU time, its CPU frame interval, or the compositor itself.
-// Build: g++ -O2 -o vrframetiming vrframetiming.cpp -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
+// Build: g++ -O2 -o vrframetiming vrframetiming.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrframetiming seconds out.csv   (run while SteamVR and the game are running). Prints a summary every 30 s
 // and at the end. Each row also has the headset pose the game rendered that frame with (m_HmdPose), and "mono_s",
 // CLOCK_MONOTONIC when the row was read, so psvr2-test/analysis/steamvr_timeline.py can line frames up with the
@@ -10,7 +10,7 @@
 // Optional 3rd argument poses.csv: the headset pose as SteamVR has it (GetDeviceToAbsoluteTrackingPose, standing, no
 // prediction) sampled 1000 times a second, in the plugin pose log's format, so the same analysis works with any driver
 // (Sony's too): analysis/steamvr_timeline.py poses.csv frames.csv.
-#include <openvr/openvr.h>
+#include "openvr.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>

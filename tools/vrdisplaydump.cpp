@@ -4,10 +4,10 @@
 // every HMD property that has a value, per-eye projection, eye-to-head transform, render size, hidden-area mesh sizes
 // and the lens distortion SteamVR uses (IVRSystem::ComputeDistortion on a 33x33 grid per eye).
 // analysis/display_diff.py compares two dumps.
-// Build: g++ -O2 -o vrdisplaydump vrdisplaydump.cpp -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
+// Build: g++ -O2 -o vrdisplaydump vrdisplaydump.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrdisplaydump out.txt   (SteamVR running with the driver to dump)
 // With Sony's driver: vrdisplaydump ~/.config/monado/psvr2-hidden-area.txt and our plugin uses Sony's hidden-area mask.
-#include <openvr/openvr.h>
+#include "openvr.h"
 #include <cstdio>
 #include <cstring>
 #include <thread>
