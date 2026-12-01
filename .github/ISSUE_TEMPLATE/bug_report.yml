@@ -12,7 +12,7 @@ body:
       value: |
         ## 📄 Your logs are required
         **Bug reports without logs can't be looked at.** Make the problem happen, close SteamVR or stop Monado, then find
-        your logs below and upload them in the **Logs** field. A report without a log file is closed automatically.
+        your logs below and upload them in the **Logs** field. A report without a log file is closed automatically, and so is one that skips this form (the GitHub command line or API).
 
         | What went wrong | Logs folder | Files to attach |
         |---|---|---|
