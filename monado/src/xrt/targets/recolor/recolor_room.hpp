@@ -35,6 +35,7 @@ public:
 	float need = 40;        //!< Guesses until a place is locked.
 	float colour = 12; //!< How far apart the room's colours are made, RMS.
 	float bright = 0.48f; //!< The middle of the room's brightness is brought here.
+	float rest = 3;     //!< The model's runs a second when nothing in view is new. 0: never rests.
 	bool styled = true; //!< Tint out, colours apart, brightness curve. Off: as guessed.
 	float angle = 2.617994f; //!< What a picture covers, both ways.
 
@@ -48,6 +49,8 @@ public:
 		m_n.assign(ROOM, 0);
 		m_ref.assign(ROOM, -1);
 		m_odd.assign(ROOM, 0);
+		m_tries.assign(ROOM, 0);
+		m_ran_ms = -1;
 		m_first = true;
 		m_style = Style{};
 		m_amount = 0;
@@ -90,6 +93,22 @@ public:
 		return true;
 	}
 
+	/*!
+	 * Whether the model runs now, for the picture @ref look was called with and returned true for. At once for places that
+	 * are new; what was locked before, or won't lock however often it's guessed (a hand passing), can wait. Until the
+	 * room's look is settled it's always at once.
+	 */
+	bool
+	due(double now_ms)
+	{
+		const bool settled = !styled || (m_styled_ms >= 0 && now_ms - m_styled_ms > 5000);
+		if (rest > 0 && settled && unknown <= 0.01f && m_ran_ms >= 0 && now_ms - m_ran_ms < 1000 / rest) {
+			return false;
+		}
+		m_ran_ms = now_ms;
+		return true;
+	}
+
 	//! Takes in how the picture looks. True: something in view has no locked colour yet, the model is wanted.
 	bool
 	look(const recolor_shm &s)
@@ -99,7 +118,7 @@ public:
 			m_s[i] = s.y[i / PIXELS][i % PIXELS] > 0.0005f ? encode(s.y[i / PIXELS][i % PIXELS]) : -1;
 		}
 		place(s);
-		int in = 0, open = 0;
+		int in = 0, open = 0, fresh = 0;
 		for (int i = 0; i < ROOM; i++) {
 			if (!seen(i)) {
 				continue;
@@ -122,8 +141,14 @@ public:
 					m_ref[i] = v;
 				}
 			}
-			open += m_n[i] < need ? 1 : 0;
+			if (m_n[i] >= need) {
+				m_tries[i] = TRIED; // learned once: never new again
+			} else {
+				open++;
+				fresh += m_tries[i] < 3 * need ? 1 : 0;
+			}
 		}
+		unknown = in > 0 ? fresh / (float)in : 0;
 		learned = in > 0 ? 1 - open / (float)in : 1;
 		return open > in * 0.01f;
 	}
@@ -212,6 +237,7 @@ public:
 				continue;
 			}
 			m_n[i] += 1;
+			m_tries[i] = std::min(m_tries[i] + 1, TRIED);
 			m_a[i] += (a / k * gain - m_a[i]) / std::max(m_n[i], 1.0f);
 			m_b[i] += (b / k * gain - m_b[i]) / std::max(m_n[i], 1.0f);
 		}
@@ -263,6 +289,7 @@ public:
 			}
 		}
 		out.learned = learned;
+		out.unknown = unknown;
 		out.black = m_style.v[3];
 		out.white = m_style.v[4];
 		out.gamma = m_style.v[5];
@@ -270,8 +297,10 @@ public:
 	}
 
 	float learned = 0;
+	float unknown = 1; //!< Of what's in view: not learned yet and new.
 
 private:
+	static constexpr float TRIED = 1e6f;
 	struct Style
 	{
 		float v[6] = {0, 0, 1.5f, 0, 1, 1}; // tint a, b, gain, black, white, gamma
@@ -316,6 +345,7 @@ private:
 	Style m_style, m_goal, m_first_style;
 	float m_amount = 0;
 	double m_styled_ms = -1, m_last_ms = -1, m_measured_ms = -1;
+	double m_ran_ms = -1;
 
 	bool
 	seen(int i) const
@@ -399,7 +429,7 @@ private:
 	bool m_first = true;
 	float m_lo = 0, m_hi = 1;
 	std::vector<float> m_s, m_dir, m_u[2], m_v[2];
-	std::vector<float> m_a, m_b, m_n, m_ref, m_odd;
+	std::vector<float> m_a, m_b, m_n, m_ref, m_odd, m_tries;
 };
 
 } // namespace recolor

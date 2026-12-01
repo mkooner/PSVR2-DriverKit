@@ -120,6 +120,26 @@ psvr2_pt_build_map(const struct t_camera_model_params *model, struct psvr2_pt_ma
 	}
 }
 
+#define PSVR2_PT_LENS 257 //!< Points of the lens map along the image.
+
+//! Fill @p lens (2 * PSVR2_PT_LENS * PSVR2_PT_LENS): where the image's directions are in the camera's picture.
+static inline void
+psvr2_pt_build_lens(const struct t_camera_model_params *model, float *lens)
+{
+	for (uint32_t y = 0; y < PSVR2_PT_LENS; y++) {
+		for (uint32_t x = 0; x < PSVR2_PT_LENS; x++) {
+			const float lon = (x / (PSVR2_PT_LENS - 1.0f) - 0.5f) * PSVR2_PT_H_ANGLE;
+			const float lat = (0.5f - y / (PSVR2_PT_LENS - 1.0f)) * PSVR2_PT_V_ANGLE;
+			float *o = &lens[(y * PSVR2_PT_LENS + x) * 2];
+			if (!t_camera_models_flip_and_project(model, cosf(lat) * sinf(lon), sinf(lat), -cosf(lat) * cosf(lon),
+			                                      &o[0], &o[1]) ||
+			    !isfinite(o[0]) || !isfinite(o[1]) || fabsf(o[0]) > 4000 || fabsf(o[1]) > 4000) {
+				o[0] = o[1] = -1e6f;
+			}
+		}
+	}
+}
+
 //! Grey level to linear light, 16 bit, brightened: the cameras expose for the controllers' LEDs (average ~25/255).
 static inline void
 psvr2_pt_build_levels(float gamma, uint16_t lut[256])
