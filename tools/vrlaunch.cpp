@@ -3,9 +3,9 @@
 // Ask SteamVR to launch one of its apps, the way SteamVR's own menus do (IVRApplications::LaunchApplication), so it
 // runs in SteamVR's environment. Started directly from a shell, Room Setup relaunches under another runtime and can
 // crash (2026-11-18 19:34: SIGSEGV in its Mono runtime 3 s in).
-// Build: g++ -O2 -o vrlaunch vrlaunch.cpp -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
+// Build: g++ -O2 -o vrlaunch vrlaunch.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrlaunch [--no-home] [app key]   (default openvr.tool.steamvr_room_setup; SteamVR must be running)
-#include <openvr/openvr.h>
+#include "openvr.h"
 #include <chrono>
 #include <cstdio>
 #include <string>

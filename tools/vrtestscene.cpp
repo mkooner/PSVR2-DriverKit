@@ -13,9 +13,9 @@
 // Logs per frame to the CSV: frame index, CLOCK_MONOTONIC after WaitGetPoses and after Submit, and the render pose.
 //
 // Build: g++ -O2 -o vrtestscene vrtestscene.cpp $(pkg-config --cflags --libs sdl2 glew gl)
-//        -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
+//        -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrtestscene [frames.csv]   (SteamVR running; close the window or Ctrl+C to quit)
-#include <openvr/openvr.h>
+#include "openvr.h"
 #include <GL/glew.h>
 #include <SDL2/SDL.h>
 #include <atomic>

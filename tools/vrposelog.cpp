@@ -8,9 +8,9 @@
 // (frame time + vsync-to-photons from the HMD properties, minus the time since the last vsync), and unpredicted (0 s).
 // Output CSV: t_s, predicted_s, then for each: valid, result, qx qy qz qw, px py pz, vx vy vz, wx wy wz.
 //
-// Build: g++ -O2 -o vrposelog vrposelog.cpp -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
+// Build: g++ -O2 -o vrposelog vrposelog.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrposelog seconds out.csv
-#include <openvr/openvr.h>
+#include "openvr.h"
 
 #include <chrono>
 #include <cmath>
