@@ -63,6 +63,8 @@ struct psvr2_builder
 	enum u_logging_level log_level;
 	//! Sense controllers were connected at the start (Monado's clients then get no hands).
 	bool have_sense;
+	//! Hands and controllers take turns (PSVR2_CONTROLLER_MODELS): the hand tracker and both hands, or NULL.
+	struct xrt_device *ht, *swap_hand[2];
 };
 
 static struct psvr2_builder *
@@ -80,6 +82,8 @@ psvr2_builder(struct xrt_builder *xb)
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
 //! monado-service: the headset's cameras as OpenXR apps' background. Off: nothing of it is made, no alpha blending.
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_passthrough, "PSVR2_PASSTHROUGH", false)
+//! monado-service: hands and controllers shown over WayVR, and a hand takes its side when the controller is off.
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_controller_models, "PSVR2_CONTROLLER_MODELS", false)
 
 #undef PSVR2_ERROR
 #undef PSVR2_DEBUG
@@ -293,6 +297,11 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			                                                     psvr2_hand_tracking_get_gestures, oxr_hands)) {
 				two_hands[0] = oxr_hands[0];
 				two_hands[1] = oxr_hands[1];
+				if (debug_get_bool_option_psvr2_controller_models()) {
+					pb->ht = ht;
+					pb->swap_hand[0] = oxr_hands[0];
+					pb->swap_hand[1] = oxr_hands[1];
+				}
 			}
 			left_ht = two_hands[0];
 			right_ht = two_hands[1];
@@ -349,10 +358,10 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 	/*
 	 * monado-service: a side that isn't connected yet is created without a connection, and psvr2_hotplug_run gives it
 	 * one when it turns up (a user's 2026-11-28 run: WayVR with no controllers at all, as both came after the start).
-	 * Not with hand tracking, whose hands have the controller roles then.
+	 * Not with hand tracking, whose hands have the controller roles then, unless they take turns.
 	 */
 	const bool hotplug = service_hotplug && head_xdev != NULL;
-	for (int i = 0; hotplug && left_ht == NULL && i < 2; i++) {
+	for (int i = 0; hotplug && (left_ht == NULL || pb->ht != NULL) && i < 2; i++) {
 		struct xrt_device **side = i == 0 ? &left_xdev : &right_xdev;
 		struct t_timing_event_sink *timing_sink = NULL;
 		if (*side != NULL || (*side = pssense_create_unconnected(i == 0, xfctx, &timing_sink)) == NULL) {
@@ -409,7 +418,60 @@ static struct
 	struct xrt_prober *xp;
 	struct xrt_device *hand[2];
 	void (*destroy)(struct xrt_system_devices *xsysd);
+	//! Hands and controllers taking turns, NULL if they don't.
+	struct xrt_device *ht, *swap_hand[2];
+	xrt_result_t (*get_roles)(struct xrt_system_devices *xsysd, struct xrt_system_roles *out_roles);
+	struct os_mutex roles_lock;
+	uint64_t generation;
+	bool is_controller[2]; //!< as of that generation
 } hp;
+
+#ifdef XRT_BUILD_DRIVER_HANDTRACKING
+static int32_t
+role_index(struct xrt_system_devices *xsysd, struct xrt_device *xdev)
+{
+	for (uint32_t i = 0; i < xsysd->static_xdev_count; i++) {
+		if (xsysd->static_xdevs[i] == xdev) {
+			return (int32_t)i;
+		}
+	}
+	return -1;
+}
+
+//! Each side is the controller's while it's connected, else the hand's. With roles_lock.
+static void
+swap_update_locked(void)
+{
+	bool changed = hp.generation == 0;
+	for (int i = 0; i < 2; i++) {
+		const bool controller = !pssense_is_disconnected(hp.hand[i]);
+		if (controller != hp.is_controller[i] || hp.generation == 0) {
+			U_LOG_I("%s side: %s", i == 0 ? "Left" : "Right", controller ? "Sense controller" : "bare hand");
+			psvr2_hand_interaction_set_replaced(hp.swap_hand[i], controller);
+			hp.is_controller[i] = controller;
+			changed = true;
+		}
+	}
+	// The static roles' generation is 1: a client has to see a newer one.
+	hp.generation = changed ? (hp.generation == 0 ? 2 : hp.generation + 1) : hp.generation;
+}
+
+static xrt_result_t
+swap_get_roles(struct xrt_system_devices *xsysd, struct xrt_system_roles *out_roles)
+{
+	xrt_result_t xret = hp.get_roles(xsysd, out_roles);
+	if (xret != XRT_SUCCESS) {
+		return xret;
+	}
+	os_mutex_lock(&hp.roles_lock);
+	swap_update_locked();
+	out_roles->generation_id = hp.generation;
+	out_roles->left = role_index(xsysd, hp.is_controller[0] ? hp.hand[0] : hp.swap_hand[0]);
+	out_roles->right = role_index(xsysd, hp.is_controller[1] ? hp.hand[1] : hp.swap_hand[1]);
+	os_mutex_unlock(&hp.roles_lock);
+	return XRT_SUCCESS;
+}
+#endif
 
 //! Linux has an input device for this side (cheap: the full probe only runs once there is something to find).
 static bool
@@ -483,6 +545,16 @@ hotplug_run(void *ptr)
 		}
 		os_thread_helper_unlock(&hp.oth);
 		hotplug_scan();
+#ifdef XRT_BUILD_DRIVER_HANDTRACKING
+		if (hp.ht != NULL) {
+			// Also when no app asks for input: one that only reads the joints.
+			os_mutex_lock(&hp.roles_lock);
+			swap_update_locked();
+			os_mutex_unlock(&hp.roles_lock);
+			psvr2_hand_tracking_set_active(hp.ht, pssense_is_disconnected(hp.hand[0]) ||
+			                                          pssense_is_disconnected(hp.hand[1]));
+		}
+#endif
 		os_thread_helper_lock(&hp.oth);
 	}
 	os_thread_helper_unlock(&hp.oth);
@@ -495,6 +567,10 @@ hotplug_devices_destroy(struct xrt_system_devices *xsysd)
 	// Before the devices go.
 	os_thread_helper_destroy(&hp.oth);
 	hp.destroy(xsysd);
+	if (hp.ht != NULL) {
+		os_mutex_destroy(&hp.roles_lock);
+		hp.ht = NULL;
+	}
 }
 #endif
 
@@ -515,6 +591,15 @@ psvr2_open_system(struct xrt_builder *xb,
 	hp.xp = xp;
 	hp.hand[0] = pb->pssense_left;
 	hp.hand[1] = pb->pssense_right;
+#ifdef XRT_BUILD_DRIVER_HANDTRACKING
+	if (pb->ht != NULL && hp.hand[0] != NULL && hp.hand[1] != NULL && os_mutex_init(&hp.roles_lock) == 0) {
+		hp.ht = pb->ht;
+		hp.swap_hand[0] = pb->swap_hand[0];
+		hp.swap_hand[1] = pb->swap_hand[1];
+		hp.get_roles = (*out_xsysd)->get_roles;
+		(*out_xsysd)->get_roles = swap_get_roles;
+	}
+#endif
 	if (os_thread_helper_init(&hp.oth) != 0) {
 		return xret;
 	}

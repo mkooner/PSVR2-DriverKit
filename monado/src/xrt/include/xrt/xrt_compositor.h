@@ -943,6 +943,8 @@ struct xrt_session_info
 	uint32_t z_order;
 	//! WayVR's overlay: the headset's button is its passthrough switch. Set by the service, not the client.
 	bool is_wayvr;
+	//! Our hands and controllers (psvr2-xr-models), shown over WayVR only. Set by the service, not the client.
+	bool is_models;
 };
 
 /*!
