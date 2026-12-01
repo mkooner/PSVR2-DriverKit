@@ -41,6 +41,10 @@ comp_recolor_run(struct comp_recolor *rc,
                  VkImageView grey_view,
                  struct comp_recolor_image *out);
 
+//! The colour is all there: pictures don't need their pixels any more.
+bool
+comp_recolor_raw_enough(const struct comp_recolor *rc);
+
 void
 comp_recolor_image_destroy(struct comp_recolor *rc, struct comp_recolor_image *img);
 

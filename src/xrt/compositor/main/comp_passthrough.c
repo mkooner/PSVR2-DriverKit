@@ -315,12 +315,18 @@ on_picture(void *user, const struct xrt_passthrough_frame *frame)
 	assert(free_slot >= 0); // one more than can be in use
 
 	struct pt_slot *slot = &cp->slots[free_slot];
-	memcpy(cp->mapped, frame->pixels, size);
-	if (!image_upload(cp, &slot->img, cp->staging, frame->width * 2, frame->height)) {
-		return;
+	if (frame->pixels != NULL) {
+		memcpy(cp->mapped, frame->pixels, size);
+		if (!image_upload(cp, &slot->img, cp->staging, frame->width * 2, frame->height)) {
+			return;
+		}
 	}
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
 	slot->use_colour = comp_recolor_run(cp->recolor, &cp->pool, frame, slot->img.view, &slot->colour);
+	__atomic_store_n(&cp->source->raw_only, slot->use_colour && comp_recolor_raw_enough(cp->recolor), __ATOMIC_RELAXED);
+	if (!slot->use_colour && frame->pixels == NULL) {
+		return; // nothing of it can be shown; the next one comes straightened
+	}
 	if (slot->use_colour) {
 		slot->coloured.view = slot->colour.view;
 		slot->coloured.sc.images[0].views.alpha = &slot->coloured.view;
@@ -541,6 +547,7 @@ comp_passthrough_destroy(struct comp_passthrough **cp_ptr)
 	}
 	*cp_ptr = NULL;
 	cp->source->set_sink(cp->source, NULL, NULL); // no picture comes after this
+	__atomic_store_n(&cp->source->raw_only, false, __ATOMIC_RELAXED);
 	__atomic_store_n(&cp->source->shown_exposure_ns, 0, __ATOMIC_RELAXED);
 	for (int i = 0; i < SLOTS; i++) {
 		image_destroy(cp, &cp->slots[i].img);

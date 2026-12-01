@@ -144,8 +144,10 @@ pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
 		return false;
 	}
 
+	const bool raw_only =
+	    __atomic_load_n(&pt->base.raw_only, __ATOMIC_RELAXED) && pt->lens[0] != NULL && pt->lens[1] != NULL;
 	struct xrt_passthrough_frame frame = {
-	    .pixels = pt->out,
+	    .pixels = raw_only ? NULL : pt->out,
 	    .width = PSVR2_PT_WIDTH,
 	    .height = PSVR2_PT_HEIGHT,
 	    .horizontal_angle = PSVR2_PT_H_ANGLE,
@@ -157,7 +159,10 @@ pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
 	};
 	for (int i = 0; i < 2; i++) {
 		psvr2_pt_decode(pt->work + i * PSVR2_PT_IMAGE_BYTES, pt->decoded[i]);
-		psvr2_pt_warp(pt->maps[i], pt->decoded[i], pt->levels, pt->out + i * PSVR2_PT_WIDTH, 2 * PSVR2_PT_WIDTH);
+		if (!raw_only) {
+			psvr2_pt_warp(pt->maps[i], pt->decoded[i], pt->levels, pt->out + i * PSVR2_PT_WIDTH,
+			              2 * PSVR2_PT_WIDTH);
+		}
 		math_pose_transform(&head.pose, &pt->cam_in_head[i], &frame.poses[i]);
 		frame.raw[i] = pt->decoded[i];
 		frame.lens[i] = pt->lens[i];
