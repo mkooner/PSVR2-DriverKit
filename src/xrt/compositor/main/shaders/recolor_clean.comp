@@ -1,0 +1,119 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+// The camera's grain averaged away over time: the earlier pictures turned to where the head looks now. Nothing waits.
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D grey;
+layout(set = 0, binding = 1) uniform sampler2D before;                  // mean, how many pictures, shown
+layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D result; // the same (perceptual)
+layout(push_constant) uniform Push {
+	vec4 turn[2], was[2]; // the cameras in the room, now and then
+	vec2 angles;
+	float noise;
+	float most; // pictures to average, 1: off
+	int valid;
+} p;
+
+vec3 rotate(vec4 q, vec3 v) { return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+float encode(float l) { return l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1 / 2.4) - 0.055; }
+
+// Catmull-Rom: plain interpolation would get softer with every picture.
+float mean_before(vec2 at, vec2 full)
+{
+	const vec2 c = floor(at - 0.5) + 0.5, f = at - c;
+	const vec2 w0 = f * (-0.5 + f * (1 - 0.5 * f)), w1 = 1 + f * f * (-2.5 + 1.5 * f),
+	           w2 = f * (0.5 + f * (2 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+	const vec2 w12 = w1 + w2;
+	const vec2 at0 = (c - 1) / full, at3 = (c + 2) / full, at12 = (c + w2 / w12) / full;
+	float s = 0;
+	s += textureLod(before, vec2(at0.x, at0.y), 0).r * w0.x * w0.y;
+	s += textureLod(before, vec2(at12.x, at0.y), 0).r * w12.x * w0.y;
+	s += textureLod(before, vec2(at3.x, at0.y), 0).r * w3.x * w0.y;
+	s += textureLod(before, vec2(at0.x, at12.y), 0).r * w0.x * w12.y;
+	s += textureLod(before, vec2(at12.x, at12.y), 0).r * w12.x * w12.y;
+	s += textureLod(before, vec2(at3.x, at12.y), 0).r * w3.x * w12.y;
+	s += textureLod(before, vec2(at0.x, at3.y), 0).r * w0.x * w3.y;
+	s += textureLod(before, vec2(at12.x, at3.y), 0).r * w12.x * w3.y;
+	s += textureLod(before, vec2(at3.x, at3.y), 0).r * w3.x * w3.y;
+	return s;
+}
+
+void main()
+{
+	const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	const ivec2 full = imageSize(result);
+	if (px.x >= full.x || px.y >= full.y) {
+		return;
+	}
+	const int w = full.x / 2;
+	const int eye = px.x >= w ? 1 : 0;
+	const ivec2 low = ivec2(eye * w, 0), high = ivec2(eye * w + w - 1, full.y - 1);
+	const float raw = texelFetch(grey, px, 0).r;
+	if (raw <= 0) {
+		imageStore(result, px, vec4(0));
+		return;
+	}
+	float now = encode(raw);
+	if (p.most <= 1) {
+		imageStore(result, px, vec4(now, 1, now, 1));
+		return;
+	}
+
+	// 5 x 5 around it.
+	float v[25];
+	float mn = 2, mx = -1;
+	for (int i = 0; i < 25; i++) {
+		const ivec2 o = ivec2(i % 5, i / 5) - 2;
+		const float l = texelFetch(grey, clamp(px + o, low, high), 0).r;
+		v[i] = l > 0 ? encode(l) : now;
+		if (i != 12 && abs(o.x) <= 1 && abs(o.y) <= 1) {
+			mn = min(mn, v[i]);
+			mx = max(mx, v[i]);
+		}
+	}
+	now = clamp(now, mn - p.noise, mx + p.noise); // a single speck
+	float mean = 0, square = 0, close = 0, near = 0, weights = 0;
+	for (int i = 0; i < 25; i++) {
+		const ivec2 o = ivec2(i % 5, i / 5) - 2;
+		mean += v[i];
+		square += v[i] * v[i];
+		close += abs(o.x) <= 1 && abs(o.y) <= 1 ? v[i] : 0;
+		const float d = (v[i] - now) / (p.noise * 2.5);
+		const float k = exp(-d * d / 2 - dot(vec2(o), vec2(o)) / 4.0);
+		near += v[i] * k;
+		weights += k;
+	}
+	near /= weights;
+	mean /= 25;
+	close /= 9;
+	const float spread = max(sqrt(max(square / 25 - mean * mean, 0)), p.noise);
+
+	// Where this was.
+	float n = 1, kept = now;
+	const vec2 size = vec2(w, full.y);
+	const vec2 uv = (vec2(px.x - eye * w, px.y) + 0.5) / size - 0.5;
+	const vec2 ang = vec2(uv.x, -uv.y) * p.angles;
+	const vec3 d = rotate(vec4(-p.was[eye].xyz, p.was[eye].w),
+	                      rotate(p.turn[eye], vec3(sin(ang.x) * cos(ang.y), sin(ang.y), -cos(ang.x) * cos(ang.y))));
+	const vec2 at = (vec2(atan(d.x, -d.z), -asin(clamp(d.y, -1, 1))) / p.angles + 0.5) * size;
+	if (p.valid != 0 && all(greaterThan(at, vec2(3))) && all(lessThan(at, size - 3))) {
+		const vec2 a = at + vec2(eye * w, 0);
+		const vec4 counts = textureGather(before, a / vec2(full), 1);
+		const float had = min(min(counts.x, counts.y), min(counts.z, counts.w));
+		if (had >= 1) {
+			float then = 0;
+			for (int i = 0; i < 9; i++) {
+				then += textureLod(before, (a + vec2(i % 3, i / 3) - 1) / vec2(full), 0).r;
+			}
+			then /= 9;
+			// Something else is there now: the new picture only. 9 pixels' mean, so the grain itself is no reason.
+			const float trust = 1 - smoothstep(p.noise * 1.2, p.noise * 2.4, abs(close - then));
+			const float h = clamp(mean_before(a, vec2(full)), mean - 2 * spread, mean + 2 * spread);
+			n = min(had * trust, p.most - 1) + 1;
+			kept = mix(h, now, 1 / n);
+		}
+	}
+	// Few pictures yet: cleaned within this one.
+	const float shown = mix(near, kept, clamp((n - 1) / 4, 0, 1));
+	imageStore(result, px, vec4(kept, n, shown, 1));
+}

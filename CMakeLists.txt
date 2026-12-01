@@ -315,6 +315,10 @@ option_with_deps(XRT_FEATURE_SLAM "Enable SLAM tracking support" DEPENDS XRT_HAV
 option(XRT_FEATURE_SSE2 "Build using SSE2 instructions, if building for 32-bit x86" ON)
 option_with_deps(XRT_FEATURE_STEAMVR_PLUGIN "Build SteamVR plugin" DEPENDS "NOT ANDROID")
 option_with_deps(XRT_FEATURE_TRACING "Enable debug tracing on supported platforms" DEFAULT OFF DEPENDS "XRT_HAVE_PERCETTO OR XRT_HAVE_TRACY")
+option(XRT_FEATURE_RECOLOR_CAMERA "Colour for the PS VR2's camera pictures (an experiment, needs ONNX Runtime with CUDA)" OFF)
+if(XRT_FEATURE_RECOLOR_CAMERA)
+	add_compile_definitions(XRT_FEATURE_RECOLOR_CAMERA)
+endif()
 option_with_deps(XRT_FEATURE_WINDOW_PEEK "Enable a window that displays the content of the HMD on screen" DEPENDS XRT_HAVE_SDL2)
 
 if (XRT_FEATURE_SERVICE)
