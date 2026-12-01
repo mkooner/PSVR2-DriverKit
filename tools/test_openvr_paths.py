@@ -53,6 +53,54 @@ class Case(unittest.TestCase):
         return vr.end(self.path, self.state)
 
 
+class OpenXr(Case):
+    def setUp(self):
+        super().setUp()
+        self.manifest = self.steamvr + "/steamxr_linux64.json"
+        vr.save(self.manifest, {"runtime": {"VALVE_runtime_is_steamvr": True, "library_path": "bin/linux64/vrclient.so"}})
+        self.x64, self.plain = vr.openxr_files(self.env)
+        os.makedirs(os.path.dirname(self.plain))
+
+    def other(self, path):
+        open(self.home + "/other.so", "w").close()
+        vr.save(path, {"runtime": {"name": "Other", "library_path": self.home + "/other.so"}})
+
+    def begin(self):
+        return vr.start_openxr(self.env, self.steamvr)
+
+    def test_unset_or_gone_is_set_and_stays(self):
+        os.rmdir(os.path.dirname(self.plain))
+        for gone in (False, True):
+            if gone:
+                os.unlink(self.plain)
+                os.symlink("/gone.json", self.plain)
+            self.assertTrue(self.begin())
+            self.assertEqual(os.readlink(self.plain), self.manifest)
+            self.assertEqual(vr.end_openxr(self.env), [])
+            self.assertEqual(vr.check_openxr(self.env, self.steamvr)[0], "ok")
+            self.assertEqual(self.begin(), [])
+
+    def test_another_runtime_comes_back(self):
+        for path in (self.plain, self.x64):
+            self.other(path)
+            before = open(path).read()
+            self.begin()
+            self.assertEqual(vr.check_openxr(self.env, self.steamvr)[0], "ok")
+            self.begin()  # killed, started again
+            vr.end_openxr(self.env)
+            self.assertEqual(open(path).read(), before)
+            self.assertFalse(os.path.lexists(path + vr.KEPT))
+
+    def test_a_runtime_set_meanwhile_stays(self):
+        self.other(self.plain)
+        self.begin()
+        os.unlink(self.plain)
+        os.symlink(self.home + "/new.json", self.plain)
+        vr.end_openxr(self.env)
+        self.assertEqual(os.readlink(self.plain), self.home + "/new.json")
+        self.assertFalse(os.path.lexists(self.plain + vr.KEPT))
+
+
 class Files(Case):
     def test_where_steamvr_looks(self):
         self.assertEqual(vr.vrpath_file({"HOME": "/h"}), "/h/.config/openvr/openvrpaths.vrpath")
