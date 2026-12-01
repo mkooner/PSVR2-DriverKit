@@ -20,6 +20,7 @@ pub const GRAPHITE: Color32 = Color32::from_rgb(0xF4, 0xF6, 0xFF); // text (whit
 pub const SLATE: Color32 = Color32::from_rgb(0x9D, 0xB0, 0xD8); // secondary text
 pub const PS_BLUE: Color32 = Color32::from_rgb(0x2F, 0x7B, 0xFF); // progress, selection
 pub const LIT: Color32 = Color32::from_rgb(0x5A, 0xB8, 0xFF); // connected: the controllers' light-bar blue
+pub const HEALTHY: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x84); // a connected controller's dot
 pub const FAULT: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x7A); // errors
 
 /// The first font file fontconfig resolves for one of these families (it falls back to any font, so the resolved
@@ -188,8 +189,9 @@ pub fn note(ui: &mut egui::Ui, text: &str) {
 
 /// One device: its picture above its name and state. The picture's ring glows light-bar blue when connected.
 /// `width`: the tile's outer width (the header shares its space evenly between the three).
-pub fn device(ui: &mut egui::Ui, width: f32, picture: Option<&egui::TextureHandle>, on: Option<bool>, label: &str) {
+pub fn device(ui: &mut egui::Ui, width: f32, picture: Option<&egui::TextureHandle>, on: Option<bool>, charge: Option<u8>, label: &str) {
     let lit = on == Some(true);
+    let controller = label != "Headset";
     let state = match on {
         Some(true) => "Connected",
         Some(false) => "Not connected",
@@ -220,9 +222,62 @@ pub fn device(ui: &mut egui::Ui, width: f32, picture: Option<&egui::TextureHandl
                 }
                 ui.painter().circle_stroke(c, size / 2.0 + 1.0, Stroke::new(2.0, if lit { LIT } else { VISOR }));
                 ui.label(egui::RichText::new(label).font(bold(13.0)).color(GRAPHITE));
-                ui.label(egui::RichText::new(state).size(12.0).color(if lit { LIT } else { SLATE }));
+                if controller && lit {
+                    controller_connected(ui, charge);
+                } else {
+                    ui.label(egui::RichText::new(state).size(12.0).color(if lit { LIT } else { SLATE }));
+                }
             });
         })
         .response
-        .on_hover_text(format!("{label}: {state}"));
+        .on_hover_text(match charge.filter(|_| lit) {
+            Some(c) => format!("{label}: {state}, battery {c}%"),
+            None => format!("{label}: {state}"),
+        });
+}
+
+/// A green dot and "Connected", then "(", a battery icon and "75%)" once the charge is known: one centred line.
+fn controller_connected(ui: &mut egui::Ui, charge: Option<u8>) {
+    let (dot, icon) = (8.0, egui::vec2(8.0, 12.0));
+    let (after_dot, before, gap) = (5.0, 2.0, 4.0);
+    let lay = |size: f32| {
+        let text = |s: String| ui.painter().layout_no_wrap(s, FontId::new(size, FontFamily::Proportional), LIT);
+        let first = text(if charge.is_some() { "Connected (" } else { "Connected" }.into());
+        let second = charge.map(|c| text(format!("{c}%)")));
+        let battery = second.as_ref().map_or(0.0, |t| before + icon.x + gap + t.size().x);
+        let width = dot + after_dot + first.size().x + battery;
+        (first, second, width)
+    };
+    let mut line = lay(12.0);
+    if line.2 > ui.available_width() {
+        line = lay(10.0); // the smallest window
+    }
+    let (first, second, width) = line;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, first.size().y.max(icon.y)), egui::Sense::hover());
+    let (middle, y) = (rect.center().y, rect.center().y - first.size().y / 2.0);
+    ui.painter().circle_filled(egui::pos2(rect.left() + dot / 2.0, middle), dot / 2.0, HEALTHY);
+    let mut x = rect.left() + dot + after_dot;
+    let first_width = first.size().x;
+    ui.painter().galley(egui::pos2(x, y), first, LIT);
+    if let (Some(c), Some(t)) = (charge, second) {
+        x += first_width + before;
+        battery_icon(ui.painter(), egui::Rect::from_min_size(egui::pos2(x, middle - icon.y / 2.0), icon), c);
+        ui.painter().galley(egui::pos2(x + icon.x + gap, y), t, LIT);
+    }
+}
+
+/// Standing up, as the battery emoji: full, half or (red) low.
+fn battery_icon(p: &egui::Painter, r: egui::Rect, charge: u8) {
+    let (fill, color) = match charge {
+        75.. => (1.0, LIT),
+        30.. => (0.5, LIT),
+        _ => (0.2, FAULT),
+    };
+    let cap = egui::Rect::from_min_size(egui::pos2(r.center().x - 1.5, r.top()), egui::vec2(3.0, 1.5));
+    p.rect_filled(cap, CornerRadius::ZERO, color);
+    let body = egui::Rect::from_min_max(egui::pos2(r.left(), cap.bottom()), r.max);
+    p.rect_stroke(body, CornerRadius::same(1), Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    let inside = body.shrink(2.0);
+    let top = inside.bottom() - inside.height() * fill;
+    p.rect_filled(egui::Rect::from_min_max(egui::pos2(inside.left(), top), inside.max), CornerRadius::ZERO, color);
 }
