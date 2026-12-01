@@ -91,6 +91,21 @@ class OpenXr(Case):
             self.assertEqual(open(path).read(), before)
             self.assertFalse(os.path.lexists(path + vr.KEPT))
 
+    def test_layers_and_variables_are_named(self):
+        env = {**self.env, "XDG_CONFIG_DIRS": self.home + "/xdg", "XDG_DATA_DIRS": self.home + "/data"}
+        self.put([])
+        levels = lambda steam: [t for _, t in vr.check(env, self.steamvr, steam)]
+        self.assertFalse([t for t in levels({}) if "OpenXR layer" in t])
+        d = self.home + "/.local/share/openxr/1/api_layers/implicit.d"
+        os.makedirs(d)
+        vr.save(d + "/a.json", {"api_layer": {"name": "XR_APILAYER_a"}})
+        with open(d + "/b.json", "w", encoding="utf-8") as f:
+            f.write("{")
+        said = [t for t in levels({}) if "OpenXR layer" in t]
+        self.assertEqual(len(said), 2)
+        self.assertIn("XR_APILAYER_a", said[0])
+        self.assertTrue([t for t in levels({"XR_ENABLE_API_LAYERS": "x"}) if "XR_ENABLE_API_LAYERS=x" in t])
+
     def test_a_runtime_set_meanwhile_stays(self):
         self.other(self.plain)
         self.begin()
