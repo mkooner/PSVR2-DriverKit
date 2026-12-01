@@ -651,14 +651,14 @@ else
 	# 3D hands in SteamVR's dashboard (psvr2-hand-view, next to the plugin's build), whenever hand tracking is on. It waits
 	# for the driver's hands, so it can't start SteamVR, and ends with it. Settings: hand-view.conf in DriverKit's config.
 	HAND_VIEW_PID=""
-	# HAND_VIEW=glass, shadow or skin: with that profile, unless hand-view.conf picks one (PROFILE=); 0: none.
+	# HAND_VIEW=veil, shadow, glass, skin, natural, clay, shell or ink: with that profile, unless hand-view.conf picks one (PROFILE=); 0: none.
 	case "${HAND_VIEW:-$(hand_tracking_on && echo 1 || echo 0)}" in
-	1) HAND_VIEW_PROFILE=shadow ;;
-	glass | shadow | skin) HAND_VIEW_PROFILE="$HAND_VIEW" ;;
+	1) HAND_VIEW_PROFILE=veil ;;
+	veil | shadow | glass | skin | natural | clay | shell | ink) HAND_VIEW_PROFILE="$HAND_VIEW" ;;
 	0) HAND_VIEW_PROFILE="" ;;
 	*)
 		HAND_VIEW_PROFILE=""
-		echo "  [??] HAND_VIEW=$HAND_VIEW: not 1, glass, shadow or skin; no 3D hands"
+		echo "  [??] HAND_VIEW=$HAND_VIEW: not 1, veil, shadow, glass, skin, natural, clay, shell or ink; no 3D hands"
 		;;
 	esac
 	if [ -n "$HAND_VIEW_PROFILE" ]; then
