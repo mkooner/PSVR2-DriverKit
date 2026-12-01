@@ -26,6 +26,10 @@ enum xrt_background
 	XRT_BACKGROUND_CAMERA_OR_SKY,
 	//! The sky and the terrace.
 	XRT_BACKGROUND_SKY,
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	//! The headset's cameras behind an app that asked for them, in colour if there is one.
+	XRT_BACKGROUND_CAMERA_MIXED,
+#endif
 };
 
 /*!

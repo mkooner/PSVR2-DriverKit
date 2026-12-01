@@ -567,3 +567,224 @@ TEST_CASE("Passthrough: the sky pictures are there, 6144x3072, and the choice fa
 		free(rgba);
 	}
 }
+
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+#include <thread>
+// Run with RECOLOR_CAMERA=1 RECOLOR_FAKE=1 RECOLOR_PROGRAM=.../psvr2-recolor RECOLOR_HZ=60 RECOLOR_NEED=20 RECOLOR_LIFT=1 RECOLOR_VIVID=1: "[recolor]".
+namespace {
+float
+light(int c)
+{
+	const float s = c / 255.0f;
+	return s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f);
+}
+float
+luminance(const std::vector<uint8_t> &img, float right, float up)
+{
+	return 0.2126f * light(at(img, right, up, 0)) + 0.7152f * light(at(img, right, up, 1)) +
+	       0.0722f * light(at(img, right, up, 2));
+}
+int
+red(const std::vector<uint8_t> &img, float right, float up)
+{
+	return at(img, right, up, 0) - at(img, right, up, 1);
+}
+void
+feed(Gpu &g, const std::vector<uint16_t> &p, xrt_background b, float left_deg, int n)
+{
+	for (int i = 0; i < n; i++) {
+		(void)g.layers(b);
+		auto f = frame_of(p);
+		f.poses[0] = turned(left_deg, 0, {-0.04f, 1.6f, 0});
+		f.poses[1] = turned(left_deg, 0, {0.04f, 1.6f, 0});
+		g.source.sink(g.source.user, &f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(16));
+	}
+}
+} // namespace
+
+TEST_CASE("Recolor: brightness kept, colour stays where it is, off and failure are grey", "[.][recolor]")
+{
+	NEED_GPU(g);
+	for (uint16_t tone : {(uint16_t)3000, (uint16_t)14000, (uint16_t)40000}) {
+		const std::vector<uint16_t> p(2 * kEye * kEye, tone);
+		std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+		feed(g, p, XRT_BACKGROUND_CAMERA, 0, 2); // not wanted: the room starts over
+		feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 200);
+		for (uint32_t eye = 0; eye < 2; eye++) {
+			const auto img =
+			    g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), eye, {{0, 0, 0, 1}, {eye ? 0.04f : -0.04f, 1.6f, 0}});
+			CAPTURE(tone, eye, red(img, -20, 5), red(img, 20, 5), luminance(img, -20, 5), tone / 65535.0f);
+			CHECK(red(img, -20, 5) > 10);
+			CHECK(std::abs(red(img, 20, 5)) <= 2);
+			CHECK(std::abs(luminance(img, -20, 5) - tone / 65535.0f) < 0.012f);
+			CHECK(std::abs(luminance(img, 20, 5) - tone / 65535.0f) < 0.012f);
+		}
+	}
+	// The head turns 20 degrees to the left: the edge of the colour stays in the room.
+	const std::vector<uint16_t> p(2 * kEye * kEye, 14000);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+	feed(g, p, XRT_BACKGROUND_CAMERA, 0, 2);
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 200);
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 20, 60);
+	auto img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
+	CAPTURE(red(img, -10, 5), red(img, 10, 5));
+	CHECK(red(img, -10, 5) > 10);
+	CHECK(std::abs(red(img, 10, 5)) <= 2);
+	// Locked: not a single pixel changes any more.
+	std::vector<uint8_t> was = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 20, 120);
+	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
+	int changed = 0;
+	for (size_t i = 0; i < img.size(); i++) {
+		changed += std::abs(img[i] - was[i]) > 1 ? 1 : 0;
+	}
+	CHECK(changed == 0);
+	// Something brighter comes into view: its own colour, the rest as it was.
+	std::vector<uint16_t> hand = p;
+	for (int y = 400; y < 620; y++) {
+		for (int x = 400; x < 620; x++) {
+			hand[(size_t)y * 2 * kEye + x] = 45000;
+		}
+	}
+	feed(g, hand, XRT_BACKGROUND_CAMERA_MIXED, 20, 3);
+	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, turned(20, 0, {-0.04f, 1.6f, 0}));
+	CAPTURE(red(img, 0, 0), red(img, -35, -20));
+	CHECK(red(img, 0, 0) > 8);
+	CHECK(at(img, 0, 0, 1) - at(img, 0, 0, 2) > 5);
+	// It's gone again: no trail, from the first picture on.
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 20, 1);
+	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, turned(20, 0, {-0.04f, 1.6f, 0}));
+	for (float x = -20; x <= 20; x += 5) {
+		CAPTURE(x, luminance(img, x, 0));
+		CHECK(std::abs(luminance(img, x, 0) - 14000 / 65535.0f) < 0.012f);
+	}
+	// Grain: the picture is cleaner than the camera's, and its mean is the same.
+	auto rough = [](const std::vector<uint8_t> &im) {
+		double s = 0, ss = 0;
+		int n = 0;
+		for (float y = -15; y <= 15; y += 0.5f) {
+			for (float x = 27; x <= 39; x += 0.5f) {
+				const double l = at(im, x, y, 1);
+				s += l;
+				ss += l * l;
+				n++;
+			}
+		}
+		return std::pair<double, double>(s / n, sqrt(ss / n - s / n * s / n));
+	};
+	uint32_t seed = 1;
+	std::vector<uint16_t> grain(p.size());
+	std::vector<uint8_t> last;
+	for (int k = 0; k < 40; k++) {
+		for (auto &q : grain) {
+			float sum = 0;
+			for (int i = 0; i < 4; i++) {
+				seed = seed * 1664525u + 1013904223u;
+				sum += (seed >> 16) / 65535.0f - 0.5f;
+			}
+			q = (uint16_t)(14000 + sum * 1200); // sigma about 690, 2 % of the brightness
+		}
+		feed(g, grain, XRT_BACKGROUND_CAMERA_MIXED, 20, 1);
+	}
+	const auto cleaned = rough(g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, turned(20, 0, {-0.04f, 1.6f, 0})));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+	feed(g, grain, XRT_BACKGROUND_CAMERA, 20, 2);
+	const auto camera = rough(g.render(list(*g.layers(XRT_BACKGROUND_CAMERA)), 0, turned(20, 0, {-0.04f, 1.6f, 0})));
+	printf("grain: camera %.2f, cleaned %.2f; mean %.2f, %.2f\n", camera.second, cleaned.second, camera.first, cleaned.first);
+	CHECK(cleaned.second < camera.second * 0.5);
+	CHECK(std::abs(cleaned.first - camera.first) < 2);
+	// Ordinary passthrough isn't coloured.
+	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+	feed(g, p, XRT_BACKGROUND_CAMERA, 0, 2);
+	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
+	CHECK(red(img, -20, 5) == 0);
+	CHECK(at(img, -20, 5) == Catch::Approx(srgb(14000)).margin(1));
+	// The program is killed: grey again, and it's started again.
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 100);
+	CHECK(system("pkill -KILL -x psvr2-recolor") == 0);
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 3);
+	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
+	CHECK(red(img, -20, 5) <= 4); // the fake one is back at once, with its first faint guess
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 150);
+	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
+	CHECK(red(img, -20, 5) > 10);
+}
+
+// With the brightness curve: RECOLOR_LOOK=1 RECOLOR_BRIGHT=0.40.
+TEST_CASE("Recolor: bright things keep their detail", "[.][recolorcurve]")
+{
+	NEED_GPU(g);
+	const std::vector<uint16_t> p(2 * kEye * kEye, 4500); // 0.28 perceptual, as a dim room
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 600);      // learned, and the curve locked
+	for (uint32_t eye = 0; eye < 2; eye++) {
+		int last = -1;
+		for (float s : {0.1f, 0.2f, 0.28f, 0.35f, 0.4f, 0.49f, 0.55f, 0.66f, 0.75f, 0.85f, 0.95f, 1.0f}) {
+			const float l = s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f);
+			feed(g, std::vector<uint16_t>(2 * kEye * kEye, (uint16_t)(l * 65535)), XRT_BACKGROUND_CAMERA_MIXED, 0, 12);
+			const auto img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), eye,
+			                          {{0, 0, 0, 1}, {eye ? 0.04f : -0.04f, 1.6f, 0}});
+			const int y = (int)lroundf(255 * powf(luminance(img, 20, 5), 1 / 2.2f));
+			printf("eye %u: camera %.2f shown %d of 255\n", eye, s, y);
+			CHECK((y > last || s < 0.25f)); // below black it's black
+			CHECK((s > 0.95f || y < 255));
+			last = y;
+		}
+	}
+}
+
+TEST_CASE("Recolor: the program can't start: grey", "[.][recolornone]")
+{
+	NEED_GPU(g);
+	const std::vector<uint16_t> p(2 * kEye * kEye, 14000);
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 60);
+	const auto img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
+	CHECK(red(img, -20, 5) == 0);
+	CHECK(at(img, -20, 5) == Catch::Approx(srgb(14000)).margin(1));
+}
+
+TEST_CASE("Recolor: the numbers, for 12 s", "[.][recolortime]")
+{
+	NEED_GPU(g);
+	const auto p = picture();
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 1100);
+}
+
+// The recording through the whole path at its own speed: RECOLOR_IN (u16, 2048x1024 a picture), RECOLOR_POSES (8 floats a
+// picture), RECOLOR_OUT (512x512 RGBA of the right eye a picture).
+TEST_CASE("Recolor: a recording, live", "[.][recolorlive]")
+{
+	NEED_GPU(g);
+	FILE *in = fopen(getenv("RECOLOR_IN"), "rb"), *po = fopen(getenv("RECOLOR_POSES"), "rb"),
+	     *out = fopen(getenv("RECOLOR_OUT"), "wb");
+	REQUIRE((in && po && out));
+	std::vector<uint16_t> p(2 * kEye * kEye);
+	std::vector<std::vector<uint16_t>> all;
+	while (fread(p.data(), 2, p.size(), in) == p.size()) {
+		all.push_back(p);
+	}
+	std::vector<float> q(all.size() * 8);
+	REQUIRE(fread(q.data(), 4, q.size(), po) == q.size());
+	feed(g, all[0], XRT_BACKGROUND_CAMERA_MIXED, 0, 60); // the model loads
+	std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+	int late = 0;
+	auto next = std::chrono::steady_clock::now();
+	for (size_t i = 0; i < all.size(); i++) {
+		auto f = frame_of(all[i]);
+		for (int e = 0; e < 2; e++) {
+			memcpy(&f.poses[e].orientation, &q[i * 8 + e * 4], 16);
+		}
+		(void)g.layers(XRT_BACKGROUND_CAMERA_MIXED);
+		g.source.sink(g.source.user, &f);
+		for (int e = 0; e < 2; e++) {
+			const auto img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), e, f.poses[e]);
+			fwrite(img.data(), 1, img.size(), out);
+		}
+		next += std::chrono::microseconds(16667);
+		late += std::chrono::steady_clock::now() > next ? 1 : 0;
+		std::this_thread::sleep_until(next);
+	}
+	printf("%zu pictures, %d late\n", all.size(), late);
+	fclose(out);
+}
+#endif

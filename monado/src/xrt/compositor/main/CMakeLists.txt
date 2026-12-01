@@ -42,6 +42,12 @@ target_link_libraries(
 		aux_render
 		aux_render_cache
 	)
+if(XRT_FEATURE_RECOLOR_CAMERA)
+	file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+	spirv_shaders(RECOLOR_SHADERS SOURCES shaders/recolor.comp shaders/recolor_clean.comp)
+	target_sources(comp_main PRIVATE comp_recolor.c comp_recolor.h comp_recolor_shm.h ${RECOLOR_SHADERS})
+	target_include_directories(comp_main PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+endif()
 # The sky pictures are built in.
 set(COMP_SKY_DIR "${CMAKE_CURRENT_SOURCE_DIR}/sky")
 set_source_files_properties(

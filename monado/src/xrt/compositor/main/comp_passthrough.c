@@ -32,6 +32,9 @@
 #include "comp_passthrough.h"
 #include "comp_sky.h"
 #include "comp_sky_image.h"
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+#include "comp_recolor.h"
+#endif
 
 #include <assert.h>
 #include <math.h>
@@ -63,6 +66,12 @@ struct pt_slot
 	struct xrt_pose poses[2];
 	float horizontal_angle, vertical_angle;
 	int64_t exposure_ns;
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	struct comp_recolor_image colour;
+	//! @ref colour in the form the layer code takes.
+	struct pt_image coloured;
+	bool use_colour;
+#endif
 };
 
 struct comp_passthrough
@@ -90,6 +99,9 @@ struct comp_passthrough
 
 	struct pt_image sky, terrace;
 	bool sky_ok;
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	struct comp_recolor *recolor;
+#endif
 };
 
 
@@ -307,6 +319,15 @@ on_picture(void *user, const struct xrt_passthrough_frame *frame)
 	if (!image_upload(cp, &slot->img, cp->staging, frame->width * 2, frame->height)) {
 		return;
 	}
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	slot->use_colour = comp_recolor_run(cp->recolor, &cp->pool, frame, slot->img.view, &slot->colour);
+	if (slot->use_colour) {
+		slot->coloured.view = slot->colour.view;
+		slot->coloured.sc.images[0].views.alpha = &slot->coloured.view;
+		slot->coloured.sc.images[0].views.no_alpha = &slot->coloured.view;
+		slot->coloured.sc.images[0].array_size = 1;
+	}
+#endif
 	slot->poses[0] = frame->poses[0];
 	slot->poses[1] = frame->poses[1];
 	slot->horizontal_angle = frame->horizontal_angle;
@@ -433,7 +454,13 @@ comp_passthrough_add_layers(struct comp_passthrough *cp,
 	if (cp == NULL) {
 		return;
 	}
-	const bool camera = background == XRT_BACKGROUND_CAMERA || background == XRT_BACKGROUND_CAMERA_OR_SKY;
+	bool camera = background == XRT_BACKGROUND_CAMERA || background == XRT_BACKGROUND_CAMERA_OR_SKY;
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	const bool mixed = background == XRT_BACKGROUND_CAMERA_MIXED;
+	comp_recolor_want(cp->recolor, mixed, camera);
+	camera |= mixed;
+	background = mixed ? XRT_BACKGROUND_CAMERA : background;
+#endif
 	if (camera) {
 		cp->source->keep_alive(cp->source);
 	}
@@ -445,9 +472,13 @@ comp_passthrough_add_layers(struct comp_passthrough *cp,
 	struct comp_layer added[2];
 	uint32_t count = 0;
 	if (slot != NULL) {
+		struct pt_image *img = &slot->img;
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+		img = slot->use_colour ? &slot->coloured : img;
+#endif
 		for (int eye = 0; eye < 2; eye++) {
 			const struct xrt_normalized_rect half = {0.5f * eye, 0, 0.5f, 1};
-			put_equirect(added, &count, &slot->img,
+			put_equirect(added, &count, img,
 			             eye == 0 ? XRT_LAYER_EYE_VISIBILITY_LEFT_BIT : XRT_LAYER_EYE_VISIBILITY_RIGHT_BIT, &half,
 			             &slot->poses[eye], ROOM_DISTANCE_M, slot->horizontal_angle, slot->vertical_angle);
 		}
@@ -493,6 +524,9 @@ comp_passthrough_create(struct vk_bundle *vk, struct xrt_device *xdev)
 	} else if (!(cp->sky_ok = make_sky(cp))) {
 		U_LOG_W("Passthrough: the sky couldn't be made, black instead");
 	}
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	cp->recolor = comp_recolor_create(vk);
+#endif
 	cp->source->set_sink(cp->source, on_picture, cp);
 	U_LOG_I("Passthrough: ready (alpha blend shows the headset's cameras)");
 	return cp;
@@ -510,7 +544,13 @@ comp_passthrough_destroy(struct comp_passthrough **cp_ptr)
 	__atomic_store_n(&cp->source->shown_exposure_ns, 0, __ATOMIC_RELAXED);
 	for (int i = 0; i < SLOTS; i++) {
 		image_destroy(cp, &cp->slots[i].img);
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+		comp_recolor_image_destroy(cp->recolor, &cp->slots[i].colour);
+#endif
 	}
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	comp_recolor_destroy(&cp->recolor);
+#endif
 	image_destroy(cp, &cp->sky);
 	image_destroy(cp, &cp->terrace);
 	buffer_destroy(cp, &cp->staging, &cp->staging_memory);
