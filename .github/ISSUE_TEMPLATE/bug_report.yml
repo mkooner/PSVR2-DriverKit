@@ -42,7 +42,7 @@ body:
       description: "The log files from the run where the problem happened, or a zip or tar.gz of them. The table above says where they are."
     validations:
       required: true
-      accept: ".log,.txt,.zip,.gz,.tar.gz"
+      accept: ".log,.txt,.zip,.gz"
   - type: textarea
     id: what
     attributes:
