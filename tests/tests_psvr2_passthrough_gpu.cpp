@@ -37,7 +37,8 @@
 
 namespace {
 
-constexpr uint32_t kSize = 512; //!< Pixels of a rendered view, 90 degrees.
+//! Pixels of a rendered view, 90 degrees.
+const uint32_t kSize = getenv("RECOLOR_VIEW") != nullptr ? (uint32_t)atoi(getenv("RECOLOR_VIEW")) : 512;
 
 struct FakeSource
 {
@@ -929,6 +930,65 @@ TEST_CASE("Recolor: a recording, live", "[.][recolorlive]")
 		std::this_thread::sleep_until(next);
 	}
 	printf("%zu pictures, %d late\n", all.size(), late);
+	fclose(out);
+}
+
+TEST_CASE("Recolor: a recording's own pictures, live", "[.][recolorfine]")
+{
+	// RECOLOR_VIEW pixels are 90 degrees; what's kept is the middle RECOLOR_KEEP of them.
+	NEED_GPU(g);
+	constexpr size_t stride = 1024, rows = 1016, points = 257;
+	FILE *in = fopen(getenv("RECOLOR_IN"), "rb"), *raw = fopen(getenv("RECOLOR_RAW"), "rb"),
+	     *le = fopen(getenv("RECOLOR_LENSFILE"), "rb"), *po = fopen(getenv("RECOLOR_POSES"), "rb"),
+	     *out = fopen(getenv("RECOLOR_OUT"), "wb");
+	REQUIRE((in && raw && le && po && out));
+	const uint32_t keep = (uint32_t)atoi(getenv("RECOLOR_KEEP"));
+	std::vector<float> lens(2 * 2 * points * points), q;
+	REQUIRE(fread(lens.data(), 4, lens.size(), le) == lens.size());
+	std::vector<uint16_t> p(2 * kEye * kEye);
+	std::vector<uint8_t> b(2 * stride * rows);
+	std::vector<std::vector<uint16_t>> all;
+	std::vector<std::vector<uint8_t>> own;
+	while (fread(p.data(), 2, p.size(), in) == p.size() && fread(b.data(), 1, b.size(), raw) == b.size()) {
+		all.push_back(p);
+		own.push_back(b);
+	}
+	q.resize(all.size() * 14);
+	REQUIRE(fread(q.data(), 4, q.size(), po) == q.size());
+	auto frame = [&](size_t i) {
+		auto f = frame_of(all[i]);
+		for (int e = 0; e < 2; e++) {
+			memcpy(&f.poses[e].orientation, &q[i * 14 + e * 7], 16);
+			memcpy(&f.poses[e].position, &q[i * 14 + e * 7 + 4], 12);
+			f.raw[e] = own[i].data() + e * stride * rows;
+			f.lens[e] = lens.data() + e * 2 * points * points;
+		}
+		f.raw_stride = stride;
+		f.raw_size = rows;
+		f.lens_size = points;
+		return f;
+	};
+	for (int i = 0; i < 60; i++) {
+		auto f = frame(0);
+		(void)g.layers(XRT_BACKGROUND_CAMERA_MIXED);
+		g.source.sink(g.source.user, &f);
+		std::this_thread::sleep_for(std::chrono::milliseconds(16));
+	}
+	double ms = 0;
+	for (size_t i = 0; i < all.size(); i++) {
+		auto f = frame(i);
+		(void)g.layers(XRT_BACKGROUND_CAMERA_MIXED);
+		const auto t = std::chrono::steady_clock::now();
+		g.source.sink(g.source.user, &f);
+		ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+		for (int e = 0; e < 2; e++) {
+			const auto img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), e, f.poses[e]);
+			for (uint32_t y = 0; y < keep; y++) {
+				fwrite(&img[(((size_t)(kSize - keep) / 2 + y) * kSize + (kSize - keep) / 2) * 4], 4, keep, out);
+			}
+		}
+	}
+	printf("%zu pictures, %.2f ms each\n", all.size(), ms / all.size());
 	fclose(out);
 }
 #endif
