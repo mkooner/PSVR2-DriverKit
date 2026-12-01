@@ -1,0 +1,25 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+// A small copy to line pictures up with: the mean of what a pixel covers.
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D large;
+layout(set = 0, binding = 1, rgba16f) writeonly uniform image2D result;
+void main()
+{
+	const ivec2 px = ivec2(gl_GlobalInvocationID.xy), full = imageSize(result);
+	if (px.x >= full.x || px.y >= full.y) {
+		return;
+	}
+	const ivec2 k = textureSize(large, 0) / full; // whole, 2 to 4
+	float s = 0;
+	bool there = true;
+	for (int y = 0; y < k.y; y++) {
+		for (int x = 0; x < k.x; x++) {
+			const float v = texelFetch(large, px * k + ivec2(x, y), 0).r;
+			there = there && v > 0;
+			s += v;
+		}
+	}
+	imageStore(result, px, vec4(there ? s / float(k.x * k.y) : 0, 0, 0, 0));
+}

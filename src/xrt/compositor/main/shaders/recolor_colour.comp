@@ -1,0 +1,83 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+// The room's colour for the ordinary picture's pixels: it's soft, so the fine picture needs no finer one.
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D grey; // cleaned, fine
+layout(set = 0, binding = 1) readonly buffer Room { vec4 at[]; } room; // a, b, darkest, brightest
+layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D result; // a, b, darkest, brightest
+layout(push_constant) uniform Push {
+	vec4 turn[2];
+	vec2 angles;
+	ivec2 size; // of the room's map
+	float noise;
+} p;
+
+vec3 rotate(vec4 q, vec3 v) { return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+
+vec4 room_at(ivec2 c)
+{
+	c.x = (c.x + p.size.x) % p.size.x;
+	c.y = clamp(c.y, 0, p.size.y - 1);
+	return room.at[c.y * p.size.x + c.x];
+}
+
+vec4 room_look(vec3 d)
+{
+	const vec2 m = vec2(atan(d.x, -d.z) / 6.2831853, -asin(clamp(d.y, -1, 1)) / 3.1415927) + 0.5;
+	const vec2 c = m * vec2(p.size) - 0.5;
+	const ivec2 i = ivec2(floor(c));
+	const vec2 f = c - vec2(i);
+	return mix(mix(room_at(i), room_at(i + ivec2(1, 0)), f.x), mix(room_at(i + ivec2(0, 1)), room_at(i + 1), f.x), f.y);
+}
+
+vec3 direction(int eye, vec2 at, vec2 size)
+{
+	const vec2 ang = vec2(at.x / size.x - 0.5, 0.5 - at.y / size.y) * p.angles;
+	return rotate(p.turn[eye], vec3(sin(ang.x) * cos(ang.y), sin(ang.y), -cos(ang.x) * cos(ang.y)));
+}
+
+// Brightness around a pixel of this grid.
+float light(ivec2 px, vec2 scale, ivec2 low, ivec2 high)
+{
+	const ivec2 q = clamp(ivec2((vec2(px) + 0.5) * scale), low, high);
+	return (texelFetch(grey, q, 0).b + texelFetch(grey, min(q + ivec2(1, 0), high), 0).b +
+	        texelFetch(grey, min(q + ivec2(0, 1), high), 0).b + texelFetch(grey, min(q + 1, high), 0).b) / 4;
+}
+
+void main()
+{
+	const ivec2 px = ivec2(gl_GlobalInvocationID.xy), full = imageSize(result);
+	if (px.x >= full.x || px.y >= full.y) {
+		return;
+	}
+	const ivec2 fine = textureSize(grey, 0);
+	const vec2 scale = vec2(fine) / vec2(full);
+	const int w = full.x / 2, eye = px.x >= w ? 1 : 0;
+	const ivec2 low = ivec2(eye * fine.x / 2, 0), high = ivec2((eye + 1) * fine.x / 2 - 1, fine.y - 1);
+	const ivec2 plow = ivec2(eye * w, 0), phigh = ivec2(eye * w + w - 1, full.y - 1);
+	const vec2 size = vec2(w, full.y);
+	const vec4 r = room_look(direction(eye, vec2(px.x - eye * w, px.y) + 0.5, size));
+	float near = 0;
+	for (int i = 0; i < 9; i++) {
+		near += light(clamp(px + (ivec2(i % 3, i / 3) - 1) * 2, plow, phigh), scale, low, high);
+	}
+	near /= 9;
+	// The colour of what's as bright as here and close by: it ends where the thing does.
+	const float range = p.noise * 2 + 0.015;
+	vec2 sum = r.xy;
+	float weights = 1;
+	for (int y = -2; y <= 2; y++) {
+		for (int x = -2; x <= 2; x++) {
+			const ivec2 q = px + ivec2(x, y) * 5;
+			if ((x == 0 && y == 0) || any(lessThan(q, plow)) || any(greaterThan(q, phigh))) {
+				continue;
+			}
+			const float d = (light(q, scale, low, high) - near) / range;
+			const float k = exp(-d * d / 2 - (x * x + y * y) / 5.0);
+			sum += room_look(direction(eye, vec2(q.x - eye * w, q.y) + 0.5, size)).xy * k;
+			weights += k;
+		}
+	}
+	imageStore(result, px, vec4(sum / weights, r.zw));
+}

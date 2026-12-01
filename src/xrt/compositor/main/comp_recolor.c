@@ -11,6 +11,7 @@
  */
 
 #include "comp_recolor.h"
+#include "comp_recolor_fine.h"
 #include "comp_recolor_shm.h"
 
 #include "os/os_time.h"
@@ -48,6 +49,12 @@ DEBUG_GET_ONCE_FLOAT_OPTION(recolor_lift, "RECOLOR_LIFT", 1.0f)
 DEBUG_GET_ONCE_FLOAT_OPTION(recolor_sharp, "RECOLOR_SHARP", 0.6f)
 //! How many pictures the grain is averaged over, 1: none.
 DEBUG_GET_ONCE_FLOAT_OPTION(recolor_clean, "RECOLOR_CLEAN", 8.0f)
+//! The picture straightened on the GPU, this many times as fine as the ordinary one (1, 1.5, 2) and lined up. 0: not.
+DEBUG_GET_ONCE_FLOAT_OPTION(recolor_fine, "RECOLOR_FINE", 2.0f)
+//! Fine only: how far away things are taken to be when the head moves, metres (0: turning only), and tiles lined up too.
+DEBUG_GET_ONCE_FLOAT_OPTION(recolor_depth, "RECOLOR_DEPTH", 1.2f)
+DEBUG_GET_ONCE_BOOL_OPTION(recolor_tiles, "RECOLOR_TILES", false)
+DEBUG_GET_ONCE_FLOAT_OPTION(recolor_lens, "RECOLOR_LENS", 0.6f)
 DEBUG_GET_ONCE_OPTION(recolor_hands, "RECOLOR_HANDS", "skin")
 DEBUG_GET_ONCE_OPTION(recolor_program, "RECOLOR_PROGRAM", NULL)
 
@@ -69,7 +76,9 @@ struct push
 	float moving[2];
 	float margin[2];
 	float black, white, gamma, amount;
-	float noise, pad[3];
+	float noise;
+	int32_t step, apart;
+	float lens;
 };
 
 struct push_clean
@@ -77,7 +86,8 @@ struct push_clean
 	float turn[2][4], was[2][4];
 	float angles[2];
 	float noise, most;
-	int32_t valid, pad[3];
+	int32_t valid, step, coded, tiles;
+	float move[2][4];
 };
 
 struct comp_recolor
@@ -106,9 +116,14 @@ struct comp_recolor
 	VkDeviceMemory clean_memory[2];
 	VkImageView clean_view[2];
 	int clean_last;
+	struct comp_recolor_fine *fine;
+	uint32_t w, h; //!< Of the pictures made, both eyes.
+	VkBuffer no_motion; //!< Bound where there are no tiles.
+	VkDeviceMemory no_motion_memory;
 	bool clean_there; //!< Both images have their layout.
 	int64_t clean_ns; //!< When the last one was drawn.
 	float clean_turn[2][4];
+	float clean_at[2][3];
 
 	VkBuffer buffer;
 	VkDeviceMemory buffer_memory;
@@ -116,7 +131,7 @@ struct comp_recolor
 
 	uint32_t have; //!< The map in the buffer.
 	uint32_t runs;
-	float learned;
+	float learned, unknown;
 	float black, white, gamma, amount;
 	float noise; //!< Of the camera, perceptual.
 	float strength;
@@ -140,18 +155,20 @@ make_pipeline(struct comp_recolor *rc)
 	    .codeSize = sizeof(shaders_recolor_comp),
 	    .pCode = shaders_recolor_comp,
 	};
-	const VkDescriptorSetLayoutBinding b[3] = {
+	const VkDescriptorSetLayoutBinding b[4] = {
 	    {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 	    {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 	    {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+	    {3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 	};
-	const VkDescriptorSetLayoutBinding cb[3] = {
+	const VkDescriptorSetLayoutBinding cb[4] = {
 	    {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 	    {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 	    {2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
+	    {3, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL},
 	};
 	const VkDescriptorSetLayoutCreateInfo cli = {
-	    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = cb};
+	    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 4, .pBindings = cb};
 	const VkShaderModuleCreateInfo csi = {
 	    .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
 	    .codeSize = sizeof(shaders_recolor_clean_comp),
@@ -160,7 +177,7 @@ make_pipeline(struct comp_recolor *rc)
 	const VkPushConstantRange crange = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(struct push_clean)};
 	VkShaderModule cshader = VK_NULL_HANDLE;
 	const VkDescriptorSetLayoutCreateInfo li = {
-	    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 3, .pBindings = b};
+	    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 4, .pBindings = b};
 	const struct vk_descriptor_pool_info pi = {
 	    .sampler_per_descriptor_count = 2,
 	    .storage_image_per_descriptor_count = 1,
@@ -182,10 +199,7 @@ make_pipeline(struct comp_recolor *rc)
 	};
 	ok = ok && vk->vkCreatePipelineLayout(vk->device, &ci, NULL, &rc->layout) == VK_SUCCESS &&
 	     vk_create_compute_pipeline(vk, VK_NULL_HANDLE, shader, rc->layout, NULL, &rc->pipeline) == VK_SUCCESS &&
-	     vk_buffer_init(vk, size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-	                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &rc->buffer,
-	                    &rc->buffer_memory) == VK_SUCCESS &&
-	     vk->vkMapMemory(vk->device, rc->buffer_memory, 0, VK_WHOLE_SIZE, 0, (void **)&rc->mapped) == VK_SUCCESS;
+	     comp_recolor_buffer(vk, size, &rc->buffer, &rc->buffer_memory, (void **)&rc->mapped);
 	ok = ok && vk->vkCreateDescriptorSetLayout(vk->device, &cli, NULL, &rc->clean_set_layout) == VK_SUCCESS &&
 	     vk->vkCreateShaderModule(vk->device, &csi, NULL, &cshader) == VK_SUCCESS;
 	const VkPipelineLayoutCreateInfo cci = {
@@ -198,7 +212,9 @@ make_pipeline(struct comp_recolor *rc)
 	ok = ok && vk->vkCreatePipelineLayout(vk->device, &cci, NULL, &rc->clean_layout) == VK_SUCCESS &&
 	     vk_create_compute_pipeline(vk, VK_NULL_HANDLE, cshader, rc->clean_layout, NULL, &rc->clean_pipeline) ==
 	         VK_SUCCESS &&
-	     vk_create_descriptor_set(vk, rc->sets, rc->clean_set_layout, &rc->clean_set) == VK_SUCCESS;
+	     vk_create_descriptor_set(vk, rc->sets, rc->clean_set_layout, &rc->clean_set) == VK_SUCCESS &&
+	     vk_buffer_init(vk, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, &rc->no_motion,
+	                    &rc->no_motion_memory) == VK_SUCCESS;
 	if (cshader != VK_NULL_HANDLE) {
 		vk->vkDestroyShaderModule(vk->device, cshader, NULL);
 	}
@@ -374,6 +390,7 @@ take_map(struct comp_recolor *rc)
 	const struct recolor_map *m = &rc->shm->map[count & 1];
 	memcpy(rc->mapped, m->room, sizeof(m->room));
 	rc->learned = m->learned;
+	rc->unknown = m->unknown;
 	rc->black = m->black;
 	rc->white = m->white;
 	rc->gamma = m->gamma;
@@ -463,6 +480,9 @@ draw(struct comp_recolor *rc,
 	    .gamma = rc->gamma,
 	    .amount = rc->amount,
 	    .noise = rc->noise,
+	    .step = (int32_t)((rc->w + f->width) / (2 * f->width)),
+	    .apart = rc->fine != NULL,
+	    .lens = debug_get_float_option_recolor_lens(),
 	};
 	for (int eye = 0; eye < 2; eye++) {
 		memcpy(p.turn[eye], &f->poses[eye].orientation, sizeof(p.turn[eye]));
@@ -475,11 +495,22 @@ draw(struct comp_recolor *rc,
 	    .noise = rc->noise > 0 ? rc->noise : 0.01f,
 	    .most = CLAMP(debug_get_float_option_recolor_clean(), 1.0f, 64.0f),
 	    .valid = rc->clean_there && rc->clean_ns != 0 && now - rc->clean_ns < GAP_NS,
+	    .step = p.step,
+	    .coded = rc->fine != NULL,
+	    .tiles = rc->fine != NULL && debug_get_bool_option_recolor_tiles() ? RECOLOR_TILES : 0,
 	};
+	for (int eye = 0; eye < 2 && rc->fine != NULL; eye++) {
+		const float at[3] = {f->poses[eye].position.x, f->poses[eye].position.y, f->poses[eye].position.z};
+		for (int i = 0; i < 3; i++) {
+			c.move[eye][i] = at[i] - rc->clean_at[eye][i];
+		}
+		c.move[eye][3] = debug_get_float_option_recolor_depth();
+	}
 	memcpy(c.turn, p.turn, sizeof(c.turn));
 	memcpy(c.was, rc->clean_turn, sizeof(c.was));
 	const VkDescriptorImageInfo infos[4] = {
-	    {rc->sampler, grey, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+	    {rc->sampler, rc->fine != NULL ? comp_recolor_fine_view(rc->fine) : grey,
+	     rc->fine != NULL ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
 	    {rc->sampler, rc->clean_view[last], VK_IMAGE_LAYOUT_GENERAL},
 	    {VK_NULL_HANDLE, rc->clean_view[next], VK_IMAGE_LAYOUT_GENERAL},
 	    {rc->sampler, rc->clean_view[next], VK_IMAGE_LAYOUT_GENERAL},
@@ -494,6 +525,29 @@ draw(struct comp_recolor *rc,
 		ws[i].pImageInfo = &infos[i];
 	}
 	vk->vkUpdateDescriptorSets(vk->device, 4, ws, 0, NULL);
+	const VkDescriptorImageInfo colours = {
+	    rc->sampler, rc->fine != NULL ? comp_recolor_fine_colour_view(rc->fine) : rc->clean_view[next],
+	    VK_IMAGE_LAYOUT_GENERAL};
+	const VkWriteDescriptorSet wc = {
+	    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+	    .dstSet = o->set,
+	    .dstBinding = 3,
+	    .descriptorCount = 1,
+	    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+	    .pImageInfo = &colours,
+	};
+	vk->vkUpdateDescriptorSets(vk->device, 1, &wc, 0, NULL);
+	const VkDescriptorBufferInfo tiles = {rc->fine != NULL ? comp_recolor_fine_motion(rc->fine) : rc->no_motion, 0,
+	                                      VK_WHOLE_SIZE};
+	const VkWriteDescriptorSet wt = {
+	    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+	    .dstSet = rc->clean_set,
+	    .dstBinding = 3,
+	    .descriptorCount = 1,
+	    .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+	    .pBufferInfo = &tiles,
+	};
+	vk->vkUpdateDescriptorSets(vk->device, 1, &wt, 0, NULL);
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
 	vk_cmd_pool_lock(pool);
 	VkResult ret =
@@ -510,17 +564,34 @@ draw(struct comp_recolor *rc,
 		                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
 		                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, r);
 	}
+	if (rc->fine != NULL) {
+		comp_recolor_fine_before(rc->fine, cmd, f, c.turn, c.was, c.noise, c.valid != 0, c.tiles != 0);
+	}
 	vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rc->clean_pipeline);
 	vk->vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rc->clean_layout, 0, 1, &rc->clean_set, 0, NULL);
 	vk->vkCmdPushConstants(cmd, rc->clean_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(c), &c);
-	vk->vkCmdDispatch(cmd, (f->width * 2 + 7) / 8, (f->height + 7) / 8, 1);
+	vk->vkCmdDispatch(cmd, (rc->w + 7) / 8, (rc->h + 7) / 8, 1);
 	vk_cmd_image_barrier_locked(vk, cmd, rc->clean[next], VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 	                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
 	                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, r);
+	if (rc->fine != NULL) {
+		if (c.tiles != 0) {
+			comp_recolor_fine_after(rc->fine, cmd, rc->clean_view[next]);
+		}
+		struct
+		{
+			float turn[2][4];
+			float angles[2];
+			int32_t size[2];
+			float noise;
+		} pc = {.angles = {p.angles[0], p.angles[1]}, .size = {p.size[0], p.size[1]}, .noise = p.noise};
+		memcpy(pc.turn, p.turn, sizeof(pc.turn));
+		comp_recolor_fine_colours(rc->fine, cmd, rc->clean_view[next], rc->buffer, &pc, sizeof(pc));
+	}
 	vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rc->pipeline);
 	vk->vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rc->layout, 0, 1, &o->set, 0, NULL);
 	vk->vkCmdPushConstants(cmd, rc->layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
-	vk->vkCmdDispatch(cmd, (f->width * 2 + 7) / 8, (f->height + 7) / 8, 1);
+	vk->vkCmdDispatch(cmd, (rc->w + 7) / 8, (rc->h + 7) / 8, 1);
 	vk_cmd_image_barrier_locked(vk, cmd, o->image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 	                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 	                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, r);
@@ -531,6 +602,10 @@ draw(struct comp_recolor *rc,
 		rc->clean_last = next;
 		rc->clean_ns = now;
 		memcpy(rc->clean_turn, p.turn, sizeof(rc->clean_turn));
+		for (int eye = 0; eye < 2; eye++) {
+			const float at[3] = {f->poses[eye].position.x, f->poses[eye].position.y, f->poses[eye].position.z};
+			memcpy(rc->clean_at[eye], at, sizeof(at));
+		}
 	}
 	return ret == VK_SUCCESS;
 }
@@ -551,9 +626,9 @@ log_numbers(struct comp_recolor *rc, int64_t now)
 	        rc->white, rc->gamma);
 	rc->sent = 0;
 	rc->light = rc->over = 0;
-	U_LOG_I("Recolor: %.1f pictures/s, %.1f coloured/s; the model ran %.1f times/s, %.0f%% of what's in view is locked; "
+	U_LOG_I("Recolor: %.1f pictures/s, %.1f coloured/s; the model ran %.1f times/s, %.0f%% of what's in view is locked, %.1f%% new; "
 	        "added to a picture: small copy %.2f ms, GPU %.2f ms, at worst %.2f ms; a round of the program %.1f ms",
-	        rc->pictures / s, rc->coloured / s, (runs - rc->runs) / s, rc->learned * 100,
+	        rc->pictures / s, rc->coloured / s, (runs - rc->runs) / s, rc->learned * 100, rc->unknown * 100,
 	        rc->pictures > 0 ? rc->prepare_ms / rc->pictures : 0, rc->coloured > 0 ? rc->gpu_ms / rc->coloured : 0,
 	        rc->worst_ms, rc->maps > 0 ? rc->model_ms / rc->maps : 0);
 	rc->runs = runs;
@@ -583,6 +658,11 @@ comp_recolor_create(struct vk_bundle *vk)
 		comp_recolor_destroy(&rc);
 		return NULL;
 	}
+	U_LOG_I("Recolor: settings HZ=%g VIVID=%g LIFT=%g SHARP=%g CLEAN=%g FINE=%g DEPTH=%g TILES=%d LENS=%g HANDS=%s", debug_get_float_option_recolor_hz(),
+	        debug_get_float_option_recolor_vivid(), debug_get_float_option_recolor_lift(),
+	        debug_get_float_option_recolor_sharp(), debug_get_float_option_recolor_clean(),
+	        debug_get_float_option_recolor_fine(), debug_get_float_option_recolor_depth(),
+	        (int)debug_get_bool_option_recolor_tiles(), debug_get_float_option_recolor_lens(), debug_get_option_recolor_hands());
 	U_LOG_I("Recolor: on (%s)", debug_get_bool_option_recolor_always() ? "every camera picture, RECOLOR_ALWAYS"
 	                                                                   : "for apps that ask for the room");
 	return rc;
@@ -638,7 +718,22 @@ comp_recolor_run(struct comp_recolor *rc,
 
 	bool done = false;
 	if (rc->fresh && rc->strength > 0) {
-		done = make_clean(rc, f->width * 2, f->height) && make_image(rc, out, f->width * 2, f->height) &&
+		const float want_fine = CLAMP(debug_get_float_option_recolor_fine(), 0.0f, 2.0f);
+		if (rc->w == 0) { // once: the images are made for it
+			rc->w = f->width * 2;
+			rc->h = f->height;
+			if (want_fine >= 1 && f->raw[0] != NULL && f->raw[1] != NULL && f->lens[0] != NULL && f->lens[1] != NULL) {
+				const uint32_t w = (uint32_t)(want_fine * 2) * f->width, h = (uint32_t)(want_fine * 2) * f->height / 2;
+				rc->fine = comp_recolor_fine_create(rc->vk, f, w, h);
+				rc->w = rc->fine != NULL ? w : rc->w;
+				rc->h = rc->fine != NULL ? h : rc->h;
+			}
+			U_LOG_I("Recolor: pictures %ux%u, %s", rc->w, rc->h,
+			        rc->fine == NULL                         ? "as they come"
+			        : debug_get_bool_option_recolor_tiles() ? "straightened on the GPU, tiles lined up"
+			                                                : "straightened on the GPU, moved with the head");
+		}
+		done = make_clean(rc, rc->w, rc->h) && make_image(rc, out, rc->w, rc->h) &&
 		       draw(rc, pool, f, grey_view, out);
 		const int64_t end = os_monotonic_get_ns();
 		rc->coloured += done ? 1 : 0;
@@ -718,6 +813,13 @@ comp_recolor_destroy(struct comp_recolor **rc_ptr)
 	}
 	if (rc->buffer_memory != VK_NULL_HANDLE) {
 		vk->vkFreeMemory(vk->device, rc->buffer_memory, NULL);
+	}
+	comp_recolor_fine_destroy(&rc->fine);
+	if (rc->no_motion != VK_NULL_HANDLE) {
+		vk->vkDestroyBuffer(vk->device, rc->no_motion, NULL);
+	}
+	if (rc->no_motion_memory != VK_NULL_HANDLE) {
+		vk->vkFreeMemory(vk->device, rc->no_motion_memory, NULL);
 	}
 	if (rc->shm != NULL) {
 		munmap(rc->shm, sizeof(struct recolor_shm));

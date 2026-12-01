@@ -6,6 +6,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D grey; // cleaned: -, how many pictures, brightness (perceptual)
 layout(set = 0, binding = 1) readonly buffer Room { vec4 at[]; } room; // a, b, darkest, brightest
 layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D result;
+layout(set = 0, binding = 3) uniform sampler2D colours; // of the ordinary picture's pixels, with the fine one
 layout(push_constant) uniform Push {
 	vec4 turn[2];   // the cameras in the room
 	vec2 angles;    // of a picture: horizontal, vertical
@@ -18,6 +19,9 @@ layout(push_constant) uniform Push {
 	vec2 margin;    // from and to: how far outside of what was seen counts as moving
 	vec4 curve;     // the room's black, white and gamma; how much of it
 	float noise;    // the camera's, one sigma
+	int step;       // pixels of this grid in one of the ordinary picture
+	int apart;      // 1: the colours are worked out already
+	float lens;     // how much of the softness of the lens and of the drawing is undone
 } p;
 
 vec3 rotate(vec4 q, vec3 v) { return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -81,8 +85,8 @@ void main()
 	float near = 0, wide = 0;
 	for (int y = -1; y <= 1; y++) {
 		for (int x = -1; x <= 1; x++) {
-			near += texelFetch(grey, clamp(px + ivec2(x, y) * 2, low, high), 0).b;
-			wide += texelFetch(grey, clamp(px + ivec2(x, y) * 4, low, high), 0).b;
+			near += texelFetch(grey, clamp(px + ivec2(x, y) * 2 * p.step, low, high), 0).b;
+			wide += texelFetch(grey, clamp(px + ivec2(x, y) * 4 * p.step, low, high), 0).b;
 		}
 	}
 	near /= 9;
@@ -92,30 +96,47 @@ void main()
 	const float sharper = fine * (mix(0.6, 1 + p.sharp, smoothstep(noise, noise * 3, abs(fine))) - 1) +
 	                      large * p.sharp * 1.5 * smoothstep(noise * 0.5, noise * 1.5, abs(large));
 	s = clamp(s + clamp(sharper, -0.12, 0.12) * p.strength, 0, 1);
+	// What the lens softened, and what drawing between the pixels will: the finest there is, above the noise.
+	if (p.lens > 0) {
+		float soft = 0;
+		for (int i = 0; i < 9; i++) {
+			const ivec2 o = ivec2(i % 3, i / 3) - 1;
+			soft += texelFetch(grey, clamp(px + o * p.step, low, high), 0).b * (o.x == 0 ? 2 : 1) * (o.y == 0 ? 2 : 1);
+		}
+		const float d = own_px.b - soft / 16;
+		s = clamp(s + clamp(d, -0.15, 0.15) * p.lens * smoothstep(noise * 0.4, noise * 1.6, abs(d)) * p.strength, 0, 1);
+	}
 	s = mix(s, pow(curve(s), p.lift), p.strength);
 	const float Y = decode(s);
 
 	const vec2 here = vec2(px.x - eye * w, px.y) + 0.5, size = vec2(w, full.y);
-	const vec4 r = room_look(direction(eye, here, size));
-	// The colour of what's as bright as here and close by: it ends where the thing does.
-	const float range = p.noise * 2 + 0.015;
-	vec2 sum = r.xy;
-	float weights = 1;
-	for (int y = -2; y <= 2; y++) {
-		for (int x = -2; x <= 2; x++) {
-			const ivec2 q = px + ivec2(x, y) * 5;
-			if ((x == 0 && y == 0) || any(lessThan(q, low)) || any(greaterThan(q + 1, high))) {
-				continue;
+	vec4 r;
+	vec2 own;
+	if (p.apart != 0) {
+		r = textureLod(colours, (vec2(px) + 0.5) / vec2(full), 0);
+		own = r.xy;
+	} else {
+		r = room_look(direction(eye, here, size));
+		// The colour of what's as bright as here and close by: it ends where the thing does.
+		const float range = p.noise * 2 + 0.015;
+		vec2 sum = r.xy;
+		float weights = 1;
+		for (int y = -2; y <= 2; y++) {
+			for (int x = -2; x <= 2; x++) {
+				const ivec2 q = px + ivec2(x, y) * 5 * p.step;
+				if ((x == 0 && y == 0) || any(lessThan(q, low)) || any(greaterThan(q + 1, high))) {
+					continue;
+				}
+				const float l = (texelFetch(grey, q, 0).b + texelFetch(grey, q + ivec2(1, 0), 0).b +
+				                 texelFetch(grey, q + ivec2(0, 1), 0).b + texelFetch(grey, q + 1, 0).b) / 4;
+				const float d = (l - near) / range;
+				const float k = exp(-d * d / 2 - (x * x + y * y) / 5.0);
+				sum += room_look(direction(eye, vec2(q.x - eye * w, q.y) + 0.5, size)).xy * k;
+				weights += k;
 			}
-			const float l = (texelFetch(grey, q, 0).b + texelFetch(grey, q + ivec2(1, 0), 0).b +
-			                 texelFetch(grey, q + ivec2(0, 1), 0).b + texelFetch(grey, q + 1, 0).b) / 4;
-			const float d = (l - near) / range;
-			const float k = exp(-d * d / 2 - (x * x + y * y) / 5.0);
-			sum += room_look(direction(eye, vec2(q.x - eye * w, q.y) + 0.5, size)).xy * k;
-			weights += k;
 		}
+		own = sum / weights;
 	}
-	const vec2 own = sum / weights;
 	const float out_by = max(r.z - wide, wide - r.w);
 	vec2 ab = mix(own * p.vivid, p.moving, smoothstep(p.margin.x, p.margin.y, out_by)) * p.strength;
 

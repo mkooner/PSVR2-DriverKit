@@ -1,0 +1,130 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*
+ * How far each tile of the picture is from where the turning of the head alone puts it in the last one: the head moves too,
+ * and near things shift more than far ones. A coarse search, then Lucas-Kanade to a part of a pixel. A tile with nothing to
+ * hold on to stays where the turning puts it, also along an edge.
+ */
+#version 460
+layout(local_size_x = 1, local_size_y = 1) in;
+layout(set = 0, binding = 0) uniform sampler2D now;  // small copies, both eyes side by side
+layout(set = 0, binding = 1) uniform sampler2D then; // of the cleaned picture before
+layout(set = 0, binding = 2) writeonly buffer Motion { vec4 at[]; } motion; // x, y of a whole eye's picture; -, -
+layout(push_constant) uniform Push {
+	vec4 turn[2], was[2];
+	vec2 angles;
+	float noise;
+	int tiles; // along one eye's picture
+	int valid;
+} p;
+
+const int R = 8;
+
+vec3 rotate(vec4 q, vec3 v) { return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+
+vec2 size;
+int eye;
+
+// Where a point of this picture was in the last one, by the turning. Pixels of one eye's small picture.
+vec2 was_at(vec2 c)
+{
+	const vec2 ang = vec2(c.x / size.x - 0.5, 0.5 - c.y / size.y) * p.angles;
+	const vec3 d = rotate(vec4(-p.was[eye].xyz, p.was[eye].w),
+	                      rotate(p.turn[eye], vec3(sin(ang.x) * cos(ang.y), sin(ang.y), -cos(ang.x) * cos(ang.y))));
+	return (vec2(atan(d.x, -d.z), -asin(clamp(d.y, -1, 1))) / p.angles + 0.5) * size;
+}
+
+float past(vec2 c)
+{
+	return textureLod(then, (clamp(c, vec2(1), size - 1) + vec2(eye, 0) * size) / (size * vec2(2, 1)), 0).r;
+}
+
+void main()
+{
+	const ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+	const int o = t.y * p.tiles * 2 + t.x;
+	motion.at[o] = vec4(0);
+	if (p.valid == 0) {
+		return;
+	}
+	size = vec2(textureSize(now, 0)) / vec2(2, 1);
+	eye = t.x / p.tiles;
+	const vec2 c = (vec2(t.x - eye * p.tiles, t.y) + 0.5) / float(p.tiles) * size;
+	if (any(lessThan(c, vec2(R + 2))) || any(greaterThan(c, size - R - 3))) {
+		return;
+	}
+	const vec2 at = was_at(c);
+	const mat2 turned = mat2(was_at(c + vec2(1, 0)) - at, was_at(c + vec2(0, 1)) - at);
+	const ivec2 base = ivec2(floor(c)) + ivec2(eye * int(size.x), 0);
+	const vec2 off = floor(c) + 0.5 - c;
+	float here[(2 * R + 1) * (2 * R + 1)];
+	vec2 place[(2 * R + 1) * (2 * R + 1)];
+	int n = 0;
+	for (int y = -R; y <= R; y++) {
+		for (int x = -R; x <= R; x++) {
+			const float v = texelFetch(now, base + ivec2(x, y), 0).r;
+			if (v > 0) {
+				here[n] = v;
+				place[n] = at + turned * (vec2(x, y) + off);
+				n++;
+			}
+		}
+	}
+	if (n < 150) {
+		return;
+	}
+	const float noise = max(p.noise * 0.5, 0.002); // of the small copy
+	// Coarse: what's 2 pixels apart, up to 8 away.
+	vec2 d = vec2(0);
+	float least = 1e9, still = 0;
+	for (int k = 0; k < 81; k++) {
+		const int j = k == 0 ? 40 : k <= 40 ? k - 1 : k; // no move first: it has to be beaten
+		const vec2 m = vec2(j % 9 - 4, j / 9 - 4) * 2;
+		float s = 0;
+		for (int i = 0; i < n; i += 3) {
+			const float e = past(place[i] + m) - here[i];
+			s += min(e * e, 64 * noise * noise);
+		}
+		if (k == 0) {
+			still = s;
+		}
+		if (s < least * (k == 0 ? 1 : 0.92)) {
+			least = s;
+			d = m;
+		}
+	}
+	const vec2 first = d;
+	for (int k = 0; k < 5; k++) {
+		float a = 0, b = 0, g = 0;
+		vec2 r = vec2(0);
+		for (int i = 0; i < n; i++) {
+			const vec2 q = place[i] + d;
+			const vec2 grad = vec2(past(q + vec2(1, 0)) - past(q - vec2(1, 0)), past(q + vec2(0, 1)) - past(q - vec2(0, 1))) * 0.5;
+			const float e = here[i] - past(q);
+			const float w = 1 / (1 + e * e / (9 * noise * noise)); // what moves by itself counts less
+			a += w * grad.x * grad.x;
+			b += w * grad.x * grad.y;
+			g += w * grad.y * grad.y;
+			r += w * grad * e;
+		}
+		const float hold = noise * noise * 4;
+		a += hold;
+		g += hold;
+		const float det = a * g - b * b;
+		const vec2 s = vec2(g * r.x - b * r.y, a * r.y - b * r.x) / max(det, 1e-12);
+		d += clamp(s, vec2(-1.5), vec2(1.5));
+		if (dot(s, s) < 0.0004) {
+			break;
+		}
+	}
+	// Better than where the turning puts it, or not at all.
+	float moved = 0, start = 0;
+	for (int i = 0; i < n; i++) {
+		const float e = past(place[i] + d) - here[i], f = past(place[i]) - here[i];
+		moved += min(e * e, 64 * noise * noise);
+		start += min(f * f, 64 * noise * noise);
+	}
+	if (moved < start && length(d - first) < 4) {
+		motion.at[o] = vec4(d / size, 1, 0);
+	}
+}

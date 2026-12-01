@@ -6,16 +6,38 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0) uniform sampler2D grey;
 layout(set = 0, binding = 1) uniform sampler2D before;                  // mean, how many pictures, shown
 layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D result; // the same (perceptual)
+layout(set = 0, binding = 3) readonly buffer Motion { vec4 at[]; } motion; // of tiles, of a whole eye's picture
 layout(push_constant) uniform Push {
 	vec4 turn[2], was[2]; // the cameras in the room, now and then
 	vec2 angles;
 	float noise;
 	float most; // pictures to average, 1: off
 	int valid;
+	int step;  // pixels of this grid in one of the ordinary picture
+	int coded; // 1: grey is perceptual already
+	int tiles; // along one eye's picture, 0: none
+	vec4 move[2]; // how far each camera moved since, in the room; w: how far away things are taken to be, 0: it only turned
 } p;
 
 vec3 rotate(vec4 q, vec3 v) { return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
-float encode(float l) { return l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1 / 2.4) - 0.055; }
+float encode(float l) { return p.coded != 0 ? l : l <= 0.0031308 ? 12.92 * l : 1.055 * pow(l, 1 / 2.4) - 0.055; }
+
+vec2 moved(int eye, vec2 at)
+{
+	if (p.tiles == 0) {
+		return vec2(0);
+	}
+	const vec2 c = at * float(p.tiles) - 0.5;
+	const ivec2 i = ivec2(floor(c));
+	const vec2 f = c - vec2(i);
+	vec2 s = vec2(0);
+	for (int k = 0; k < 4; k++) {
+		const ivec2 q = clamp(i + ivec2(k & 1, k >> 1), ivec2(0), ivec2(p.tiles - 1));
+		s += motion.at[q.y * p.tiles * 2 + eye * p.tiles + q.x].xy * ((k & 1) == 1 ? f.x : 1 - f.x) *
+		     ((k >> 1) == 1 ? f.y : 1 - f.y);
+	}
+	return s;
+}
 
 // Catmull-Rom: plain interpolation would get softer with every picture.
 float mean_before(vec2 at, vec2 full)
@@ -64,7 +86,7 @@ void main()
 	float mn = 2, mx = -1;
 	for (int i = 0; i < 25; i++) {
 		const ivec2 o = ivec2(i % 5, i / 5) - 2;
-		const float l = texelFetch(grey, clamp(px + o, low, high), 0).r;
+		const float l = texelFetch(grey, clamp(px + o * p.step, low, high), 0).r;
 		v[i] = l > 0 ? encode(l) : now;
 		if (i != 12 && abs(o.x) <= 1 && abs(o.y) <= 1) {
 			mn = min(mn, v[i]);
@@ -94,8 +116,9 @@ void main()
 	const vec2 uv = (vec2(px.x - eye * w, px.y) + 0.5) / size - 0.5;
 	const vec2 ang = vec2(uv.x, -uv.y) * p.angles;
 	const vec3 d = rotate(vec4(-p.was[eye].xyz, p.was[eye].w),
-	                      rotate(p.turn[eye], vec3(sin(ang.x) * cos(ang.y), sin(ang.y), -cos(ang.x) * cos(ang.y))));
-	const vec2 at = (vec2(atan(d.x, -d.z), -asin(clamp(d.y, -1, 1))) / p.angles + 0.5) * size;
+	                      rotate(p.turn[eye], vec3(sin(ang.x) * cos(ang.y), sin(ang.y), -cos(ang.x) * cos(ang.y))) +
+	                          (p.move[eye].w > 0 ? p.move[eye].xyz / p.move[eye].w : vec3(0)));
+	const vec2 at = (vec2(atan(d.x, -d.z), -asin(clamp(d.y / length(d), -1, 1))) / p.angles + 0.5 + moved(eye, uv + 0.5)) * size;
 	if (p.valid != 0 && all(greaterThan(at, vec2(3))) && all(lessThan(at, size - 3))) {
 		const vec2 a = at + vec2(eye * w, 0);
 		const vec4 counts = textureGather(before, a / vec2(full), 1);
@@ -103,7 +126,7 @@ void main()
 		if (had >= 1) {
 			float then = 0;
 			for (int i = 0; i < 9; i++) {
-				then += textureLod(before, (a + vec2(i % 3, i / 3) - 1) / vec2(full), 0).r;
+				then += textureLod(before, (a + (vec2(i % 3, i / 3) - 1) * float(p.step)) / vec2(full), 0).r;
 			}
 			then /= 9;
 			// Something else is there now: the new picture only. 9 pixels' mean, so the grain itself is no reason.
