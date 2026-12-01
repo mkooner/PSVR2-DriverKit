@@ -117,7 +117,6 @@ struct comp_recolor
 	VkImageView clean_view[2];
 	int clean_last;
 	struct comp_recolor_fine *fine;
-	uint32_t *small_at; //!< 16 a pixel of both small copies: where in the raw picture, and its weight in the top 8 bits.
 	uint32_t w, h; //!< Of the pictures made, both eyes.
 	VkBuffer no_motion; //!< Bound where there are no tiles.
 	VkDeviceMemory no_motion_memory;
@@ -330,63 +329,6 @@ noise_of(const struct xrt_passthrough_frame *f)
 	return CLAMP(d[n / 2] * 1.055f * 1.4826f / 2.4495f, 0.002f, 0.05f);
 }
 
-//! Where each of the small copies' pixels is in the cameras' own pictures.
-static bool
-make_small_at(struct comp_recolor *rc, const struct xrt_passthrough_frame *f)
-{
-	const uint32_t n = RECOLOR_SIZE * 4;
-	rc->small_at = malloc(sizeof(uint32_t) * 2 * n * n);
-	if (rc->small_at == NULL || (uint64_t)f->raw_stride * f->raw_size >= 1u << 24) {
-		return false;
-	}
-	const float centre = 0.5f * f->raw_size;
-	for (uint32_t eye = 0; eye < 2; eye++) {
-		for (uint32_t y = 0; y < n; y++) {
-			for (uint32_t x = 0; x < n; x++) {
-				const float gx = (x + 0.5f) / n * (f->lens_size - 1), gy = (y + 0.5f) / n * (f->lens_size - 1);
-				const uint32_t ix = MIN((uint32_t)gx, f->lens_size - 2), iy = MIN((uint32_t)gy, f->lens_size - 2);
-				const float *a = &f->lens[eye][(iy * f->lens_size + ix) * 2], *b = a + f->lens_size * 2;
-				const float fx = gx - ix, fy = gy - iy;
-				float p[2];
-				bool there = true;
-				for (int k = 0; k < 2; k++) {
-					p[k] = (a[k] * (1 - fx) + a[k + 2] * fx) * (1 - fy) + (b[k] * (1 - fx) + b[k + 2] * fx) * fy;
-					there = there && a[k] > -1000 && a[k + 2] > -1000 && b[k] > -1000 && b[k + 2] > -1000;
-				}
-				const float inside = centre - hypotf(p[0] - centre, p[1] - centre);
-				// The 16 of a pixel one after the other.
-				uint32_t *o = &rc->small_at[eye * n * n + (y / 4 * RECOLOR_SIZE + x / 4) * 16 + (y & 3) * 4 + (x & 3)];
-				*o = 0;
-				if (there && inside > 0 && p[0] >= 0 && p[1] >= 0 && p[0] < f->raw_size - 1 && p[1] < f->raw_size - 1) {
-					const uint32_t w = (uint32_t)(255 * CLAMP(inside / 24.0f, 0.0f, 1.0f));
-					*o = w << 24 | ((uint32_t)(p[1] + 0.5f) * f->raw_stride + (uint32_t)(p[0] + 0.5f));
-				}
-			}
-		}
-	}
-	return true;
-}
-
-static void
-small_from_raw(struct comp_recolor *rc, const struct xrt_passthrough_frame *f)
-{
-	float light[256]; // as the driver's levels
-	for (int i = 0; i < 256; i++) {
-		const float s = sqrtf(i / 255.0f);
-		light[i] = (s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f)) / (16 * 255);
-	}
-	const uint32_t *at = rc->small_at;
-	for (uint32_t eye = 0; eye < 2; eye++) {
-		for (uint32_t i = 0; i < RECOLOR_SIZE * RECOLOR_SIZE; i++, at += 16) {
-			float sum = 0;
-			for (int k = 0; k < 16; k++) {
-				sum += light[f->raw[eye][at[k] & 0xffffff]] * (at[k] >> 24);
-			}
-			rc->shm->y[eye][i] = sum;
-		}
-	}
-}
-
 //! The small copy for the program, if it has time for one.
 static void
 send_picture(struct comp_recolor *rc, const struct xrt_passthrough_frame *f, int64_t now)
@@ -398,17 +340,14 @@ send_picture(struct comp_recolor *rc, const struct xrt_passthrough_frame *f, int
 		return;
 	}
 	rc->sent_ns = now;
-	if (f->pixels != NULL && (rc->noise <= 0 || rc->amount < 1)) { // locked with the rest
+	if (rc->noise <= 0 || rc->amount < 1) { // locked with the rest
 		const float n = noise_of(f);
 		rc->noise = rc->noise <= 0 ? n : rc->noise + (n - rc->noise) * 0.05f;
 	}
 	const uint32_t kx = f->width / RECOLOR_SIZE, ky = f->height / RECOLOR_SIZE;
 	const float scale = 1.0f / (65535.0f * kx * ky);
-	if (f->pixels == NULL) {
-		small_from_raw(rc, f);
-	}
 	for (uint32_t eye = 0; eye < 2; eye++) {
-		for (uint32_t y = 0; y < RECOLOR_SIZE && f->pixels != NULL; y++) {
+		for (uint32_t y = 0; y < RECOLOR_SIZE; y++) {
 			uint32_t sum[RECOLOR_SIZE] = {0};
 			for (uint32_t r = 0; r < ky; r++) {
 				const uint16_t *src = f->pixels + (size_t)(y * ky + r) * f->width * 2 + eye * f->width;
@@ -786,10 +725,6 @@ comp_recolor_run(struct comp_recolor *rc,
 			if (want_fine >= 1 && f->raw[0] != NULL && f->raw[1] != NULL && f->lens[0] != NULL && f->lens[1] != NULL) {
 				const uint32_t w = (uint32_t)(want_fine * 2) * f->width, h = (uint32_t)(want_fine * 2) * f->height / 2;
 				rc->fine = comp_recolor_fine_create(rc->vk, f, w, h);
-				if (rc->fine != NULL && !make_small_at(rc, f)) {
-					free(rc->small_at);
-					rc->small_at = NULL;
-				}
 				rc->w = rc->fine != NULL ? w : rc->w;
 				rc->h = rc->fine != NULL ? h : rc->h;
 			}
@@ -807,13 +742,6 @@ comp_recolor_run(struct comp_recolor *rc,
 	}
 	log_numbers(rc, now);
 	return done;
-}
-
-bool
-comp_recolor_raw_enough(const struct comp_recolor *rc)
-{
-	// The look and the noise are settled with the pixels.
-	return rc != NULL && rc->fine != NULL && rc->small_at != NULL && rc->strength >= 1 && rc->amount >= 1 && rc->noise > 0;
 }
 
 void
@@ -887,7 +815,6 @@ comp_recolor_destroy(struct comp_recolor **rc_ptr)
 		vk->vkFreeMemory(vk->device, rc->buffer_memory, NULL);
 	}
 	comp_recolor_fine_destroy(&rc->fine);
-	free(rc->small_at);
 	if (rc->no_motion != VK_NULL_HANDLE) {
 		vk->vkDestroyBuffer(vk->device, rc->no_motion, NULL);
 	}
