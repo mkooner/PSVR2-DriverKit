@@ -4,10 +4,10 @@
 #
 # recolor.sh monado|game|steamvr [profile] [program]: recolor with a profile's settings. Profiles: profiles/<name>-<monado|steamvr>.conf.
 #   monado   WayVR on monado-service; game: an OpenXR program on monado-service (given); steamvr: direct mode on.
-# One profile for each system, so either can be changed without the other. Default: old.
+# One profile for each system, so either can be changed without the other. Default: soonr7.
 set -u
 H="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"; R="${RECOLOR_DIR:-$H/work}"
-what="${1:-}"; name="${2:-old}"; app="${3:-}"
+what="${1:-}"; name="${2:-soonr7}"; app="${3:-}"
 case "$what" in monado | game) system=monado ;; steamvr) system=steamvr ;; *) sed -n 5,7p "$0"; exit 1 ;; esac
 conf="$H/profiles/$name-$system.conf"
 [ -f "$conf" ] || { echo "no such profile: $conf"; ls "$H/profiles"; exit 1; }
