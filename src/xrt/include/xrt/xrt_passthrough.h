@@ -38,7 +38,7 @@ enum xrt_background
  */
 struct xrt_passthrough_frame
 {
-	//! Grey, linear light, 16 bit, both eyes side by side (2 * width pixels per row), no padding. NULL: raw_only was set.
+	//! Grey, linear light, 16 bit, both eyes side by side (2 * width pixels per row), no padding.
 	const uint16_t *pixels;
 	//! One eye's image.
 	uint32_t width, height;
@@ -72,9 +72,6 @@ struct xrt_passthrough_source
 
 	//! Exposure of the newest picture that can be shown, 0: none yet. Atomic, set by who shows them.
 	int64_t shown_exposure_ns;
-
-	//! Atomic, set by who shows them: the cameras' own pictures are enough, @ref xrt_passthrough_frame::pixels needn't be made.
-	bool raw_only;
 
 	/*!
 	 * Where pictures go (on a thread of the source's), NULL for nowhere. When this returns no call with the
