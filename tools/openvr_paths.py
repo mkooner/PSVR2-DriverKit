@@ -306,7 +306,32 @@ VARIABLES = {
     "VR_OVERRIDE": "it replaces SteamVR for every OpenVR game",
     "VR_PATHREG_OVERRIDE": "SteamVR and games read another registration file",
     "XR_RUNTIME_JSON": "it replaces the OpenXR runtime for every OpenXR game",
+    "XR_ENABLE_API_LAYERS": "it puts layers into every OpenXR game",
+    "XR_API_LAYER_PATH": "OpenXR games look for layers there",
 }
+
+
+def implicit_layers(env):
+    """The OpenXR layers every OpenXR game loads without asking (the loader's folders): (file, name) each."""
+    dirs = [config_home(env)] + [d for d in (env.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":") if d] + ["/etc"]
+    dirs += [env.get("XDG_DATA_HOME") or os.path.join(env.get("HOME", ""), ".local", "share")]
+    dirs += [d for d in (env.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":") if d]
+    found = []
+    for d in dict.fromkeys(d.rstrip("/") for d in dirs):
+        folder_ = os.path.join(d, "openxr", "1", "api_layers", "implicit.d")
+        try:
+            names = sorted(n for n in os.listdir(folder_) if n.endswith(".json"))
+        except OSError:
+            continue
+        for n in names:
+            path = os.path.join(folder_, n)
+            try:
+                layer = load(path).get("api_layer")
+            except Broken as e:
+                found.append((path, f"unreadable: {e}"))
+                continue
+            found.append((path, str(layer.get("name")) if isinstance(layer, dict) else "no layer in it"))
+    return found
 
 
 def steam_environ(proc="/proc"):
@@ -373,6 +398,8 @@ def check(env, steamvr, steam):
     if not os.access(os.path.dirname(os.path.realpath(path)), os.W_OK):
         out.append(("!!", f"{os.path.realpath(path)} can't be replaced (read-only folder): our driver can't be registered"))
     out.append(check_openxr(env, steamvr))
+    for layer, name in implicit_layers({**env, **steam}):
+        out.append(("--", f"OpenXR layer in every OpenXR game: {name} ({layer})"))
     return out + variable_problems(env, steam, steamvr)
 
 

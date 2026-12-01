@@ -775,15 +775,18 @@ echo "== Collecting logs"
 for f in vrserver.txt vrstartup.txt vrmonitor.txt vrcompositor.txt; do
 	[ -f "$STEAM_LOGS/$f" ] && cp -f "$STEAM_LOGS/$f" "$LOGDIR/steamvr-$STAMP-$f"
 done
-# Each program's own SteamVR log of this session (a game that doesn't reach SteamVR says why there), SteamVR's windows
-# left out; and what games get, as it is now.
-find "$STEAM_LOGS" -maxdepth 1 -name 'vrclient_*.txt' ! -name '*webhelper*' -newermt "@$SESSION_T0" -size -20M 2>/dev/null |
+# Each program's own SteamVR log of this session (a game that doesn't reach SteamVR says why there: OpenVR's is
+# vrclient_*, OpenXR's xrclient_*), SteamVR's windows left out; and what games get, as it is now.
+find "$STEAM_LOGS" -maxdepth 1 \( -name 'vrclient_*.txt' -o -name 'xrclient_*.txt' \) ! -name '*webhelper*' -newermt "@$SESSION_T0" -size -20M 2>/dev/null |
 	while IFS= read -r f; do cp -f "$f" "$LOGDIR/steamvr-$STAMP-${f##*/}"; done
 echo "  what games got this session:"
 openvr_paths check --steamvr "$STEAMVR"
 # Monado's output can land in either the launcher log or vrserver.txt, summarize both together.
 cat "$LOG" "$LOGDIR/steamvr-$STAMP-vrserver.txt" 2>/dev/null >"$LOGDIR/steamvr-$STAMP-combined.log"
 echo "  logs in $LOGDIR/steamvr-$STAMP-*"
+# The same in one file, to send along with a report.
+(cd "$LOGDIR" && find . -maxdepth 1 \( -name "steamvr-$STAMP*.txt" -o -name "steamvr-$STAMP.log" -o -name 'launcher-steamvr-*.log' -newermt "@$((SESSION_T0 - 60))" \) -print0 |
+	tar czf "report-$STAMP.tar.gz" --null -T -) && echo "  all in one file: $LOGDIR/report-$STAMP.tar.gz"
 echo
 
 "$HERE/summarize.sh" "$LOGDIR/steamvr-$STAMP-combined.log"
