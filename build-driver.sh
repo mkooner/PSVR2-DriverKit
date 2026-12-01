@@ -166,6 +166,8 @@ echo "STEP 2/5 configure"
 OFF=(-DXRT_HAVE_GST=OFF -DXRT_HAVE_SDL2=OFF -DXRT_OPENCV_HIGHGUI=OFF
 	-DXRT_FEATURE_DEBUG_GUI=OFF -DXRT_FEATURE_SLAM=OFF -DXRT_FEATURE_RENDERDOC=OFF
 	-DXRT_HAVE_BLUETOOTH=OFF -DXRT_HAVE_HIDAPI=OFF -DXRT_HAVE_REALSENSE=OFF -DXRT_BUILD_DRIVER_EUROC=OFF)
+# The camera's recolor experiment isn't part of DriverKit.
+OFF+=(-DXRT_FEATURE_RECOLOR_CAMERA=OFF)
 # cJSON from our own source: Steam's runtimes (sniper and 4) have no libcjson, so the OpenXR runtime couldn't load in the
 # container Proton games run in (tried in both, 2026-11-30). Not for releases (--ref) from before that: they don't link.
 if grep -q XRT_HAVE_SYSTEM_CJSON "$SRC/src/xrt/targets/steamvr_hand_view/CMakeLists.txt" 2>/dev/null; then
