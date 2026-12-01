@@ -14,6 +14,7 @@ launch-steamvr.sh:
   openvr_paths.py find-steamvr                              SteamVR's folder, in any Steam library
   openvr_paths.py dir config|log                            SteamVR's config or log folder
   openvr_paths.py start --plugin P --steamvr S --state F    only our driver for this session, S as the runtime
+                                                            (OpenXR's too)
   openvr_paths.py end --state F [--old-backup B]            take that back; what others changed meanwhile stays
   openvr_paths.py check --steamvr S                         what would keep games from reaching SteamVR
 
@@ -218,6 +219,60 @@ def active_runtime_files(env):
             yield os.path.join(d, "openxr", "1", name)
 
 
+KEPT = ".psvr2-driverkit-kept"  # the player's own OpenXR runtime during a session
+
+
+def openxr_files(env):
+    d = os.path.join(config_home(env), "openxr", "1")
+    return [os.path.join(d, name) for name in ("active_runtime.x86_64.json", "active_runtime.json")]
+
+
+def points_to_steamvr(path):
+    return os.path.islink(path) and os.readlink(path).endswith("/SteamVR/steamxr_linux64.json")
+
+
+def start_openxr(env, steamvr):
+    """SteamVR as OpenXR games' runtime. A working other one is put back by end_openxr(); none or a broken one isn't."""
+    if check_openxr(env, steamvr)[0] == "ok":
+        return []
+    manifest = os.path.join(steamvr, "steamxr_linux64.json")
+    if not os.path.isfile(manifest):
+        return [f"  [??] OpenXR games' runtime not set: {manifest} is missing"]
+    # The loader reads the first of the two that is there.
+    files = openxr_files(env)
+    path = next((f for f in files if os.path.lexists(f)), files[-1])
+    tmp = path + ".psvr2-driverkit-tmp"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if os.path.lexists(tmp):
+            os.unlink(tmp)
+        os.symlink(manifest, tmp)
+        if os.path.exists(path) and not points_to_steamvr(path) and not os.path.lexists(path + KEPT):
+            os.rename(path, path + KEPT)
+        os.replace(tmp, path)
+    except OSError as e:
+        return [f"  [??] OpenXR games' runtime not set: {e}"]
+    return [f"  OpenXR games' runtime set to SteamVR ({path})"]
+
+
+def end_openxr(env):
+    """Puts the player's own OpenXR runtime back, unless another one was set meanwhile."""
+    said = []
+    for path in openxr_files(env):
+        kept = path + KEPT
+        if not os.path.lexists(kept):
+            continue
+        try:
+            if not os.path.lexists(path) or points_to_steamvr(path):
+                os.replace(kept, path)
+                said.append(f"Restored the OpenXR runtime ({path}).")
+            else:
+                os.unlink(kept)
+        except OSError as e:
+            said.append(f"  OpenXR runtime not restored: {e}")
+    return said
+
+
 def check_openxr(env, steamvr):
     """(level, text) about what 64-bit OpenXR games get."""
     chosen = next((f for f in active_runtime_files(env) if os.path.lexists(f)), None)
@@ -352,11 +407,13 @@ def main(argv, env):
                 return 1
             print(found)
         elif a.cmd == "start":
-            print("\n".join(start(path, a.plugin, a.steamvr, a.state)))
+            said = start(path, a.plugin, a.steamvr, a.state) + end_openxr(env) + start_openxr(env, a.steamvr)
+            print("\n".join(said))
         elif a.cmd == "end":
             said = end(path, a.state) if os.path.exists(a.state) else []
             if a.old_backup and os.path.exists(a.old_backup):
                 said += end_old(path, a.old_backup)
+            said += end_openxr(env)
             if said:
                 print("\n".join(said))
         elif a.cmd == "check":

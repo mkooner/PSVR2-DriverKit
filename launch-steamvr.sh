@@ -60,6 +60,7 @@ STEAM_LOGS="$(openvr_paths dir log)" || STEAM_LOGS="$STEAM_ROOT/logs"
 STEAM_CONFIG="$(openvr_paths dir config)" || STEAM_CONFIG="$STEAM_ROOT/config"
 LOGDIR="$HERE/logs"
 STAMP="$(date +%Y%m%d-%H%M%S)"
+SESSION_T0="$(date +%s)"
 LOG="$LOGDIR/steamvr-$STAMP.log"
 
 restore_config() {
@@ -774,6 +775,12 @@ echo "== Collecting logs"
 for f in vrserver.txt vrstartup.txt vrmonitor.txt vrcompositor.txt; do
 	[ -f "$STEAM_LOGS/$f" ] && cp -f "$STEAM_LOGS/$f" "$LOGDIR/steamvr-$STAMP-$f"
 done
+# Each program's own SteamVR log of this session (a game that doesn't reach SteamVR says why there), SteamVR's windows
+# left out; and what games get, as it is now.
+find "$STEAM_LOGS" -maxdepth 1 -name 'vrclient_*.txt' ! -name '*webhelper*' -newermt "@$SESSION_T0" -size -20M 2>/dev/null |
+	while IFS= read -r f; do cp -f "$f" "$LOGDIR/steamvr-$STAMP-${f##*/}"; done
+echo "  what games got this session:"
+openvr_paths check --steamvr "$STEAMVR"
 # Monado's output can land in either the launcher log or vrserver.txt, summarize both together.
 cat "$LOG" "$LOGDIR/steamvr-$STAMP-vrserver.txt" 2>/dev/null >"$LOGDIR/steamvr-$STAMP-combined.log"
 echo "  logs in $LOGDIR/steamvr-$STAMP-*"
