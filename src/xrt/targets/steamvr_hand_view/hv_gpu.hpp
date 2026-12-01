@@ -24,7 +24,7 @@ struct Look
 	float shown;   //!< 0 to 1: coming and going
 	bool tips, wrist;
 	float glow[4]; //!< the fingertips' signal: color, strength
-	int style; //!< 0 skin, 1 glass, 2 shadow (with its outline)
+	int style; //!< its place in kProfiles (hv_config.hpp); 2 shadow and 7 ink have an outline
 };
 
 class Gpu

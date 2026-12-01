@@ -4,8 +4,8 @@
  * @file
  * @brief  hand-view.conf: KEY=value lines, read again whenever the file changes.
  *
- * PROFILE=glass|shadow|skin picks the look. Lines before any section are for every profile; those after [glass], [shadow]
- * or [skin] only for that one:
+ * PROFILE=veil|shadow|glass|skin|natural|clay|shell|ink picks the look. Lines before any section are for every profile;
+ * those after a profile's [name] only for that one. COLOR is for glass, shadow, skin and natural:
  *   PROFILE=shadow
  *   SCALE=1.05
  *   [shadow]
@@ -23,16 +23,27 @@
 
 namespace hv {
 
+//! The looks, in the order hand.frag knows them.
+struct Profile
+{
+	const char *name;
+	float opacity;
+	const char *color;
+};
+constexpr Profile kProfiles[] = {{"skin", 0.85f, "natural"}, {"glass", 0.22f, "blue"},   {"shadow", 0.78f, "charcoal"},
+                                 {"veil", 0.62f, "charcoal"}, {"natural", 1, "natural"}, {"clay", 1, "natural"},
+                                 {"shell", 1, "natural"},     {"ink", 1, "natural"}};
+
 struct Config
 {
-	std::string profile = "glass";
-	int style = 1; //!< the profile's: 0 skin, 1 glass, 2 shadow
+	std::string profile = "veil";
+	int style = 3; //!< the profile's: its place in @ref kProfiles
 	bool show[2] = {true, true};
 	bool games = false; //!< with the dashboard closed too: in games (which may draw hands of their own) and Home
-	std::string color = "blue";
-	float rgb[3] = {0.18f, 0.55f, 1.0f};
-	float opacity = 0.22f; //!< of the body
-	bool tips = true, wrist = true;
+	std::string color = "charcoal";
+	float rgb[3] = {0.20f, 0.185f, 0.175f};
+	float opacity = 0.62f; //!< of the body
+	bool tips = false, wrist = true;
 	bool feedback = true; //!< the fingertips say: pinch registered, the side menu not open yet, open
 	int px = 512, samples = 4;
 	TrackConfig track;
@@ -48,12 +59,17 @@ struct Config
 	static bool
 	isProfile(const std::string &v)
 	{
-		return v == "skin" || v == "glass" || v == "shadow";
+		for (const Profile &p : kProfiles) {
+			if (v == p.name) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	//! @p profile: the one when the file doesn't pick one.
 	static Config
-	parse(const std::string &text, const std::string &profile = "glass")
+	parse(const std::string &text, const std::string &profile = "veil")
 	{
 		Config c;
 		c.profile = profile;
@@ -69,12 +85,13 @@ private:
 	void
 	start()
 	{
-		static const float own_opacity[3] = {0.85f, 0.22f, 0.78f};
-		static const char *const own_color[3] = {"natural", "blue", "charcoal"};
-		style = profile == "skin" ? 0 : profile == "glass" ? 1 : 2;
-		opacity = own_opacity[style];
-		tips = style == 1;
-		set("COLOR", own_color[style]);
+		style = 0;
+		while (profile != kProfiles[style].name) {
+			style++;
+		}
+		opacity = kProfiles[style].opacity;
+		tips = profile == "glass";
+		set("COLOR", kProfiles[style].color);
 	}
 
 	void

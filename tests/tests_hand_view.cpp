@@ -7,6 +7,7 @@
 
 #include "hv_config.hpp"
 #include "hv_even.hpp"
+#include "hv_hand_make.hpp"
 #include "hv_place.hpp"
 #include "hv_ready.hpp"
 #include "hv_rest.hpp"
@@ -49,7 +50,7 @@ furthest(const Pose &a, const Pose &b)
 const Mesh &
 mesh(bool left)
 {
-	static const Mesh m[2] = {buildMesh(false, 0.003f), buildMesh(true, 0.003f)};
+	static const Mesh m[2] = {handMesh(false), handMesh(true)};
 	return m[left];
 }
 
@@ -108,24 +109,90 @@ TEST_CASE("the mesh is one closed skin facing out, both hands")
 	}
 }
 
-TEST_CASE("skin weights add up and stay off the other fingers")
+TEST_CASE("skin weights add up; only the webs follow two fingers, and those half at the most")
 {
+	const Pose bind = bindPose(false);
 	for (const Vertex &v : mesh(false).vertices) {
 		CHECK(v.weight[0] + v.weight[1] + v.weight[2] + v.weight[3] == 255);
-		std::set<int> fingers;
+		int by[5] = {};
 		for (int i = 0; i < 4; i++) {
-			if (v.weight[i] > 0 && !isPalmBone(v.bone[i]) && v.bone[i] != 1) {
-				fingers.insert(boneFinger(v.bone[i]));
+			if (!isPalmBone(v.bone[i]) && v.bone[i] != 1) {
+				by[boneFinger(v.bone[i])] += v.weight[i];
 			}
 		}
-		CHECK(fingers.size() <= 1);
+		std::sort(by, by + 5);
+		CHECK(by[3] <= 128);
+		CHECK(by[2] <= 64);
+		// Past the middle of the fingers' first bones each finger's skin is its own.
+		for (int f = 1; f < 5; f++) {
+			const V k = bind.p[2 + f * 5], d = bind.p[3 + f * 5] - k;
+			const V p{v.pos[0], v.pos[1], v.pos[2]};
+			const float along = dot(p - k, d) / dot(d, d);
+			if (along > 0.75f && len(p - k - d * along) < 0.009f) {
+				CHECK(by[3] <= 8);
+			}
+		}
 	}
+}
+
+TEST_CASE("the skin in the sources is the one its maker makes")
+{
+	const Mesh made = make::hand();
+	const Mesh &kept = mesh(false);
+	// Another compiler's rounding may add or drop a triangle: by place, not by number.
+	CHECK(std::abs((int)made.vertices.size() - (int)kept.vertices.size()) < 20);
+	float worst = 0;
+	for (size_t i = 0; i < made.vertices.size(); i += 37) {
+		float d = 1;
+		for (const Vertex &v : kept.vertices) {
+			d = std::min(d, len(V{v.pos[0], v.pos[1], v.pos[2]} - V{made.vertices[i].pos[0], made.vertices[i].pos[1],
+			                                                         made.vertices[i].pos[2]}));
+		}
+		worst = std::max(worst, d);
+	}
+	CHECK(worst < 0.0001f);
+	const make::Solid s;
+	for (int f = 0; f < 5; f++) {
+		for (int i = 0; i < 4; i++) {
+			const float *j = kHandJoints[f * 4 + i];
+			CHECK(len(V{j[0], j[1], j[2]} - s.joint(f, i)) < 0.00001f);
+			CHECK(std::fabs(j[3] - s.radius[f][i]) < 0.00001f);
+		}
+	}
+}
+
+TEST_CASE("the left skin is the right one mirrored, to the last vertex")
+{
+	const Mesh &r = mesh(false), &l = mesh(true);
+	REQUIRE(r.vertices.size() == l.vertices.size());
+	for (size_t i = 0; i < r.vertices.size(); i++) {
+		const Vertex &a = r.vertices[i], &b = l.vertices[i];
+		CHECK((a.pos[0] == -b.pos[0] && a.pos[1] == b.pos[1] && a.pos[2] == b.pos[2]));
+		CHECK((a.normal[0] == -b.normal[0] && a.normal[1] == b.normal[1] && a.normal[2] == b.normal[2]));
+		CHECK((a.fade == b.fade && a.tip == b.tip && a.open == b.open));
+	}
+	// And so is every pose: the same tracked hand mirrored bends it the same.
+	const float bend[5] = {0.4f, 0.7f, 0.2f, 0.9f, 0.5f};
+	Pose pr = demoPose(false, bend, {}, {}), pl = pr;
+	for (V &v : pl.p) {
+		v.x = -v.x;
+	}
+	Bone br[kBones], bl[kBones];
+	REQUIRE(bones(bindPose(false), pr, br));
+	REQUIRE(bones(bindPose(true), pl, bl));
+	float worst = 0;
+	for (size_t i = 0; i < r.vertices.size(); i++) {
+		V a = skinned(r.vertices[i], br);
+		a.x = -a.x;
+		worst = std::max(worst, len(a - skinned(l.vertices[i], bl)));
+	}
+	CHECK(worst < 0.00001f);
 }
 
 TEST_CASE("the rest pose leaves the skin as it is, a moved and turned hand moves it whole")
 {
 	for (bool left : {false, true}) {
-		const Pose rest = restPose(left);
+		const Pose rest = bindPose(left);
 		const M3 r = turn(unit({0.3f, -0.8f, 0.5f}), 2.1f);
 		const V at{0.4f, 1.2f, -0.7f};
 		Pose p;
@@ -154,7 +221,7 @@ TEST_CASE("every bone reaches its next joint, whatever the hand's size and bend"
 				for (V &v : p.p) {
 					v = v * size;
 				}
-				const Pose rest = restPose(left);
+				const Pose rest = bindPose(left);
 				Bone b[kBones];
 				REQUIRE(bones(rest, p, b));
 				for (int i = 1; i < kBones; i++) {
@@ -437,11 +504,11 @@ TEST_CASE("settings: read, kept in range, the rest reported")
 	CHECK_FALSE(c.games);
 	CHECK(c.bad == "OPACITY=7; SMOOTH_MS=abc; FOO=1; junk; COLOR=plaid");
 	CHECK(Config::parse("").bad.empty());
-	// As they come: blue glass; a style's own opacity unless one is set, whichever line is first.
-	CHECK(Config::parse("").style == 1);
-	CHECK(Config::parse("").color == "blue");
-	CHECK(Config::parse("").opacity < 0.3f);
-	CHECK(Config::parse("").tips);
+	// As they come: the veil, with no light at the fingertips of its own.
+	CHECK(Config::parse("").profile == "veil");
+	CHECK(Config::parse("").style == 3);
+	CHECK(Config::parse("").opacity == 0.62f);
+	CHECK_FALSE(Config::parse("").tips);
 	CHECK(Config::parse("STYLE=skin").bad == "STYLE=skin");
 }
 
@@ -455,7 +522,9 @@ TEST_CASE("profiles: each its own look and settings")
 		bool tips;
 	} own[] = {{"skin", "natural", 0, 0.85f, false},
 	           {"glass", "blue", 1, 0.22f, true},
-	           {"shadow", "charcoal", 2, 0.78f, false}};
+	           {"shadow", "charcoal", 2, 0.78f, false}, {"veil", "charcoal", 3, 0.62f, false},
+	           {"natural", "natural", 4, 1, false},     {"clay", "natural", 5, 1, false},
+	           {"shell", "natural", 6, 1, false},       {"ink", "natural", 7, 1, false}};
 	for (const auto &o : own) {
 		// Picked in the file, or without one by the command line.
 		for (const Config &c : {Config::parse(std::string("PROFILE=") + o.name), Config::parse("", o.name)}) {
@@ -484,11 +553,11 @@ TEST_CASE("profiles: each its own look and settings")
 	CHECK(Config::parse("OPACITY=0.4\nPROFILE=shadow").opacity == 0.4f);
 	// Mistakes are reported, once, in the other profiles' sections too.
 	CHECK(Config::parse("PROFILE=wood").bad == "PROFILE=wood");
-	CHECK(Config::parse("PROFILE=wood").profile == "glass");
+	CHECK(Config::parse("PROFILE=wood").profile == "veil");
 	CHECK(Config::parse("[wood]\nOPACITY=0.4").bad == "[wood]");
-	CHECK(Config::parse("[wood]\nOPACITY=0.4").opacity == 0.22f);
+	CHECK(Config::parse("[wood]\nOPACITY=0.4").opacity == 0.62f);
 	CHECK(Config::parse("[shadow]\nOPACITY=9").bad == "OPACITY=9");
-	CHECK(Config::parse("[shadow]\nPROFILE=shadow").profile == "glass");
+	CHECK(Config::parse("[shadow]\nPROFILE=shadow").profile == "veil");
 }
 
 TEST_CASE("shake: none on a straight path however uneven the times, the noise's size else")
@@ -529,8 +598,8 @@ TEST_CASE("shake: none on a straight path however uneven the times, the noise's 
 
 TEST_CASE("the hands are shown with the dashboard only, unless asked for everywhere")
 {
-	for (const char *profile : {"glass", "shadow", "skin"}) {
-		const Config c = Config::parse("", profile);
+	for (const Profile &p : kProfiles) {
+		const Config c = Config::parse("", p.name);
 		CHECK(c.shownWith(true));
 		CHECK_FALSE(c.shownWith(false));
 	}
