@@ -1,0 +1,29 @@
+# Bug reports need their logs, also those that didn't come through the form: see .github/scripts/issue_logs.py.
+name: Issue logs
+
+on:
+  issues:
+    types: [opened, edited, reopened, unlabeled]
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: issue-logs-${{ github.event.issue.number }}
+
+jobs:
+  check:
+    if: ${{ !github.event.issue.pull_request }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - run: python3 -I .github/scripts/issue_logs.py
+        env:
+          GH_TOKEN: ${{ github.token }}
