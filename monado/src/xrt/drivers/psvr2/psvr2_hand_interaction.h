@@ -33,6 +33,15 @@ psvr2_hand_interaction_create(struct xrt_device *head,
                               psvr2_hand_gestures_func_t get_gestures,
                               struct xrt_device *out_xdevs[2]);
 
+/*!
+ * A controller is in that hand's place (its side is connected): the hand reports itself not tracked meanwhile. @p xdev is
+ * one of psvr2_hand_interaction_create's.
+ *
+ * @ingroup drv_psvr2
+ */
+void
+psvr2_hand_interaction_set_replaced(struct xrt_device *xdev, bool replaced);
+
 #ifdef __cplusplus
 }
 #endif

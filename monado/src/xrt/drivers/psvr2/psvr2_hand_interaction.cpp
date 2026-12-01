@@ -30,6 +30,7 @@
 #include "util/u_device.h"
 #include "util/u_logging.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -121,6 +122,15 @@ public:
 		Outputs out;
 		out.system = m_left && m_fist.update(now_ns, false, false);
 		return out;
+	}
+
+	//! A controller is in the hand's place: nothing goes on being held, and nothing is bridged.
+	Outputs
+	replaced(int64_t now_ns)
+	{
+		reset(now_ns);
+		m_fist.reset();
+		return {};
 	}
 
 	//! The aim pose, in the palm's frame, as the laser from the shoulder; false: none (no head pose, switched off).
@@ -312,6 +322,7 @@ private:
 struct State
 {
 	explicit State(int hand) : gestures(hand) {}
+	std::atomic<bool> replaced{false}; //!< psvr2_hand_interaction_set_replaced
 	std::mutex mutex; //!< clients update the inputs from their own threads
 	HandGestures gestures;
 	Outputs was;
@@ -343,6 +354,9 @@ get_joints(Hand *h, int64_t at_ns, struct xrt_pose out[XRT_HAND_JOINT_COUNT])
 {
 	struct xrt_hand_joint_set set = {};
 	int64_t ts = 0;
+	if (h->state->replaced) {
+		return false;
+	}
 	if (xrt_device_get_hand_tracking(h->inner, h->base.inputs[IN_HAND_TRACKING].name, at_ns, &set, &ts) !=
 	        XRT_SUCCESS ||
 	    !set.is_active || (set.hand_pose.relation_flags & kPoseFlags) != kPoseFlags) {
@@ -370,7 +384,9 @@ hand_update_inputs(struct xrt_device *xdev)
 	    tracked && xrt_device_get_tracked_pose(h->head, XRT_INPUT_GENERIC_HEAD_POSE, now, &head) == XRT_SUCCESS &&
 	    (head.relation_flags & kPoseFlags) == kPoseFlags;
 	h->state->have_aim = false;
-	if (!tracked) {
+	if (h->state->replaced) {
+		o = h->state->gestures.replaced(now);
+	} else if (!tracked) {
 		o = h->state->gestures.reset(now);
 	} else if (h->get_gestures(h->ht, h->index, &g)) {
 		o = h->state->gestures.update(g, joint, have_head ? &head.pose : NULL, now);
@@ -419,6 +435,11 @@ hand_get_hand_tracking(struct xrt_device *xdev,
                        struct xrt_hand_joint_set *out,
                        int64_t *out_ns)
 {
+	if (hand_of(xdev)->state->replaced) {
+		*out = {};
+		*out_ns = at_ns;
+		return XRT_SUCCESS;
+	}
 	return xrt_device_get_hand_tracking(hand_of(xdev)->inner, name, at_ns, out, out_ns);
 }
 
@@ -430,6 +451,9 @@ hand_get_tracked_pose(struct xrt_device *xdev,
 {
 	Hand *h = hand_of(xdev);
 	*out = XRT_SPACE_RELATION_ZERO;
+	if (h->state->replaced) {
+		return XRT_SUCCESS;
+	}
 	const bool aim = name == XRT_INPUT_HAND_AIM_POSE || name == XRT_INPUT_HAND_PINCH_POSE ||
 	                 name == XRT_INPUT_HAND_POKE_POSE;
 	const bool grip = name == XRT_INPUT_HAND_GRIP_POSE || name == XRT_INPUT_GENERIC_PALM_POSE;
@@ -563,4 +587,10 @@ psvr2_hand_interaction_create(struct xrt_device *head,
 	out_xdevs[1] = &made[1]->base;
 	U_LOG_I("Bare hands are OpenXR hand interaction devices (pinch, grasp, aim; left hand: system gesture)");
 	return true;
+}
+
+extern "C" void
+psvr2_hand_interaction_set_replaced(struct xrt_device *xdev, bool replaced)
+{
+	hand_of(xdev)->state->replaced = replaced;
 }

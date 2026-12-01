@@ -428,6 +428,7 @@ ipc_handle_session_create(volatile struct ipc_client_state *ics,
 	memcpy(name, (const char *)ics->client_state.info.application_name, sizeof(name));
 	name[sizeof(name) - 1] = '\0';
 	session_info.is_wayvr = xsi->is_overlay && strcmp(name, "wayvr") == 0;
+	session_info.is_models = xsi->is_overlay && strcmp(name, IPC_MODELS_APP_NAME) == 0;
 
 	xrt_result_t xret = xrt_system_create_session(ics->server->xsys, &session_info, &xs, xcn_ptr);
 	if (xret != XRT_SUCCESS) {

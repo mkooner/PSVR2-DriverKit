@@ -7,6 +7,7 @@
 #pragma once
 
 #include "hv_model.hpp"
+#include "hv_model_file.hpp"
 
 #include <vulkan/vulkan.h>
 
@@ -48,6 +49,12 @@ public:
 	bool setQuality(int px, int samples);
 	//! Draws one hand; the image is in TRANSFER_SRC_OPTIMAL after it. Doesn't wait for the GPU. False: the GPU is gone.
 	bool draw(int hand, const Bone bones[kBones], const float clip[2][16], const V eye[2], const Look &look, Image &out);
+	//! A hand's controller, before @ref setQuality. @p rgba: its picture, w x h.
+	bool setModel(int hand, const ModelMesh &mesh, const uint8_t *rgba, uint32_t w, uint32_t h);
+	bool hasModel(int hand) const { return m_models[hand].count != 0; }
+	//! As @ref draw: the controller, standing at @p pos turned by @p turned. @p up: the world's, for the light.
+	bool drawModel(int hand, const M3 &turned, V pos, const float clip[2][16], const V eye[2], V up, float shown,
+	               Image &out);
 	//! What was last drawn for @p hand, RGBA (the snapshot and the tests). Waits.
 	bool read(int hand, std::vector<uint8_t> &rgba);
 	//! Milliseconds the GPU took over the last draw known to be done; < 0: not known.
@@ -85,6 +92,16 @@ private:
 		bool used = false;
 	};
 
+	struct Model
+	{
+		Buffer vertices, indices;
+		VkImage image = VK_NULL_HANDLE;
+		VkDeviceMemory memory = VK_NULL_HANDLE;
+		VkImageView view = VK_NULL_HANDLE;
+		VkDescriptorSet set = VK_NULL_HANDLE;
+		uint32_t count = 0;
+	};
+
 	bool fail(const char *what, VkResult r = VK_SUCCESS);
 	int memoryType(uint32_t bits, VkMemoryPropertyFlags flags) const;
 	bool makeBuffer(VkDeviceSize size, VkBufferUsageFlags usage, Buffer &out);
@@ -93,6 +110,14 @@ private:
 	void drop(Target &t);
 	void dropSized();
 	bool makePipeline();
+	bool makeModelLayout();
+	bool makeModelPipeline();
+	//! On the GPU's own memory: a controller has far more vertices than a hand, read for both eyes every refresh.
+	bool makeStatic(const void *data, VkDeviceSize size, VkBufferUsageFlags usage, Buffer &out);
+	bool runNow(const std::function<void(VkCommandBuffer)> &record);
+	//! The next frame of @p hand, its last use over, its commands begun and the render pass open.
+	bool begin(int hand, Frame *&f, uint32_t &query);
+	bool end(Frame &f, uint32_t query, Image &out);
 
 	VkCommandPool m_pool = VK_NULL_HANDLE;
 	VkDescriptorPool m_sets = VK_NULL_HANDLE;
@@ -106,6 +131,13 @@ private:
 	VkSampleCountFlagBits m_samples = VK_SAMPLE_COUNT_1_BIT;
 	Buffer m_vertices[2], m_indices[2];
 	uint32_t m_count[2] = {};
+	Model m_models[2];
+	VkSampler m_sampler = VK_NULL_HANDLE;
+	VkDescriptorPool m_model_sets = VK_NULL_HANDLE;
+	VkDescriptorSetLayout m_model_set_layout = VK_NULL_HANDLE;
+	VkPipelineLayout m_model_layout = VK_NULL_HANDLE;
+	VkShaderModule m_model_vert = VK_NULL_HANDLE, m_model_frag = VK_NULL_HANDLE;
+	VkPipeline m_model_pipeline = VK_NULL_HANDLE;
 	Frame m_frames[2][kRing];
 	int m_next[2] = {};
 	uint32_t m_px = 0;

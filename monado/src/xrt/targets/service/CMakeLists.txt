@@ -4,6 +4,9 @@
 
 add_executable(monado-service main.c)
 add_sanitizers(monado-service)
+if(XRT_HAVE_LINUX)
+	target_sources(monado-service PRIVATE models_program.c models_program.h)
+endif()
 
 target_link_libraries(
 	monado-service
