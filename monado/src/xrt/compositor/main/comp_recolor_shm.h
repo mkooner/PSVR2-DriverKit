@@ -9,7 +9,7 @@
 
 #include <stdint.h>
 
-#define RECOLOR_MAGIC 0x52434c33u
+#define RECOLOR_MAGIC 0x52434c34u
 #define RECOLOR_SIZE 256 //!< Pixels of one eye's small picture.
 #define RECOLOR_ROOM_W 768 //!< The room all around, a full equirectangular picture.
 #define RECOLOR_ROOM_H 384
@@ -20,6 +20,7 @@ struct recolor_map
 {
 	float ms;      //!< What the last round took, the model included.
 	float learned; //!< Of what's in view, 0 to 1.
+	float unknown; //!< Of what's in view, 0 to 1: new, the model is quick for it. The rest that isn't learned can wait.
 	//! The whole room's brightness curve (perceptual), locked too. amount 0: the camera's own.
 	float black, white, gamma, amount;
 	//! Colour a and b (0: not known yet), and the darkest and brightest seen there (perceptual).

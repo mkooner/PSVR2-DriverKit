@@ -62,6 +62,7 @@ struct psvr2_passthrough
 	uint8_t *decoded[2];
 	struct psvr2_pt_map *maps[2];
 	uint16_t *out;
+	float *lens[2]; //!< Only with recolor.
 	uint16_t levels[256];
 	struct xrt_pose cam_in_head[2];
 	bool maps_ready;
@@ -122,6 +123,12 @@ pt_prepare(struct psvr2_passthrough *pt)
 		struct t_camera_model_params model;
 		t_camera_model_params_from_t_camera_calibration(&cams[i], &model);
 		psvr2_pt_build_map(&model, pt->maps[i]);
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+		pt->lens[i] = malloc(sizeof(float) * 2 * PSVR2_PT_LENS * PSVR2_PT_LENS);
+		if (pt->lens[i] != NULL) {
+			psvr2_pt_build_lens(&model, pt->lens[i]);
+		}
+#endif
 	}
 	pt->maps_ready = true;
 	return true;
@@ -144,11 +151,16 @@ pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
 	    .horizontal_angle = PSVR2_PT_H_ANGLE,
 	    .vertical_angle = PSVR2_PT_V_ANGLE,
 	    .exposure_ns = exposure_ns,
+	    .raw_stride = PSVR2_PT_STRIDE,
+	    .raw_size = PSVR2_PT_ROWS,
+	    .lens_size = PSVR2_PT_LENS,
 	};
 	for (int i = 0; i < 2; i++) {
 		psvr2_pt_decode(pt->work + i * PSVR2_PT_IMAGE_BYTES, pt->decoded[i]);
 		psvr2_pt_warp(pt->maps[i], pt->decoded[i], pt->levels, pt->out + i * PSVR2_PT_WIDTH, 2 * PSVR2_PT_WIDTH);
 		math_pose_transform(&head.pose, &pt->cam_in_head[i], &frame.poses[i]);
+		frame.raw[i] = pt->decoded[i];
+		frame.lens[i] = pt->lens[i];
 	}
 
 	pthread_mutex_lock(&pt->sink_lock);
@@ -339,6 +351,7 @@ psvr2_passthrough_destroy(struct psvr2_passthrough **pt_ptr)
 	for (int i = 0; i < 2; i++) {
 		free(pt->decoded[i]);
 		free(pt->maps[i]);
+		free(pt->lens[i]);
 	}
 	free(pt->pending);
 	free(pt->work);

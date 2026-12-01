@@ -1,0 +1,61 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+// The cameras' own pictures straightened, once, with a sharp filter, onto a grid finer than theirs.
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) readonly buffer Raw { uint at[]; } raw;    // 8 bit, both cameras one after the other
+layout(set = 0, binding = 1) readonly buffer Lens { vec2 at[]; } lens;  // where a direction is in the camera's picture
+layout(set = 0, binding = 2, rgba16f) writeonly uniform image2D result; // brightness (perceptual), 0: no picture there
+layout(push_constant) uniform Push {
+	ivec2 raw;  // pixels per row, rows
+	int lens;   // points per row of the lens map
+	float edge; // pixels over which it fades out at the image circle
+} p;
+
+float pixel(int eye, ivec2 c)
+{
+	c = clamp(c, ivec2(0), ivec2(p.raw.y - 1));
+	const int i = (eye * p.raw.y + c.y) * p.raw.x + c.x;
+	return float((raw.at[i >> 2] >> ((i & 3) * 8)) & 255u) / 255.0;
+}
+
+vec4 weights(float f)
+{
+	return vec4(f * (-0.5 + f * (1 - 0.5 * f)), 1 + f * f * (-2.5 + 1.5 * f), f * (0.5 + f * (2 - 1.5 * f)),
+	            f * f * (-0.5 + 0.5 * f));
+}
+
+void main()
+{
+	const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	const ivec2 full = imageSize(result);
+	if (px.x >= full.x || px.y >= full.y) {
+		return;
+	}
+	const int w = full.x / 2;
+	const int eye = px.x >= w ? 1 : 0;
+	const vec2 g = (vec2(px.x - eye * w, px.y) + 0.5) / vec2(w, full.y) * float(p.lens - 1);
+	const ivec2 i = min(ivec2(g), ivec2(p.lens - 2));
+	const vec2 f = g - vec2(i);
+	const int o = (eye * p.lens + i.y) * p.lens + i.x;
+	const vec2 a = lens.at[o], b = lens.at[o + 1], c = lens.at[o + p.lens], d = lens.at[o + p.lens + 1];
+	imageStore(result, px, vec4(0));
+	if (min(min(a.x, b.x), min(c.x, d.x)) < -1000) {
+		return;
+	}
+	const vec2 at = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+	const float centre = 0.5 * float(p.raw.y), inside = centre - length(at - centre);
+	if (inside <= 0 || any(lessThan(at, vec2(0))) || any(greaterThanEqual(at, vec2(p.raw.y - 1)))) {
+		return;
+	}
+	const ivec2 q = ivec2(floor(at));
+	const vec4 wx = weights(at.x - float(q.x)), wy = weights(at.y - float(q.y));
+	float s = 0;
+	for (int y = 0; y < 4; y++) {
+		for (int x = 0; x < 4; x++) {
+			s += sqrt(pixel(eye, q + ivec2(x - 1, y - 1))) * wx[x] * wy[y]; // as the driver brightens it
+		}
+	}
+	const float l = clamp(s, 0.001, 1);
+	imageStore(result, px, vec4(l * min(1, pow(inside / p.edge, 1 / 2.4)), 0, 0, 0));
+}

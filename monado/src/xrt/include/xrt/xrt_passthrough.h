@@ -47,6 +47,15 @@ struct xrt_passthrough_frame
 	//! The cameras at the exposure, in the headset's tracking origin, OpenXR axes: left, right.
 	struct xrt_pose poses[2];
 	int64_t exposure_ns;
+
+	/*!
+	 * The cameras' own pictures, where there are any (NULL: not): grey, 8 bit, raw_stride pixels per row, raw_size rows of
+	 * raw_size pixels. And where in them the image's directions are: lens_size x lens_size pixel positions (x, y), from
+	 * the image's first edge to its last; below -1000: not in the picture. They stay where they are, lens doesn't change.
+	 */
+	const uint8_t *raw[2];
+	const float *lens[2];
+	uint32_t raw_stride, raw_size, lens_size;
 };
 
 typedef void (*xrt_passthrough_sink_t)(void *user, const struct xrt_passthrough_frame *frame);

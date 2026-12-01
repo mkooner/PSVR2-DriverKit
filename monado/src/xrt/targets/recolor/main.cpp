@@ -112,7 +112,12 @@ main(int argc, char **argv)
 		if (const char *k = getenv("RECOLOR_BRIGHT")) {
 			room.bright = std::clamp((float)atof(k), 0.1f, 0.9f);
 		}
+		if (const char *k = getenv("RECOLOR_REST")) {
+			room.rest = std::clamp((float)atof(k), 0.0f, 60.0f);
+		}
 		room.styled = getenv("RECOLOR_LOOK") == nullptr || atoi(getenv("RECOLOR_LOOK")) != 0;
+		fprintf(stderr, "recolor: settings NEED=%g COLOUR=%g BRIGHT=%g LOOK=%d REST=%g\n", room.need, room.colour, room.bright,
+		        (int)room.styled, room.rest);
 		__atomic_store_n(&s->ready, 1, __ATOMIC_RELEASE);
 		uint32_t reset = __atomic_load_n(&s->reset, __ATOMIC_ACQUIRE);
 		float q[4] = {};
@@ -132,7 +137,7 @@ main(int argc, char **argv)
 				reset = r;
 			}
 			memcpy(q, s->q[0], sizeof(q));
-			const bool learn = room.look(*s);
+			const bool learn = room.look(*s) && room.due(since(t0));
 			if (learn) {
 				room.input(in);
 				if (fake) {
