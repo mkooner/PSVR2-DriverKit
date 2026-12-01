@@ -200,6 +200,9 @@ public:
 				for (auto &h : m_hands) {
 					h->setDashboard(open);
 				}
+				if (m_hmd) {
+					m_hmd->setCameraDashboard(open, now);
+				}
 				log("ovrn: dashboard %s\n", open ? "opened" : "closed");
 				continue;
 			}
