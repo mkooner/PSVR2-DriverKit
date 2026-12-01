@@ -30,6 +30,9 @@
 #include "target_builder_psvr2.h"
 #include "sense_disconnect.h"
 #endif
+#ifdef XRT_OS_LINUX
+#include "models_program.h"
+#endif
 
 DEBUG_GET_ONCE_BOOL_OPTION(exit_on_disconnect, "IPC_EXIT_ON_DISCONNECT", false)
 
@@ -63,7 +66,16 @@ main(int argc, char *argv[])
 	t_builder_psvr2_set_service_hotplug(true);
 #endif
 
+#ifdef XRT_OS_LINUX
+	// Before anything else is open or runs in this process.
+	const int models = models_program_start();
+#endif
+
 	int ret = ipc_server_main(argc, argv, &ismi);
+
+#ifdef XRT_OS_LINUX
+	models_program_stop(models);
+#endif
 
 #ifdef XRT_BUILD_DRIVER_PSVR2
 	// Everything is closed: the controllers would stay on until their own time out.

@@ -290,3 +290,19 @@ TEST_CASE("Passthrough: the plain sky is dark, opaque and brighter at the horizo
 		CHECK(px(2.94f * cosf(a), 2.94f * sinf(a), 1) > px(2.6f * cosf(a), 2.6f * sinf(a), 1));
 	}
 }
+
+TEST_CASE("the hands and controllers: over WayVR and what's behind it only")
+{
+	comp_multi_passthrough_input in = {};
+	in.have_picture = true;
+	CHECK(comp_multi_models_shown(true, &in, XRT_BACKGROUND_SKY));
+	CHECK(comp_multi_models_shown(true, &in, XRT_BACKGROUND_NONE)); // passthrough off
+	CHECK_FALSE(comp_multi_models_shown(false, &in, XRT_BACKGROUND_SKY));
+	CHECK_FALSE(comp_multi_models_shown(true, &in, XRT_BACKGROUND_CAMERA));
+	CHECK_FALSE(comp_multi_models_shown(true, &in, XRT_BACKGROUND_CAMERA_OR_SKY));
+	in.have_picture = false; // the sky is still there
+	CHECK(comp_multi_models_shown(true, &in, XRT_BACKGROUND_CAMERA_OR_SKY));
+	in.app = true;
+	CHECK_FALSE(comp_multi_models_shown(true, &in, XRT_BACKGROUND_NONE));
+	CHECK_FALSE(comp_multi_models_shown(true, &in, XRT_BACKGROUND_SKY));
+}

@@ -36,6 +36,7 @@
 #include "shared/ipc_utils.h"
 #include "server/ipc_server.h"
 #include "server/ipc_server_objects.h"
+#include "server/ipc_server_handle_helpers.h"
 #include "server/ipc_server_interface.h"
 #include "server/ipc_server_thread_shutdown.h"
 
@@ -703,6 +704,14 @@ set_client_io_blocks_locked(struct ipc_server *s, uint32_t client_id, const stru
 	}
 
 	volatile struct ipc_client_io_blocks *iob = &ics->client_state.io_blocks;
+	// What shows the hands and controllers needs them most while something else is pointed at.
+	char name[sizeof(ics->client_state.info.application_name)];
+	memcpy(name, (const char *)ics->client_state.info.application_name, sizeof(name));
+	name[sizeof(name) - 1] = '\0';
+	if (strcmp(name, IPC_MODELS_APP_NAME) == 0) {
+		return XRT_SUCCESS;
+	}
+
 	*iob = *blocks;
 
 	return XRT_SUCCESS;
