@@ -95,6 +95,8 @@ struct FakeComp
 	int waits = 0, commits = 0, commitsWithLayers = 0, discards = 0, discardsAfterFirst = 0, created = 0;
 	int liveSwapchains = 0, repeats = 0;
 	int layersThisFrame = 0;
+	bool alpha = false, sceneInRoom = false;
+	int roomFrames = 0, gameFrames = 0, emptyGame = 0, overlays = 0, scenes = 0, keyed = 0;
 	int64_t next_ns = 0, id = 0;
 	uint32_t lastIndex[2] = {99, 99};
 	FakeComp()
@@ -127,7 +129,12 @@ struct FakeComp
 			if (f->commitsWithLayers > 0) f->discardsAfterFirst++;
 			return XRT_SUCCESS;
 		};
-		xc->layer_begin = [](struct xrt_compositor *, const struct xrt_layer_frame_data *) { return XRT_SUCCESS; };
+		xc->layer_begin = [](struct xrt_compositor *xc, const struct xrt_layer_frame_data *d) {
+			FakeComp *f = (FakeComp *)xc;
+			std::lock_guard<std::mutex> l(f->m);
+			f->alpha = d->env_blend_mode == XRT_BLEND_MODE_ALPHA_BLEND;
+			return XRT_SUCCESS;
+		};
 		xc->layer_projection = [](struct xrt_compositor *xc, struct xrt_device *, struct xrt_swapchain **,
 		                          const struct xrt_layer_data *d) {
 			FakeComp *f = (FakeComp *)xc;
@@ -140,12 +147,20 @@ struct FakeComp
 				f->lastIndex[1] = d->proj.v[1].sub.image_index;
 			}
 			f->layersThisFrame++;
+			const bool scene = (d->flags & XRT_LAYER_COMPOSITION_BLEND_TEXTURE_SOURCE_ALPHA_BIT) == 0;
+			f->sceneInRoom |= f->alpha && scene && d->proj.chroma_key.curve <= 0;
+			f->scenes += scene;
+			f->keyed += d->proj.chroma_key.curve > 0;
+			f->overlays += f->alpha && !scene;
+			f->overlays += f->alpha && scene && d->proj.chroma_key.curve > 0;
 			return XRT_SUCCESS;
 		};
 		xc->layer_commit = [](struct xrt_compositor *xc, xrt_graphics_sync_handle_t) {
 			FakeComp *f = (FakeComp *)xc;
 			std::lock_guard<std::mutex> l(f->m);
 			f->commits++;
+			(f->alpha ? f->roomFrames : f->gameFrames)++;
+			f->emptyGame += !f->alpha && f->layersThisFrame == 0;
 			if (f->layersThisFrame > 0) f->commitsWithLayers++;
 			return XRT_SUCCESS;
 		};
@@ -307,6 +322,112 @@ int main(int argc, char **argv)
 		check(fc.waits - fc.commits - fc.discards <= 2, "output: every Monado frame was committed or (before the first) discarded");
 		check(fc.repeats > skipped / 2, "output: missed frames got the last frame again");
 		check(fc.liveSwapchains == 0, "output: all Monado swapchains released at stop");
+	}
+	// The room: the cameras in the game's place, with skipped frames and failed copies.
+	{
+		FakeComp fc;
+		static std::atomic<int> kept{0};
+		struct xrt_passthrough_source src = {};
+		src.keep_alive = [](struct xrt_passthrough_source *) { kept++; };
+		OvrnDirectMode dm;
+		dm.gpu_sync = false;
+		std::atomic<int> copies{0};
+		dm.test_copy = [&]() { return (++copies % 23) != 0; };
+		OvrnDirectMode::Output out;
+		out.xcn = &fc.n;
+		out.fov[0] = out.fov[1] = {-0.8f, 0.8f, 0.8f, -0.8f};
+		dm.setOutput(out);
+		dm.room.setSource(&src);
+		dm.start(89.91f, nullptr);
+		IVRDriverDirectModeComponent *c = &dm;
+		IVRDriverDirectModeComponent::SwapTextureSetDesc_t desc = {3040, 3100, 43, 1};
+		IVRDriverDirectModeComponent::SwapTextureSet_t set[2];
+		c->CreateSwapTextureSet(4444, &desc, &set[0]);
+		c->CreateSwapTextureSet(4444, &desc, &set[1]);
+		uint32_t idx[2] = {0, 0};
+		int n = 0;
+		struct Count { int room, game, overlays, empty; };
+		int nLayers = 2;
+		auto run = [&](double secs, bool pictures, bool present) {
+			Count a;
+			{
+				std::lock_guard<std::mutex> l(fc.m);
+				a = {fc.roomFrames, fc.gameFrames, fc.overlays, fc.emptyGame};
+			}
+			const int64_t t0 = os_monotonic_get_ns();
+			while (os_monotonic_get_ns() - t0 < (int64_t)(secs * 1e9)) {
+				if (pictures) __atomic_store_n(&src.shown_exposure_ns, os_monotonic_get_ns(), __ATOMIC_RELAXED);
+				SharedTextureHandle_t hs[2] = {set[0].rSharedTextureHandles[0], set[1].rSharedTextureHandles[0]};
+				c->GetNextSwapTextureSetIndex(hs, &idx);
+				IVRDriverDirectModeComponent::SubmitLayerPerEye_t eyes[2] = {};
+				for (int e = 0; e < 2; e++) {
+					eyes[e].hTexture = set[e].rSharedTextureHandles[idx[e]];
+					eyes[e].bounds = {0, 0, 1, 1};
+					eyes[e].mHmdPose.m[0][0] = eyes[e].mHmdPose.m[1][1] = eyes[e].mHmdPose.m[2][2] = 1;
+				}
+				const bool go = present && (n % 15) != 7;
+				if (go) c->SubmitLayer(eyes); // a skipped frame submits nothing: its layers would join the next frame's
+				if (go && nLayers == 2) c->SubmitLayer(eyes); // the dashboard
+				os_nanosleep(2000000);
+				if (go) c->Present(0);
+				IVRDriverDirectModeComponent::Throttling_t thr = {0, 0};
+				c->PostPresent(&thr);
+				n++;
+			}
+			std::lock_guard<std::mutex> l(fc.m);
+			return Count{fc.roomFrames - a.room, fc.gameFrames - a.game, fc.overlays - a.overlays, fc.emptyGame - a.empty};
+		};
+		Count r = run(0.5, true, true);
+		check(r.room == 0 && kept == 0, "room: off, the game as before and the cameras left off");
+		src.shown_exposure_ns = 0;
+		dm.room.setWanted(true);
+		r = run(0.5, false, true);
+		check(r.room == 0 && r.game > 20 && kept > 20, "room: the game until the first picture, the cameras asked for");
+		r = run(1.0, true, true);
+		check(r.room > 60 && r.game <= 2, "room: shown, also for skipped frames and failed copies");
+		check(r.overlays > 40, "room: the dashboard's layer stays over it");
+		r = run(0.5, true, false);
+		check(r.room > 20 && r.game == 0, "room: stays while SteamVR sends nothing");
+		dm.room.setDashboard(true);
+		r = run(0.5, true, true);
+		check(r.room > 20 && r.game <= 1 && r.overlays > 15, "room: the dashboard's layer over it, the game's replaced");
+		// Only one layer: no game, the dashboard is in it.
+		std::atomic<bool> key{false};
+		dm.test_pixels = [&](std::vector<uint8_t> *px) {
+			px->clear();
+			for (int i = 0; i < 1024; i++) {
+				if (i % 4 != 0 && key) px->insert(px->end(), {255, 0, 255, 255});
+				else px->insert(px->end(), {20, 30, 40, 255});
+			}
+			return true;
+		};
+		nLayers = 1;
+		run(0.3, true, true);
+		r = run(0.5, true, true);
+		check(r.room > 20 && r.game <= 1 && r.overlays > 15, "room: the only picture is kept, also before the key colour is there");
+		key = true;
+		dm.room.setDashboard(false);
+		run(0.4, true, true);
+		const int keyed0 = fc.keyed;
+		r = run(0.5, true, true);
+		check(r.room > 20 && r.overlays > 15 && fc.keyed - keyed0 > 15, "room: the only picture is kept and cut out, dashboard closed");
+		key = false;
+		run(0.4, true, true);
+		const int scenes0 = fc.scenes;
+		r = run(0.5, true, true);
+		check(r.room > 20 && r.overlays == 0 && fc.scenes - scenes0 == 0, "room: a game's only picture, dashboard closed: a full switch");
+		nLayers = 2;
+		run(0.1, true, true);
+		r = run(1.0, false, true);
+		check(r.room > 10 && r.game > 20, "room: the cameras stop, the game comes back");
+		dm.room.setWanted(false);
+		r = run(0.5, true, true);
+		check(r.room <= 1 && r.game > 20, "room: off again");
+		dm.stop();
+		std::lock_guard<std::mutex> l(fc.m);
+		check(!fc.sceneInRoom, "room: the game was never drawn into it");
+		check(fc.emptyGame == 0 && fc.discardsAfterFirst == 0, "room: no black frame");
+		check(fc.liveSwapchains == 0, "room: all Monado swapchains released at stop");
 	}
 	// The log: every frame's 2 S lines, its P and Q.
 	FILE *f = fopen(log, "r");
