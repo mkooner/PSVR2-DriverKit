@@ -98,9 +98,20 @@ public:
 	void
 	setSeeThrough(bool on)
 	{
+		if (directRoom()) {
+			setDirectRoom(on, "SteamVR's Room View in a game");
+			return;
+		}
 		if (m_camera) {
 			m_camera->setRoomViewShown(on); // the full picture rate only while it's on screen
 		}
+		pauseGame(on);
+	}
+
+	//! Asks SteamVR to pause the game and render less (RunFrame thread).
+	void
+	pauseGame(bool on)
+	{
 		if (!active()) {
 			return;
 		}
@@ -118,6 +129,7 @@ public:
 	void
 	updateInputs(int64_t now)
 	{
+		updateBackground();
 		updateEyeTracking();
 		if (m_camera) {
 			m_camera->frame(now);
@@ -131,8 +143,8 @@ public:
 				vr::VRDriverInput()->UpdateBooleanComponent(m_proximityHandle, worn, 0.0);
 			}
 		}
-		if (m_buttonHandle == vr::k_ulInvalidInputComponentHandle) {
-			return;
+		if (directRoom() || m_buttonHandle == vr::k_ulInvalidInputComponentHandle) {
+			return; // directButton
 		}
 		// While bare hands are in use the button belongs to them (the dashboard, see setButtonToHands).
 		const bool down = m_buttonToHands ? false : m_backend->headButton();
@@ -145,12 +157,219 @@ public:
 		}
 	}
 
+	//! Whether Monado's compositor shows the cameras (driver direct mode).
+	bool
+	directRoom() const
+	{
+		return m_direct != nullptr && m_direct->room.available();
+	}
+
+	//! SteamVR's settings for DirectBackground.
+	struct Settings
+	{
+		static bool
+		ok(vr::EVRSettingsError e, bool *there)
+		{
+			*there = e == vr::VRSettingsError_None;
+			return *there;
+		}
+		bool
+		getBool(const char *s, const char *k, bool *there)
+		{
+			vr::EVRSettingsError e = vr::VRSettingsError_None;
+			const bool v = vr::VRSettings()->GetBool(s, k, &e);
+			return ok(e, there) && v;
+		}
+		int
+		getInt(const char *s, const char *k, bool *there)
+		{
+			vr::EVRSettingsError e = vr::VRSettingsError_None;
+			const int v = vr::VRSettings()->GetInt32(s, k, &e);
+			return ok(e, there) ? v : 0;
+		}
+		std::string
+		getString(const char *s, const char *k, bool *there)
+		{
+			char b[4096] = {};
+			vr::EVRSettingsError e = vr::VRSettingsError_None;
+			vr::VRSettings()->GetString(s, k, b, sizeof(b), &e);
+			return ok(e, there) ? b : "";
+		}
+		void
+		setBool(const char *s, const char *k, bool v)
+		{
+			vr::VRSettings()->SetBool(s, k, v);
+		}
+		void
+		setInt(const char *s, const char *k, int v)
+		{
+			vr::VRSettings()->SetInt32(s, k, v);
+		}
+		void
+		setString(const char *s, const char *k, const char *v)
+		{
+			vr::VRSettings()->SetString(s, k, v);
+		}
+		void
+		remove(const char *s, const char *k)
+		{
+			vr::VRSettings()->RemoveKeyInSection(s, k);
+		}
+	};
+
+	//! SteamVR's background goes with the room (RunFrame thread), and back at the end.
+	void
+	updateBackground()
+	{
+		if (!m_backgroundStarted && vr::VRSettings() != nullptr) {
+			m_backgroundStarted = true;
+			restoreSetting();
+			m_background.start(&m_settings); // also without direct mode: an earlier session may have had it
+		}
+		if (m_backgroundStarted) {
+			m_background.set(m_directPage && directRoom() && m_direct->room.ready());
+		}
+		// Only for what's really shown: without pictures the game goes on.
+		const bool pause = directRoom() && m_direct->room.wanted() && m_direct->room.ready();
+		if (pause != m_directPaused) {
+			m_directPaused = pause;
+			log("ovrn: room %s\n", pause ? "shown, the game paused" : "not shown");
+			pauseGame(pause);
+		}
+	}
+
+	void
+	restoreBackground()
+	{
+		m_background.set(false);
+		if (m_settingNoted) {
+			restoreSetting();
+		}
+	}
+
+	//! The headset's button in direct mode, before the hands' (RunFrame thread). @p hands: a bare hand is in use.
+	void
+	directButton(bool hands, int64_t now)
+	{
+		// OVRN_HEAD_BUTTON=off: there's no button.
+		if (directRoom() && m_buttonHandle != vr::k_ulInvalidInputComponentHandle &&
+		    m_directButton.update(m_backend->headButton(), hands, now)) {
+			setDirectRoom(!m_direct->room.wanted(), hands ? "headset button held" : "headset button");
+		}
+	}
+
+	/*!
+	 * Whether SteamVR's Camera settings and Room View switch are offered in direct mode. They go by Prop_HasCamera_Bool;
+	 * its compositor starts camera code only with a number of cameras (Prop_NumCameras_Int32) as well, so without that one
+	 * Facet gets nothing to abort on. Read in 2.19.5, so not on an older SteamVR (told by its transfer buffer's abort).
+	 */
+	static bool
+	directCameraPage(Backend *backend)
+	{
+		return backend->directMode() != nullptr && backend->directMode()->room.available() &&
+		       RingLog::aborts(RingLog::compositorPath()) == RingLog::Aborts::No;
+	}
+
+	//! A game is shown (RunFrame thread).
+	void
+	setScene(bool on)
+	{
+		const bool was = m_scene;
+		m_scene = on;
+		if (m_direct != nullptr) {
+			m_direct->room.setScene(on);
+		}
+		if (was && !on && directRoom()) {
+			showSetting(); // it may have been switched in the game
+		}
+	}
+
+	//! SteamVR's "Enable camera" setting (RunFrame thread).
+	void
+	directCamera(bool enabled)
+	{
+		m_directCamera = enabled || !m_directPage;
+		if (directRoom() && !m_directCamera) {
+			setDirectRoom(false, "camera off in SteamVR's settings");
+		}
+	}
+
+	void
+	setDirectRoom(bool on, const char *why)
+	{
+		on = on && m_directCamera;
+		if (on == m_direct->room.wanted()) {
+			return;
+		}
+		m_direct->room.setWanted(on);
+		log("ovrn: room %s (direct mode, %s)\n", on ? "on" : "off", why);
+		showSetting();
+	}
+
+	//! The dashboard's button shows this setting while there's no game (in a game there's nothing to set).
+	void
+	showSetting()
+	{
+		const bool on = m_direct->room.wanted();
+		if (!m_directPage || m_scene || vr::VRSettings() == nullptr || m_directSetting == (int)on) {
+			return;
+		}
+		if (!m_settingNoted) { // the user's, put back at the end
+			m_settingNoted = true;
+			m_settings.setBool(kOwnSection, kSettingValue, m_directSetting != 0);
+			m_settings.setBool(kOwnSection, kSettingNote, true);
+		}
+		m_directSetting = (int)on;
+		vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, on);
+	}
+
+	//! Puts back what showSetting changed, this session or one that didn't get to it.
+	void
+	restoreSetting()
+	{
+		bool there = false;
+		if (m_settings.getBool(kOwnSection, kSettingNote, &there) && there) {
+			m_settings.setBool(vr::k_pch_Camera_Section, kRoomViewSetting,
+			                   m_settings.getBool(kOwnSection, kSettingValue, &there));
+		}
+		forgetSetting();
+	}
+
+	void
+	forgetSetting()
+	{
+		m_settings.remove(kOwnSection, kSettingNote);
+		m_settings.remove(kOwnSection, kSettingValue);
+		m_settingNoted = false;
+	}
+
 	//! SteamVR's Room View setting (RunFrame thread), Camera::constructRoomView.
 	void
 	constructRoomView(bool known, bool on)
 	{
 		if (m_camera) {
 			m_camera->constructRoomView(known, on);
+		} else if (directRoom()) {
+			const int was = m_directSetting;
+			m_directSetting = known ? (int)on : was;
+			if (known && was != (int)on) {
+				if (m_settingNoted) {
+					forgetSetting(); // the user's own choice from here on
+				}
+				setDirectRoom(on, "SteamVR's Room View setting");
+			}
+		}
+	}
+
+	//! SteamVR's dashboard (RunFrame thread), Camera::setDashboard.
+	void
+	setCameraDashboard(bool open, int64_t now)
+	{
+		if (m_camera) {
+			m_camera->setDashboard(open, now);
+		}
+		if (m_direct != nullptr) {
+			m_direct->room.setDashboard(open);
 		}
 	}
 
@@ -188,7 +407,7 @@ public:
 	bool
 	headButtonDown()
 	{
-		return m_backend->headButton();
+		return directRoom() ? m_directButton.dashboard(now_ns()) : m_backend->headButton();
 	}
 
 	explicit Hmd(Backend *backend)
@@ -693,8 +912,16 @@ private:
 			log("ovrn: headset cameras: on in direct mode (OVRN_DIRECT_MODE_CAMERA=1, test: needs the SteamVRLinuxFixes "
 			    "layer's Facet patch, OVRN_LINUX_FIXES=1)\n");
 		} else if (m_direct != nullptr) {
-			log("ovrn: headset cameras: off in direct mode (SteamVR's Facet renderer, which direct mode uses, can't "
-			    "show its camera views: SteamVR-for-Linux #909)\n");
+			log("ovrn: headset cameras: none for SteamVR in direct mode (its Facet renderer, which direct mode uses, "
+			    "can't show its camera views: SteamVR-for-Linux #909)\n");
+			m_directPage = directCameraPage(m_backend);
+			if (m_directPage) {
+				vr::VRProperties()->SetBoolProperty(m_container, vr::Prop_HasCamera_Bool, true);
+				vr::VRProperties()->SetBoolProperty(m_container, vr::Prop_AllowCameraToggle_Bool, true);
+				// The dashboard's Room View button: without a camera of SteamVR's own it needs this (2.19.5).
+				vr::VRProperties()->SetBoolProperty(m_container, vr::Prop_Hmd_SupportsRoomViewDirect_Bool, true);
+				log("ovrn: headset cameras in direct mode: SteamVR's Camera settings switch them too\n");
+			}
 			return;
 		}
 		std::string source, invalid;
@@ -725,6 +952,13 @@ private:
 		info.no_images = mode == CameraMode::NoImages;
 		m_camera.reset(new Camera(m_backend, info));
 		m_camera->setRingLog(RingLog::defaultPath());
+		const RingLog::Aborts aborts = RingLog::aborts(RingLog::compositorPath());
+		m_camera->setAborts(aborts);
+		log("ovrn: this SteamVR %s\n",
+		    aborts == RingLog::Aborts::Yes  ? "aborts when its transfer buffer is full: pictures are held back for its uploads, "
+		                                      "the buffer is started over now and then"
+		    : aborts == RingLog::Aborts::No ? "doesn't abort when its transfer buffer is full"
+		                                    : "may abort when its transfer buffer is full (its compositor couldn't be read)");
 		m_camera->setProperties(m_container);
 	}
 
@@ -814,6 +1048,20 @@ private:
 	const DeviceInfo m_info;
 	const DisplayInfo m_display;
 	bool m_driverPredicts = false;
+	Settings m_settings;
+	DirectBackground<Settings> m_background; //!< (RunFrame thread)
+	bool m_backgroundStarted = false;
+	bool m_directPaused = false; //!< (RunFrame thread)
+	bool m_settingNoted = false; //!< (RunFrame thread) showSetting changed the user's
+	static constexpr const char *kOwnSection = "driver_monado_psvr2";
+	static constexpr const char *kRoomViewSetting = "enableConstructRoomView";
+	static constexpr const char *kSettingNote = "roomViewSettingSet";
+	static constexpr const char *kSettingValue = "room_roomViewSetting";
+	DirectButton m_directButton;  //!< (RunFrame thread)
+	bool m_directPage = false;    //!< SteamVR's Camera settings are offered (directCameraPage)
+	bool m_directCamera = true;   //!< (RunFrame thread) SteamVR's "Enable camera"
+	bool m_scene = false;         //!< (RunFrame thread) a game is shown
+	int m_directSetting = 0;      //!< (RunFrame thread) SteamVR's Room View setting as read last
 	OvrnDirectMode *const m_direct; //!< the backend's, nullptr unless driver direct mode is on
 	OvrnFramePose m_framePose;      //!< direct mode: the one head pose of each frame
 	std::mutex m_lastPositionMutex;
