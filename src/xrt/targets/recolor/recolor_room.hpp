@@ -44,6 +44,7 @@ public:
 	forget()
 	{
 		m_a.assign(ROOM, 0);
+		m_m.assign(ROOM, 0);
 		m_b.assign(ROOM, 0);
 		m_n.assign(ROOM, 0);
 		m_ref.assign(ROOM, -1);
@@ -224,6 +225,7 @@ public:
 			m_tries[i] = std::min(m_tries[i] + 1, TRIED);
 			m_a[i] += (a / k * gain - m_a[i]) / std::max(m_n[i], 1.0f);
 			m_b[i] += (b / k * gain - m_b[i]) / std::max(m_n[i], 1.0f);
+			m_m[i] += (hypotf(a, b) / k * gain - m_m[i]) / std::max(m_n[i], 1.0f);
 		}
 	}
 
@@ -261,7 +263,9 @@ public:
 				// where the newest guess doesn't reach (what comes into view as the head turns, the lenses' edges), the
 				// last one there was rather than grey. Only what's locked steadies the newest guess (the shaders).
 				float a2, b2;
-				tone(m_a[i], m_b[i], a2, b2);
+				float a1, b1;
+				colour_of(i, a1, b1);
+				tone(a1, b1, a2, b2);
 				o[0] = a2;
 				o[1] = b2;
 				o[2] = m_n[i] >= need ? a : -1; // not locked: nothing there counts as moving
@@ -369,9 +373,11 @@ private:
 			if (m_n[i] >= need && m_ref[i] >= 0) {
 				const double w = cos((0.5 - (i / W + 0.5) / H) * M_PI); // places near the poles are smaller
 				sum += w;
-				a += m_a[i] * w;
-				b += m_b[i] * w;
-				aa += (m_a[i] * m_a[i] + m_b[i] * m_b[i]) * w;
+				float ca, cb;
+				colour_of(i, ca, cb);
+				a += ca * w;
+				b += cb * w;
+				aa += (ca * ca + cb * cb) * w;
 				l.push_back(m_ref[i]);
 			}
 		}
@@ -394,6 +400,21 @@ private:
 		m_goal.v[5] = std::clamp(logf(bright) / logf(mid), 0.4f, 1.0f);
 		fprintf(stderr, "recolor: tint %.1f %.1f, spread %.1f, gain %.2f; black %.2f middle %.2f white %.2f gamma %.2f\n", a, b,
 		        spread, m_goal.v[2], black, at(0.5), white, m_goal.v[5]);
+	}
+
+	/*!
+	 * A place's colour: the hue of the mean of its guesses, as strong as they were on average. The plain mean of guesses
+	 * whose hue wanders is weaker than each of them (they cancel): learned places were a third duller than the newest
+	 * guess (2026-12-02, recording replay: 8.0 against 12.5), so a place got duller as it settled. Where the guesses
+	 * point every way (nearly cancelled) its hue isn't known: at most 3 times the mean.
+	 */
+	void
+	colour_of(int i, float &a, float &b) const
+	{
+		const float mean = hypotf(m_a[i], m_b[i]);
+		const float k = mean > 1e-3f ? std::min(m_m[i] / mean, 3.0f) : 1.0f;
+		a = m_a[i] * k;
+		b = m_b[i] * k;
 	}
 
 	//! @p out: a vector in the camera at @p from, where it is in the camera at @p to (both orientations in the room).
@@ -529,7 +550,7 @@ private:
 	bool m_first = true;
 	float m_lo = 0, m_hi = 1;
 	std::vector<float> m_s, m_dir, m_u[2], m_v[2];
-	std::vector<float> m_a, m_b, m_n, m_ref, m_odd, m_tries;
+	std::vector<float> m_a, m_b, m_m, m_n, m_ref, m_odd, m_tries; //!< m_m: the guesses' mean strength
 	std::vector<float> m_cam, m_live, m_live_s; //!< live(): each pixel's direction in the camera; the colour so far
 	float m_live_q[2][4] = {};
 	bool m_have_live = false;
