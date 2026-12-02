@@ -315,12 +315,20 @@ on_picture(void *user, const struct xrt_passthrough_frame *frame)
 	assert(free_slot >= 0); // one more than can be in use
 
 	struct pt_slot *slot = &cp->slots[free_slot];
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	if (frame->pixels != NULL) { // NULL: recolor makes its own and said it doesn't need this one
+#endif
 	memcpy(cp->mapped, frame->pixels, size);
 	if (!image_upload(cp, &slot->img, cp->staging, frame->width * 2, frame->height)) {
 		return;
 	}
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
+	}
 	slot->use_colour = comp_recolor_run(cp->recolor, &cp->pool, frame, slot->img.view, &slot->colour);
+	__atomic_store_n(&cp->source->raw_only, comp_recolor_raw_next(cp->recolor), __ATOMIC_RELAXED);
+	if (!slot->use_colour && frame->pixels == NULL) {
+		return; // colour just stopped: this one has no grey picture, the next one has
+	}
 	if (slot->use_colour) {
 		slot->coloured.view = slot->colour.view;
 		slot->coloured.sc.images[0].views.alpha = &slot->coloured.view;
@@ -541,6 +549,9 @@ comp_passthrough_destroy(struct comp_passthrough **cp_ptr)
 	}
 	*cp_ptr = NULL;
 	cp->source->set_sink(cp->source, NULL, NULL); // no picture comes after this
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	__atomic_store_n(&cp->source->raw_only, false, __ATOMIC_RELAXED);
+#endif
 	__atomic_store_n(&cp->source->shown_exposure_ns, 0, __ATOMIC_RELAXED);
 	for (int i = 0; i < SLOTS; i++) {
 		image_destroy(cp, &cp->slots[i].img);

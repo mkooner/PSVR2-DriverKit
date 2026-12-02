@@ -64,6 +64,55 @@ float curve(float s)
 	return mix(s, y, p.curve.w);
 }
 
+// The model's newest guess (behind the room's map, comp_recolor.c LIVE_VEC4): a and b where camera c's picture saw
+// direction d, and how much it's worth there: 1 well inside the lens, falling to 0 towards its edge (55 to 70 degrees
+// from its centre), where the picture is dark and soft and the model guesses little colour.
+const int LIVE_N = 256;
+vec2 live_pick(int at, int c)
+{
+	const vec4 v = room.at[at];
+	return c == 0 ? v.xy : v.zw;
+}
+float live_camera(int c, vec3 d, out vec2 ab)
+{
+	const int base = p.size.x * p.size.y;
+	ab = vec2(0);
+	const vec4 q = room.at[base + 1 + c];
+	const vec3 o = rotate(vec4(-q.xyz, q.w), d); // in the camera, which looks along -z
+	if (-o.z < 0.05) {
+		return 0;
+	}
+	const vec2 uv = vec2((atan(o.x, -o.z) / p.angles.x + 0.5) * LIVE_N - 0.5,
+	                     (0.5 - asin(clamp(o.y, -1, 1)) / p.angles.y) * LIVE_N - 0.5);
+	if (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(LIVE_N - 1)))) {
+		return 0;
+	}
+	const ivec2 i = min(ivec2(floor(uv)), ivec2(LIVE_N - 2));
+	const vec2 f = uv - vec2(i);
+	const int at = base + 3 + i.y * LIVE_N + i.x;
+	ab = mix(mix(live_pick(at, c), live_pick(at + 1, c), f.x),
+	         mix(live_pick(at + LIVE_N, c), live_pick(at + LIVE_N + 1, c), f.x), f.y);
+	return 1 - smoothstep(radians(55.0), radians(70.0), acos(clamp(-o.z, -1, 1)));
+}
+// The guess for a direction of this eye's picture: its own camera's, and where that one sees it near its lens edge the
+// other camera's, which looks the other way (the sides of the view). Not both evenly: for something near, the other
+// camera sees it from 8 cm aside. False: no guess yet, or no camera sees it.
+bool live_look(int eye, vec3 d, out vec2 ab)
+{
+	ab = vec2(0);
+	if (room.at[p.size.x * p.size.y].x <= 0) {
+		return false;
+	}
+	vec2 own, other;
+	const float w_own = live_camera(eye, d, own);
+	const float w_other = (1 - w_own) * live_camera(1 - eye, d, other);
+	if (w_own + w_other < 1e-3) {
+		return false;
+	}
+	ab = (own * w_own + other * w_other) / (w_own + w_other);
+	return true;
+}
+
 void main()
 {
 	const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
@@ -116,11 +165,21 @@ void main()
 		r = textureLod(colours, (vec2(px) + 0.5) / vec2(full), 0);
 		own = r.xy;
 	} else {
-		r = room_look(direction(eye, here, size));
+		const vec3 dir = direction(eye, here, size);
+		r = room_look(dir);
 		// The colour of what's as bright as here and close by: it ends where the thing does.
 		const float range = p.noise * 2 + 0.015;
 		vec2 sum = r.xy;
 		float weights = 1;
+		vec2 lsum = vec2(0);
+		float lweights = 0;
+		{
+			vec2 l;
+			if (live_look(eye, dir, l)) {
+				lsum = l;
+				lweights = 1;
+			}
+		}
 		for (int y = -2; y <= 2; y++) {
 			for (int x = -2; x <= 2; x++) {
 				const ivec2 q = px + ivec2(x, y) * 5 * p.step;
@@ -131,11 +190,24 @@ void main()
 				                 texelFetch(grey, q + ivec2(0, 1), 0).b + texelFetch(grey, q + 1, 0).b) / 4;
 				const float d = (l - near) / range;
 				const float k = exp(-d * d / 2 - (x * x + y * y) / 5.0);
-				sum += room_look(direction(eye, vec2(q.x - eye * w, q.y) + 0.5, size)).xy * k;
+				const vec3 there = direction(eye, vec2(q.x - eye * w, q.y) + 0.5, size);
+				sum += room_look(there).xy * k;
 				weights += k;
+				vec2 guess;
+				if (live_look(eye, there, guess)) {
+					lsum += guess * k;
+					lweights += k;
+				}
 			}
 		}
 		own = sum / weights;
+		if (lweights > 0) {
+			// The room's settled colour where the picture still looks as it did, the newest guess everywhere else.
+			const float locked = smoothstep(-0.5, 0.0, r.z);
+			const float settled = locked * (1 - smoothstep(p.margin.x, p.margin.y, max(r.z - wide, wide - r.w)));
+			own = mix(lsum / lweights, own, settled);
+			r.zw = vec2(-1, 2); // nothing counts as moving below: it has its colour
+		}
 	}
 	const float out_by = max(r.z - wide, wide - r.w);
 	vec2 ab = mix(own * p.vivid, p.moving, smoothstep(p.margin.x, p.margin.y, out_by)) * p.strength;

@@ -38,7 +38,8 @@ enum xrt_background
  */
 struct xrt_passthrough_frame
 {
-	//! Grey, linear light, 16 bit, both eyes side by side (2 * width pixels per row), no padding.
+	//! Grey, linear light, 16 bit, both eyes side by side (2 * width pixels per row), no padding. With recolor NULL
+	//! when @ref xrt_passthrough_source::raw_only was set.
 	const uint16_t *pixels;
 	//! One eye's image.
 	uint32_t width, height;
@@ -72,6 +73,11 @@ struct xrt_passthrough_source
 
 	//! Exposure of the newest picture that can be shown, 0: none yet. Atomic, set by who shows them.
 	int64_t shown_exposure_ns;
+
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	//! Atomic, set by who shows them: the next picture needn't be straightened, only raw and lens are used.
+	bool raw_only;
+#endif
 
 	/*!
 	 * Where pictures go (on a thread of the source's), NULL for nowhere. When this returns no call with the

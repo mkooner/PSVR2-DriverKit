@@ -35,7 +35,6 @@ public:
 	float need = 40;        //!< Guesses until a place is locked.
 	float colour = 12; //!< How far apart the room's colours are made, RMS.
 	float bright = 0.48f; //!< The middle of the room's brightness is brought here.
-	float rest = 3;     //!< The model's runs a second when nothing in view is new. 0: never rests.
 	bool styled = true; //!< Tint out, colours apart, brightness curve. Off: as guessed.
 	float angle = 2.617994f; //!< What a picture covers, both ways.
 
@@ -50,7 +49,7 @@ public:
 		m_ref.assign(ROOM, -1);
 		m_odd.assign(ROOM, 0);
 		m_tries.assign(ROOM, 0);
-		m_ran_ms = -1;
+		m_have_live = false;
 		m_first = true;
 		m_style = Style{};
 		m_amount = 0;
@@ -90,22 +89,6 @@ public:
 		for (int i = 0; i < 6; i++) {
 			m_style.v[i] += (m_goal.v[i] - m_style.v[i]) * k;
 		}
-		return true;
-	}
-
-	/*!
-	 * Whether the model runs now, for the picture @ref look was called with and returned true for. At once for places that
-	 * are new; what was locked before, or won't lock however often it's guessed (a hand passing), can wait. Until the
-	 * room's look is settled it's always at once.
-	 */
-	bool
-	due(double now_ms)
-	{
-		const bool settled = !styled || (m_styled_ms >= 0 && now_ms - m_styled_ms > 5000);
-		if (rest > 0 && settled && unknown <= 0.01f && m_ran_ms >= 0 && now_ms - m_ran_ms < 1000 / rest) {
-			return false;
-		}
-		m_ran_ms = now_ms;
 		return true;
 	}
 
@@ -223,17 +206,18 @@ public:
 			} else {
 				m_ref[i] += (v - m_ref[i]) * 0.1f;
 			}
-			float a = 0, b = 0;
-			int k = 0;
+			// Each camera's guess by how well it sees the place: near its lens edge it guesses little colour.
+			float a = 0, b = 0, k = 0;
 			for (int e = 0; e < 2; e++) {
 				const float u = m_u[e][i], w = m_v[e][i];
 				if (u >= 0) {
-					a += pick(&ab[e * 2 * PIXELS], u, w);
-					b += pick(&ab[(e * 2 + 1) * PIXELS], u, w);
-					k++;
+					const float t = trust(u, w);
+					a += pick(&ab[e * 2 * PIXELS], u, w) * t;
+					b += pick(&ab[(e * 2 + 1) * PIXELS], u, w) * t;
+					k += t;
 				}
 			}
-			if (k == 0) {
+			if (k <= 0) {
 				continue;
 			}
 			m_n[i] += 1;
@@ -272,18 +256,14 @@ public:
 					b = std::max(b, hi[yy * W + x]);
 				}
 				const int i = y * W + x;
-				const float in = std::clamp(m_n[i] / (need * 0.7f), 0.0f, 1.0f); // fades in while it's learned
 				float *o = out.room[y][x];
-				// The tint out, the rest apart: here, so that a place not learned yet stays grey.
-				const float gain = styled ? 1.5f + (m_style.v[2] - 1.5f) * m_amount : 1;
-				float a2 = (m_a[i] - m_style.v[0] * m_amount) * gain, b2 = (m_b[i] - m_style.v[1] * m_amount) * gain;
-				if (styled) {
-					const float most = 1 / sqrtf(1 + (a2 * a2 + b2 * b2) / (40.0f * 40.0f));
-					a2 *= most;
-					b2 *= most;
-				}
-				o[0] = a2 * in;
-				o[1] = b2 * in;
+				// The tint out, the rest apart. At full strength from the first guess of a place on: it's the colour shown
+				// where the newest guess doesn't reach (what comes into view as the head turns, the lenses' edges), the
+				// last one there was rather than grey. Only what's locked steadies the newest guess (the shaders).
+				float a2, b2;
+				tone(m_a[i], m_b[i], a2, b2);
+				o[0] = a2;
+				o[1] = b2;
 				o[2] = m_n[i] >= need ? a : -1; // not locked: nothing there counts as moving
 				o[3] = m_n[i] >= need ? b : 2;
 			}
@@ -294,6 +274,80 @@ public:
 		out.white = m_style.v[4];
 		out.gamma = m_style.v[5];
 		out.amount = m_amount;
+	}
+
+	/*!
+	 * The guess for the picture @ref look was called with, every pixel of it, made as strong as the room's guesses
+	 * (add) and toned as its colours (publish): the colour of everything there is now, learned or not.
+	 */
+	float steady = 0.6f; //!< How much of the colour so far a new guess keeps where the picture didn't change, 0: none.
+
+	void
+	live(const std::vector<float> &ab, const recolor_shm &s, recolor_map &out)
+	{
+		double sum = 0;
+		int cnt = 0;
+		for (int e = 0; e < 2; e++) {
+			for (int i = 0; i < PIXELS; i++) {
+				if (m_s[e * PIXELS + i] >= 0) {
+					sum += hypotf(ab[e * 2 * PIXELS + i], ab[(e * 2 + 1) * PIXELS + i]);
+					cnt++;
+				}
+			}
+		}
+		const float mean = cnt > 0 ? (float)(sum / cnt) : 0;
+		const float gain = std::clamp(9.0f / std::max(mean, 1.0f), 0.4f, 2.5f);
+		if (m_cam.empty()) {
+			m_cam.resize(PIXELS * 3);
+			for (int i = 0; i < PIXELS; i++) {
+				const float lon = ((i % N + 0.5f) / N - 0.5f) * angle, lat = (0.5f - (i / N + 0.5f) / N) * angle;
+				m_cam[i * 3 + 0] = sinf(lon) * cosf(lat);
+				m_cam[i * 3 + 1] = sinf(lat);
+				m_cam[i * 3 + 2] = -cosf(lon) * cosf(lat);
+			}
+			m_live.assign(4 * PIXELS, 0);
+			m_live_s.assign(2 * PIXELS, -1);
+		}
+		for (int e = 0; e < 2; e++) {
+			// Where each pixel of this picture was in the last one: the head turned in between (its moving is left out,
+			// a near thing then looks different and starts afresh).
+			float q[3][3];
+			turn_between(m_have_live ? m_live_q[e] : s.q[e], s.q[e], q);
+			for (int i = 0; i < PIXELS; i++) {
+				float a, b;
+				tone(ab[e * 2 * PIXELS + i] * gain, ab[(e * 2 + 1) * PIXELS + i] * gain, a, b);
+				const float now = m_s[e * PIXELS + i];
+				int was = -1;
+				if (m_have_live && steady > 0 && now >= 0) {
+					const float *c = &m_cam[i * 3];
+					const float o[3] = {q[0][0] * c[0] + q[0][1] * c[1] + q[0][2] * c[2],
+					                    q[1][0] * c[0] + q[1][1] * c[1] + q[1][2] * c[2],
+					                    q[2][0] * c[0] + q[2][1] * c[1] + q[2][2] * c[2]};
+					const int u = (int)lroundf((atan2f(o[0], -o[2]) / angle + 0.5f) * N - 0.5f);
+					const int v = (int)lroundf((0.5f - asinf(std::clamp(o[1], -1.0f, 1.0f)) / angle) * N - 0.5f);
+					if (o[2] < 0 && u >= 0 && v >= 0 && u < N && v < N) {
+						was = v * N + u;
+					}
+				}
+				// The same thing as before (as bright, within the camera's noise and a little more): it keeps some of its
+				// colour so far, so one guess can't make it flicker. Something else there: the new guess alone.
+				if (was >= 0 && m_live_s[e * PIXELS + was] >= 0 && fabsf(now - m_live_s[e * PIXELS + was]) < 0.06f) {
+					a += (m_live[(e * 2) * PIXELS + was] - a) * steady;
+					b += (m_live[(e * 2 + 1) * PIXELS + was] - b) * steady;
+				}
+				out.live[e][0][i] = a;
+				out.live[e][1][i] = b;
+			}
+		}
+		for (int e = 0; e < 2; e++) {
+			memcpy(&m_live[(e * 2) * PIXELS], out.live[e][0], sizeof(float) * PIXELS);
+			memcpy(&m_live[(e * 2 + 1) * PIXELS], out.live[e][1], sizeof(float) * PIXELS);
+		}
+		m_live_s = m_s;
+		memcpy(m_live_q, s.q, sizeof(m_live_q));
+		m_have_live = true;
+		memcpy(out.live_q, s.q, sizeof(out.live_q));
+		out.live_ok = 1;
 	}
 
 	float learned = 0;
@@ -342,10 +396,44 @@ private:
 		        spread, m_goal.v[2], black, at(0.5), white, m_goal.v[5]);
 	}
 
+	//! @p out: a vector in the camera at @p from, where it is in the camera at @p to (both orientations in the room).
+	static void
+	turn_between(const float *from, const float *to, float out[3][3])
+	{
+		auto matrix = [](const float *q, float m[3][3]) { // the camera's axes in the room
+			const float x = q[0], y = q[1], z = q[2], w = q[3];
+			const float r[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
+			                       {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
+			                       {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)}};
+			memcpy(m, r, sizeof(r));
+		};
+		float a[3][3], b[3][3];
+		matrix(to, a);   // camera now -> room
+		matrix(from, b); // camera then -> room
+		for (int i = 0; i < 3; i++) {
+			for (int j = 0; j < 3; j++) {
+				out[i][j] = b[0][i] * a[0][j] + b[1][i] * a[1][j] + b[2][i] * a[2][j]; // then^T * now
+			}
+		}
+	}
+
+	//! The room's tint out, its colours apart, the strongest ones held back (publish, live).
+	void
+	tone(float a, float b, float &oa, float &ob) const
+	{
+		const float gain = styled ? 1.5f + (m_style.v[2] - 1.5f) * m_amount : 1;
+		oa = (a - m_style.v[0] * m_amount) * gain;
+		ob = (b - m_style.v[1] * m_amount) * gain;
+		if (styled) {
+			const float most = 1 / sqrtf(1 + (oa * oa + ob * ob) / (40.0f * 40.0f));
+			oa *= most;
+			ob *= most;
+		}
+	}
+
 	Style m_style, m_goal, m_first_style;
 	float m_amount = 0;
 	double m_styled_ms = -1, m_last_ms = -1, m_measured_ms = -1;
-	double m_ran_ms = -1;
 
 	bool
 	seen(int i) const
@@ -417,6 +505,18 @@ private:
 		other.join();
 	}
 
+	//! How well a camera sees what's at (u, v) of its small picture: 1 well inside its lens, down to 0.05 at its edge
+	//! (55 to 70 degrees from its centre), as the shaders weigh the live guesses.
+	float
+	trust(float u, float v) const
+	{
+		const float lon = ((u + 0.5f) / N - 0.5f) * angle, lat = (0.5f - (v + 0.5f) / N) * angle;
+		const float off = acosf(std::clamp(cosf(lat) * cosf(lon), -1.0f, 1.0f));
+		const float lo = 55 * (float)M_PI / 180, hi = 70 * (float)M_PI / 180;
+		const float t = std::clamp((off - lo) / (hi - lo), 0.0f, 1.0f);
+		return std::max(0.05f, 1 - t * t * (3 - 2 * t));
+	}
+
 	static float
 	pick(const float *p, float u, float v)
 	{
@@ -430,6 +530,9 @@ private:
 	float m_lo = 0, m_hi = 1;
 	std::vector<float> m_s, m_dir, m_u[2], m_v[2];
 	std::vector<float> m_a, m_b, m_n, m_ref, m_odd, m_tries;
+	std::vector<float> m_cam, m_live, m_live_s; //!< live(): each pixel's direction in the camera; the colour so far
+	float m_live_q[2][4] = {};
+	bool m_have_live = false;
 };
 
 } // namespace recolor
