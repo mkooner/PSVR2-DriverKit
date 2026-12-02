@@ -46,6 +46,7 @@
 #include "pssense_interface.h"
 #include "pssense_led_model.h"
 #include "pssense_pose_check.h"
+#include "pssense_vibration.h"
 #include "pssense_protocol.h"
 
 #include <stdatomic.h>
@@ -2229,16 +2230,6 @@ pssense_get_calibration_data(struct pssense_device *pssense)
 	return true;
 }
 
-static uint64_t
-saturating_add_uint64(uint64_t a, uint64_t b)
-{
-	if (UINT64_MAX - a < b) {
-		return UINT64_MAX;
-	} else {
-		return a + b;
-	}
-}
-
 /*
  *
  * Frame node implementations
@@ -2755,7 +2746,7 @@ set_vibration_output(struct pssense_device *pssense,
 	switch (value->type) {
 	case XRT_OUTPUT_VALUE_TYPE_VIBRATION: {
 		*send_vibration = true;
-		*vibration_amplitude = (uint8_t)(value->vibration.amplitude * 255.0f);
+		*vibration_amplitude = pssense_vibration_amplitude(value->vibration.amplitude);
 		*vibration_mode = OUTPUT_SETTINGS_VIBRATE_MODE_CLASSIC_RUMBLE;
 
 		if (value->vibration.frequency != XRT_FREQUENCY_UNSPECIFIED) {
@@ -2844,14 +2835,14 @@ pssense_set_output(struct xrt_device *xdev, enum xrt_output_name name, const str
 	timepoint_ns now = os_monotonic_get_ns();
 
 	os_thread_helper_lock(&pssense->controller_thread);
-	if (send_vibration && (vibration_amplitude != pssense->output.vibration_amplitude ||
-	                       vibration_mode != pssense->output.vibration_mode)) {
+	// Every request runs from now for its own duration, also one as strong as the one running (a game asking again
+	// and again for the same vibration got it stopped when the first one's time was up). A request without a duration
+	// is one short pulse (pssense_vibration.h: it used to never end).
+	if (send_vibration) {
 		pssense->output.send_vibration = true;
 		pssense->output.vibration_amplitude = vibration_amplitude;
 		pssense->output.vibration_mode = vibration_mode;
-		// Some applications (hello_xr has been seen doing this) will set the duration to INT64_MAX, so when
-		// adding directly, it overflows and doesn't work. This prevents that.
-		pssense->output.vibration_end_timestamp_ns = saturating_add_uint64(now, value->vibration.duration_ns);
+		pssense->output.vibration_end_timestamp_ns = pssense_vibration_end_ns(now, value->vibration.duration_ns);
 	}
 
 	if (send_trigger_feedback && trigger_feedback_mode != pssense->output.trigger_feedback_mode) {
