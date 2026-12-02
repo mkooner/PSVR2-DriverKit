@@ -11,6 +11,7 @@ layout(push_constant) uniform Push {
 	vec2 angles;
 	ivec2 size; // of the room's map
 	float noise;
+	int debug; // 1: where the colour comes from (see the end)
 } p;
 
 vec3 rotate(vec4 q, vec3 v) { return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -156,5 +157,11 @@ void main()
 	const float settled = locked * (1 - smoothstep(0.05, 0.13, out_by));
 	const vec2 colour = lweights > 0 ? mix(lsum / lweights, sum / weights, settled) : sum / weights;
 	// Nothing counts as moving any more downstream (recolor.comp): it has its colour from here.
+	if (p.debug != 0) {
+		// The live guess's colour strength (-1: no guess reaches here), the room's, and how much the room was used.
+		imageStore(result, px, vec4(lweights > 0 ? min(length(lsum / lweights), 40) / 40 : -1,
+		                            min(length(sum / weights), 40) / 40, settled, 0));
+		return;
+	}
 	imageStore(result, px, vec4(colour, -1, 2));
 }
