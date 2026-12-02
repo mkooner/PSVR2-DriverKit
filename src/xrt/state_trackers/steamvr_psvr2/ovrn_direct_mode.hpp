@@ -428,6 +428,14 @@ public:
 			if (indices != NULL) {
 				(*indices)[eye] = set.next;
 			}
+			if (eye == 0 && m_rec.on()) {
+				OvrnFrameRecorder::Rec r = {};
+				r.kind = 'G';
+				r.t0 = os_monotonic_get_ns();
+				r.h0 = set.uid;
+				r.j = (int32_t)set.next;
+				m_rec.push(r);
+			}
 		}
 	}
 
@@ -440,25 +448,37 @@ public:
 		float q[4];
 		matrix_to_quat(m, q);
 		struct xrt_pose world = {{q[0], q[1], q[2], q[3]}, {m.m[0][3], m.m[1][3], m.m[2][3]}};
-		// SteamVR labels an application's image with the frame pose current when it composes, one frame pose newer
-		// than the one the application drew with (2026-11-18 12:01: 92% of 432 turning frames, all identified
-		// exactly). Give Monado the one before it, so the re-warp starts from the pose the image was drawn with.
+		/*
+		 * SteamVR labels an application's image with exactly the pose the application drew it with (2026-12-01, VR-
+		 * WakerHD at 90 fps: 1718 of 1718 turning frames, 0.000 deg against the view poses the game submitted in
+		 * xrEndFrame; sync_check.py). The label is kept: Monado re-warps from it. It's found among our frame poses
+		 * only for its display time, which the pipeline delay is steered by. Until then the image was given the frame
+		 * pose before its label (from 2026-11-18): that came from pairing each SubmitLayer with the game's previous
+		 * frame (SteamVR's xrEndFrame returns only after it composed the frame), and it re-warped every game frame from
+		 * one refresh too old a pose: the head-turn shake.
+		 */
 		const struct xrt_pose label_device = world_to_device ? world_to_device(world) : world; // SteamVR's own
 		int64_t pose_target = 0, label_target = 0;
 		bool app_image = false;
+		uint64_t set_uid = 0;
+		int32_t image = -1;
 		{
 			auto it = m_handleToSet.find(perEye[0].hTexture);
 			app_image = it != m_handleToSet.end() && !m_sets[it->second].compositor;
+			if (it != m_handleToSet.end()) {
+				const Set &set = m_sets[it->second];
+				set_uid = set.uid;
+				for (int i = 0; i < 3; i++) {
+					image = set.handles[i] == perEye[0].hTexture ? i : image;
+				}
+			}
 		}
 		const int k = findHistLocked(world);
 		if (k >= 0) {
 			label_target = m_hist[k].target;
-			const Hist &prev = m_hist[(k + kHist - 1) % kHist];
-			if (label_fix && app_image && prev.target != 0 && prev.target < m_hist[k].target) {
-				world = {{(float)prev.q[0], (float)prev.q[1], (float)prev.q[2], (float)prev.q[3]},
-				         {(float)prev.p[0], (float)prev.p[1], (float)prev.p[2]}};
-				pose_target = prev.target;
-				m_labelFixed++;
+			if (app_image) {
+				pose_target = label_target;
+				m_labelFound++;
 			}
 		} else if (app_image) {
 			m_labelUnknown++;
@@ -471,6 +491,9 @@ public:
 			r.t1 = label_target;
 			r.t2 = pose_target;
 			r.flags = app_image ? 1 : 0;
+			r.h0 = set_uid;
+			r.j = image;
+			r.t3 = (int64_t)(perEye[0].flHmdPosePredictionTimeInSecondsFromNow * 1e9);
 			m_rec.push(r);
 		}
 		struct xrt_pose device = world_to_device ? world_to_device(world) : world;
@@ -1534,7 +1557,7 @@ private:
 		         "pose vs device median %.1f mm / %.2f deg, p99 %.1f mm / %.2f deg; %d clock vsyncs; SteamVR's "
 		         "target - display median %+.2f (%+.2f..%+.2f) ms; GPU sync: %d waited (median %.0f us, p99 %.0f "
 		         "us), %d timed out, %d without semaphore, %d errors; Present call median %.0f us, max %.0f us; %d "
-		         "frames replaced, %d Monado frames without one, %d shown again; labels corrected %d, unknown %d; pose target delay "
+		         "frames replaced, %d Monado frames without one, %d shown again; labels found %d, unknown %d; pose target delay "
 		         "%.2f ms, shown - pose time median %+.2f (p10 %+.2f, p90 %+.2f) ms; GPU copy median %.0f us, p99 %.0f "
 		         "us, %d failed\n",
 		         secs, m_frames, m_frames / secs, m_frames ? (double)m_layerSum / m_frames : 0.0,
@@ -1544,11 +1567,11 @@ private:
 		         pct(m_targetErrMs, 0.5), pct(m_targetErrMs, 0.01), pct(m_targetErrMs, 0.99), m_syncStates[1],
 		         pct(m_syncWaitUs, 0.5), pct(m_syncWaitUs, 0.99), m_syncStates[2], m_syncStates[3],
 		         m_syncStates[4], pct(m_presentCallUs, 0.5), pct(m_presentCallUs, 1.0), m_replaced, m_missed,
-		         m_repeated, m_labelFixed, m_labelUnknown, m_delayNs.load() / 1e6, pct(m_delayErrMs, 0.5), pct(m_delayErrMs, 0.1),
+		         m_repeated, m_labelFound, m_labelUnknown, m_delayNs.load() / 1e6, pct(m_delayErrMs, 0.5), pct(m_delayErrMs, 0.1),
 		         pct(m_delayErrMs, 0.9), pct(m_copyUs, 0.5), pct(m_copyUs, 0.99), m_copyFails);
 		m_copyUs.clear();
 		m_copyFails = 0;
-		m_labelFixed = 0;
+		m_labelFound = 0;
 		m_labelUnknown = 0;
 		m_delayErrMs.clear();
 		m_presentCallUs.clear();
@@ -1891,14 +1914,12 @@ public:
 	std::function<bool()> test_copy;
 
 private:
-	int m_labelFixed = 0, m_labelUnknown = 0;
+	int m_labelFound = 0, m_labelUnknown = 0;
 	std::vector<double> m_delayErrMs;
 	std::vector<double> m_recentErrMs; //!< tests: the last 30 shown - pose time errors
 	std::vector<int64_t> m_steerErrs;  //!< errors since the last delay correction
 
 public:
-	//! OVRN_DIRECT_MODE_LABEL_FIX (default on): give Monado the pose an application's image was drawn with.
-	bool label_fix = true;
 
 private:
 	/*!
