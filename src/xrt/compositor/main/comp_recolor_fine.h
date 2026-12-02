@@ -46,6 +46,9 @@ comp_recolor_fine_colours(struct comp_recolor_fine *rf,
                           uint32_t push_size);
 VkImageView
 comp_recolor_fine_colour_view(struct comp_recolor_fine *rf);
+//! The same picture (rgba16f, GENERAL; a and b in x and y) and its size.
+VkImage
+comp_recolor_fine_colour_image(struct comp_recolor_fine *rf, uint32_t *w, uint32_t *h);
 
 //! Memory the GPU reads fast and the CPU can write, or else the CPU's own.
 bool

@@ -22,6 +22,7 @@ layout(push_constant) uniform Push {
 	int step;       // pixels of this grid in one of the ordinary picture
 	int apart;      // 1: the colours are worked out already
 	float lens;     // how much of the softness of the lens and of the drawing is undone
+	int debug;      // 1: where the colour comes from, not the picture
 } p;
 
 vec3 rotate(vec4 q, vec3 v) { return v + 2 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
@@ -164,6 +165,12 @@ void main()
 	if (p.apart != 0) {
 		r = textureLod(colours, (vec2(px) + 0.5) / vec2(full), 0);
 		own = r.xy;
+		if (p.debug != 0) {
+			// R the live guess's colour strength, G the room's (both 0 to 40 as 0 to 1), B a half when a live guess
+			// reaches here plus half of how much the room was used (recolor_colour.comp).
+			imageStore(result, px, vec4(max(r.x, 0), r.y, (r.x >= 0 ? 0.5 : 0) + 0.5 * r.z, 1));
+			return;
+		}
 	} else {
 		const vec3 dir = direction(eye, here, size);
 		r = room_look(dir);
@@ -201,10 +208,14 @@ void main()
 			}
 		}
 		own = sum / weights;
+		const float settled = smoothstep(-0.5, 0.0, r.z) * (1 - smoothstep(p.margin.x, p.margin.y, max(r.z - wide, wide - r.w)));
+		if (p.debug != 0) {
+			imageStore(result, px, vec4(lweights > 0 ? min(length(lsum / lweights), 40) / 40 : 0, min(length(own), 40) / 40,
+			                            (lweights > 0 ? 0.5 : 0) + 0.5 * settled, 1));
+			return;
+		}
 		if (lweights > 0) {
 			// The room's settled colour where the picture still looks as it did, the newest guess everywhere else.
-			const float locked = smoothstep(-0.5, 0.0, r.z);
-			const float settled = locked * (1 - smoothstep(p.margin.x, p.margin.y, max(r.z - wide, wide - r.w)));
 			own = mix(lsum / lweights, own, settled);
 			r.zw = vec2(-1, 2); // nothing counts as moving below: it has its colour
 		}
