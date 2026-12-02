@@ -57,6 +57,15 @@ DEBUG_GET_ONCE_BOOL_OPTION(recolor_tiles, "RECOLOR_TILES", false)
 DEBUG_GET_ONCE_FLOAT_OPTION(recolor_lens, "RECOLOR_LENS", 0.6f)
 DEBUG_GET_ONCE_OPTION(recolor_hands, "RECOLOR_HANDS", "skin")
 DEBUG_GET_ONCE_OPTION(recolor_program, "RECOLOR_PROGRAM", NULL)
+/*!
+ * Diagnostics: once a second, the colour strength shown (32 x 16 points of the colour picture read back, a and b times
+ * the strength shown; average and the weakest picture) next to how fast the head turned and moved.
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(recolor_trace, "RECOLOR_TRACE", false)
+#define PROBE_X 32
+#define PROBE_Y 16
+//! Tests: instead of the picture, where each pixel's colour comes from (the shaders' debug output).
+DEBUG_GET_ONCE_BOOL_OPTION(recolor_debug, "RECOLOR_DEBUG", false)
 
 #define MAX_SETS 8
 #define GAP_NS (100 * (int64_t)U_TIME_1MS_IN_NS) //!< After this the cleaned picture starts over.
@@ -84,6 +93,7 @@ struct push
 	float noise;
 	int32_t step, apart;
 	float lens;
+	int32_t debug;
 };
 
 struct push_clean
@@ -150,6 +160,16 @@ struct comp_recolor
 	uint32_t aged; //!< Pictures whose colour was older than 150 ms.
 	uint32_t program_down, grey_no_colour;
 	int64_t map_ns; //!< When the newest map came.
+
+	// RECOLOR_TRACE
+	VkBuffer probe;
+	VkDeviceMemory probe_memory;
+	uint16_t *probe_map;
+	bool probed; //!< The last draw copied the points.
+	double trace_sum, trace_min, trace_turn, trace_move;
+	uint32_t trace_n;
+	int64_t trace_ns, trace_last_ns;
+	struct xrt_pose trace_last;
 
 	int64_t log_ns;
 	uint32_t pictures, maps, coloured;
@@ -509,6 +529,7 @@ draw(struct comp_recolor *rc,
 	    .step = (int32_t)((rc->w + f->width) / (2 * f->width)),
 	    .apart = rc->fine != NULL,
 	    .lens = debug_get_float_option_recolor_lens(),
+	    .debug = debug_get_bool_option_recolor_debug(),
 	};
 	for (int eye = 0; eye < 2; eye++) {
 		memcpy(p.turn[eye], &f->poses[eye].orientation, sizeof(p.turn[eye]));
@@ -610,9 +631,34 @@ draw(struct comp_recolor *rc,
 			float angles[2];
 			int32_t size[2];
 			float noise;
-		} pc = {.angles = {p.angles[0], p.angles[1]}, .size = {p.size[0], p.size[1]}, .noise = p.noise};
+			int32_t debug;
+		} pc = {.angles = {p.angles[0], p.angles[1]}, .size = {p.size[0], p.size[1]}, .noise = p.noise, .debug = p.debug};
 		memcpy(pc.turn, p.turn, sizeof(pc.turn));
 		comp_recolor_fine_colours(rc->fine, cmd, rc->clean_view[next], rc->buffer, &pc, sizeof(pc));
+		rc->probed = false;
+		if (debug_get_bool_option_recolor_trace() &&
+		    (rc->probe != VK_NULL_HANDLE ||
+		     comp_recolor_buffer(vk, PROBE_X * PROBE_Y * 8, &rc->probe, &rc->probe_memory, (void **)&rc->probe_map))) {
+			uint32_t cw, ch;
+			VkImage colour = comp_recolor_fine_colour_image(rc->fine, &cw, &ch);
+			const VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+			                            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+			                            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT};
+			vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0,
+			                         NULL, 0, NULL);
+			VkBufferImageCopy regions[PROBE_X * PROBE_Y];
+			for (uint32_t k = 0; k < PROBE_X * PROBE_Y; k++) {
+				regions[k] = (VkBufferImageCopy){
+				    .bufferOffset = k * 8,
+				    .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+				    .imageOffset = {(int32_t)(((k % PROBE_X) + 0.5f) / PROBE_X * cw),
+				                    (int32_t)(((k / PROBE_X) + 0.5f) / PROBE_Y * ch), 0},
+				    .imageExtent = {1, 1, 1},
+				};
+			}
+			vk->vkCmdCopyImageToBuffer(cmd, colour, VK_IMAGE_LAYOUT_GENERAL, rc->probe, PROBE_X * PROBE_Y, regions);
+			rc->probed = true;
+		}
 	}
 	vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rc->pipeline);
 	vk->vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rc->layout, 0, 1, &o->set, 0, NULL);
@@ -634,6 +680,58 @@ draw(struct comp_recolor *rc,
 		}
 	}
 	return ret == VK_SUCCESS;
+}
+
+static float
+half_to_float(uint16_t h)
+{
+	const uint32_t e = (h >> 10) & 31, m = h & 1023;
+	const float v = e == 0 ? m / 1024.0f / 16384.0f : e == 31 ? INFINITY : ldexpf(1.0f + m / 1024.0f, (int)e - 15);
+	return (h & 0x8000) ? -v : v;
+}
+
+//! RECOLOR_TRACE: this picture's colour strength (0 when grey) and the head's movement, logged once a second.
+static void
+trace(struct comp_recolor *rc, const struct xrt_passthrough_frame *f, int64_t now, bool done)
+{
+	if (!debug_get_bool_option_recolor_trace()) {
+		return;
+	}
+	double strength = 0;
+	if (done && rc->probed) {
+		for (uint32_t k = 0; k < PROBE_X * PROBE_Y; k++) {
+			strength += hypotf(half_to_float(rc->probe_map[k * 4]), half_to_float(rc->probe_map[k * 4 + 1]));
+		}
+		strength *= debug_get_float_option_recolor_vivid() * rc->strength / (PROBE_X * PROBE_Y);
+	}
+	const struct xrt_pose p = f->poses[0];
+	if (rc->trace_last_ns != 0) {
+		const float dt = (now - rc->trace_last_ns) * 1e-9f;
+		const struct xrt_quat a = rc->trace_last.orientation, b = p.orientation;
+		const float dot = fminf(1.0f, fabsf(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w));
+		const struct xrt_vec3 d = {p.position.x - rc->trace_last.position.x, p.position.y - rc->trace_last.position.y,
+		                           p.position.z - rc->trace_last.position.z};
+		if (dt > 0) {
+			rc->trace_turn += 2 * acosf(dot) * 57.29578f;
+			rc->trace_move += sqrtf(d.x * d.x + d.y * d.y + d.z * d.z);
+		}
+	}
+	rc->trace_last = p;
+	rc->trace_last_ns = now;
+	rc->trace_sum += strength;
+	rc->trace_min = rc->trace_n == 0 ? strength : MIN(rc->trace_min, strength);
+	rc->trace_n++;
+	if (rc->trace_ns == 0) {
+		rc->trace_ns = now;
+	}
+	const double s = (now - rc->trace_ns) * 1e-9;
+	if (s >= 1.0) {
+		U_LOG_I("Recolor trace: colour shown %.1f (weakest picture %.1f), head turning %.0f deg/s, moving %.2f m/s, %u pictures",
+		        rc->trace_sum / rc->trace_n, rc->trace_min, rc->trace_turn / s, rc->trace_move / s, rc->trace_n);
+		rc->trace_sum = rc->trace_turn = rc->trace_move = 0;
+		rc->trace_n = 0;
+		rc->trace_ns = now;
+	}
 }
 
 static void
@@ -782,6 +880,7 @@ comp_recolor_run(struct comp_recolor *rc,
 		rc->worst_ms = MAX(rc->worst_ms, (end - now) * 1e-6);
 	}
 	rc->done = done;
+	trace(rc, f, now, done);
 	if (!done) {
 		rc->grey_no_colour++;
 	} else if (rc->guessed_ns != 0) {
@@ -880,6 +979,12 @@ comp_recolor_destroy(struct comp_recolor **rc_ptr)
 		vk->vkFreeMemory(vk->device, rc->buffer_memory, NULL);
 	}
 	comp_recolor_fine_destroy(&rc->fine);
+	if (rc->probe != VK_NULL_HANDLE) {
+		vk->vkDestroyBuffer(vk->device, rc->probe, NULL);
+	}
+	if (rc->probe_memory != VK_NULL_HANDLE) {
+		vk->vkFreeMemory(vk->device, rc->probe_memory, NULL);
+	}
 	if (rc->no_motion != VK_NULL_HANDLE) {
 		vk->vkDestroyBuffer(vk->device, rc->no_motion, NULL);
 	}

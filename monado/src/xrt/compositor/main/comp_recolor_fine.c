@@ -205,7 +205,7 @@ comp_recolor_fine_create(struct vk_bundle *vk, const struct xrt_passthrough_fram
 	          make_pass(rf, SMALL_THEN, shaders_recolor_small_comp, sizeof(shaders_recolor_small_comp), "si", 0) &&
 	          make_pass(rf, ALIGN, shaders_recolor_align_comp, sizeof(shaders_recolor_align_comp), "ssb",
 	                    sizeof(struct push_align)) &&
-	          make_pass(rf, COLOUR, shaders_recolor_colour_comp, sizeof(shaders_recolor_colour_comp), "sbi", 52);
+	          make_pass(rf, COLOUR, shaders_recolor_colour_comp, sizeof(shaders_recolor_colour_comp), "sbi", 56);
 	if (!ok) {
 		U_LOG_W("Recolor: the fine picture couldn't be set up");
 		comp_recolor_fine_destroy(&rf);
@@ -337,6 +337,14 @@ VkImageView
 comp_recolor_fine_colour_view(struct comp_recolor_fine *rf)
 {
 	return rf->colour.view;
+}
+
+VkImage
+comp_recolor_fine_colour_image(struct comp_recolor_fine *rf, uint32_t *w, uint32_t *h)
+{
+	*w = rf->cw;
+	*h = rf->ch;
+	return rf->colour.image;
 }
 
 bool
