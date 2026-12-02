@@ -65,6 +65,11 @@ DEBUG_GET_ONCE_OPTION(recolor_program, "RECOLOR_PROGRAM", NULL)
 #define FADE_NS (500 * (int64_t)U_TIME_1MS_IN_NS)
 #define LOG_NS (10 * (int64_t)U_TIME_1S_IN_NS)
 #define MAX_STARTS 3
+#define STALE_NS (5 * (int64_t)U_TIME_1S_IN_NS) //!< The last colour stays this long without a new one.
+//! Behind the room's map in the GPU's buffer: a vec4 (live_ok), both cameras' orientation, then per pixel of the small
+//! pictures a and b of both eyes (the shaders' live_look).
+#define LIVE_VEC4 (3 + RECOLOR_SIZE * RECOLOR_SIZE)
+#define PICTURE_NS (20 * (int64_t)U_TIME_1MS_IN_NS) //!< Up to the next camera picture, and a little more.
 
 struct push
 {
@@ -136,7 +141,15 @@ struct comp_recolor
 	float noise; //!< Of the camera, perceptual.
 	float strength;
 	bool fresh; //!< A map since colour was wanted.
+	bool done;  //!< The last picture was coloured.
 	int64_t last_ns, sent_ns;
+
+	// Diagnostics, per 10 s: how old the colour shown was, and why a picture had none while colour was wanted.
+	int64_t guessed_ns; //!< The picture the newest map's guess was made from.
+	double age_ms, age_worst_ms;
+	uint32_t aged; //!< Pictures whose colour was older than 150 ms.
+	uint32_t program_down, grey_no_colour;
+	int64_t map_ns; //!< When the newest map came.
 
 	int64_t log_ns;
 	uint32_t pictures, maps, coloured;
@@ -185,7 +198,7 @@ make_pipeline(struct comp_recolor *rc)
 	    .descriptor_count = MAX_SETS,
 	};
 	const VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(struct push)};
-	const VkDeviceSize size = sizeof(rc->shm->map[0].room);
+	const VkDeviceSize size = sizeof(rc->shm->map[0].room) + LIVE_VEC4 * 4 * sizeof(float);
 	bool ok = vk_create_sampler(vk, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, &rc->sampler) == VK_SUCCESS &&
 	          vk->vkCreateDescriptorSetLayout(vk->device, &li, NULL, &rc->set_layout) == VK_SUCCESS &&
 	          vk_create_descriptor_pool(vk, &pi, &rc->sets) == VK_SUCCESS &&
@@ -259,8 +272,7 @@ start_program(struct comp_recolor *rc)
 	}
 	memset(rc->shm, 0, offsetof(struct recolor_shm, map));
 	rc->shm->magic = RECOLOR_MAGIC;
-	rc->have = 0;
-	rc->fresh = false;
+	rc->have = 0; // the colour shown so far stays (fresh) until the new program's first map replaces it
 	rc->runs = 0;
 
 	posix_spawn_file_actions_t fa;
@@ -336,7 +348,8 @@ send_picture(struct comp_recolor *rc, const struct xrt_passthrough_frame *f, int
 	struct recolor_shm *s = rc->shm;
 	const int64_t period = (int64_t)(U_TIME_1S_IN_NS / CLAMP(debug_get_float_option_recolor_hz(), 1.0f, 120.0f));
 	if (__atomic_load_n(&s->ready, __ATOMIC_ACQUIRE) == 0 || __atomic_load_n(&s->busy, __ATOMIC_ACQUIRE) != 0 ||
-	    now - rc->sent_ns < period * 9 / 10 || f->width % RECOLOR_SIZE != 0 || f->height % RECOLOR_SIZE != 0) {
+	    now - rc->sent_ns < period * 9 / 10 || f->width % RECOLOR_SIZE != 0 || f->height % RECOLOR_SIZE != 0 ||
+	    f->pixels == NULL) {
 		return;
 	}
 	rc->sent_ns = now;
@@ -389,6 +402,17 @@ take_map(struct comp_recolor *rc)
 	}
 	const struct recolor_map *m = &rc->shm->map[count & 1];
 	memcpy(rc->mapped, m->room, sizeof(m->room));
+	float *live = rc->mapped + sizeof(m->room) / sizeof(float);
+	live[0] = m->live_ok;
+	live[1] = live[2] = live[3] = 0;
+	memcpy(live + 4, m->live_q, sizeof(m->live_q));
+	for (uint32_t i = 0; i < RECOLOR_SIZE * RECOLOR_SIZE; i++) {
+		float *o = live + 12 + 4 * i;
+		o[0] = m->live[0][0][i];
+		o[1] = m->live[0][1][i];
+		o[2] = m->live[1][0][i];
+		o[3] = m->live[1][1][i];
+	}
 	rc->learned = m->learned;
 	rc->unknown = m->unknown;
 	rc->black = m->black;
@@ -398,6 +422,8 @@ take_map(struct comp_recolor *rc)
 	rc->model_ms += m->ms;
 	rc->have = count;
 	rc->fresh = true;
+	rc->map_ns = os_monotonic_get_ns();
+	rc->guessed_ns = rc->sent_ns; // taken before the next picture is sent: the map is the last sent one's
 	rc->maps++;
 }
 
@@ -631,6 +657,12 @@ log_numbers(struct comp_recolor *rc, int64_t now)
 	        rc->pictures / s, rc->coloured / s, (runs - rc->runs) / s, rc->learned * 100, rc->unknown * 100,
 	        rc->pictures > 0 ? rc->prepare_ms / rc->pictures : 0, rc->coloured > 0 ? rc->gpu_ms / rc->coloured : 0,
 	        rc->worst_ms, rc->maps > 0 ? rc->model_ms / rc->maps : 0);
+	U_LOG_I("Recolor: colour shown %.0f ms old on average, at worst %.0f ms, %u pictures older than 150 ms; %u pictures "
+	        "while the program was down (the last colour kept); grey while wanted: %u (no colour yet, or fading)",
+	        rc->coloured > 0 ? rc->age_ms / rc->coloured : 0, rc->age_worst_ms, rc->aged, rc->program_down,
+	        rc->grey_no_colour);
+	rc->age_ms = rc->age_worst_ms = 0;
+	rc->aged = rc->program_down = rc->grey_no_colour = 0;
 	rc->runs = runs;
 	rc->pictures = rc->maps = rc->coloured = 0;
 	rc->prepare_ms = rc->gpu_ms = rc->model_ms = rc->worst_ms = 0;
@@ -701,11 +733,20 @@ comp_recolor_run(struct comp_recolor *rc,
 		}
 		return false;
 	}
-	if (!program_runs(rc)) {
-		return false;
+	// The program down (it ended and is started again, the model loading, or it failed for good): the last colour, already
+	// on the GPU, stays. Not for ever: with no new one for STALE_NS it fades to grey, and says so.
+	const bool running = program_runs(rc);
+	if (running) {
+		take_map(rc);
+		send_picture(rc, f, now);
+	} else {
+		rc->program_down++;
 	}
-	send_picture(rc, f, now);
-	take_map(rc);
+	if (rc->fresh && rc->map_ns != 0 && now - rc->map_ns > STALE_NS) {
+		U_LOG_W("Recolor: no new colour for %.0f s (the program %s), the picture goes grey", STALE_NS * 1e-9,
+		        running ? "is slow" : rc->failed ? "failed" : "isn't running");
+		rc->fresh = false;
+	}
 	const int64_t prepared = os_monotonic_get_ns();
 	rc->pictures++;
 	rc->prepare_ms += (prepared - now) * 1e-6;
@@ -740,8 +781,32 @@ comp_recolor_run(struct comp_recolor *rc,
 		rc->gpu_ms += (end - prepared) * 1e-6;
 		rc->worst_ms = MAX(rc->worst_ms, (end - now) * 1e-6);
 	}
+	rc->done = done;
+	if (!done) {
+		rc->grey_no_colour++;
+	} else if (rc->guessed_ns != 0) {
+		const double age = (now - rc->guessed_ns) * 1e-6;
+		rc->age_ms += age;
+		rc->age_worst_ms = MAX(rc->age_worst_ms, age);
+		rc->aged += age > 150 ? 1 : 0;
+	}
 	log_numbers(rc, now);
 	return done;
+}
+
+bool
+comp_recolor_raw_next(struct comp_recolor *rc)
+{
+	if (rc == NULL || !rc->done || rc->fine == NULL) {
+		return false;
+	}
+	// The program would take a small copy from the next one: that needs the straightened pixels, as always.
+	const struct recolor_shm *s = rc->shm;
+	const int64_t period = (int64_t)(U_TIME_1S_IN_NS / CLAMP(debug_get_float_option_recolor_hz(), 1.0f, 120.0f));
+	const int64_t next = os_monotonic_get_ns() + PICTURE_NS;
+	const bool wants = __atomic_load_n(&s->ready, __ATOMIC_ACQUIRE) != 0 && __atomic_load_n(&s->busy, __ATOMIC_ACQUIRE) == 0 &&
+	                   next - rc->sent_ns >= period * 9 / 10;
+	return !wants;
 }
 
 void

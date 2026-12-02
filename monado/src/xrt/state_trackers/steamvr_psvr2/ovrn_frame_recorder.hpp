@@ -21,9 +21,11 @@
  *   Q,t,throttle,extra_predict                 PostPresent and SteamVR's throttling values
  *   D,t,count                                  records dropped since the last D row (writer behind)
  *   U,t,target,px,py,pz,qx,qy,qz,qw            a frame pose handed to SteamVR (once per display target)
- *   L,t,layer,label_target,used_target,game    SubmitLayer: which of our frame poses SteamVR's label is (0: none
- *                                              of the last 16), the pose given to Monado instead, 1 if the image
- *                                              is the application's (labels of SteamVR's own images are kept)
+ *   L,t,layer,label_target,used_target,game,set,image,predict_ns
+ *       SubmitLayer: which of our frame poses SteamVR's label is (0: none of the last 16), the pose given to Monado
+ *       instead, 1 if the image is the application's (labels of SteamVR's own images are kept), the image (its set's
+ *       uid and which of the set's 3, -1 unknown) and SteamVR's prediction time for the label (ns from t)
+ *   G,t,set,image                              GetNextSwapTextureSetIndex: an image of a set handed out (left eye)
  */
 
 #pragma once
@@ -49,13 +51,13 @@ public:
 		uint8_t flags;
 		uint8_t layers;
 		int32_t i;   //!< wait_us (F), call_ns (P), throttle (Q)
-		int32_t j;   //!< extra_predict (Q)
+		int32_t j;   //!< extra_predict (Q), image (L, G)
 		int64_t t0;  //!< t (P, R, Q), woke (F)
 		int64_t t1;  //!< frame_id (F)
 		int64_t t2;  //!< display (F)
-		int64_t t3;  //!< vsync (F)
+		int64_t t3;  //!< vsync (F), predict_ns (L)
 		int64_t t4;  //!< present (F)
-		uint64_t h0; //!< set0 (F)
+		uint64_t h0; //!< set0 (F), set (L, G)
 		uint64_t h1; //!< set1 (F)
 		float f[7];  //!< pose (U)
 	};
@@ -195,8 +197,10 @@ private:
 			        r.f[1], r.f[2], r.f[3], r.f[4], r.f[5], r.f[6]);
 			break;
 		case 'L':
-			fprintf(m_file, "L,%" PRId64 ",%d,%" PRId64 ",%" PRId64 ",%u\n", r.t0, r.i, r.t1, r.t2, r.flags);
+			fprintf(m_file, "L,%" PRId64 ",%d,%" PRId64 ",%" PRId64 ",%u,%" PRIu64 ",%d,%" PRId64 "\n", r.t0, r.i, r.t1,
+			        r.t2, r.flags, r.h0, r.j, r.t3);
 			break;
+		case 'G': fprintf(m_file, "G,%" PRId64 ",%" PRIu64 ",%d\n", r.t0, r.h0, r.j); break;
 		default: break;
 		}
 	}

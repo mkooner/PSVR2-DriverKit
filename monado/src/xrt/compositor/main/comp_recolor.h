@@ -41,6 +41,13 @@ comp_recolor_run(struct comp_recolor *rc,
                  VkImageView grey_view,
                  struct comp_recolor_image *out);
 
+/*!
+ * After @ref comp_recolor_run: whether the next picture can come without its straightened grey pixels. Only while the
+ * colour picture is shown, made from the raw pictures (RECOLOR_FINE), and the program won't take a small copy from it.
+ */
+bool
+comp_recolor_raw_next(struct comp_recolor *rc);
+
 void
 comp_recolor_image_destroy(struct comp_recolor *rc, struct comp_recolor_image *img);
 

@@ -35,6 +35,8 @@
 #define BCDEC_BC4BC5_PRECISE
 #include "bcdec.h"
 
+#include "psvr2_decode_share.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -397,6 +399,7 @@ struct psvr2_hand_tracking
 	bool levels_init[2];
 	float gamma;
 	uint8_t *decoded[2];        // CAM_W x CAM_H each
+	uint8_t *shared[2];         // CAM_STRIDE x CAM_H each: as passthrough decodes them, while it does
 	bool fine;                  // the frames carry the camera's picture (PSVR2_HT_FINE)
 	uint64_t processed;
 	//! Worker thread: brightness of the images Mercury gets (unwarped view 0, before the brightening), per 5 s.
@@ -588,6 +591,7 @@ start_mercury(struct psvr2_hand_tracking *h, const struct t_camera_calibration c
 			build_unwarp(h, v, &cams[v], fov, n);
 		}
 		h->decoded[v] = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)CAM_W * CAM_H);
+		h->shared[v] = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)CAM_STRIDE * CAM_H);
 	}
 
 
@@ -894,10 +898,18 @@ decode_and_push(struct psvr2_hand_tracking *h, const uint8_t *transfer, int64_t 
 {
 	const size_t row_bytes = (CAM_STRIDE / 4) * BCDEC_BC4_BLOCK_SIZE;
 	struct xrt_frame *out[2] = {NULL, NULL};
+	// With the room shown passthrough decodes the same pair: once for both (the same pixels, see psvr2_decode_share.c).
+	const bool shared = h->shared[0] != NULL && psvr2_decode_shared(PSVR2_DECODE_HANDS);
+	if (shared) {
+		psvr2_decode_pair(PSVR2_DECODE_HANDS, transfer + CAM_HEADER, h->shared);
+	}
 	for (int v = 0; v < 2; v++) {
 		const uint8_t *src = transfer + CAM_HEADER + (size_t)v * CAM_IMAGE_BYTES;
 		uint8_t *dst = h->decoded[v];
-		for (int by = 0; by < CAM_H / 4; by++) {
+		for (int y = 0; shared && y < CAM_H; y++) {
+			memcpy(dst + (size_t)y * CAM_W, h->shared[v] + (size_t)y * CAM_STRIDE, CAM_W);
+		}
+		for (int by = 0; !shared && by < CAM_H / 4; by++) {
 			for (int bx = 0; bx < CAM_W / 4; bx++) {
 				bcdec_bc4(src + by * row_bytes + bx * BCDEC_BC4_BLOCK_SIZE, dst + (by * 4) * CAM_W + bx * 4,
 				          CAM_W, 0);
@@ -1332,6 +1344,7 @@ psvr2_ht_destroy(struct xrt_device *xdev)
 		free(h->map_x[v]);
 		free(h->map_y[v]);
 		free(h->decoded[v]);
+		free(h->shared[v]);
 	}
 	free(h->transfer);
 	u_device_free(&h->base);

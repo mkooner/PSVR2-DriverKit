@@ -92,7 +92,6 @@ DEBUG_GET_ONCE_TRISTATE_OPTION(ovrn_psvr2_sony_icons, "OVRD_PSVR2_SONY_ICONS")
 // DIRECT_MODE setting or OVRN_DIRECT_MODE (ovrn_settings.hpp).
 DEBUG_GET_ONCE_BOOL_OPTION(ovrn_direct_mode_gpu_sync, "OVRN_DIRECT_MODE_GPU_SYNC", true)
 DEBUG_GET_ONCE_BOOL_OPTION(ovrn_direct_mode_copy, "OVRN_DIRECT_MODE_COPY", true)
-DEBUG_GET_ONCE_BOOL_OPTION(ovrn_direct_mode_label_fix, "OVRN_DIRECT_MODE_LABEL_FIX", true)
 DEBUG_GET_ONCE_BOOL_OPTION(ovrn_direct_mode_hold, "OVRN_DIRECT_MODE_HOLD", true)
 DEBUG_GET_ONCE_FLOAT_OPTION(ovrn_direct_mode_vsync_lead_ms, "OVRN_DIRECT_MODE_VSYNC_LEAD_MS", 12.0f)
 DEBUG_GET_ONCE_NUM_OPTION(ovrn_direct_mode_layers, "OVRN_DIRECT_MODE_LAYERS", 8)
@@ -1557,7 +1556,6 @@ private:
 		};
 		dm.check_head = m_head;
 		dm.gpu_sync = debug_get_bool_option_ovrn_direct_mode_gpu_sync();
-		dm.label_fix = debug_get_bool_option_ovrn_direct_mode_label_fix();
 		dm.copy_mode = debug_get_bool_option_ovrn_direct_mode_copy();
 		dm.vsync_lead_ns = (int64_t)(debug_get_float_option_ovrn_direct_mode_vsync_lead_ms() * 1e6);
 		dm.hold = debug_get_bool_option_ovrn_direct_mode_hold();
