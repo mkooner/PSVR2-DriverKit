@@ -37,6 +37,55 @@ vec3 direction(int eye, vec2 at, vec2 size)
 	return rotate(p.turn[eye], vec3(sin(ang.x) * cos(ang.y), sin(ang.y), -cos(ang.x) * cos(ang.y)));
 }
 
+// The model's newest guess (behind the room's map, comp_recolor.c LIVE_VEC4): a and b where camera c's picture saw
+// direction d, and how much it's worth there: 1 well inside the lens, falling to 0 towards its edge (55 to 70 degrees
+// from its centre), where the picture is dark and soft and the model guesses little colour.
+const int LIVE_N = 256;
+vec2 live_pick(int at, int c)
+{
+	const vec4 v = room.at[at];
+	return c == 0 ? v.xy : v.zw;
+}
+float live_camera(int c, vec3 d, out vec2 ab)
+{
+	const int base = p.size.x * p.size.y;
+	ab = vec2(0);
+	const vec4 q = room.at[base + 1 + c];
+	const vec3 o = rotate(vec4(-q.xyz, q.w), d); // in the camera, which looks along -z
+	if (-o.z < 0.05) {
+		return 0;
+	}
+	const vec2 uv = vec2((atan(o.x, -o.z) / p.angles.x + 0.5) * LIVE_N - 0.5,
+	                     (0.5 - asin(clamp(o.y, -1, 1)) / p.angles.y) * LIVE_N - 0.5);
+	if (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(LIVE_N - 1)))) {
+		return 0;
+	}
+	const ivec2 i = min(ivec2(floor(uv)), ivec2(LIVE_N - 2));
+	const vec2 f = uv - vec2(i);
+	const int at = base + 3 + i.y * LIVE_N + i.x;
+	ab = mix(mix(live_pick(at, c), live_pick(at + 1, c), f.x),
+	         mix(live_pick(at + LIVE_N, c), live_pick(at + LIVE_N + 1, c), f.x), f.y);
+	return 1 - smoothstep(radians(55.0), radians(70.0), acos(clamp(-o.z, -1, 1)));
+}
+// The guess for a direction of this eye's picture: its own camera's, and where that one sees it near its lens edge the
+// other camera's, which looks the other way (the sides of the view). Not both evenly: for something near, the other
+// camera sees it from 8 cm aside. False: no guess yet, or no camera sees it.
+bool live_look(int eye, vec3 d, out vec2 ab)
+{
+	ab = vec2(0);
+	if (room.at[p.size.x * p.size.y].x <= 0) {
+		return false;
+	}
+	vec2 own, other;
+	const float w_own = live_camera(eye, d, own);
+	const float w_other = (1 - w_own) * live_camera(1 - eye, d, other);
+	if (w_own + w_other < 1e-3) {
+		return false;
+	}
+	ab = (own * w_own + other * w_other) / (w_own + w_other);
+	return true;
+}
+
 // Brightness around a pixel of this grid.
 float light(ivec2 px, vec2 scale, ivec2 low, ivec2 high)
 {
@@ -57,7 +106,17 @@ void main()
 	const ivec2 low = ivec2(eye * fine.x / 2, 0), high = ivec2((eye + 1) * fine.x / 2 - 1, fine.y - 1);
 	const ivec2 plow = ivec2(eye * w, 0), phigh = ivec2(eye * w + w - 1, full.y - 1);
 	const vec2 size = vec2(w, full.y);
-	const vec4 r = room_look(direction(eye, vec2(px.x - eye * w, px.y) + 0.5, size));
+	const vec3 dir = direction(eye, vec2(px.x - eye * w, px.y) + 0.5, size);
+	const vec4 r = room_look(dir);
+	vec2 lsum = vec2(0);
+	float lweights = 0;
+	{
+		vec2 l;
+		if (live_look(eye, dir, l)) {
+			lsum = l;
+			lweights = 1;
+		}
+	}
 	float near = 0;
 	for (int i = 0; i < 9; i++) {
 		near += light(clamp(px + (ivec2(i % 3, i / 3) - 1) * 2, plow, phigh), scale, low, high);
@@ -75,9 +134,27 @@ void main()
 			}
 			const float d = (light(q, scale, low, high) - near) / range;
 			const float k = exp(-d * d / 2 - (x * x + y * y) / 5.0);
-			sum += room_look(direction(eye, vec2(q.x - eye * w, q.y) + 0.5, size)).xy * k;
+			const vec3 there = direction(eye, vec2(q.x - eye * w, q.y) + 0.5, size);
+			sum += room_look(there).xy * k;
 			weights += k;
+			vec2 l;
+			if (live_look(eye, there, l)) {
+				lsum += l * k;
+				lweights += k;
+			}
 		}
 	}
-	imageStore(result, px, vec4(sum / weights, r.zw));
+	// The room's settled colour where the picture still looks as it did there, the newest guess everywhere else: what
+	// isn't learned yet and what's in front of the room (as bright as the darkest to the brightest seen there, around).
+	float wide = 0;
+	for (int i = 0; i < 9; i++) {
+		wide += light(clamp(px + (ivec2(i % 3, i / 3) - 1) * 4, plow, phigh), scale, low, high);
+	}
+	wide /= 9;
+	const float locked = smoothstep(-0.5, 0.0, r.z);
+	const float out_by = max(r.z - wide, wide - r.w);
+	const float settled = locked * (1 - smoothstep(0.05, 0.13, out_by));
+	const vec2 colour = lweights > 0 ? mix(lsum / lweights, sum / weights, settled) : sum / weights;
+	// Nothing counts as moving any more downstream (recolor.comp): it has its colour from here.
+	imageStore(result, px, vec4(colour, -1, 2));
 }
