@@ -715,7 +715,8 @@ TEST_CASE("Direct mode: the key colour becomes the room, everything else stays, 
 
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
 #include <thread>
-// Run with RECOLOR_CAMERA=1 RECOLOR_FAKE=1 RECOLOR_PROGRAM=.../psvr2-recolor RECOLOR_HZ=60 RECOLOR_NEED=20 RECOLOR_LIFT=1 RECOLOR_VIVID=1: "[recolor]".
+// Run with RECOLOR_CAMERA=1 RECOLOR_FAKE=1 RECOLOR_PROGRAM=.../psvr2-recolor RECOLOR_HZ=60 RECOLOR_NEED=20 RECOLOR_LIFT=1 RECOLOR_VIVID=1
+// RECOLOR_LOOK=0: "[recolor]" (the room's look, its tint out and its brightness curve, would change what's checked here).
 namespace {
 float
 light(int c)
@@ -785,7 +786,8 @@ TEST_CASE("Recolor: brightness kept, colour stays where it is, off and failure a
 		changed += std::abs(img[i] - was[i]) > 1 ? 1 : 0;
 	}
 	CHECK(changed == 0);
-	// Something brighter comes into view: its own colour, the rest as it was.
+	// Something brighter comes into view: coloured by the newest guess, as all of the picture (the fake model's: red on
+	// the left), the rest as it was.
 	std::vector<uint16_t> hand = p;
 	for (int y = 400; y < 620; y++) {
 		for (int x = 400; x < 620; x++) {
@@ -796,7 +798,6 @@ TEST_CASE("Recolor: brightness kept, colour stays where it is, off and failure a
 	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, turned(20, 0, {-0.04f, 1.6f, 0}));
 	CAPTURE(red(img, 0, 0), red(img, -35, -20));
 	CHECK(red(img, 0, 0) > 8);
-	CHECK(at(img, 0, 0, 1) - at(img, 0, 0, 2) > 5);
 	// It's gone again: no trail, from the first picture on.
 	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 20, 1);
 	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, turned(20, 0, {-0.04f, 1.6f, 0}));
@@ -845,15 +846,37 @@ TEST_CASE("Recolor: brightness kept, colour stays where it is, off and failure a
 	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
 	CHECK(red(img, -20, 5) == 0);
 	CHECK(at(img, -20, 5) == Catch::Approx(srgb(14000)).margin(1));
-	// The program is killed: grey again, and it's started again.
+	// The program is killed: the last colour stays while it's started again, never grey in between.
 	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 100);
 	CHECK(system("pkill -KILL -x psvr2-recolor") == 0);
-	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 3);
-	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
-	CHECK(red(img, -20, 5) <= 4); // the fake one is back at once, with its first faint guess
+	for (int i = 0; i < 6; i++) {
+		feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 1);
+		img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
+		CAPTURE(i);
+		CHECK(red(img, -20, 5) > 10);
+	}
 	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 150);
 	img = g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}});
 	CHECK(red(img, -20, 5) > 10);
+}
+
+// As [recolor]: the program fails for good (killed as often as it's started again): the last colour stays a while, then
+// it goes grey rather than showing a colour that's ever older.
+TEST_CASE("Recolor: the program fails for good: the last colour, then grey", "[.][recolorstale]")
+{
+	NEED_GPU(g);
+	const std::vector<uint16_t> p(2 * kEye * kEye, 14000);
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 150);
+	auto look = [&] { return g.render(list(*g.layers(XRT_BACKGROUND_CAMERA_MIXED)), 0, {{0, 0, 0, 1}, {-0.04f, 1.6f, 0}}); };
+	CHECK(red(look(), -20, 5) > 10);
+	for (int k = 0; k < 4; k++) { // three starts again at most, then it's given up
+		(void)system("pkill -KILL -x psvr2-recolor");
+		feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 10);
+	}
+	CHECK(red(look(), -20, 5) > 10); // still the last colour
+	feed(g, p, XRT_BACKGROUND_CAMERA_MIXED, 0, 360); // ~6 s
+	CHECK(std::abs(red(look(), -20, 5)) <= 2);
+	CHECK(std::abs(luminance(look(), -20, 5) - 14000 / 65535.0f) < 0.012f);
 }
 
 // With the brightness curve: RECOLOR_LOOK=1 RECOLOR_BRIGHT=0.40.
@@ -975,10 +998,17 @@ TEST_CASE("Recolor: a recording's own pictures, live", "[.][recolorfine]")
 		std::this_thread::sleep_for(std::chrono::milliseconds(16));
 	}
 	double ms = 0;
+	// RECOLOR_PACE_MS: a picture this often at most (16.7: the headset's 60), so the model's own clock sees as many
+	// pictures as live. 0: as fast as they're drawn.
+	const double pace_ms = getenv("RECOLOR_PACE_MS") != nullptr ? atof(getenv("RECOLOR_PACE_MS")) : 0.0;
+	auto next = std::chrono::steady_clock::now();
 	for (size_t i = 0; i < all.size(); i++) {
 		auto f = frame(i);
 		(void)g.layers(XRT_BACKGROUND_CAMERA_MIXED);
+		std::this_thread::sleep_until(next);
+		next += std::chrono::microseconds((int64_t)(pace_ms * 1000));
 		const auto t = std::chrono::steady_clock::now();
+		f.exposure_ns = (int64_t)os_monotonic_get_ns();
 		g.source.sink(g.source.user, &f);
 		ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
 		for (int e = 0; e < 2; e++) {

@@ -112,16 +112,15 @@ main(int argc, char **argv)
 		if (const char *k = getenv("RECOLOR_BRIGHT")) {
 			room.bright = std::clamp((float)atof(k), 0.1f, 0.9f);
 		}
-		if (const char *k = getenv("RECOLOR_REST")) {
-			room.rest = std::clamp((float)atof(k), 0.0f, 60.0f);
-		}
 		room.styled = getenv("RECOLOR_LOOK") == nullptr || atoi(getenv("RECOLOR_LOOK")) != 0;
-		fprintf(stderr, "recolor: settings NEED=%g COLOUR=%g BRIGHT=%g LOOK=%d REST=%g\n", room.need, room.colour, room.bright,
-		        (int)room.styled, room.rest);
+		if (const char *k = getenv("RECOLOR_STEADY")) {
+			room.steady = std::clamp((float)atof(k), 0.0f, 0.95f);
+		}
+		fprintf(stderr, "recolor: settings NEED=%g COLOUR=%g BRIGHT=%g LOOK=%d STEADY=%g\n", room.need, room.colour,
+		        room.bright, (int)room.styled, room.steady);
 		__atomic_store_n(&s->ready, 1, __ATOMIC_RELEASE);
 		uint32_t reset = __atomic_load_n(&s->reset, __ATOMIC_ACQUIRE);
 		float q[4] = {};
-		int unchanged = 0;
 		uint64_t n;
 		while (read(RECOLOR_EVENT_FD, &n, sizeof(n)) == sizeof(n)) {
 			if (__atomic_load_n(&s->busy, __ATOMIC_ACQUIRE) == 0) {
@@ -137,32 +136,29 @@ main(int argc, char **argv)
 				reset = r;
 			}
 			memcpy(q, s->q[0], sizeof(q));
-			const bool learn = room.look(*s) && room.due(since(t0));
-			if (learn) {
-				room.input(in);
-				if (fake) {
-					for (size_t i = 0; i < out.size(); i++) {
-						const bool a = (i / recolor::PIXELS) % 2 == 0;
-						out[i] = a && (int)(i % recolor::N) < recolor::N / 2 ? 40.0f : 0.0f;
-					}
-				} else {
-					model->in = in;
-					model->run();
-					out = model->out;
+			// Every picture sent gets a guess: the whole picture's colour comes from the newest one. What's locked in the
+			// room only steadies it.
+			room.look(*s);
+			room.input(in);
+			if (fake) {
+				for (size_t i = 0; i < out.size(); i++) {
+					const bool a = (i / recolor::PIXELS) % 2 == 0;
+					out[i] = a && (int)(i % recolor::N) < recolor::N / 2 ? 40.0f : 0.0f;
 				}
-				room.add(out);
-				__atomic_add_fetch(&s->runs, 1, __ATOMIC_RELAXED);
+			} else {
+				model->in = in;
+				model->run();
+				out = model->out;
 			}
-			unchanged = learn ? 0 : unchanged + 1;
-			// Once it's learned only the brightness is followed, now and then.
-			const bool styled = room.style(since(t0));
-			if (learn || styled || unchanged % 15 == 1) {
-				const uint32_t count = s->count + 1;
-				recolor_map &m = s->map[count & 1];
-				room.publish(m);
-				m.ms = (float)since(t);
-				__atomic_store_n(&s->count, count, __ATOMIC_RELEASE);
-			}
+			room.add(out);
+			__atomic_add_fetch(&s->runs, 1, __ATOMIC_RELAXED);
+			room.style(since(t0));
+			const uint32_t count = s->count + 1;
+			recolor_map &m = s->map[count & 1];
+			room.publish(m);
+			room.live(out, *s, m);
+			m.ms = (float)since(t);
+			__atomic_store_n(&s->count, count, __ATOMIC_RELEASE);
 			__atomic_store_n(&s->busy, 0, __ATOMIC_RELEASE);
 		}
 	} catch (const std::exception &e) {
