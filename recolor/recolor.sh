@@ -16,7 +16,7 @@ for p in vrserver vrmonitor monado-service wayvr; do
 done
 set -a; . "$conf"; set +a
 echo "=== RECOLOR $what, profile $name-$system: $(grep -v '^#' "$conf" | sed 's/RECOLOR_//' | tr '\n' ' ') ==="
-export RECOLOR_CAMERA=1 RECOLOR_MODEL="$R/model/ddcolor-tiny-256-b2-fp16.onnx"
+export RECOLOR_CAMERA=1 RECOLOR_MODEL="${RECOLOR_MODEL:-$R/model/ddcolor-tiny-256-b2-fp16.onnx}"
 case "$what" in
 monado) RECOLOR_ALWAYS=1 exec "$H/test-live.sh" ;;
 game)
