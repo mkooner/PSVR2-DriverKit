@@ -23,6 +23,7 @@
 #include "psvr2_interface.h"
 #include "psvr2_passthrough.h"
 #include "psvr2_passthrough_view.h"
+#include "psvr2_decode_share.h"
 
 #include <pthread.h>
 #include <stdlib.h>
@@ -144,8 +145,13 @@ pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
 		return false;
 	}
 
+	bool raw_only = false;
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	// Recolor shows its own picture made from the raw ones, and doesn't want this one now.
+	raw_only = __atomic_load_n(&pt->base.raw_only, __ATOMIC_RELAXED) && pt->lens[0] != NULL && pt->lens[1] != NULL;
+#endif
 	struct xrt_passthrough_frame frame = {
-	    .pixels = pt->out,
+	    .pixels = raw_only ? NULL : pt->out,
 	    .width = PSVR2_PT_WIDTH,
 	    .height = PSVR2_PT_HEIGHT,
 	    .horizontal_angle = PSVR2_PT_H_ANGLE,
@@ -155,9 +161,12 @@ pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
 	    .raw_size = PSVR2_PT_ROWS,
 	    .lens_size = PSVR2_PT_LENS,
 	};
+	psvr2_decode_pair(PSVR2_DECODE_PASSTHROUGH, pt->work, pt->decoded);
 	for (int i = 0; i < 2; i++) {
-		psvr2_pt_decode(pt->work + i * PSVR2_PT_IMAGE_BYTES, pt->decoded[i]);
-		psvr2_pt_warp(pt->maps[i], pt->decoded[i], pt->levels, pt->out + i * PSVR2_PT_WIDTH, 2 * PSVR2_PT_WIDTH);
+		if (!raw_only) {
+			psvr2_pt_warp(pt->maps[i], pt->decoded[i], pt->levels, pt->out + i * PSVR2_PT_WIDTH,
+			              2 * PSVR2_PT_WIDTH);
+		}
 		math_pose_transform(&head.pose, &pt->cam_in_head[i], &frame.poses[i]);
 		frame.raw[i] = pt->decoded[i];
 		frame.lens[i] = pt->lens[i];

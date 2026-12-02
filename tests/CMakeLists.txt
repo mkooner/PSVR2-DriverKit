@@ -92,6 +92,9 @@ endif()
 if(TARGET ipc_server)
 	list(APPEND tests tests_ipc_thread_shutdown)
 endif()
+if(XRT_FEATURE_RECOLOR_CAMERA)
+	list(APPEND tests tests_recolor_room)
+endif()
 
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_psvr2_hand_interaction)
@@ -115,6 +118,12 @@ endforeach()
 # For tests that require more than just aux_util, link those other libs down here.
 
 target_link_libraries(tests_cxx_wrappers PRIVATE xrt-interfaces)
+if(XRT_FEATURE_RECOLOR_CAMERA)
+	target_include_directories(
+		tests_recolor_room PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor ${PROJECT_SOURCE_DIR}/src/xrt/targets/recolor
+		)
+	target_link_libraries(tests_recolor_room PRIVATE Threads::Threads)
+endif()
 target_link_libraries(tests_glue_device PRIVATE xrt-interfaces aux_glue)
 target_link_libraries(tests_glue_data_source PRIVATE xrt-interfaces aux_glue)
 target_link_libraries(tests_glue_traits PRIVATE xrt-interfaces aux_glue)
@@ -137,6 +146,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	target_sources(
 		tests_psvr2_passthrough_source
 		PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_passthrough.c
+			${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_decode_share.c
 		)
 	target_include_directories(tests_psvr2_passthrough_source PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers)
 	target_link_libraries(
