@@ -14,6 +14,7 @@
 #include "ovrn_hmd.hpp"
 #include "ovrn_interface.h"
 #include "ovrn_log.hpp"
+#include "ovrn_mode_order.hpp"
 #include "ovrn_settings.hpp"
 
 #include "util/u_git_tag.h"
@@ -63,6 +64,12 @@ public:
 			m_backend.reset();
 			VR_CLEANUP_SERVER_DRIVER_CONTEXT();
 			return vr::VRInitError_Driver_HmdUnknown;
+		}
+		// SteamVR's compositor keeps the headset's refresh rate (119.88 Hz was paced at 90, issue #10). Not for the
+		// simulated backend (tests), nor with OVRN_MODE_ORDER=0.
+		const char *mode_order = getenv("OVRN_MODE_ORDER");
+		if (strcmp(m_backend->name(), "sim") != 0 && !(mode_order != nullptr && strcmp(mode_order, "0") == 0)) {
+			mode_order_setup(m_backend->directMode() == nullptr, m_backend->display().refresh_hz);
 		}
 		// After the backend: in driver direct mode there's no camera for SteamVR (ovrn_hmd.hpp setupCamera).
 		applySeeThroughSettings(m_backend->directMode() != nullptr && !Hmd::directCameraPage(m_backend.get()) &&

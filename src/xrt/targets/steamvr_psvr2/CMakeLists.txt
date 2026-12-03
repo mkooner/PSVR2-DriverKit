@@ -23,6 +23,24 @@ else()
 	target_link_libraries(driver_monado_psvr2 PRIVATE target_instance_no_comp)
 endif()
 
+# The Vulkan layer for SteamVR's compositor that keeps the headset's refresh rate (119.88 Hz was paced at 90, issue #10):
+# next to the driver, which registers it (ovrn_mode_order.hpp). Plain C, only libc and the Vulkan headers.
+find_path(OVRN_VULKAN_LAYER_INCLUDE vulkan/vk_layer.h)
+if(OVRN_VULKAN_LAYER_INCLUDE)
+	add_library(VkLayer_psvr2_display_mode_order MODULE display_mode_order_layer.c)
+	target_include_directories(VkLayer_psvr2_display_mode_order PRIVATE ${OVRN_VULKAN_LAYER_INCLUDE})
+	target_link_libraries(VkLayer_psvr2_display_mode_order PRIVATE m pthread)
+	set_target_properties(
+		VkLayer_psvr2_display_mode_order
+		PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${OVRN_DIR}/bin/linux64"
+			   PREFIX "lib"
+			   C_VISIBILITY_PRESET hidden
+		)
+	add_dependencies(driver_monado_psvr2 VkLayer_psvr2_display_mode_order)
+else()
+	message(STATUS "vulkan/vk_layer.h not found: the SteamVR display mode order layer is not built")
+endif()
+
 file(COPY driver.vrdrivermanifest DESTINATION ${OVRN_DIR})
 
 # The resources (input profiles, icons, localization), first written for the previous plugin, with its driver name in the
