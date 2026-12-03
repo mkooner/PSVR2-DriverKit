@@ -114,7 +114,39 @@ constexpr double kMaxReprojPx = 12.0;
 #define OVRN_RELOC_MAP_RATE 6.0
 #endif
 constexpr double kMapRate = OVRN_RELOC_MAP_RATE;
-constexpr char kMagic[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '1'};
+//! Map files: version 1 raw SIFT descriptors, version 2 RootSIFT (x255).
+constexpr char kMagic1[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '1'};
+constexpr char kMagic[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '2'};
+#ifndef OVRN_RELOC_FEATURES
+#define OVRN_RELOC_FEATURES 3000
+#endif
+#ifndef OVRN_RELOC_QUERY_RATIO
+#define OVRN_RELOC_QUERY_RATIO 0.8
+#endif
+#ifndef OVRN_RELOC_MIN_INLIERS
+#define OVRN_RELOC_MIN_INLIERS 15
+#endif
+
+/*!
+ * RootSIFT (Arandjelovic & Zisserman 2012): each SIFT descriptor L1-normalised, square-rooted, x255 so it still fits a
+ * byte. Euclidean distance on it is the Hellinger kernel on SIFT, which matches better across changes of viewpoint;
+ * the user's seated sessions didn't match a map built standing (2026-12-02 21:16-21:41).
+ */
+void
+root_sift(cv::Mat &d)
+{
+	for (int r = 0; r < d.rows; r++) {
+		float *p = d.ptr<float>(r);
+		double sum = 0;
+		for (int c = 0; c < d.cols; c++) {
+			sum += std::abs(p[c]);
+		}
+		const double k = sum > 0 ? 1.0 / sum : 0.0;
+		for (int c = 0; c < d.cols; c++) {
+			p[c] = (float)(255.0 * std::sqrt(std::abs(p[c]) * k));
+		}
+	}
+}
 
 M4
 make(const M3 &R, const V3 &t)
@@ -225,7 +257,7 @@ public:
 	Impl(std::string path, HeadAt head, Recognised done)
 	    : m_path(std::move(path)), m_head(std::move(head)), m_done(std::move(done))
 	{
-		m_sift = cv::SIFT::create(2000);
+		m_sift = cv::SIFT::create(OVRN_RELOC_FEATURES);
 #ifndef OVRN_RELOC_LOG_STDERR
 		// ovrd_log's handle is per file (static in ovrn_room_log.hpp): this file's own, or its lines go nowhere.
 		ovrd_log_init(vr::VRDriverLog());
@@ -442,6 +474,9 @@ private:
 		std::vector<cv::KeyPoint> kps;
 		Key k;
 		m_sift->detectAndCompute(img, cv::noArray(), kps, k.desc);
+		if (!k.desc.empty()) {
+			root_sift(k.desc);
+		}
 		if (kps.size() < 20 || k.desc.empty()) {
 			return;
 		}
@@ -643,7 +678,7 @@ private:
 			     "pose link %s (%zu packets, needs %zu)\n",
 			     m_tried, m_located.size(), kNeedLocated, m_S_ok ? "good" : "not yet", m_S_pairs, kNeedPairs);
 		}
-		const std::vector<cv::DMatch> ms = ratio_matches(*m_map_matcher, k.desc, cv::Mat(), 0.8);
+		const std::vector<cv::DMatch> ms = ratio_matches(*m_map_matcher, k.desc, cv::Mat(), OVRN_RELOC_QUERY_RATIO);
 		if (ms.size() < 12) {
 			return;
 		}
@@ -656,7 +691,7 @@ private:
 		cv::Mat rvec, tvec;
 		std::vector<int> inl;
 		if (!cv::solvePnPRansac(X, uv, cv::Mat(k.K), cv::noArray(), rvec, tvec, false, 1000, 3.0f, 0.999, inl) ||
-		    inl.size() < 15) {
+		    inl.size() < (size_t)OVRN_RELOC_MIN_INLIERS) {
 			return;
 		}
 		cv::Mat Rm;
@@ -853,7 +888,8 @@ private:
 		}
 		char magic[8];
 		uint32_t n = 0;
-		bool ok = fread(magic, 1, 8, f) == 8 && memcmp(magic, kMagic, 8) == 0 && fread(&n, 4, 1, f) == 1 && n > 0 &&
+		bool ok = fread(magic, 1, 8, f) == 8 && (memcmp(magic, kMagic, 8) == 0 || memcmp(magic, kMagic1, 8) == 0) &&
+		          fread(&n, 4, 1, f) == 1 && n > 0 &&
 		          n <= 4 * kMaxPoints;
 		if (ok) {
 			m_map.resize(n);
@@ -861,6 +897,9 @@ private:
 			ok = fread(m_map.data(), sizeof(cv::Point3f), n, f) == n && fread(d.data(), 1, d.size(), f) == d.size();
 			if (ok) {
 				cv::Mat(n, 128, CV_8UC1, d.data()).convertTo(m_map_desc, CV_32F);
+				if (memcmp(magic, kMagic1, 8) == 0) {
+					root_sift(m_map_desc); // a version 1 map (raw SIFT): converted on loading
+				}
 			}
 		}
 		fclose(f);
