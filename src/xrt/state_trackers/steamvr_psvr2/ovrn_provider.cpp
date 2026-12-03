@@ -19,12 +19,19 @@
 #include "util/u_git_tag.h"
 
 #include <cstdlib>
+#include <cstddef>
 #include <cstring>
 #include <memory>
 #include <thread>
 #include <vector>
 
 namespace ovrn {
+
+//! SteamVR's room setup step (CVRChaperoneClient::NotifyRoomSetupStep; "VREvent_Reserved_0809" in openvr_driver.h).
+constexpr uint32_t kRoomSetupStepEvent = 809;
+// SteamVR writes the step at byte 12 of the event (vrclient 2.19); our header's VREvent_t must put its data there.
+static_assert(offsetof(vr::VREvent_t, data) == 12, "VREvent_t's data must start at byte 12, as SteamVR writes the step");
+
 
 namespace {
 
@@ -72,6 +79,7 @@ public:
 		}
 		addHandsIfTracked();
 		m_universe = m_backend->universe();
+		m_chaperoneVersion = m_backend->chaperoneVersion(); // the headset's activate() hands SteamVR this one
 		m_running = true;
 		m_poseThread = std::thread(&Provider::poseLoop, this);
 		log("ovrn: started, backend %s, %zu controllers, %zu tracked hands\n", m_backend->name(), m_controllers.size(),
@@ -170,8 +178,22 @@ public:
 			m_hmd->setButtonToHands(button_hand != nullptr);
 			m_hmd->updateInputs(now);
 		}
+		/*
+		 * A new playspace before its universe id (as the Steam Frame's driver does): SteamVR reads the JSON for the id.
+		 * Only counted as handed over once the headset took it; until then the id stays as it was (an id without its
+		 * JSON is what SteamVR must never see).
+		 */
+		const uint64_t chaperone_version = m_backend->chaperoneVersion();
+		bool chaperone_pending = false;
+		if (chaperone_version != m_chaperoneVersion) {
+			if (m_hmd && m_hmd->setChaperoneJson(m_backend->chaperoneJson())) {
+				m_chaperoneVersion = chaperone_version;
+			} else {
+				chaperone_pending = true;
+			}
+		}
 		const uint64_t universe = m_backend->universe();
-		if (universe != m_universe) {
+		if (universe != m_universe && !chaperone_pending) {
 			m_universe = universe;
 			if (m_hmd) {
 				m_hmd->setUniverse(universe);
@@ -191,6 +213,18 @@ public:
 			if (event.eventType == vr::VREvent_CameraSettingsHaveChanged) {
 				if (m_hmd) {
 					readConstructRoomView(now);
+				}
+				continue;
+			}
+			/*
+			 * SteamVR's room setup step (its dashboard's NotifyRoomSetupStep, vrclient 2.19: event 809, data u32 step;
+			 * VREvent_t is packed to 4 on Linux, so the data starts at byte 12 as SteamVR writes it).
+			 */
+			if (event.eventType == kRoomSetupStepEvent) {
+				uint32_t step = 0;
+				memcpy(&step, &event.data, sizeof(step));
+				if (m_hmd) {
+					m_hmd->roomSetupStep(step, now);
 				}
 				continue;
 			}
@@ -607,6 +641,7 @@ private:
 	std::vector<std::unique_ptr<HandDevice>> m_hands;               //!< owned; added on the Init / RunFrame thread
 	std::atomic<HandDevice *> m_liveHands[2] = {{nullptr}, {nullptr}}; //!< by hand, for the pose thread
 	uint64_t m_universe = 0; //!< RunFrame thread
+	uint64_t m_chaperoneVersion = 0; //!< RunFrame thread
 	share::BackReader m_handsBack;                //!< (RunFrame thread)
 	uint32_t m_laserDevice = share::kNoDevice; //!< (RunFrame thread) as last logged
 	std::atomic<bool> m_running{false};

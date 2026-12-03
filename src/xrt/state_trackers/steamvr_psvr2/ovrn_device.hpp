@@ -59,6 +59,23 @@ public:
 	virtual void
 	updatePose(int64_t now_ns) = 0;
 
+	/*!
+	 * A new playspace while running (RunFrame thread; false if it couldn't be set yet): the chaperone document in
+	 * Prop_DriverProvidedChaperoneJson_String, as the Steam Frame's PC driver hands one over (SteamVR marks its
+	 * chaperone for reloading when the property changes, vrserver 2.19).
+	 */
+	bool
+	setChaperoneJson(const std::string &chaperone)
+	{
+		if (!active() || chaperone.empty()) {
+			return false;
+		}
+		vr::CVRPropertyHelpers *props = vr::VRProperties();
+		props->SetStringProperty(m_container, vr::Prop_DriverProvidedChaperoneJson_String, chaperone.c_str());
+		props->SetBoolProperty(m_container, vr::Prop_DriverProvidedChaperoneVisibility_Bool, true);
+		return true;
+	}
+
 	//! The room's universe changed (RunFrame thread).
 	void
 	setUniverse(uint64_t universe)

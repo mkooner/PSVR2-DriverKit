@@ -15,6 +15,7 @@
 #include "math/m_api.h"
 #include "util/u_json.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -1152,4 +1153,463 @@ ovrd_room_read_universe(const std::string &path, const char *id, ovrd_room_unive
 		}
 	}
 	return true;
+}
+
+
+/*
+ *
+ * The playspace, Steam Frame style (see ovrn_room.hpp).
+ *
+ */
+
+std::string
+ovrd_room_universe_placed(const std::string &universe_json, const ovrd_room_transform &T, const char *id)
+{
+	Json u(cJSON_Parse(universe_json.c_str()), cJSON_Delete);
+	if (!u || !cJSON_IsObject(u.get())) {
+		return {};
+	}
+	const float turn = 2.0f * atan2f(T.rotation.y, T.rotation.w); // T turns only about +Y
+	for (const char *origin : {"standing", "seated", "setup_standing2"}) {
+		cJSON *o = cJSON_GetObjectItemCaseSensitive(u.get(), origin);
+		cJSON *t = cJSON_GetObjectItemCaseSensitive(o, "translation");
+		xrt_vec3 v;
+		if (!read_vec3(t, &v)) {
+			continue;
+		}
+		// t' = R t - p (see ovrn_room.hpp): t is minus the origin's position.
+		const xrt_vec3 turned = ovrd_room_apply(ovrd_room_transform{T.rotation, {0, 0, 0}}, v);
+		const xrt_vec3 placed = {turned.x - T.translation.x, turned.y - T.translation.y, turned.z - T.translation.z};
+		cJSON_SetNumberValue(cJSON_GetArrayItem(t, 0), placed.x);
+		cJSON_SetNumberValue(cJSON_GetArrayItem(t, 1), placed.y);
+		cJSON_SetNumberValue(cJSON_GetArrayItem(t, 2), placed.z);
+		cJSON *yaw = cJSON_GetObjectItemCaseSensitive(o, "yaw");
+		if (cJSON_IsNumber(yaw)) {
+			double a = yaw->valuedouble + turn;
+			a = remainder(a, 2.0 * M_PI); // keep it in -pi..pi as SteamVR writes it
+			cJSON_SetNumberValue(yaw, a);
+		}
+	}
+	if (id != nullptr) {
+		if (cJSON_GetObjectItemCaseSensitive(u.get(), "universeID") != nullptr) {
+			cJSON_ReplaceItemInObjectCaseSensitive(u.get(), "universeID", cJSON_CreateString(id));
+		} else {
+			cJSON_AddItemToObject(u.get(), "universeID", cJSON_CreateString(id));
+		}
+	}
+	char *printed = cJSON_PrintUnformatted(u.get());
+	if (printed == nullptr) {
+		return {};
+	}
+	std::string out(printed);
+	cJSON_free(printed);
+	return out;
+}
+
+
+std::string
+ovrd_room_square_universe(const char *id, float size)
+{
+	Json u = plain_universe(id, size);
+	char *printed = u ? cJSON_PrintUnformatted(u.get()) : nullptr;
+	if (printed == nullptr) {
+		return {};
+	}
+	std::string out(printed);
+	cJSON_free(printed);
+	return out;
+}
+
+std::string
+ovrd_room_chaperone_document(const std::string &universe_json)
+{
+	return std::string("{\"jsonid\":\"chaperone_info\",\"version\":5,\"time\":\"") + time_string() +
+	       "\",\"universes\":[" + universe_json + "]}";
+}
+
+bool
+ovrd_room_load_playspace(const std::string &path, std::string *out_universe_json)
+{
+	bool exists = false;
+	const std::string bytes = read_file(path, 4 * 1024 * 1024, &exists);
+	Json doc(cJSON_Parse(bytes.c_str()), cJSON_Delete);
+	cJSON *version = cJSON_GetObjectItemCaseSensitive(doc.get(), "version");
+	cJSON *universe = cJSON_GetObjectItemCaseSensitive(doc.get(), "universe");
+	if (!exists || !cJSON_IsNumber(version) || version->valueint != 1 || !cJSON_IsObject(universe)) {
+		return false;
+	}
+	ovrd_room_universe_info info;
+	check_entry(universe, &info);
+	if (!info.has_standing) { // geometry warnings alone don't drop what the user drew (see playspace_from_steamvr)
+		return false;
+	}
+	char *printed = cJSON_PrintUnformatted(universe);
+	if (printed == nullptr) {
+		return false;
+	}
+	*out_universe_json = printed;
+	cJSON_free(printed);
+	return true;
+}
+
+bool
+ovrd_room_save_playspace(const std::string &path, const std::string &universe_json, const char *frame)
+{
+	Json universe(cJSON_Parse(universe_json.c_str()), cJSON_Delete);
+	if (!universe || !cJSON_IsObject(universe.get())) {
+		return false;
+	}
+	Json doc(cJSON_CreateObject(), cJSON_Delete);
+	cJSON_AddNumberToObject(doc.get(), "version", 1);
+	cJSON_AddStringToObject(doc.get(), "frame", frame);
+	cJSON_AddNumberToObject(doc.get(), "saved_unix_s", (double)time(nullptr));
+	cJSON_AddItemToObject(doc.get(), "universe", universe.release());
+	char *printed = cJSON_Print(doc.get());
+	if (printed == nullptr) {
+		return false;
+	}
+	const std::string bytes(printed);
+	cJSON_free(printed);
+	const std::string dir = path.substr(0, path.rfind('/'));
+	if (!dir.empty()) {
+		mkdir(dir.c_str(), 0755);
+	}
+	return write_file_atomic(path, bytes, nullptr, false);
+}
+
+namespace {
+
+bool
+json_close(cJSON *a, cJSON *b, double tol, bool top)
+{
+	if (cJSON_IsNumber(a) && cJSON_IsNumber(b)) {
+		return fabs(a->valuedouble - b->valuedouble) <= tol;
+	}
+	if ((a->type & 0xff) != (b->type & 0xff)) {
+		return false;
+	}
+	if (cJSON_IsArray(a)) {
+		if (cJSON_GetArraySize(a) != cJSON_GetArraySize(b)) {
+			return false;
+		}
+		for (cJSON *x = a->child, *y = b->child; x != nullptr && y != nullptr; x = x->next, y = y->next) {
+			if (!json_close(x, y, tol, false)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (cJSON_IsObject(a)) {
+		auto skip = [&](const char *k) { return top && (strcmp(k, "time") == 0 || strcmp(k, "universeID") == 0); };
+		int na = 0, nb = 0;
+		for (cJSON *x = a->child; x != nullptr; x = x->next) {
+			if (skip(x->string)) {
+				continue;
+			}
+			na++;
+			cJSON *y = cJSON_GetObjectItemCaseSensitive(b, x->string);
+			if (y != nullptr && strcmp(x->string, "yaw") == 0 && cJSON_IsNumber(x) && cJSON_IsNumber(y)) {
+				if (fabs(remainder(x->valuedouble - y->valuedouble, 2.0 * M_PI)) > tol) { // -pi and pi are one yaw
+					return false;
+				}
+				continue;
+			}
+			if (y == nullptr || !json_close(x, y, tol, false)) {
+				return false;
+			}
+		}
+		for (cJSON *y = b->child; y != nullptr; y = y->next) {
+			nb += skip(y->string) ? 0 : 1;
+		}
+		return na == nb;
+	}
+	return cJSON_Compare(a, b, true);
+}
+
+} // namespace
+
+bool
+ovrd_room_universes_match(const std::string &a_json, const std::string &b_json, double tolerance)
+{
+	Json a(cJSON_Parse(a_json.c_str()), cJSON_Delete), b(cJSON_Parse(b_json.c_str()), cJSON_Delete);
+	return a && b && cJSON_IsObject(a.get()) && cJSON_IsObject(b.get()) && json_close(a.get(), b.get(), tolerance, true);
+}
+
+
+std::string
+ovrd_room_universe_from_paths(const char *id,
+                              const float standing[12],
+                              const float *seated,
+                              const float *play_area,
+                              const std::vector<float> &perimeter_xz,
+                              const std::vector<float> &quads,
+                              const float *setup_standing)
+{
+	/*
+	 * SteamVR's path matrix for an origin given as translation t and yaw a in a universe is [R_y(-a) | R_y(-a) t]
+	 * (R_y(a) = [[c 0 s] [0 1 0] [-s 0 c]]): measured on every hand-over of 2026-12-02 15:13-15:14 (five, to the
+	 * millimetre). So a = -atan2(m02, m00) and t = R_y(a) times the matrix's translation. Reading the matrix as (t, a)
+	 * directly flipped the turn of the setup-standing origin and moved it, and the re-centred boundary came out turned.
+	 */
+	auto origin = [](const float *m) {
+		cJSON *o = cJSON_CreateObject();
+		const double a = -atan2(m[2], m[0]);
+		const double c = cos(a), s = sin(a);
+		const double t[3] = {c * m[3] + s * m[11], m[7], -s * m[3] + c * m[11]};
+		cJSON_AddItemToObject(o, "translation", cJSON_CreateDoubleArray(t, 3));
+		cJSON_AddNumberToObject(o, "yaw", a);
+		return o;
+	};
+	Json u(cJSON_CreateObject(), cJSON_Delete);
+	cJSON_AddStringToObject(u.get(), "universeID", id);
+	if (play_area != nullptr) {
+		const double pa[2] = {play_area[0], play_area[1]};
+		cJSON_AddItemToObject(u.get(), "play_area", cJSON_CreateDoubleArray(pa, 2));
+	}
+	const size_t n = perimeter_xz.size() / 2;
+	if (quads.size() >= 12) {
+		cJSON *walls = cJSON_CreateArray();
+		for (size_t i = 0; i + 12 <= quads.size(); i += 12) {
+			cJSON *q = cJSON_CreateArray();
+			for (size_t k = 0; k < 4; k++) {
+				const double p[3] = {quads[i + 3 * k], quads[i + 3 * k + 1], quads[i + 3 * k + 2]};
+				cJSON_AddItemToArray(q, cJSON_CreateDoubleArray(p, 3));
+			}
+			cJSON_AddItemToArray(walls, q);
+		}
+		cJSON_AddItemToObject(u.get(), "collision_bounds", walls);
+	} else if (n >= 3) {
+		cJSON *walls = cJSON_CreateArray();
+		for (size_t i = 0; i < n; i++) {
+			const size_t j = (i + 1) % n;
+			const double a[2] = {perimeter_xz[2 * i], perimeter_xz[2 * i + 1]};
+			const double b[2] = {perimeter_xz[2 * j], perimeter_xz[2 * j + 1]};
+			const double quad[4][3] = {{a[0], 0, a[1]}, {a[0], 2.43, a[1]}, {b[0], 2.43, b[1]}, {b[0], 0, b[1]}};
+			cJSON *q = cJSON_CreateArray();
+			for (const auto &p : quad) {
+				cJSON_AddItemToArray(q, cJSON_CreateDoubleArray(p, 3));
+			}
+			cJSON_AddItemToArray(walls, q);
+		}
+		cJSON_AddItemToObject(u.get(), "collision_bounds", walls);
+	}
+	cJSON_AddItemToObject(u.get(), "seated", origin(seated != nullptr ? seated : standing));
+	cJSON_AddItemToObject(u.get(), "standing", origin(standing));
+	if (setup_standing != nullptr) {
+		cJSON_AddItemToObject(u.get(), "setup_standing2", origin(setup_standing));
+	}
+	cJSON_AddStringToObject(u.get(), "time", time_string().c_str());
+	char *printed = cJSON_PrintUnformatted(u.get());
+	if (printed == nullptr) {
+		return {};
+	}
+	std::string out(printed);
+	cJSON_free(printed);
+	return out;
+}
+
+std::string
+ovrd_room_universe_recentred(const std::string &universe_json)
+{
+	Json u(cJSON_Parse(universe_json.c_str()), cJSON_Delete);
+	if (!u || !cJSON_IsObject(u.get())) {
+		return {};
+	}
+	cJSON *setup = cJSON_GetObjectItemCaseSensitive(u.get(), "setup_standing2");
+	ovrd_room_yaw_pose check;
+	if (!read_origin(u.get(), "setup_standing2", &check)) {
+		return universe_json;
+	}
+	// The walls are already relative to the setup-standing origin: only the standing origin becomes it.
+	cJSON_ReplaceItemInObjectCaseSensitive(u.get(), "standing", cJSON_Duplicate(setup, true));
+	cJSON_DeleteItemFromObjectCaseSensitive(u.get(), "setup_standing2");
+	char *printed = cJSON_PrintUnformatted(u.get());
+	if (printed == nullptr) {
+		return {};
+	}
+	std::string out(printed);
+	cJSON_free(printed);
+	return out;
+}
+
+
+ovrd_room_box
+ovrd_room_largest_box(const std::vector<float> &xz)
+{
+	ovrd_room_box best;
+	const size_t n = xz.size() / 2;
+	if (n < 3) {
+		return best;
+	}
+	float x0 = xz[0], x1 = xz[0], z0 = xz[1], z1 = xz[1];
+	for (size_t i = 0; i < n; i++) {
+		x0 = std::min(x0, xz[2 * i]), x1 = std::max(x1, xz[2 * i]);
+		z0 = std::min(z0, xz[2 * i + 1]), z1 = std::max(z1, xz[2 * i + 1]);
+	}
+	if (x1 - x0 > 30.0f || z1 - z0 > 30.0f) {
+		return best; // not a room
+	}
+	/*
+	 * Distance to the outline (negative outside) on a 1 cm grid once; a 2 cm cell of a turned grid is inside when the
+	 * nearest grid value is at least its half diagonal (1.42 cm) plus the grid's own (0.71 cm): the distance changes by
+	 * at most the step to the grid point, so the cell's centre is then at least its half diagonal from the outline.
+	 */
+	const float F = 0.01f, G = 0.02f, kMinSide = 1.0f;
+	const int fw = (int)((x1 - x0) / F) + 3, fh = (int)((z1 - z0) / F) + 3;
+	std::vector<float> field((size_t)fw * fh);
+	for (int r = 0; r < fh; r++) {
+		const float pz = z0 + (r - 1) * F;
+		for (int c = 0; c < fw; c++) {
+			const float px = x0 + (c - 1) * F;
+			float d2 = 1e30f;
+			bool in = false;
+			for (size_t i = 0, j = n - 1; i < n; j = i++) {
+				const float ax = xz[2 * j], az = xz[2 * j + 1], bx = xz[2 * i], bz = xz[2 * i + 1];
+				if ((bz > pz) != (az > pz) && px < (ax - bx) * (pz - bz) / (az - bz) + bx) {
+					in = !in;
+				}
+				const float ex = bx - ax, ez = bz - az, l2 = ex * ex + ez * ez;
+				float t = l2 > 0 ? ((px - ax) * ex + (pz - az) * ez) / l2 : 0.0f;
+				t = std::min(1.0f, std::max(0.0f, t));
+				const float dx = px - (ax + t * ex), dz = pz - (az + t * ez);
+				d2 = std::min(d2, dx * dx + dz * dz);
+			}
+			field[(size_t)r * fw + c] = in ? sqrtf(d2) : -sqrtf(d2);
+		}
+	}
+	auto inside = [&](float px, float pz) {
+		const int c = (int)lroundf((px - x0) / F) + 1, r = (int)lroundf((pz - z0) / F) + 1;
+		return c >= 0 && r >= 0 && c < fw && r < fh && field[(size_t)r * fw + c] >= G * 0.7072f + F * 0.7072f;
+	};
+	const float cx = (x0 + x1) / 2, cz = (z0 + z1) / 2, half = 0.5f * hypotf(x1 - x0, z1 - z0) + G;
+	const int m = (int)(2 * half / G) + 1;
+	std::vector<uint8_t> mask((size_t)m * m);
+	std::vector<int> height(m + 1);
+	float best_area = 0;
+	for (int deg = 0; deg < 90; deg++) { // a rectangle at deg + 90 is the same one
+		const float a = (float)deg * (float)M_PI / 180.0f, ca = cosf(a), sa = sinf(a);
+		// Cell (i, j) at the centre + R_y(a) (x, z): x axis (cos a, -sin a), z axis (sin a, cos a).
+		for (int j = 0; j < m; j++) {
+			const float lz = -half + (j + 0.5f) * G;
+			for (int i = 0; i < m; i++) {
+				const float lx = -half + (i + 0.5f) * G;
+				mask[(size_t)j * m + i] = inside(cx + ca * lx + sa * lz, cz - sa * lx + ca * lz);
+			}
+		}
+		std::fill(height.begin(), height.end(), 0);
+		std::vector<std::pair<int, int>> stack;
+		for (int j = 0; j < m; j++) {
+			for (int i = 0; i < m; i++) {
+				height[i] = mask[(size_t)j * m + i] ? height[i] + 1 : 0;
+			}
+			stack.clear();
+			for (int i = 0; i <= m; i++) {
+				const int h = i < m ? height[i] : 0;
+				int start = i;
+				while (!stack.empty() && stack.back().second >= h) {
+					const int s = stack.back().first, hh = stack.back().second;
+					stack.pop_back();
+					const float area = (float)hh * (float)(i - s) * G * G;
+					// SteamVR's own play area is never under 1 m a side (all 8 commits of 2026-12-02): neither is this.
+					const bool big_enough = (float)hh * G >= kMinSide - 1e-4f && (float)(i - s) * G >= kMinSide - 1e-4f;
+					if (big_enough && area > best_area) {
+						best_area = area;
+						const float lx = -half + (s + (i - s) * 0.5f) * G, lz = -half + (j + 1 - hh * 0.5f) * G;
+						best.found = true;
+						best.width = (float)(i - s) * G;
+						best.depth = (float)hh * G;
+						best.centre_x = cx + ca * lx + sa * lz;
+						best.centre_z = cz - sa * lx + ca * lz;
+						best.turn = a;
+					}
+					start = s;
+				}
+				stack.emplace_back(start, h);
+			}
+		}
+	}
+	if (best.found && best.turn > (float)M_PI / 4.0f) { // name the sides the way turned least: x axis was z
+		best.turn -= (float)M_PI / 2.0f;
+		std::swap(best.width, best.depth);
+	}
+	return best;
+}
+
+std::string
+ovrd_room_universe_boxed(const std::string &universe_json, ovrd_room_box *out_box)
+{
+	Json u(cJSON_Parse(universe_json.c_str()), cJSON_Delete);
+	if (!u || !cJSON_IsObject(u.get())) {
+		return {};
+	}
+	ovrd_room_box box;
+	if (out_box != nullptr) {
+		*out_box = box;
+	}
+	// The floor outline: each wall's first corner, in order (as SteamVR stores the perimeter, relative to standing).
+	cJSON *walls = cJSON_GetObjectItemCaseSensitive(u.get(), "collision_bounds");
+	std::vector<float> xz;
+	cJSON *w = nullptr;
+	cJSON_ArrayForEach(w, walls)
+	{
+		xrt_vec3 p;
+		if (read_vec3(cJSON_GetArrayItem(w, 0), &p)) {
+			xz.push_back(p.x);
+			xz.push_back(p.z);
+		}
+	}
+	ovrd_room_yaw_pose standing;
+	if (!read_origin(u.get(), "standing", &standing)) {
+		return universe_json;
+	}
+	box = ovrd_room_largest_box(xz);
+	if (out_box != nullptr) {
+		*out_box = box;
+	}
+	float steamvr_area = 0;
+	cJSON *area = cJSON_GetObjectItemCaseSensitive(u.get(), "play_area");
+	if (cJSON_GetArraySize(area) == 2) {
+		steamvr_area = (float)(cJSON_GetArrayItem(area, 0)->valuedouble * cJSON_GetArrayItem(area, 1)->valuedouble);
+	}
+	if (!box.found || box.width * box.depth <= steamvr_area * 1.02f) { // not larger (or the same box handed back)
+		return universe_json;
+	}
+	// Walls around the new origin (at c, turned by phi): q' = R_y(-phi) (q - c).
+	const float cp = cosf(box.turn), sp = sinf(box.turn);
+	cJSON_ArrayForEach(w, walls)
+	{
+		cJSON *corner = nullptr;
+		cJSON_ArrayForEach(corner, w)
+		{
+			xrt_vec3 q;
+			if (!read_vec3(corner, &q)) {
+				continue;
+			}
+			const float dx = q.x - box.centre_x, dz = q.z - box.centre_z;
+			cJSON_SetNumberValue(cJSON_GetArrayItem(corner, 0), cp * dx - sp * dz);
+			cJSON_SetNumberValue(cJSON_GetArrayItem(corner, 2), sp * dx + cp * dz);
+		}
+	}
+	// The standing origin {t, a} moved there: R_y(a) (R_y(phi) q' + c) - t = R_y(a + phi) q' - (t - R_y(a) c).
+	cJSON *o = cJSON_GetObjectItemCaseSensitive(u.get(), "standing");
+	cJSON *t = cJSON_GetObjectItemCaseSensitive(o, "translation");
+	const float ca = cosf(standing.yaw), sa = sinf(standing.yaw);
+	const float rcx = ca * box.centre_x + sa * box.centre_z, rcz = -sa * box.centre_x + ca * box.centre_z;
+	cJSON_SetNumberValue(cJSON_GetArrayItem(t, 0), standing.position.x - rcx);
+	cJSON_SetNumberValue(cJSON_GetArrayItem(t, 2), standing.position.z - rcz);
+	cJSON_SetNumberValue(cJSON_GetObjectItemCaseSensitive(o, "yaw"),
+	                     remainder((double)standing.yaw + box.turn, 2.0 * M_PI));
+	const double pa[2] = {box.width, box.depth};
+	if (area != nullptr) {
+		cJSON_ReplaceItemInObjectCaseSensitive(u.get(), "play_area", cJSON_CreateDoubleArray(pa, 2));
+	} else {
+		cJSON_AddItemToObject(u.get(), "play_area", cJSON_CreateDoubleArray(pa, 2));
+	}
+	char *printed = cJSON_PrintUnformatted(u.get());
+	if (printed == nullptr) {
+		return {};
+	}
+	std::string out(printed);
+	cJSON_free(printed);
+	return out;
 }

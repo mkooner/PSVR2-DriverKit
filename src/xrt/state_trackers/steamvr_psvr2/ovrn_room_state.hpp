@@ -18,6 +18,7 @@
 #include "util/u_file.h"
 #include "util/u_misc.h"
 #include "util/u_time.h"
+#include "os/os_time.h"
 #include "xrt/xrt_config_drivers.h"
 #include "xrt/xrt_device.h"
 
@@ -93,13 +94,22 @@ public:
 	 * (the saved room, and this session's frame until a capture anchors the room). @p room_size > 0 gives the saved
 	 * room a driver-made square when none was drawn (the old plugin's ALVR-style option; 0: never, a room comes only
 	 * from Room Setup).
+	 *
+	 * @p playspace: hand SteamVR the playspace the way the Steam Frame's PC driver does (driver_vrlink.so, read
+	 * 2026-12-02): the universe as JSON in Prop_DriverProvidedChaperoneJson_String plus its id, in this session's
+	 * tracking frame, poses not moved, no floor capture. A Playspace Setup (or Room Setup) commit is read from SteamVR's
+	 * playspace paths, handed back with the standing origin set to SteamVR's setup-standing one (see
+	 * ovrd_room_universe_recentred) under a new universe id, and saved (<config>/ovrd_playspace.json). The saved one is
+	 * not handed over at the next start: without recognising the room, each session's tracking frame starts wherever
+	 * the headset is (it stays on disk for that). The "shift" command moves the current one.
 	 */
 	void
 	init(float session_size,
 	     float room_size = 0.0f,
 	     const std::string &chaperone_path = std::string(),
 	     uint64_t room_universe = UNIVERSE_ROOM,
-	     uint64_t session_universe = UNIVERSE_SESSION)
+	     uint64_t session_universe = UNIVERSE_SESSION,
+	     bool playspace = false)
 	{
 		m_room_universe = room_universe;
 		m_session_universe = session_universe;
@@ -116,8 +126,10 @@ public:
 		bool has_drawn_room = false;
 		std::string error;
 		const std::string room_id = std::to_string(room_universe), session_id = std::to_string(session_universe);
-		if (chaperone.empty() || !ovrd_room_prepare_chaperone(chaperone, session_size, &has_drawn_room, &error,
-		                                                      room_size, room_id.c_str(), session_id.c_str())) {
+		if (playspace) {
+			// SteamVR's chaperone file isn't used in playspace mode (the universe goes over as JSON): left alone.
+		} else if (chaperone.empty() || !ovrd_room_prepare_chaperone(chaperone, session_size, &has_drawn_room, &error,
+		                                                             room_size, room_id.c_str(), session_id.c_str())) {
 			ovrd_log("Room: can't prepare SteamVR's chaperone file '%s' (%s), providing a fixed play area instead\n",
 			         chaperone.c_str(), chaperone.empty() ? "openvrpaths.vrpath has no config path" : error.c_str());
 			m_enabled = false;
@@ -132,6 +144,38 @@ public:
 		const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
 		if (runtime_dir != nullptr) {
 			m_command_path = std::string(runtime_dir) + "/monado-room-command";
+		}
+
+		if (playspace) {
+			m_playspace = true;
+			m_published_universe = room_universe;
+			u_file_get_path_in_config_dir("ovrd_playspace.json", path, sizeof(path));
+			m_playspace_path = path;
+			/*
+			 * The saved playspace is NOT handed over at start: each session's tracking frame starts wherever the
+			 * headset is, so an old session's playspace would land turned and moved (2026-12-02 15:27: loaded one sat
+			 * 1.07 m off the floor). It waits for the room to be recognised (playspace_recognised: the headset's
+			 * RelocPre packets located in the room map saved with it, ovrn_reloc.hpp), which places it.
+			 */
+			std::string on_disk;
+			const bool saved = ovrd_room_load_playspace(m_playspace_path, &on_disk);
+			m_have_playspace = false;
+			if (saved) {
+				m_saved_universe = on_disk;
+			}
+			ovrd_log("Room: playspace mode (as the Steam Frame's driver): universe %llu as JSON in this session's "
+			         "frame, poses not moved, no floor capture; starting with the default square (%s, %s)\n",
+			         (unsigned long long)room_universe,
+			         saved ? "a saved playspace is on disk: it's placed once the room is recognised"
+			               : "no saved playspace yet",
+			         m_playspace_path.c_str());
+			publish_playspace("at start");
+			if (!m_command_path.empty()) {
+				ovrd_log("Room: commands: 'echo \"shift X Y Z [YAW_DEG]\" > %s' moves the playspace (metres, degrees "
+				         "about up), 'reset' undoes shifts, 'forget' deletes the saved playspace\n",
+				         m_command_path.c_str());
+			}
+			return;
 		}
 
 		char rect[96] = "has no room drawn yet";
@@ -244,8 +288,13 @@ public:
 			// where it was give or take the carry's error (a few cm). Dropping it would make the boundary jump or
 			// vanish, which is worse; a new capture on the mark refines it.
 			ovrd_log("Room: the headset's tracking world was replaced (count %u); %s\n", resets,
-			         m_anchored ? "the room is kept, but may be off by a few cm until the next capture"
-			                    : "no room anchored yet");
+			         m_playspace ? "the playspace stays where it was in the tracking frame (no room recognition yet)"
+			         : m_anchored ? "the room is kept, but may be off by a few cm until the next capture"
+			                      : "no room anchored yet");
+		}
+
+		if (m_playspace) {
+			apply_recognition();
 		}
 
 		if (jumped) {
@@ -259,8 +308,12 @@ public:
 			const int64_t mtime = file_mtime(m_chaperone_path);
 			if (mtime != m_chaperone_mtime) {
 				m_chaperone_mtime = mtime;
-				log_universe("SteamVR changed the chaperone file", m_published_universe);
-				note_session_room(); // also when the commit event came before SteamVR's write
+				if (m_playspace) {
+					// SteamVR doesn't write its file while the driver provides the playspace: nothing to read.
+				} else {
+					log_universe("SteamVR changed the chaperone file", m_published_universe);
+					note_session_room(); // also when the commit event came before SteamVR's write
+				}
 			}
 		}
 		if (now - m_last_state_log_ns > 30 * U_TIME_1S_IN_NS) {
@@ -273,7 +326,8 @@ public:
 			poll_command();
 		}
 
-		uint64_t wanted = m_anchored ? m_room_universe : m_session_universe;
+		// Playspace mode: hand_over picks the universe (a new one for each playspace handed back).
+		uint64_t wanted = m_playspace ? m_published_universe : m_anchored ? m_room_universe : m_session_universe;
 		if (wanted != m_published_universe) {
 			m_published_universe = wanted;
 			for (size_t i = 0; i < m_container_count; i++) {
@@ -297,8 +351,8 @@ public:
 	                 float outline_radius,
 	                 timepoint_ns now)
 	{
-		if (!m_enabled || outline_count == 0) {
-			return CaptureResult::NONE;
+		if (!m_enabled || outline_count == 0 || m_playspace) {
+			return CaptureResult::NONE; // playspace mode: no floor capture
 		}
 		struct xrt_vec3 head = {0, 0, 0};
 		bool head_valid = false;
@@ -337,6 +391,10 @@ public:
 		if (!m_enabled) {
 			return false;
 		}
+		if (m_playspace) {
+			ovrd_log("Room: Playspace Setup commit coming (SteamVR sends this event with the commit)\n");
+			return false;
+		}
 		if (m_anchored) {
 			ovrd_log("Room: Room Setup started; it draws in the saved room (universe %llu), kept across sessions\n",
 			         (unsigned long long)m_room_universe);
@@ -354,10 +412,32 @@ public:
 	void
 	room_setup_committed()
 	{
-		if (m_enabled) {
+		if (m_enabled && !m_playspace) { // playspace mode: the caller reads SteamVR's playspace paths
 			log_universe("Room Setup committed", m_published_universe);
 			note_session_room();
 		}
+	}
+
+	//! Playspace mode: the chaperone document for Prop_DriverProvidedChaperoneJson_String ("" when not in it).
+	std::string
+	playspace_json()
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_chaperone_json;
+	}
+
+	//! Changes whenever playspace_json() does (the caller hands SteamVR the new one).
+	uint64_t
+	playspace_version()
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_chaperone_version;
+	}
+
+	bool
+	playspace() const
+	{
+		return m_playspace;
 	}
 
 	//! The chaperone file in use ("" when the room code is off).
@@ -402,6 +482,253 @@ private:
 				         (unsigned long long)m_session_universe);
 			}
 			m_session_room_drawn = true;
+		}
+	}
+
+	/*!
+	 * Playspace mode: hand SteamVR the playspace (the saved one placed by m_raw_from_saved, else the default square)
+	 * as a new chaperone document.
+	 */
+	void
+	publish_playspace(const char *why)
+	{
+		const std::string id = std::to_string(m_room_universe);
+		const std::string u = m_have_playspace
+		                          ? ovrd_room_universe_placed(m_saved_universe, m_raw_from_saved, id.c_str())
+		                          : ovrd_room_square_universe(id.c_str(), m_session_size);
+		const bool handed = hand_over(u);
+		log_playspace(why, u,
+		              handed ? (m_have_playspace ? "the saved playspace, handed to SteamVR" : "the default square, handed to SteamVR")
+		                     : "NOT handed to SteamVR (too many changes, see above)");
+	}
+
+	/*!
+	 * Hand a new chaperone document to SteamVR (the provider passes it on: the JSON, then the universe id). Refused,
+	 * and false, while it has happened more than MAX_PLAYSPACE_CHANGES times within PLAYSPACE_WINDOW_NS: a loop
+	 * between the driver and SteamVR (2026-12-02: 1160 in 20 s) makes the playspace flicker, and nothing legitimate
+	 * changes it that often. It recovers by itself once the window has passed; "reset" and "forget" clear it too.
+	 */
+	bool
+	hand_over(const std::string &u)
+	{
+		const timepoint_ns now = os_monotonic_get_ns();
+		if (now - m_handover_window_ns > PLAYSPACE_WINDOW_NS) {
+			m_handover_window_ns = now;
+			m_handover_count = 0;
+			m_handover_refused_logged = false;
+		}
+		if (m_handover_count >= MAX_PLAYSPACE_CHANGES) {
+			if (!m_handover_refused_logged) {
+				m_handover_refused_logged = true;
+				ovrd_log("Room: the playspace changed %d times in %.0f s: not handing more to SteamVR until the %.0f s "
+				         "are over (a loop between the driver and SteamVR would make it flicker)\n",
+				         MAX_PLAYSPACE_CHANGES, PLAYSPACE_WINDOW_NS / 1e9, PLAYSPACE_WINDOW_NS / 1e9);
+			}
+			return false;
+		}
+		m_handover_count++;
+		/*
+		 * Each playspace after the first under a new universe id (m_room_universe and m_room_universe + 2 in turn), as
+		 * the Steam Frame's driver hands a new one over: SteamVR's compositor rebuilds the boundary it draws on a
+		 * universe change (VREvent_ChaperoneUniverseHasChanged -> StandingCoordinateSystemUpdate), not when the JSON
+		 * changes under the same id (2026-12-02 14:01 shifts and 16:04/16:05 hand-backs reached SteamVR's server, its
+		 * compositor kept drawing the old boundary; 16:11/16:12 with a new id it redrew).
+		 */
+		const uint64_t id = m_chaperone_version == 0 ? m_published_universe
+		                    : m_published_universe == m_room_universe ? m_room_universe + 2
+		                                                              : m_room_universe;
+		const std::string sid = std::to_string(id);
+		const std::string relabelled = ovrd_room_universe_placed(u, ovrd_room_transform_identity(), sid.c_str());
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_published_playspace = relabelled;
+		m_chaperone_json = ovrd_room_chaperone_document(relabelled);
+		m_chaperone_version++;
+		m_published_universe = id;
+		return true;
+	}
+
+	void
+	clear_handover_limit()
+	{
+		m_handover_count = 0;
+		m_handover_refused_logged = false;
+	}
+
+
+public:
+	/*!
+	 * Playspace mode: the playspace SteamVR holds now (@p u, a universe in this session's frame; from its playspace
+	 * paths after a Playspace Setup commit, since with a driver-provided chaperone SteamVR doesn't write its file). One
+	 * that differs from what we handed SteamVR is new: saved in the saved frame. RunFrame thread.
+	 */
+	void
+	playspace_from_steamvr(const std::string &committed, const char *source)
+	{
+		if (!m_playspace) {
+			return;
+		}
+		ovrd_room_universe_info before;
+		if (!ovrd_room_check_universe(committed, &before)) {
+			ovrd_log("Room: playspace from %s unreadable: NOT saved, SteamVR keeps its own\n", source);
+			return;
+		}
+		if (before.walls == 0) {
+			// A failed wall read: saving or handing it back would replace the user's boundary with none.
+			ovrd_log("Room: playspace from %s has no walls (they couldn't be read): NOT saved or handed back, SteamVR "
+			         "keeps its own\n",
+			         source);
+			return;
+		}
+		// Standing origin = setup-standing origin, walls as committed (see ovrd_room_universe_recentred).
+		const std::string centred = ovrd_room_universe_recentred(committed);
+		ovrd_room_universe_info after;
+		if (centred.empty() || !ovrd_room_check_universe(centred, &after)) {
+			ovrd_log("Room: playspace from %s couldn't be re-centred: NOT saved, SteamVR keeps its own\n", source);
+			return;
+		}
+		// The play area: the largest rectangle inside the walls, the standing origin at its centre (see
+		// ovrd_room_universe_boxed); SteamVR's own is a square around where the head was when drawing started.
+		std::string u = centred;
+		{
+			const int64_t t0 = os_monotonic_get_ns();
+			ovrd_room_box box;
+			const std::string boxed = ovrd_room_universe_boxed(centred, &box);
+			ovrd_room_universe_info boxed_info;
+			const double ms = (double)(os_monotonic_get_ns() - t0) / 1e6;
+			if (!boxed.empty() && ovrd_room_check_universe(boxed, &boxed_info) && boxed != centred) {
+				ovrd_log("Room: play area from %s: SteamVR's %.2f x %.2f m replaced by the largest box inside the walls, "
+				         "%.2f x %.2f m turned %.1f deg, origin moved to its centre (%.1f ms)\n",
+				         source, after.play_width, after.play_depth, boxed_info.play_width, boxed_info.play_depth,
+				         box.turn * 57.29578f, ms);
+				u = boxed;
+				after = boxed_info;
+			} else {
+				ovrd_log("Room: play area from %s: SteamVR's %.2f x %.2f m kept (largest box inside the walls %.2f x %.2f "
+				         "m, %.1f ms)\n",
+				         source, after.play_width, after.play_depth, box.width, box.depth, ms);
+			}
+		}
+		// Handed back only when that moves the standing origin (SteamVR then shows the walls where they were drawn).
+		const bool recentred =
+		    m_vec3_len(after.standing.position - before.standing.position) > 1e-3f ||
+		    fabsf(remainderf(after.standing.yaw - before.standing.yaw, 2.0f * (float)M_PI)) > 1e-3f;
+		std::string published;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			published = m_published_playspace;
+		}
+		if (ovrd_room_universes_match(u, published)) {
+			ovrd_log("Room: playspace from %s: the one we handed SteamVR, nothing new\n", source);
+			return;
+		}
+		for (const std::string &issue : after.issues) {
+			// SteamVR accepted it: our geometry checks are only logged, not a reason to drop what the user drew.
+			ovrd_log("Room:   note on the playspace from %s: %s\n", source, issue.c_str());
+		}
+		const std::string id = std::to_string(m_room_universe);
+		const std::string saved = ovrd_room_universe_placed(u, ovrd_room_invert(m_raw_from_saved), id.c_str());
+		const bool ok = ovrd_room_save_playspace(
+		    m_playspace_path, saved, "the saved frame (the room map saved with it places it in later sessions)");
+		m_saved_universe = saved;
+		m_have_playspace = true;
+		{
+			// The room map goes with it, in the same saved frame (taken by the backend: RoomRecognition::save).
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_drawn_this_session = true;
+			m_map_save_due = true;
+			m_map_save_rfs = m_raw_from_saved;
+		}
+		bool handed = false;
+		if (recentred) {
+			handed = hand_over(u);
+		} else {
+			// Nothing to correct: SteamVR holds exactly this. Kept as what SteamVR has (for comparing, and for the
+			// JSON if the headset is activated again), not handed over (a reload for nothing).
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_published_playspace = u;
+			m_chaperone_json = ovrd_room_chaperone_document(u);
+		}
+		const std::string what = std::string(ok ? "saved" : "saving it FAILED") +
+		                         (recentred ? (handed ? ", re-centred and handed back" : ", NOT handed back (too many changes)")
+		                                    : ", already centred, not handed back");
+		log_playspace(("new playspace from SteamVR, " + what).c_str(), u, source);
+	}
+
+	/*!
+	 * The room was recognised (any thread): @p raw_from_saved places the saved playspace in this session. Applied on the
+	 * RunFrame thread (apply_recognition); ignored once a playspace was drawn this session (it and its map are newer).
+	 */
+	void
+	playspace_recognised(const ovrd_room_transform &raw_from_saved, const std::string &summary)
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_recognised_due = true;
+		m_recognised_rfs = raw_from_saved;
+		m_recognised_summary = summary;
+	}
+
+	//! A playspace was saved: the frame to save the room map in (once per save; any thread).
+	bool
+	take_map_save(ovrd_room_transform *raw_from_saved)
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		if (!m_map_save_due) {
+			return false;
+		}
+		m_map_save_due = false;
+		*raw_from_saved = m_map_save_rfs;
+		return true;
+	}
+
+private:
+
+	void
+	apply_recognition()
+	{
+		ovrd_room_transform T;
+		std::string summary;
+		bool drawn;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			if (!m_recognised_due) {
+				return;
+			}
+			m_recognised_due = false;
+			T = m_recognised_rfs;
+			summary = m_recognised_summary;
+			drawn = m_drawn_this_session;
+		}
+		if (drawn || m_saved_universe.empty()) {
+			ovrd_log("Room: the room was recognised (%s), but %s: not moved\n", summary.c_str(),
+			         drawn ? "a playspace was drawn this session" : "there's no saved playspace");
+			return;
+		}
+		const bool first = !m_have_playspace;
+		m_raw_from_saved = T;
+		m_have_playspace = true;
+		ovrd_log("Room: the room was recognised: %s\n", summary.c_str());
+		publish_playspace(first ? "the room was recognised: the saved playspace placed"
+		                        : "the room recognition refined: the saved playspace moved");
+	}
+
+	void
+	log_playspace(const char *why, const std::string &u, const char *what)
+	{
+		ovrd_room_universe_info info;
+		if (!ovrd_room_check_universe(u, &info)) {
+			ovrd_log("Room: playspace %s: %s (unreadable)\n", why, what);
+			return;
+		}
+		const float turn = 2.0f * atan2f(m_raw_from_saved.rotation.y, m_raw_from_saved.rotation.w);
+		// The JSON translation is minus the origin's position (see ovrd_room_universe_placed): printed as the position.
+		ovrd_log("Room: playspace %s: %s: play area %.2f x %.2f m, %zu walls, standing origin at %.3f %.3f %.3f yaw %.1f "
+		         "deg; placed with shift %.3f %.3f %.3f turn %.1f deg\n",
+		         why, what, info.play_width, info.play_depth, info.walls, -info.standing.position.x,
+		         -info.standing.position.y, -info.standing.position.z, info.standing.yaw * 57.29578f,
+		         m_raw_from_saved.translation.x, m_raw_from_saved.translation.y, m_raw_from_saved.translation.z,
+		         turn * 57.29578f);
+		for (const std::string &issue : info.issues) {
+			ovrd_log("Room:   problem: %s\n", issue.c_str());
 		}
 	}
 
@@ -450,7 +777,7 @@ private:
 		const struct xrt_vec3 world = ovrd_room_apply(T, head);
 		ovrd_log("Room: state: universe %llu (%s), room transform turn %.1f deg shift %.3f %.3f %.3f, head raw %.3f "
 		         "%.3f %.3f -> world %.3f %.3f %.3f%s\n",
-		         (unsigned long long)m_published_universe, m_anchored ? "anchored room" : "session only",
+		         (unsigned long long)m_published_universe, m_playspace ? "playspace mode" : m_anchored ? "anchored room" : "session only",
 		         2.0f * atan2f(T.rotation.y, T.rotation.w) * 57.29578f, T.translation.x, T.translation.y,
 		         T.translation.z, head.x, head.y, head.z, world.x, world.y, world.z, head_valid ? "" : " (no head pose)");
 	}
@@ -548,6 +875,28 @@ private:
 		fclose(file);
 		unlink(m_command_path.c_str());
 
+		if (m_playspace) {
+			float x = 0, y = 0, z = 0, yaw_deg = 0;
+			if (strncmp(command, "shift", 5) == 0 && sscanf(command + 5, "%f %f %f %f", &x, &y, &z, &yaw_deg) >= 3) {
+				const ovrd_room_transform T = {ovrd_room_quat_from_yaw(yaw_deg * (float)M_PI / 180.0f), {x, y, z}};
+				m_raw_from_saved = ovrd_room_compose(T, m_raw_from_saved);
+				publish_playspace("shift command");
+			} else if (strncmp(command, "reset", 5) == 0) {
+				m_raw_from_saved = ovrd_room_transform_identity();
+				clear_handover_limit();
+				publish_playspace("reset command");
+			} else if (strncmp(command, "forget", 6) == 0) {
+				unlink(m_playspace_path.c_str());
+				m_have_playspace = false;
+				m_saved_universe.clear();
+				m_raw_from_saved = ovrd_room_transform_identity();
+				clear_handover_limit();
+				publish_playspace("forget command");
+			} else {
+				ovrd_log("Room: unknown command '%s' (known: shift X Y Z [YAW_DEG], reset, forget)\n", command);
+			}
+			return;
+		}
 		if (strncmp(command, "forget", 6) == 0) {
 			if (unlink(m_room_path.c_str()) == 0 || !m_have_room) {
 				ovrd_log("Room: forgot the saved room (SteamVR's universe 2 boundary stays in its file; draw a new "
@@ -590,6 +939,22 @@ private:
 	size_t m_container_count = 0;
 	timepoint_ns m_last_command_poll_ns = 0;
 	OvrdRoomCapture m_capture;
+	bool m_playspace = false;
+	std::string m_playspace_path;
+	bool m_have_playspace = false;
+	// Room recognition (m_mutex): an answer to apply, a map to save with a new playspace.
+	bool m_recognised_due = false, m_drawn_this_session = false, m_map_save_due = false;
+	ovrd_room_transform m_recognised_rfs = ovrd_room_transform_identity();
+	ovrd_room_transform m_map_save_rfs = ovrd_room_transform_identity();
+	std::string m_recognised_summary;
+	std::string m_saved_universe; //!< the saved playspace, in the frame it was drawn in
+	//! This session's tracking frame from the saved frame (identity until the room is recognised; "shift" moves it).
+	ovrd_room_transform m_raw_from_saved = ovrd_room_transform_identity();
+	static constexpr int MAX_PLAYSPACE_CHANGES = 5;
+	static constexpr timepoint_ns PLAYSPACE_WINDOW_NS = 10 * U_TIME_1S_IN_NS;
+	timepoint_ns m_handover_window_ns = 0;
+	int m_handover_count = 0;
+	bool m_handover_refused_logged = false;
 
 	std::mutex m_mutex; // guards the fields below
 	ovrd_room_transform m_transform = ovrd_room_transform_identity();
@@ -598,4 +963,7 @@ private:
 	bool m_head_valid = false;
 	bool m_world_jumped = false;
 	float m_jump_m = 0;
+	std::string m_published_playspace; //!< the universe as handed to SteamVR (this session's frame)
+	std::string m_chaperone_json;
+	uint64_t m_chaperone_version = 0;
 };

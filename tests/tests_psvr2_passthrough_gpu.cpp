@@ -669,7 +669,38 @@ struct Squares
 		}
 		return l;
 	}
+	//! With SteamVR's background (sRGB 0..1) worked out of it (ovrn::roomUnmix).
+	comp_layer
+	unmixed(const xrt_pose &eye, const float key[3])
+	{
+		comp_layer l = layer(eye, false);
+		l.data.proj.chroma_key = ovrn::roomUnmix(key);
+		return l;
+	}
 };
+
+float
+lin(float s)
+{
+	return s <= 0.04045f ? s / 12.92f : powf((s + 0.055f) / 1.055f, 2.4f);
+}
+uint8_t
+srgb8(float l)
+{
+	l = l < 0 ? 0 : (l > 1 ? 1 : l);
+	const float s = l <= 0.0031308f ? l * 12.92f : 1.055f * powf(l, 1.0f / 2.4f) - 0.055f;
+	return (uint8_t)(s * 255.0f + 0.5f);
+}
+//! What SteamVR stores: @p fg drawn at @p a over @p bg, blended in linear light, written as 8-bit sRGB.
+std::array<uint8_t, 3>
+over(std::array<float, 3> fg, float a, std::array<uint8_t, 3> bg)
+{
+	std::array<uint8_t, 3> out;
+	for (int c = 0; c < 3; c++) {
+		out[(size_t)c] = srgb8(a * lin(fg[(size_t)c]) + (1 - a) * lin(bg[(size_t)c] / 255.0f));
+	}
+	return out;
+}
 } // namespace
 
 TEST_CASE("Direct mode: the key colour becomes the room, everything else stays, both eyes")
@@ -710,6 +741,62 @@ TEST_CASE("Direct mode: the key colour becomes the room, everything else stays, 
 		const size_t o = 4 * (64 * kSize + 64);
 		CHECK((int)plain[o] >= 250);
 		CHECK((int)plain[o + 1] <= 5);
+	}
+}
+
+TEST_CASE("Direct mode: what SteamVR draws over its background stays at its opacity (Playspace Setup's paint, laser)")
+{
+	NEED_GPU(g);
+	// SteamVR's background as measured (253 1 253), with its Playspace Setup paint (light blue at 20 %), laser edges
+	// (white 15 %, blue 30 %) and dashboard colours over it; a colour-range key cut the first three out with it.
+	const std::array<uint8_t, 3> K = {253, 1, 253};
+	struct Square
+	{
+		std::array<float, 3> fg;
+		float a;
+	};
+	const std::vector<Square> sq = {
+	    {{0, 0, 0}, 0.0f},          {{0.24f, 0.31f, 1.0f}, 0.2f}, {{1, 1, 1}, 0.15f},          {{0.3f, 0.5f, 1.0f}, 0.3f},
+	    {{1, 1, 1}, 1.0f},          {{40 / 255.f, 45 / 255.f, 60 / 255.f}, 1.0f},            {{1, 1, 1}, 0.5f},
+	    {{0.04f, 0.76f, 0.76f}, 1.0f}, {{26 / 255.f, 159 / 255.f, 1.0f}, 1.0f},              {{0, 120 / 255.f, 0}, 1.0f},
+	    {{1, 60 / 255.f, 60 / 255.f}, 1.0f}, {{1, 200 / 255.f, 0}, 1.0f},                    {{0.5f, 0.5f, 0.5f}, 1.0f},
+	    {{27 / 255.f, 40 / 255.f, 56 / 255.f}, 1.0f}, {{0.9f, 0.1f, 0.1f}, 0.6f},            {{0.24f, 0.31f, 1.0f}, 0.4f}};
+	std::vector<std::array<uint8_t, 3>> c;
+	for (const Square &q : sq) {
+		c.push_back(over(q.fg, q.a, K));
+	}
+	Squares s(g, c, 255);
+	const uint16_t tone = 9000; // the room: plain grey
+	const std::vector<uint16_t> p(2 * kEye * kEye, tone);
+	const float room_lin = lin(srgb(tone) / 255.0f);
+	auto f = frame_of(p);
+	for (int i = 0; i < 3; i++) {
+		(void)g.layers(XRT_BACKGROUND_CAMERA);
+		g.source.sink(g.source.user, &f);
+	}
+	const float key[3] = {K[0] / 255.0f, K[1] / 255.0f, K[2] / 255.0f};
+	for (uint32_t eye = 0; eye < 2; eye++) {
+		const xrt_pose at_eye = {{0, 0, 0, 1}, {eye ? 0.04f : -0.04f, 1.6f, 0}};
+		std::vector<comp_layer> layers = list(*g.layers(XRT_BACKGROUND_CAMERA));
+		layers.push_back(s.unmixed(at_eye, key));
+		const auto img = g.render(layers, eye, at_eye);
+		for (int i = 0; i < 16; i++) {
+			const size_t x = (size_t)(i % 4) * 128 + 64, y = (size_t)(i / 4) * 128 + 64, o = 4 * (y * kSize + x);
+			for (int k = 0; k < 3; k++) {
+				// Drawn over the room at its own opacity, in linear light.
+				const int want = srgb8(sq[(size_t)i].a * lin(sq[(size_t)i].fg[(size_t)k]) + (1 - sq[(size_t)i].a) * room_lin);
+				CAPTURE(eye, i, k, (int)img[o + (size_t)k], want, (int)c[(size_t)i][(size_t)k]);
+				if (i == 6) {
+					// White at 50 %: outside the colour range's reach, which keeps it at ~76 % (never less visible
+					// than the range key): at least its own opacity, at most opaque.
+					const int opaque = srgb8(lin(sq[6].fg[(size_t)k]));
+					CHECK((int)img[o + (size_t)k] >= want - 8);
+					CHECK((int)img[o + (size_t)k] <= opaque + 3);
+				} else {
+					CHECK(std::abs((int)img[o + (size_t)k] - want) <= 8);
+				}
+			}
+		}
 	}
 }
 
