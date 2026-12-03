@@ -270,6 +270,23 @@ struct psvr2_hmd
 	struct psvr2_camera_recorder *camera_recorder;
 	//! PSVR2_RECORD_SLAM_RAW: every raw SLAM transfer, or NULL.
 	struct psvr2_camera_recorder *slam_recorder;
+	//! PSVR2_RECORD_RELOC: every RelocPre (interface 9) transfer, or NULL.
+	struct psvr2_camera_recorder *reloc_recorder;
+	//! RelocPre transfers received this session (USB thread), for the log.
+	uint64_t reloc_count;
+	/*!
+	 * A "not relocalised" answer is due for the RelocPre packet with this timestamp (USB thread: set in the transfer
+	 * callback, sent from the thread's loop, never from inside a callback). Sony's driver answers every packet
+	 * (report 0xA subcommand 1); unanswered, the headset sent one every 5.1 s (2026-12-02 18:24).
+	 */
+	bool reloc_reply_due;
+	//! A RelocPre receiver (psvr2_set_reloc_callback), protected by data_lock.
+	psvr2_reloc_cb reloc_cb;
+	void *reloc_user;
+	//! The RelocPre output is to be turned on (USB thread loop); on once sent.
+	bool reloc_enable_due, reloc_on;
+	uint32_t reloc_reply_ts;
+	uint64_t reloc_replies;
 
 	//! PSVR2_RECORD_IMAGES: when images were last saved.
 	int64_t last_image_record_ns;

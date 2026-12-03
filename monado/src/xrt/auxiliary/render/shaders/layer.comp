@@ -126,10 +126,49 @@ layout(set = 0, binding = 3, std140) uniform restrict Config
 	Layer layers[RENDER_MAX_LAYERS];
 } ubo;
 
+/*
+ * Known-background mode (XRT_CHROMA_KEY_CURVE_KNOWN_BACKGROUND): the layer was drawn over one known colour K, so a
+ * pixel is P = a F + (1 - a) K. Its coverage a is the least that keeps the foreground F in [0, 1] (per channel:
+ * (P - K) / (1 - K) above K, (K - P) / K below it), and the premultiplied foreground a F = P - (1 - a) K. The background
+ * itself comes out with a = 0, a 20 % paint stroke or a thin laser's edge at about their own opacity.
+ */
+vec4 unmix_known_background(vec4 color, uint layer)
+{
+	vec3 k_srgb = hsv_to_rgb(vec3(LAYER.chroma_key.hsv_min_h, LAYER.chroma_key.hsv_min_s, LAYER.chroma_key.hsv_min_v));
+	vec3 k = k_do_color_correction ? from_srgb_to_linear(k_srgb) : k_srgb;
+	vec3 p = color.rgb;
+	float a = 0.0;
+	for (int c = 0; c < 3; c++) {
+		// Only channels with headroom: SteamVR's magenta is 253, and 2/255 of headroom turns rounding into opacity.
+		if (p[c] > k[c] && 1.0 - k[c] >= 0.1) {
+			a = max(a, (p[c] - k[c]) / (1.0 - k[c]));
+		}
+		if (p[c] < k[c] && k[c] >= 0.1) {
+			a = max(a, (k[c] - p[c]) / k[c]);
+		}
+	}
+	/*
+	 * Never less than a colour-range key would keep: one known background can't tell a dark panel from a dimmed
+	 * background, or purple from it; the range key keeps those (hsv_max: hue half-width, minimum s, minimum v).
+	 */
+	vec3 hsv = rgb_to_hsv(k_do_color_correction ? from_linear_to_srgb(p) : p);
+	float hw = LAYER.chroma_key.hsv_max_h;
+	float hd = hue_distance(hsv.x, fract(LAYER.chroma_key.hsv_min_h - hw), fract(LAYER.chroma_key.hsv_min_h + hw));
+	float sd = range_distance(hsv.y, LAYER.chroma_key.hsv_max_s, 1.01);
+	float vd = range_distance(hsv.z, LAYER.chroma_key.hsv_max_v, 1.01);
+	float range_alpha = clamp(pow(length(vec3(hd, sd, vd)), LAYER.chroma_key.despill), 0.0, 1.0);
+	a = clamp(max(a, range_alpha), 0.0, 1.0);
+	vec3 pm = clamp(p - (1.0 - a) * k, 0.0, 1.0);
+	return vec4(pm * color.a, a * color.a);
+}
+
 vec4 apply_chroma_key(vec4 color, uint layer)
 {
 	float curve = LAYER.chroma_key.curve;
 
+	if (curve < -0.5) {
+		return unmix_known_background(color, layer);
+	}
 	if (curve <= 0.0) {
 		return color; // Chroma key disabled
 	}

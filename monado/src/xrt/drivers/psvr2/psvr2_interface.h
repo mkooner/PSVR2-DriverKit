@@ -63,6 +63,26 @@ psvr2_get_slam_reset_count(struct xrt_device *xdev);
 typedef void (*psvr2_camera_image_cb)(void *user, const uint8_t *bc4_pair, size_t size, int64_t exposure_mono_ns);
 
 /*!
+ * A RelocPre packet from the headset (USB interface 9; room relocalisation data as Sony's driver gets it): @p packet
+ * the whole transfer (0x2C byte header, then the packet: features, a 640x640 picture, the camera, its model and pose
+ * at 0x2C + 0x9AE68), @p size its bytes, @p host_ns when it arrived (host monotonic clock). Called on the USB thread:
+ * copy what's needed and return.
+ *
+ * @ingroup drv_psvr2
+ */
+typedef void (*psvr2_reloc_cb)(void *user, const uint8_t *packet, size_t size, int64_t host_ns);
+
+/*!
+ * Receive the headset's RelocPre packets (NULL @p cb: stop). Turns the stream on (report 0xA subcommand 4, as Sony's
+ * driver does) and answers every packet "not relocalised" while a receiver is set: unanswered the headset sends one
+ * every 5 s, answered 10 a second. @p xdev must be a PS VR2 headset.
+ *
+ * @ingroup drv_psvr2
+ */
+void
+psvr2_set_reloc_callback(struct xrt_device *xdev, psvr2_reloc_cb cb, void *user);
+
+/*!
  * Receive the bottom camera images (NULL @p cb: stop). @p xdev must be a PS VR2 headset.
  *
  * @ingroup drv_psvr2
