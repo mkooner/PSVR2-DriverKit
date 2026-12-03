@@ -82,6 +82,16 @@ constexpr double kSlowDegPerS = 50.0;
 #define OVRN_RELOC_NEED_LOCATED 12
 #endif
 constexpr int kNeedLocated = OVRN_RELOC_NEED_LOCATED;
+/*!
+ * Fewer packets will do when they agree more tightly: 8 within 2 deg. A desk session (2026-12-02 21:41) against a map
+ * with desk views located 10 within 1.5 deg in its 42 s, and that answer agreed to 0.6 deg with the turn measured
+ * directly between two desk sessions' pictures; a session's scattered matches against a map without its views
+ * (17-35 deg) stay far from 2 deg.
+ */
+constexpr int kNeedLocatedTight = 8;
+//! Below this many located packets the answer is their median, not the joint fit (see try_recognise).
+constexpr size_t kJointFitPackets = 20;
+constexpr double kTightSpreadDeg = 2.0;
 constexpr size_t kMaxPoints = 120000;
 //! The saved map with every session's points added (oldest dropped past this).
 constexpr size_t kMaxMapPoints = 250000;
@@ -734,11 +744,11 @@ private:
 			}
 			RLOG("Room recognition: %zu located so far, their turns (deg):%s\n", m_located.size(), turns.c_str());
 		}
-		if (!m_S_ok || m_S_pairs < kNeedPairs || (int)m_located.size() < kNeedLocated) {
+		if (!m_S_ok || m_S_pairs < kNeedPairs || (int)m_located.size() < kNeedLocatedTight) {
 			return;
 		}
-		if (m_located_at_fit > 0 && m_located.size() < m_located_at_fit + kRefitEvery) {
-			return; // fitted again with every kRefitEvery more
+		if (m_have_answer && m_located.size() < m_located_at_fit + kRefitEvery) {
+			return; // refined with every kRefitEvery more (before the first answer: with every new one)
 		}
 		m_located_at_fit = m_located.size();
 		std::vector<double> yaws, xs, ys, zs;
@@ -760,6 +770,9 @@ private:
 			dev.push_back(std::abs(a - yaw0) * 180 / M_PI);
 		}
 		const double mad = median(dev);
+		if ((int)m_located.size() < kNeedLocated && mad > kTightSpreadDeg) {
+			return; // fewer than kNeedLocated: only if they agree tightly
+		}
 		if (mad > 2.5) {
 			if (m_located.size() % 10 == 0) {
 				RLOG("Room recognition: %zu packets located, they don't agree yet (yaw spread %.1f deg)\n",
@@ -836,6 +849,35 @@ private:
 				break;
 			}
 		}
+		/*
+		 * With few packets the joint fit can be pulled off by a couple with many points (2026-12-02 21:41 replay: 9
+		 * packets, joint fit 40.2 deg, the packets 45-46 deg, the session's placement from 22 packets 47.1 deg): below
+		 * kJointFitPackets, or when it strays from the packets by more than 2 deg, the median of their own answers.
+		 */
+		{
+			std::vector<double> cy, cx, cyy, cz;
+			for (size_t i = 0; i < m_located.size(); i++) {
+				if (dev[i] > 3 * std::max(mad, 0.5)) {
+					continue;
+				}
+				const M4 T = candidate(m_located[i]);
+				cy.push_back(yaws[i]);
+				cx.push_back(T(0, 3));
+				cyy.push_back(T(1, 3));
+				cz.push_back(T(2, 3));
+			}
+			const double ym = median(cy);
+			const double stray = std::abs(std::remainder(p[0] - ym, 2 * M_PI)) * 180 / M_PI;
+			if (m_located.size() < kJointFitPackets || stray > 2.0) {
+				if (stray > 2.0 && m_located.size() >= kJointFitPackets) {
+					RLOG("Room recognition: the joint fit strays %.1f deg from the packets: their median used\n", stray);
+				}
+				p[0] = ym;
+				p[1] = median(cx);
+				p[2] = median(cyy);
+				p[3] = median(cz);
+			}
+		}
 		residuals(p, r0);
 		std::vector<double> e;
 		for (size_t n = 0; n < r0.size() / 2; n++) {
@@ -843,8 +885,10 @@ private:
 		}
 		const double reproj = median(e);
 		if (reproj > kMaxReprojPx) {
-			RLOG("Room recognition: %zu packets located, the fit isn't good enough yet (%.1f px median)\n",
-			     m_located.size(), reproj);
+			if (m_located.size() % 5 == 0) {
+				RLOG("Room recognition: %zu packets located, the fit isn't good enough yet (%.1f px median)\n",
+				     m_located.size(), reproj);
+			}
 			return;
 		}
 		if (m_have_answer) {
