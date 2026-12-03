@@ -97,8 +97,40 @@ struct cs_model_info
 	float imu_up_tolerance_rad;
 };
 
+/*!
+ * Why one search's candidate poses were turned down, and the closest one (most LEDs matched), for the tracker's loss
+ * log (Camera::lossNote): a search that finds nothing otherwise leaves no trace of what it saw. Plain counters, reset
+ * by every search; costs an increment per candidate.
+ */
+enum cs_miss_reason
+{
+	CS_MISS_FEW_LEDS = 0,  //!< Fewer LEDs matched than a pose needs (3, or the model's minimum).
+	CS_MISS_ERROR,         //!< Enough LEDs, but they sit too far from the blobs (error per LED).
+	CS_MISS_EXTRA_BLOBS,   //!< Enough LEDs and a good fit, but too many unmatched blobs in the device's area.
+	CS_MISS_OFF_PRIOR,     //!< Off the predicted pose, and too few LEDs to be taken without it.
+	CS_MISS_OTHER,
+	CS_MISS_COUNT,
+};
+
+struct cs_search_diag
+{
+	uint32_t candidate_blobs; //!< Blobs the search could use: unlabelled or this device's.
+	uint32_t rej_range;       //!< Candidates nearer or further than a device can be.
+	uint32_t rej_gravity;     //!< ... off the device's gravity.
+	uint32_t rej_imu_up;      //!< ... whose up disagrees with the device IMU.
+	uint32_t rej_no_leds;     //!< ... with no LED projecting onto the picture.
+	uint32_t miss[CS_MISS_COUNT];
+	bool have_best_miss;
+	enum cs_miss_reason best_miss_reason;
+	uint32_t best_miss_matched, best_miss_visible, best_miss_unmatched;
+	float best_miss_error_per_led;
+};
+
 struct correspondence_search
 {
+	//! Why the last search's candidates failed (see cs_search_diag).
+	struct cs_search_diag diag;
+
 	const enum u_logging_level *ct_log_level;
 
 	//! Nearest-first device ranking for the pose metrics (see pose_metrics_match_pose_to_blobs_ranked), if valid.
