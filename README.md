@@ -10,6 +10,7 @@ Everything runs as native Linux code: no Windows, Wine or Sony Windows driver un
 and Sense drivers serve both SteamVR games and native OpenXR apps.
 
 **[Download the latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest)** ·
+**[Website: PSVR2 Linux driver documentation](https://mkooner.github.io/PSVR2-DriverKit/)** ·
 [Installation guide](docs/psvr2-installation.md) · [Compatibility](docs/compatibility.md) ·
 [Troubleshooting](docs/troubleshooting.md) · [Report a problem](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose)
 
