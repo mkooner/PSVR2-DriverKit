@@ -471,6 +471,34 @@ public: // Fields
 	{
 		std::optional<DeviceLastPose> last_known_pose;
 	} locked_data;
+
+	/*!
+	 * Loss log (loss_note_search / loss_note_accepted in t_constellation_tracker.cpp): what the accepted poses looked
+	 * like before this device was lost, and what the searches saw while it was. A user's log (samuel 2026-12-02) had
+	 * 15 of 16 losses with the controller in view and its LEDs lit at the right timing, and the tracker report only
+	 * said "searches 2394 found 0". Under data_lock; logged once at the start, every 5 s, and at the end of a loss.
+	 */
+	struct LossDiag
+	{
+		static constexpr uint32_t kCams = 8;
+		// Accepted poses: running averages (last ~5) and the last one's camera and path.
+		bool have_good{false};
+		float good_matched{0}, good_visible{0}, good_unmatched{0}, good_err{0};
+		uint32_t good_cam{0};
+		bool good_fast{false};
+		int64_t cam_accept_ns[kCams]{};
+		// The loss in progress.
+		bool active{false};
+		int64_t since_ns{0}, last_log_ns{0};
+		uint64_t searches[kCams]{}, blobs[kCams]{}, free_blobs[kCams]{};
+		uint64_t unsynced_skips{0}, no_prior{0};
+		uint64_t rej_range{0}, rej_gravity{0}, rej_imu_up{0}, rej_no_leds{0};
+		uint64_t miss[CS_MISS_COUNT]{};
+		bool have_best{false};
+		cs_miss_reason best_reason{CS_MISS_OTHER};
+		uint32_t best_matched{0}, best_visible{0}, best_unmatched{0}, best_cam{0};
+		float best_err{0};
+	} loss;
 	// clang-format on
 
 public: // Methods
