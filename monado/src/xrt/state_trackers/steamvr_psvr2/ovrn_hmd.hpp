@@ -224,6 +224,7 @@ public:
 		if (!m_backgroundStarted && vr::VRSettings() != nullptr) {
 			m_backgroundStarted = true;
 			restoreSetting();
+			restoreSetupRoomView(); // a session that ended during room setup
 			m_background.start(&m_settings); // also without direct mode: an earlier session may have had it
 		}
 		if (m_backgroundStarted) {
@@ -245,6 +246,82 @@ public:
 		if (m_settingNoted) {
 			restoreSetting();
 		}
+		restoreSetupRoomView();
+	}
+
+	/*!
+	 * SteamVR's room setup step (RunFrame thread): event 809, which SteamVR's dashboard sends with every step through
+	 * CVRChaperoneClient::NotifyRoomSetupStep (vrclient 2.19: data u32 step, then a flag; 806 goes the same way and
+	 * reaches the driver). Steps (dashboard's systemui.js): 0 closed, 6 its automatic floor detection (5 s, not the
+	 * user's setup), others the user's room setup (1 recentre, 4 circle, 5 drawn, 7 painting). While it's open the
+	 * camera picture is on, as on the Steam Frame (the user can't map a room without seeing it), and what SteamVR draws
+	 * over it shows (direct mode: DirectRoom::roomSetup); closed, the room goes back to the user's choice.
+	 */
+	void
+	roomSetupStep(uint32_t step, int64_t now)
+	{
+		const bool open = step != 0 && step != 6;
+		if (step != m_roomSetupStep) {
+			m_roomSetupStep = step;
+			log("ovrn: SteamVR's room setup step %u (%s)\n", step,
+			    open ? "room setup open: camera picture on" : step == 6 ? "its automatic floor detection" : "closed");
+		}
+		if (open == m_roomSetupOpen) {
+			return;
+		}
+		m_roomSetupOpen = open;
+		if (m_camera) {
+			m_camera->setRoomSetup(open, now); // its picture rate during setup
+		}
+		if (directRoom()) {
+			m_direct->room.setRoomSetup(open);
+			applyDirectRoom(open ? "room setup open" : "room setup closed");
+		} else if (m_camera) {
+			setupRoomView(open);
+		}
+	}
+
+	/*!
+	 * Without direct mode SteamVR draws the camera picture itself: its Room View setting on while room setup is open,
+	 * only if it was off, and off again after. A note in our settings section puts it back at the next start if the
+	 * session ends in between.
+	 */
+	void
+	setupRoomView(bool open)
+	{
+		if (vr::VRSettings() == nullptr) {
+			return;
+		}
+		if (open) {
+			vr::EVRSettingsError e = vr::VRSettingsError_None;
+			const bool on = vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, kRoomViewSetting, &e);
+			if (e != vr::VRSettingsError_None || on) {
+				return; // on already (the user's), or not in this SteamVR
+			}
+			m_settings.setBool(kOwnSection, kSetupNote, true);
+			vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, true);
+			m_setupRoomView = true;
+			log("ovrn: SteamVR's Room View on for the room setup\n");
+		} else if (m_setupRoomView) {
+			restoreSetupRoomView();
+		}
+	}
+
+	//! Puts back SteamVR's Room View setting setupRoomView turned on (this session or one that ended during setup).
+	void
+	restoreSetupRoomView()
+	{
+		bool there = false;
+		if (m_setupRoomView || (m_settings.getBool(kOwnSection, kSetupNote, &there) && there)) {
+			if (vr::VRSettings() != nullptr) {
+				vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, false);
+			}
+			m_settings.remove(kOwnSection, kSetupNote);
+			if (m_setupRoomView) {
+				log("ovrn: SteamVR's Room View off again after the room setup\n");
+			}
+			m_setupRoomView = false;
+		}
 	}
 
 	//! The headset's button in direct mode, before the hands' (RunFrame thread). @p hands: a bare hand is in use.
@@ -254,7 +331,7 @@ public:
 		// OVRN_HEAD_BUTTON=off: there's no button.
 		if (directRoom() && m_buttonHandle != vr::k_ulInvalidInputComponentHandle &&
 		    m_directButton.update(m_backend->headButton(), hands, now)) {
-			setDirectRoom(!m_direct->room.wanted(), hands ? "headset button held" : "headset button");
+			setDirectRoom(!m_directUser, hands ? "headset button held" : "headset button");
 		}
 	}
 
@@ -294,23 +371,32 @@ public:
 		}
 	}
 
+	//! The user's choice for the room (button, SteamVR's Room View setting, a game's Room View; RunFrame thread).
 	void
 	setDirectRoom(bool on, const char *why)
 	{
-		on = on && m_directCamera;
+		m_directUser = on && m_directCamera;
+		applyDirectRoom(why);
+		showSetting();
+	}
+
+	//! The room shows while the user wants it or SteamVR's room setup is open (camera allowed either way).
+	void
+	applyDirectRoom(const char *why)
+	{
+		const bool on = (m_directUser || m_roomSetupOpen) && m_directCamera;
 		if (on == m_direct->room.wanted()) {
 			return;
 		}
 		m_direct->room.setWanted(on);
 		log("ovrn: room %s (direct mode, %s)\n", on ? "on" : "off", why);
-		showSetting();
 	}
 
 	//! The dashboard's button shows this setting while there's no game (in a game there's nothing to set).
 	void
 	showSetting()
 	{
-		const bool on = m_direct->room.wanted();
+		const bool on = m_directUser; // the user's choice, never the room setup's
 		if (!m_directPage || m_scene || vr::VRSettings() == nullptr || m_directSetting == (int)on) {
 			return;
 		}
@@ -1057,6 +1143,11 @@ private:
 	static constexpr const char *kRoomViewSetting = "enableConstructRoomView";
 	static constexpr const char *kSettingNote = "roomViewSettingSet";
 	static constexpr const char *kSettingValue = "room_roomViewSetting";
+	static constexpr const char *kSetupNote = "roomViewForRoomSetup"; //!< setupRoomView turned Room View on
+	bool m_directUser = false;    //!< (RunFrame thread) the user's choice for the room in direct mode
+	bool m_roomSetupOpen = false; //!< (RunFrame thread) SteamVR's room setup is open (roomSetupStep)
+	uint32_t m_roomSetupStep = 0; //!< (RunFrame thread) its last step
+	bool m_setupRoomView = false; //!< (RunFrame thread) setupRoomView turned SteamVR's Room View on
 	DirectButton m_directButton;  //!< (RunFrame thread)
 	bool m_directPage = false;    //!< SteamVR's Camera settings are offered (directCameraPage)
 	bool m_directCamera = true;   //!< (RunFrame thread) SteamVR's "Enable camera"

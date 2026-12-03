@@ -310,3 +310,108 @@ ovrd_room_load(const std::string &path, struct ovrd_room_anchor *out);
 //! Save the room atomically (temporary file, fsync, rename).
 bool
 ovrd_room_save(const std::string &path, const struct ovrd_room_anchor &room);
+
+
+/*
+ *
+ * The playspace as the Steam Frame's PC driver hands it over (driver_vrlink.so, SteamVR 2.19, 2026-12-02): the whole
+ * universe as JSON in Prop_DriverProvidedChaperoneJson_String plus its id in Prop_CurrentUniverseId_Uint64, already
+ * placed in this session's tracking frame; poses are not moved. A universe keeps its walls and play area relative to
+ * its origins (standing, seated, setup_standing2: translation + yaw in the tracking frame), so placing it somewhere
+ * else only changes the origins.
+ *
+ */
+
+/*!
+ * Universe @p universe_json (one entry of a chaperone file's "universes") moved by @p T (a turn about +Y, then a shift,
+ * in the tracking frame). An origin in SteamVR's universe JSON is {translation t, yaw a} with a point q relative to it
+ * at R_y(a) q - t in the tracking frame: t is the shift from the tracking frame to the origin, minus its position
+ * (handing over t = +0.5 put SteamVR's origin at x = -0.5, 2026-12-02 14:01; its path matrix is [R_y(-a) | R_y(-a) t]).
+ * So moving by T = (R, p) gives t' = R t - p and a' = a + turn; walls and play area stay as they are (relative to the
+ * origins). @p id replaces the universe id (nullptr: keep). Empty if the JSON isn't a universe object.
+ */
+std::string
+ovrd_room_universe_placed(const std::string &universe_json, const struct ovrd_room_transform &T, const char *id);
+
+//! A universe with a @p size m square play area around the origin (0: no walls), as the driver's default.
+std::string
+ovrd_room_square_universe(const char *id, float size);
+
+/*!
+ * Whether two universes are the same playspace: the same keys and numbers within @p tolerance (walls, play area,
+ * origins, yaw; -pi and pi are one yaw), "time" and "universeID" ignored. A playspace read back from SteamVR's paths
+ * comes with float rounding and a universe id of its own, and must not count as a new one.
+ */
+bool
+ovrd_room_universes_match(const std::string &a_json, const std::string &b_json, double tolerance = 1e-3);
+
+/*!
+ * A universe from SteamVR's playspace paths (kept there when a driver provides the chaperone): @p standing and
+ * @p seated (nullptr: as standing) the origins as SteamVR's 3x4 row-major path matrices ([R_y(-yaw) | R_y(-yaw) t] for
+ * an origin at translation t, turned by yaw; measured 2026-12-02), @p play_area
+ * width and depth (nullptr: none), @p perimeter the walls' floor corners as x, z pairs relative to the standing
+ * origin (closed; each pair of neighbours becomes a wall floor to 2.43 m, as SteamVR stores walls). @p quads, if
+ * not empty, are the walls as they are (12 floats each: four corners x y z), and @p perimeter_xz is ignored.
+ * @p setup_standing (nullptr: none), the play area's centre when the driver gives the standing origin (OpenVR driver
+ * docs, "Chaperone"), becomes "setup_standing2".
+ */
+std::string
+ovrd_room_universe_from_paths(const char *id,
+                              const float standing[12],
+                              const float *seated,
+                              const float *play_area,
+                              const std::vector<float> &perimeter_xz,
+                              const std::vector<float> &quads = {},
+                              const float *setup_standing = nullptr);
+
+/*!
+ * Universe @p universe_json with its standing origin set to its setup-standing origin, the walls unchanged, no separate
+ * setup-standing origin. After a Playspace Setup commit with a driver-given standing origin, SteamVR's walls are
+ * relative to the setup-standing origin (2026-12-02 15:35/15:36: placed that way they lie 10 cm, the brush radius,
+ * outside the user's laser trace on both commits; relative to the standing origin 0.5-1.3 m off), but SteamVR shows
+ * them relative to the standing origin: turned and moved (the user's "worst result"). With the two origins the same,
+ * shown and stored agree. Unchanged (copy) without a setup-standing origin; empty if unreadable.
+ */
+std::string
+ovrd_room_universe_recentred(const std::string &universe_json);
+
+//! The largest rectangle inside a floor outline (ovrd_room_largest_box).
+struct ovrd_room_box
+{
+	bool found = false;
+	float width = 0, depth = 0; //!< along the box's x and z axes, m
+	float centre_x = 0, centre_z = 0;
+	float turn = 0; //!< the box's x axis is R_y(turn) x (radians, -pi/4..pi/4)
+};
+
+/*!
+ * The largest rectangle that lies wholly inside the closed floor outline @p xz (x, z pairs, even-odd inside), at least
+ * 1 m a side as SteamVR's own (none found if there's no room for one), any angle: 1 degree steps, 2 cm cells, each cell at least its half diagonal from the outline (guaranteed inside, up to
+ * 2 cm smaller than exact). Of the two ways to name its sides, the one turned least (|turn| <= 45 degrees).
+ */
+struct ovrd_room_box
+ovrd_room_largest_box(const std::vector<float> &xz);
+
+/*!
+ * Universe @p universe_json with SteamVR's play area replaced by the largest rectangle inside its walls: SteamVR's
+ * Playspace Setup makes the play area the largest rectangle centred on the head where drawing started, turned as the
+ * head faced, at least 1 m a side (all 8 commits of 2026-12-02), so a long room drawn at an angle got a 1 x 1 m square
+ * (P8: 1.00 m2 of a 3.07 m2 boundary; the fitted box 2.28 x 1.14 m). SteamVR centres the play area on the standing
+ * origin, so that moves to the box's centre and turns with it; the walls are re-expressed around it and stay where
+ * they are in the tracking frame. Unchanged (copy) when the box isn't larger than SteamVR's play area (an open stroke:
+ * a strip has no room for one); @p out_box (may be nullptr) gets the box found. Empty if unreadable.
+ */
+std::string
+ovrd_room_universe_boxed(const std::string &universe_json, struct ovrd_room_box *out_box = nullptr);
+
+//! A chaperone_info document (version 5) with the one universe @p universe_json, for the JSON property.
+std::string
+ovrd_room_chaperone_document(const std::string &universe_json);
+
+//! The saved playspace: the universe JSON in the frame it was drawn in. False if missing or invalid.
+bool
+ovrd_room_load_playspace(const std::string &path, std::string *out_universe_json);
+
+//! Save the playspace atomically; @p frame says which frame it is in (for the file's readers).
+bool
+ovrd_room_save_playspace(const std::string &path, const std::string &universe_json, const char *frame);

@@ -93,11 +93,36 @@ static_assert(sizeof(void *) != 8 || offsetof(PathWrite, path_string) == 40, "Pa
  * Path properties (version "IVRPaths_001"): values such as "/width" or "/frame_sequence" set on a queue or a block,
  * by path name.
  */
+//! One property read for Paths::ReadPathBatch (OpenVR's PathRead_t, openvr_capi.h: 40 bytes on 64-bit). The type tag,
+//! required size and error come back.
+struct PathRead
+{
+	PathHandle path;
+	void *buffer;
+	uint32_t buffer_bytes;
+	vr::PropertyTypeTag_t tag;
+	uint32_t required_bytes;
+	vr::ETrackedPropertyError error;
+	char *path_string;
+};
+
+static_assert(sizeof(void *) != 8 || sizeof(PathRead) == 40, "PathRead must match SteamVR's layout");
+static_assert(sizeof(void *) != 8 || offsetof(PathRead, tag) == 20, "PathRead must match SteamVR's layout");
+static_assert(sizeof(void *) != 8 || offsetof(PathRead, error) == 28, "PathRead must match SteamVR's layout");
+
+/*!
+ * The container SteamVR keeps its playspace paths on ("/chaperone/standing/transform", "/chaperone/perimeter", ...):
+ * vrserver 2.19's CVRChaperoneServer reads them with ReadPathBatch(0x600000003, ...) (disassembly, 2026-12-02). With
+ * a driver-provided chaperone, SteamVR keeps a committed playspace only there ("Failed to presiste chaperone data but
+ * still proceed to update VRPaths").
+ */
+inline constexpr vr::PropertyContainerHandle_t kChaperonePathContainer = 0x600000003ull;
+
 class Paths
 {
 public:
-	virtual void
-	unused_read_path_batch() = 0;
+	virtual vr::ETrackedPropertyError
+	ReadPathBatch(vr::PropertyContainerHandle_t container, PathRead *reads, uint32_t count) = 0;
 	virtual vr::ETrackedPropertyError
 	WritePathBatch(vr::PropertyContainerHandle_t container, PathWrite *writes, uint32_t count) = 0;
 	virtual vr::ETrackedPropertyError
@@ -125,6 +150,37 @@ tag_of(double)
 	return vr::k_unDoublePropertyTag;
 }
 } // namespace detail
+
+//! Reads one path property into @p buffer: the error, with the type tag and the size it needs.
+inline vr::ETrackedPropertyError
+read_path(Paths *paths,
+          vr::PropertyContainerHandle_t container,
+          const char *path,
+          void *buffer,
+          uint32_t buffer_bytes,
+          vr::PropertyTypeTag_t *out_tag,
+          uint32_t *out_required)
+{
+	*out_tag = 0;
+	*out_required = 0;
+	if (paths == nullptr) {
+		return vr::TrackedProp_NotYetAvailable;
+	}
+	PathHandle handle = 0;
+	vr::ETrackedPropertyError e = paths->StringToHandle(&handle, path);
+	if (e != vr::TrackedProp_Success) {
+		return e;
+	}
+	PathRead r = {};
+	r.path = handle;
+	r.buffer = buffer;
+	r.buffer_bytes = buffer_bytes;
+	// r.error starts as Success, as in every read that worked (2026-12-02); a failed batch the entry doesn't report counts.
+	const vr::ETrackedPropertyError batch = paths->ReadPathBatch(container, &r, 1);
+	*out_tag = r.tag;
+	*out_required = r.required_bytes;
+	return batch != vr::TrackedProp_Success && r.error == vr::TrackedProp_Success ? batch : r.error;
+}
 
 //! Sets one path property (e.g. "/frame_sequence") on a queue or block; silently nothing without the interface.
 template <typename T>

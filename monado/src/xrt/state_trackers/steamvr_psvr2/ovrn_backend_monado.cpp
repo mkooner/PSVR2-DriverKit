@@ -16,6 +16,11 @@
 
 // The room calibration (ovrn_room*, from the previous plugin, removed 2026-11-18): the saved room and its files stay valid.
 #include "ovrn_room_state.hpp"
+#ifdef OVRN_HAVE_ROOM_RECOGNITION
+#include "ovrn_reloc.hpp"
+#include "util/u_file.h"
+#endif
+#include "ovrn_steamvr_internal.hpp"
 #include "ovrn_direct_mode.hpp"
 #include "xrt/xrt_session.h"
 
@@ -68,6 +73,18 @@
 // and looked twice as bad; 140 otherwise). psvr2-test/launch-steamvr.sh SCALE=<%> overrides it.
 DEBUG_GET_ONCE_NUM_OPTION(ovrn_scale_percentage, "XRT_COMPOSITOR_SCALE_PERCENTAGE", 0)
 //! Monado's switch for its simulated system: the only case the backend takes a headset that isn't a PS VR2.
+/*!
+ * Playspace trace (OVRN_PLAYSPACE_TRACE=1): every 33 ms the head, both controllers' grip and aim poses and triggers,
+ * and once a second SteamVR's standing and setup-standing origins, to see what Playspace Setup draws from
+ * (psvr2-test analysis replays the laser onto the floor against the committed walls).
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(ovrn_playspace_trace, "OVRN_PLAYSPACE_TRACE", false)
+/*!
+ * Room recognition (a saved playspace placed where it was drawn, ovrn_reloc.hpp), on unless OVRN_ROOM_RECOGNITION=0.
+ * Unrecognised, the default square stays, as without it. It recognised the room in replays of sessions that looked
+ * around the same way, not yet in the user's later live sessions (2026-12-02 21:16-21:41: 0 packets located).
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(ovrn_room_recognition, "OVRN_ROOM_RECOGNITION", true)
 DEBUG_GET_ONCE_BOOL_OPTION(ovrn_simulated_enable, "SIMULATED_ENABLE", false)
 // Seconds from vsync to photons / from photons to vblank (-1: 0.00136 / 0.0103 for the PS VR2, the values Sony's
 // driver logs: "VsyncToPhotons: 0.001360, PhotonsToVblank: 0.010300", vrserver.txt 2026-11-17).
@@ -227,17 +244,12 @@ public:
 		setenv("PSVR2_ACCEL_FUSION", "1", 0);
 		ovrd_log_init(vr::VRDriverLog());
 		/*
-		 * The room, before any device is added: SteamVR's own chaperone file, in universes of our own (Sony's driver
-		 * reads SteamVR's file too, it doesn't give SteamVR one). Until 2026-11-19 the driver published its own file
-		 * (<config>/monado_psvr2/chaperone_info.vrchap) as Prop_DriverProvidedChaperonePath_String: SteamVR read it,
-		 * but every Room Setup save failed ("[CVRChaperoneServer] Failed to presiste chaperone data", in every session
-		 * with a commit), so drawn rooms were lost; SteamVR saves its own file fine. A room drawn in the old file is
-		 * copied over once and the old file renamed. Universe kSessionUniverse is this session's frame (the
-		 * headset starts a new tracking world at every start: all 26 recordings of 2026-11-18 began at 0 0 0), with
-		 * a square play area around the start (PLAY_AREA, the DriverKit's default play area; 0: none);
-		 * kRoomUniverse is the saved room, active once a floor capture anchors it: the same default square until a
-		 * room is drawn in Room Setup, which then replaces it and is kept (the default play area as ALVR sets one;
-		 * the DriverKit's "Set Default Play Area" takes the drawn room out again, 2026-11-19).
+		 * The room, before any device is added: playspace mode (see OvrdRoom::init), the playspace handed to SteamVR as
+		 * JSON as the Steam Frame's PC driver does, SteamVR's own chaperone file left alone. Before that (until
+		 * 2026-12-02) the driver kept rooms in SteamVR's file in universes of its own (kSessionUniverse for this
+		 * session, kRoomUniverse once a floor capture anchored the room); and until 2026-11-19 in a file of its own
+		 * (<config>/monado_psvr2/chaperone_info.vrchap), which SteamVR couldn't save Room Setup's result into ("Failed
+		 * to presiste chaperone data"). A room left in that old file is still copied into SteamVR's once, below.
 		 */
 		const std::string global = ovrd_room_chaperone_path();
 		if (!global.empty()) {
@@ -255,7 +267,8 @@ public:
 		}
 		const float play_area = debug_get_float_option_ovrn_play_area_size();
 		// Empty path: the room code uses SteamVR's own file (openvrpaths.vrpath's config folder).
-		m_room.init(play_area, play_area, std::string(), kRoomUniverse, kSessionUniverse);
+		// Playspace mode: the playspace handed to SteamVR as the Steam Frame's PC driver does (see OvrdRoom::init).
+		m_room.init(play_area, play_area, std::string(), kRoomUniverse, kSessionUniverse, true);
 		m_handTrackingWanted = driverkitSetting("HAND_TRACKING") == "1";
 #ifdef XRT_BUILD_DRIVER_PSVR2
 		psvr2_hand_tracking_want(m_handTrackingWanted);
@@ -331,6 +344,7 @@ public:
 		struct xrt_vec3 offset = {0, 0, 0};
 		u_builder_setup_tracking_origins(m_head, NULL, m_hand[0], m_hand[1], NULL, &offset);
 		m_room.set_hmd(m_head);
+		startRoomRecognition();
 		for (int i = 0; i < 2; i++) {
 			struct xrt_device *h = m_hand[i];
 			if (h != NULL && h->name != XRT_DEVICE_PSSENSE) {
@@ -381,6 +395,7 @@ public:
 				sense.push_back(x->serial);
 			}
 		}
+		stopRoomRecognition(); // before the headset goes: it saves this session's map
 		// Direct mode's threads and images, then Monado's compositor, before the devices it shows the head of.
 		m_direct.reset();
 		stopDirectModeCompositor();
@@ -1069,6 +1084,9 @@ public:
 	std::string
 	chaperoneJson() override
 	{
+		if (m_room.playspace()) {
+			return m_room.playspace_json();
+		}
 		const float size = debug_get_float_option_ovrn_play_area_size();
 		if (m_room.enabled() || size <= 0.0f) {
 			return std::string();
@@ -1120,6 +1138,7 @@ public:
 		}
 		m_headPresses += (m_headButton && !was_down) ? 1 : 0;
 		roomCaptureFrame(now);
+		playspaceTrace(now);
 		m_room.run_frame(now);
 		promptFrame(now);
 		if (now - m_lastDeviceLogNs > 30 * U_TIME_1S_IN_NS) {
@@ -1128,8 +1147,14 @@ public:
 		}
 	}
 
-	std::string
+	uint64_t
+	chaperoneVersion() override
+	{
+		return m_room.playspace() ? m_room.playspace_version() : 0;
+	}
+
 	//! None: SteamVR keeps the rooms in its own file (see start()).
+	std::string
 	chaperonePath() override
 	{
 		return std::string();
@@ -1223,7 +1248,288 @@ public:
 			}
 		} else if (event_type == vr::VREvent_ChaperoneRoomSetupCommitted) {
 			m_room.room_setup_committed();
+			/*
+			 * Only on a commit: SteamVR also resets the standing origin (808) whenever it reloads a playspace we hand
+			 * it, mid-way through moving it; reading on 808 saved those in-between states and handed them back, 1160
+			 * times in 20 s (2026-12-02 14:01:44, the dashboard flickered). A floor height change commits too.
+			 */
+			readPlayspacePaths("Playspace Setup committed");
 		}
+	}
+
+	//! OVRN_PLAYSPACE_TRACE: see the option. RunFrame thread.
+	void
+	playspaceTrace(int64_t now)
+	{
+		if (!debug_get_bool_option_ovrn_playspace_trace() || now - m_traceNs < 33 * U_TIME_1MS_IN_NS) {
+			return;
+		}
+		m_traceNs = now;
+		auto pose = [&](struct xrt_device *d, enum xrt_input_name name, char *out, size_t n) {
+			struct xrt_space_relation r = XRT_SPACE_RELATION_ZERO;
+			if (d == NULL || xrt_device_get_tracked_pose(d, name, now, &r) != XRT_SUCCESS) {
+				snprintf(out, n, "-");
+				return;
+			}
+			struct xrt_relation_chain chain = {};
+			m_relation_chain_push_relation(&chain, &r);
+			m_relation_chain_push_pose_if_not_identity(&chain, &d->tracking_origin->initial_offset);
+			m_relation_chain_resolve(&chain, &r);
+			const struct xrt_pose &p = r.pose;
+			snprintf(out, n, "%.4f %.4f %.4f %.5f %.5f %.5f %.5f%s", p.position.x, p.position.y, p.position.z,
+			         p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w,
+			         (r.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) ? "" : " u");
+		};
+		char head[160], g[2][160] = {}, a[2][160] = {};
+		float trig[2] = {-1, -1};
+		pose(m_head, XRT_INPUT_GENERIC_HEAD_POSE, head, sizeof(head));
+		for (int i = 0; i < 2; i++) {
+#ifdef XRT_BUILD_DRIVER_PSSENSE
+			struct xrt_device *hand = m_hand[i];
+			pose(hand, XRT_INPUT_PSSENSE_GRIP_POSE, g[i], sizeof(g[i]));
+			pose(hand, XRT_INPUT_PSSENSE_AIM_POSE, a[i], sizeof(a[i]));
+			for (uint32_t k = 0; hand != NULL && k < hand->input_count; k++) {
+				if (hand->inputs[k].name == XRT_INPUT_PSSENSE_TRIGGER_VALUE) {
+					trig[i] = hand->inputs[k].value.vec1.x;
+				}
+			}
+#endif
+		}
+		// The pose SteamVR gets for each controller (its root; SteamVR's laser is it plus the model's "tip").
+		char root[2][160] = {};
+		for (int i = 0; i < 2; i++) {
+			TrackedPose t;
+			if (!controllerPose((Hand)i, now, &t) || !t.orientation_valid) {
+				snprintf(root[i], sizeof(root[i]), "-");
+				continue;
+			}
+			snprintf(root[i], sizeof(root[i]), "%.4f %.4f %.4f %.5f %.5f %.5f %.5f%s", t.pose.position.x,
+			         t.pose.position.y, t.pose.position.z, t.pose.orientation.x, t.pose.orientation.y,
+			         t.pose.orientation.z, t.pose.orientation.w, t.position_tracked ? "" : " u");
+		}
+		ovrd_log("Room: trace %.3f head %s | L grip %s aim %s trig %.2f | R grip %s aim %s trig %.2f | root L %s R %s\n",
+		         now / 1e9, head, g[0], a[0], trig[0], g[1], a[1], trig[1], root[0], root[1]);
+		if (now - m_traceOriginsNs > U_TIME_1S_IN_NS && m_room.playspace()) {
+			m_traceOriginsNs = now;
+			if (m_paths == nullptr) {
+				vr::EVRInitError e = vr::VRInitError_None;
+				m_paths = static_cast<steamvr::Paths *>(
+				    vr::VRDriverContext()->GetGenericInterface(steamvr::kPathsVersion, &e));
+			}
+			float st[12] = {}, su[12] = {};
+			vr::PropertyTypeTag_t tag = 0;
+			uint32_t need = 0;
+			const auto e1 = steamvr::read_path(m_paths, steamvr::kChaperonePathContainer,
+			                                   "/chaperone/standing/transform", st, sizeof(st), &tag, &need);
+			const auto e2 = steamvr::read_path(m_paths, steamvr::kChaperonePathContainer,
+			                                   "/chaperone/setup_standing/transform", su, sizeof(su), &tag, &need);
+			// SteamVR's path matrices as they are: translation R_y(-a) t and atan2(m02, m00) = -a for a universe origin
+			// {t, a} (see ovrd_room_universe_from_paths), not the origins' positions.
+			ovrd_log("Room: trace path matrices standing %d [%.3f %.3f %.3f angle %.1f] setup_standing %d [%.3f %.3f %.3f angle "
+			         "%.1f]\n",
+			         (int)e1, st[3], st[7], st[11], atan2f(st[2], st[0]) * 57.29578f, (int)e2, su[3], su[7], su[11],
+			         atan2f(su[2], su[0]) * 57.29578f);
+		}
+	}
+
+	/*!
+	 * Playspace mode: what SteamVR holds after a commit, from its playspace paths (with a driver-provided chaperone it
+	 * keeps a committed playspace only there, see steamvr::kChaperonePathContainer), to the room code. Nothing is
+	 * passed on unless the standing and setup-standing origins and the walls were all read: the walls are relative to
+	 * the setup-standing origin (2026-12-02), and a playspace without them would replace the user's boundary.
+	 */
+	void
+	readPlayspacePaths(const char *why)
+	{
+		if (!m_room.playspace()) {
+			return;
+		}
+		if (m_paths == nullptr) {
+			vr::EVRInitError e = vr::VRInitError_None;
+			m_paths = static_cast<steamvr::Paths *>(
+			    vr::VRDriverContext()->GetGenericInterface(steamvr::kPathsVersion, &e));
+			if (m_paths == nullptr) {
+				ovrd_log("Room: %s: SteamVR has no %s, can't read the playspace (%d); SteamVR keeps its own\n", why,
+				         steamvr::kPathsVersion, (int)e);
+				return;
+			}
+		}
+		const vr::PropertyContainerHandle_t c = steamvr::kChaperonePathContainer;
+		auto matrix = [&](const char *path, float m[12]) {
+			vr::PropertyTypeTag_t tag = 0;
+			uint32_t need = 0;
+			const auto e = steamvr::read_path(m_paths, c, path, m, 12 * sizeof(float), &tag, &need);
+			return e == vr::TrackedProp_Success && tag == vr::k_unHmdMatrix34PropertyTag;
+		};
+		float standing[12] = {}, seated[12] = {}, setup[12] = {}, area[2] = {};
+		const bool have_standing = matrix("/chaperone/standing/transform", standing);
+		const bool have_seated = matrix("/chaperone/seated/transform", seated);
+		const bool have_setup = matrix("/chaperone/setup_standing/transform", setup);
+		vr::PropertyTypeTag_t tag_pa = 0;
+		uint32_t need_pa = 0;
+		const bool have_area =
+		    steamvr::read_path(m_paths, c, "/chaperone/play_area", area, sizeof(area), &tag_pa, &need_pa) ==
+		        vr::TrackedProp_Success &&
+		    tag_pa == vr::k_unHmdVector2PropertyTag;
+		/*
+		 * The walls: SteamVR 2.19 gives /chaperone/perimeter as HmdQuad_t (tag 25, four corners x y z each), the
+		 * universe's collision_bounds as they are. Read again with the size SteamVR asks for if they don't fit.
+		 */
+		std::vector<float> per(8192);
+		vr::PropertyTypeTag_t tag_pe = 0;
+		uint32_t need_pe = 0;
+		auto e_pe = steamvr::read_path(m_paths, c, "/chaperone/perimeter", per.data(),
+		                               (uint32_t)(per.size() * sizeof(float)), &tag_pe, &need_pe);
+		if (e_pe == vr::TrackedProp_BufferTooSmall && need_pe > per.size() * sizeof(float)) {
+			per.resize(need_pe / sizeof(float) + 1);
+			e_pe = steamvr::read_path(m_paths, c, "/chaperone/perimeter", per.data(),
+			                          (uint32_t)(per.size() * sizeof(float)), &tag_pe, &need_pe);
+		}
+		std::vector<float> quads;
+		if (e_pe == vr::TrackedProp_Success && tag_pe == vr::k_unHmdQuadPropertyTag) {
+			const size_t floats = std::min(need_pe / sizeof(float), per.size());
+			quads.assign(per.begin(), per.begin() + floats / 12 * 12);
+		}
+		ovrd_log("Room: %s: SteamVR's playspace paths: standing %s, setup-standing %s, seated %s, play area %s "
+		         "(%.2f x %.2f m), walls %zu (error %d, type %u)\n",
+		         why, have_standing ? "read" : "MISSING", have_setup ? "read" : "MISSING", have_seated ? "read" : "missing",
+		         have_area ? "read" : "missing", area[0], area[1], quads.size() / 12, (int)e_pe, tag_pe);
+		if (debug_get_bool_option_ovrn_playspace_trace()) {
+			writeCommitDump(why, standing, seated, setup, area, quads);
+		}
+		if (!have_standing || !have_setup || quads.empty()) {
+			ovrd_log("Room: %s: not everything could be read: nothing saved or handed back, SteamVR keeps its own\n",
+			         why);
+			return;
+		}
+		const std::string id = std::to_string(kRoomUniverse);
+		const std::string u = ovrd_room_universe_from_paths(id.c_str(), standing, have_seated ? seated : nullptr,
+		                                                    have_area ? area : nullptr, std::vector<float>(), quads, setup);
+		m_room.playspace_from_steamvr(u, "SteamVR's playspace paths");
+#ifdef OVRN_HAVE_ROOM_RECOGNITION
+		ovrd_room_transform rfs;
+		if (m_room.take_map_save(&rfs)) {
+			std::lock_guard<std::mutex> lock(m_recogMutex);
+			if (m_recog) {
+				m_recog->save(rfs);
+			}
+		}
+#endif
+	}
+
+	/*!
+	 * Room recognition in playspace mode on a PS VR2 (ovrn_reloc.hpp): the headset's RelocPre packets build this
+	 * session's room map and locate the room in the one saved with the playspace; the room code places the playspace.
+	 */
+	void
+	startRoomRecognition()
+	{
+#if defined(OVRN_HAVE_ROOM_RECOGNITION) && defined(XRT_BUILD_DRIVER_PSVR2)
+		if (!m_room.playspace() || m_head == NULL || m_head->name != XRT_DEVICE_PSVR2) {
+			return;
+		}
+		if (!debug_get_bool_option_ovrn_room_recognition()) {
+			ovrd_log("Room recognition: off (OVRN_ROOM_RECOGNITION=0): a saved playspace isn't placed in later sessions\n");
+			return;
+		}
+		char path[1024];
+		u_file_get_path_in_config_dir("ovrd_room_map.bin", path, sizeof(path));
+		auto head = [this](int64_t ns, struct xrt_pose *out) {
+			struct xrt_device *d = m_head;
+			struct xrt_space_relation r = XRT_SPACE_RELATION_ZERO;
+			if (d == NULL || xrt_device_get_tracked_pose(d, XRT_INPUT_GENERIC_HEAD_POSE, ns, &r) != XRT_SUCCESS ||
+			    (r.relation_flags & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) == 0) {
+				return false;
+			}
+			// SteamVR's frame, as the playspace trace logs it (the head pose the 2026-12-02 fits used).
+			struct xrt_relation_chain chain = {};
+			m_relation_chain_push_relation(&chain, &r);
+			m_relation_chain_push_pose_if_not_identity(&chain, &d->tracking_origin->initial_offset);
+			m_relation_chain_resolve(&chain, &r);
+			*out = r.pose;
+			return true;
+		};
+		auto done = [this](const ovrd_room_transform &T, const std::string &summary) {
+			m_room.playspace_recognised(T, summary);
+		};
+		{
+			std::lock_guard<std::mutex> lock(m_recogMutex);
+			m_recog = RoomRecognition::create(path, head, done);
+		}
+		psvr2_set_reloc_callback(m_head, &MonadoBackend::relocPacket, this);
+#endif
+	}
+
+	void
+	stopRoomRecognition()
+	{
+#if defined(OVRN_HAVE_ROOM_RECOGNITION) && defined(XRT_BUILD_DRIVER_PSVR2)
+		if (m_head != NULL && m_head->name == XRT_DEVICE_PSVR2) {
+			psvr2_set_reloc_callback(m_head, NULL, NULL);
+		}
+		std::unique_ptr<RoomRecognition> r;
+		{
+			std::lock_guard<std::mutex> lock(m_recogMutex);
+			r = std::move(m_recog);
+		}
+		r.reset(); // joins its thread, saving the map if a playspace was saved this session
+#endif
+	}
+
+#if defined(OVRN_HAVE_ROOM_RECOGNITION) && defined(XRT_BUILD_DRIVER_PSVR2)
+	//! USB thread: a RelocPre packet.
+	static void
+	relocPacket(void *user, const uint8_t *packet, size_t size, int64_t host_ns)
+	{
+		MonadoBackend *self = static_cast<MonadoBackend *>(user);
+		std::lock_guard<std::mutex> lock(self->m_recogMutex);
+		if (self->m_recog) {
+			self->m_recog->push(packet, size, host_ns);
+		}
+	}
+#endif
+
+	//! OVRN_PLAYSPACE_TRACE: a commit in full (SteamVR's raw path matrices and wall quads) for offline comparison.
+	void
+	writeCommitDump(const char *why,
+	                const float standing[12],
+	                const float seated[12],
+	                const float setup[12],
+	                const float area[2],
+	                const std::vector<float> &quads)
+	{
+		char dir[1024];
+		u_file_get_path_in_config_dir("ovrd_playspace_commits", dir, sizeof(dir));
+		mkdir(dir, 0755);
+		struct timespec ts;
+		clock_gettime(CLOCK_REALTIME, &ts);
+		struct tm tm_now;
+		localtime_r(&ts.tv_sec, &tm_now);
+		char name[1100];
+		snprintf(name, sizeof(name), "%s/commit-%04d%02d%02d-%02d%02d%02d-%03ld.json", dir, tm_now.tm_year + 1900,
+		         tm_now.tm_mon + 1, tm_now.tm_mday, tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec, ts.tv_nsec / 1000000);
+		FILE *f = fopen(name, "w");
+		if (f == nullptr) {
+			return;
+		}
+		auto mat = [&](const char *key, const float *m) {
+			fprintf(f, "\"%s\": {\"m\": [", key);
+			for (int i = 0; i < 12; i++) {
+				fprintf(f, "%s%.7g", i ? ", " : "", m[i]);
+			}
+			fprintf(f, "]},\n");
+		};
+		fprintf(f, "{\"why\": \"%s\", \"monotonic_s\": %.3f,\n", why, os_monotonic_get_ns() / 1e9);
+		mat("standing", standing);
+		mat("seated", seated);
+		mat("setup_standing", setup);
+		fprintf(f, "\"play_area\": {\"v\": [%.7g, %.7g]},\n\"perimeter\": {\"floats\": [", area[0], area[1]);
+		for (size_t i = 0; i < quads.size(); i++) {
+			fprintf(f, "%s%.7g", i ? ", " : "", quads[i]);
+		}
+		fprintf(f, "]}}\n");
+		fclose(f);
+		ovrd_log("Room: %s: SteamVR's commit written to %s\n", why, name);
 	}
 
 private:
@@ -1423,6 +1729,10 @@ private:
 #endif
 
 	std::mutex m_cameraMutex;
+#ifdef OVRN_HAVE_ROOM_RECOGNITION
+	std::mutex m_recogMutex; //!< m_recog against the USB thread's packets
+	std::unique_ptr<RoomRecognition> m_recog;
+#endif
 	CameraImageFn m_cameraFn;
 
 	int m_promptPulses = 0;
@@ -1448,6 +1758,8 @@ private:
 	}
 	uint32_t m_headPresses = 0; //!< headset button presses (in the 30 s device line)
 	int64_t m_lastDeviceLogNs = 0;
+	steamvr::Paths *m_paths = nullptr; //!< SteamVR's internal path properties (the playspace paths), RunFrame thread
+	int64_t m_traceNs = 0, m_traceOriginsNs = 0; //!< OVRN_PLAYSPACE_TRACE, RunFrame thread
 
 	/*!
 	 * Room capture (left Sense controller): Create held with the controller lying still on the floor. A short buzz

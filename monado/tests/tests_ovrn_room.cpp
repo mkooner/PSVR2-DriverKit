@@ -12,9 +12,11 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <memory>
 #include <random>
 #include <sstream>
 #include <string>
@@ -676,4 +678,380 @@ TEST_CASE("ovrd_room chaperone file: a room drawn before anchoring moves into th
 	CHECK(has_room);
 	REQUIRE(ovrd_room_read_universe(path, "5022", &saved));
 	CHECK(saved.walls == 4);
+}
+
+
+/*
+ *
+ * The playspace, Steam Frame style.
+ *
+ */
+
+namespace {
+
+//! A drawn universe as SteamVR writes one: walls relative to the standing origin, origins in the tracking frame.
+const char *kDrawn = R"({"universeID":"5022","play_area":[1.6,1.2],
+"collision_bounds":[[[-0.8,0,-0.6],[-0.8,2.43,-0.6],[-0.8,2.43,0.6],[-0.8,0,0.6]],
+[[-0.8,0,0.6],[-0.8,2.43,0.6],[0.8,2.43,0.6],[0.8,0,0.6]],
+[[0.8,0,0.6],[0.8,2.43,0.6],[0.8,2.43,-0.6],[0.8,0,-0.6]],
+[[0.8,0,-0.6],[0.8,2.43,-0.6],[-0.8,2.43,-0.6],[-0.8,0,-0.6]]],
+"seated":{"translation":[0.1,1.2,-0.3],"yaw":0.2},
+"standing":{"translation":[0.5,0.547,-1.0],"yaw":0.3},"time":"Wed Dec 02 12:49:44 2026"})";
+
+cJSON *
+field(cJSON *o, const char *a, const char *b = nullptr)
+{
+	cJSON *x = cJSON_GetObjectItemCaseSensitive(o, a);
+	return b != nullptr ? cJSON_GetObjectItemCaseSensitive(x, b) : x;
+}
+
+/*!
+ * Where SteamVR puts corner @p k of wall @p w in the tracking frame: R_y(a) q - t with the standing origin {t, a}
+ * (the translation is minus the origin's position: +0.5 put SteamVR's origin at -0.5, 2026-12-02).
+ */
+xrt_vec3
+world_corner(cJSON *u, int w, int k)
+{
+	cJSON *t = field(u, "standing", "translation");
+	const float a = (float)field(u, "standing", "yaw")->valuedouble;
+	cJSON *c = cJSON_GetArrayItem(cJSON_GetArrayItem(field(u, "collision_bounds"), w), k);
+	const xrt_vec3 q = {(float)cJSON_GetArrayItem(c, 0)->valuedouble, (float)cJSON_GetArrayItem(c, 1)->valuedouble,
+	                    (float)cJSON_GetArrayItem(c, 2)->valuedouble};
+	const xrt_vec3 r = ovrd_room_apply(ovrd_room_transform{ovrd_room_quat_from_yaw(a), {0, 0, 0}}, q);
+	return {r.x - (float)cJSON_GetArrayItem(t, 0)->valuedouble, r.y - (float)cJSON_GetArrayItem(t, 1)->valuedouble,
+	        r.z - (float)cJSON_GetArrayItem(t, 2)->valuedouble};
+}
+
+} // namespace
+
+TEST_CASE("ovrd_room playspace: placing a universe moves its origins only, by the transform")
+{
+	const float yaw = 1.5707963f;
+	const ovrd_room_transform T = {ovrd_room_quat_from_yaw(yaw), {1.0f, 0.2f, 2.0f}};
+	const std::string placed = ovrd_room_universe_placed(kDrawn, T, "5022");
+	REQUIRE_FALSE(placed.empty());
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> u(cJSON_Parse(placed.c_str()), cJSON_Delete);
+	REQUIRE(u);
+	// Every wall corner, where SteamVR puts it in the tracking frame (R_y(a) q - t), moves exactly by T.
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> d0(cJSON_Parse(kDrawn), cJSON_Delete);
+	for (int w = 0; w < 4; w++) {
+		for (int k = 0; k < 4; k++) {
+			check_vec(world_corner(u.get(), w, k), ovrd_room_apply(T, world_corner(d0.get(), w, k)), 2e-4f);
+		}
+	}
+	CHECK(field(u.get(), "standing", "yaw")->valuedouble == Approx(0.3 + yaw).margin(1e-5));
+	CHECK(field(u.get(), "seated", "yaw")->valuedouble == Approx(0.2 + yaw).margin(1e-5));
+	// Walls and play area are relative to the origins: unchanged.
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> d(cJSON_Parse(kDrawn), cJSON_Delete);
+	CHECK(cJSON_Compare(field(u.get(), "collision_bounds"), field(d.get(), "collision_bounds"), true));
+	CHECK(cJSON_Compare(field(u.get(), "play_area"), field(d.get(), "play_area"), true));
+	CHECK(std::string(field(u.get(), "universeID")->valuestring) == "5022");
+	// A yaw past pi wraps the way SteamVR writes it.
+	const ovrd_room_transform half = {ovrd_room_quat_from_yaw(3.0f), {0, 0, 0}};
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> w(
+	    cJSON_Parse(ovrd_room_universe_placed(kDrawn, half, nullptr).c_str()), cJSON_Delete);
+	CHECK(field(w.get(), "standing", "yaw")->valuedouble == Approx(3.3 - 2 * M_PI).margin(1e-5));
+	CHECK(ovrd_room_universe_placed("not json", T, nullptr).empty());
+}
+
+TEST_CASE("ovrd_room playspace: placing and placing back is the same playspace")
+{
+	std::mt19937 rng(5);
+	for (int i = 0; i < 50; i++) {
+		const ovrd_room_transform T = random_transform(rng);
+		const std::string there = ovrd_room_universe_placed(kDrawn, T, "5022");
+		const std::string back = ovrd_room_universe_placed(there, ovrd_room_invert(T), "5022");
+		CHECK(ovrd_room_universes_match(back, kDrawn));
+		CHECK_FALSE(ovrd_room_universes_match(there, kDrawn)); // it did move
+	}
+}
+
+TEST_CASE("ovrd_room playspace: SteamVR saving the same playspace again is not a new one")
+{
+	// SteamVR reprints numbers, reorders nothing we rely on, sets its own time and may write yaw -pi for pi.
+	const char *resaved = R"({"universeID":"5022","time":"Wed Dec 02 13:00:00 2026","play_area":[1.6000001,1.2],
+"collision_bounds":[[[-0.8,0,-0.6],[-0.8,2.43,-0.6],[-0.8,2.43,0.6],[-0.8,0,0.6]],
+[[-0.8,0,0.6],[-0.8,2.43,0.6],[0.8,2.43,0.6],[0.8,0,0.6]],
+[[0.8,0,0.6],[0.8,2.43,0.6],[0.8,2.43,-0.6],[0.8,0,-0.6]],
+[[0.8,0,-0.6],[0.8,2.43,-0.6],[-0.8,2.43,-0.6],[-0.80004,0,-0.6]]],
+"seated":{"translation":[0.1,1.2,-0.3],"yaw":0.2},
+"standing":{"translation":[0.50002,0.547,-1.0],"yaw":0.30001}})";
+	CHECK(ovrd_room_universes_match(kDrawn, resaved));
+	const std::string pi_a = ovrd_room_universe_placed(kDrawn, {ovrd_room_quat_from_yaw(0.0f), {0, 0, 0}}, nullptr);
+	std::string pi_b = pi_a, pi_c = pi_a;
+	auto set_yaw = [](std::string &s, double y) {
+		std::unique_ptr<cJSON, decltype(&cJSON_Delete)> u(cJSON_Parse(s.c_str()), cJSON_Delete);
+		cJSON_SetNumberValue(field(u.get(), "standing", "yaw"), y);
+		char *p = cJSON_PrintUnformatted(u.get());
+		s = p;
+		cJSON_free(p);
+	};
+	set_yaw(pi_b, M_PI);
+	set_yaw(pi_c, -M_PI);
+	CHECK(ovrd_room_universes_match(pi_b, pi_c));
+	// A real change is a new playspace: a wall 5 mm off, the floor moved, a wall more or less.
+	std::string moved(kDrawn);
+	moved.replace(moved.find("[0.5,0.547,-1.0]"), 16, "[0.5,0.600,-1.0]");
+	CHECK_FALSE(ovrd_room_universes_match(kDrawn, moved));
+	std::string wall(kDrawn);
+	wall.replace(wall.find("[0.8,0,0.6],[0.8,2.43"), 11, "[0.805,0,0.6]");
+	CHECK_FALSE(ovrd_room_universes_match(kDrawn, wall));
+	CHECK_FALSE(ovrd_room_universes_match(kDrawn, ovrd_room_square_universe("5022", 2.0f)));
+}
+
+TEST_CASE("ovrd_room playspace: the saved file, SteamVR's file and the JSON property document")
+{
+	const std::string dir = temp_dir();
+	const std::string saved = dir + "/sub/ovrd_playspace.json";
+	REQUIRE(ovrd_room_save_playspace(saved, kDrawn, "test frame"));
+	std::string loaded;
+	REQUIRE(ovrd_room_load_playspace(saved, &loaded));
+	CHECK(ovrd_room_universes_match(loaded, kDrawn));
+	{
+		std::ofstream f(dir + "/bad.json");
+		f << R"({"version":2,"universe":{}})";
+	}
+	CHECK_FALSE(ovrd_room_load_playspace(dir + "/bad.json", &loaded));
+	CHECK_FALSE(ovrd_room_load_playspace(dir + "/missing.json", &loaded));
+
+	// Universe 5022 out of a SteamVR chaperone file with others in it.
+	const std::string chap = dir + "/chaperone_info.vrchap";
+	{
+		std::ofstream f(chap);
+		f << R"({"jsonid":"chaperone_info","version":5,"universes":[)" << ovrd_room_square_universe("5023", 2.0f) << ","
+		  << kDrawn << "]}";
+	}
+
+	// The document for Prop_DriverProvidedChaperoneJson_String: one universe, version 5.
+	const std::string doc = ovrd_room_chaperone_document(kDrawn);
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> d(cJSON_Parse(doc.c_str()), cJSON_Delete);
+	REQUIRE(d);
+	CHECK(std::string(field(d.get(), "jsonid")->valuestring) == "chaperone_info");
+	CHECK(field(d.get(), "version")->valueint == 5);
+	REQUIRE(cJSON_GetArraySize(field(d.get(), "universes")) == 1);
+	ovrd_room_universe_info info;
+	REQUIRE(ovrd_room_check_universe(ovrd_room_square_universe("5022", 2.0f), &info));
+	CHECK(info.issues.empty());
+	CHECK(info.play_width == Approx(2.0f));
+}
+
+
+
+namespace {
+//! SteamVR's path matrix for an origin at @p t turned by @p a: [R_y(-a) | R_y(-a) t] (measured 2026-12-02).
+void
+path_matrix(float a, xrt_vec3 t, float m[12])
+{
+	const float c = cosf(-a), s = sinf(-a);
+	const float r[3][3] = {{c, 0, s}, {0, 1, 0}, {-s, 0, c}};
+	for (int i = 0; i < 3; i++) {
+		for (int j = 0; j < 3; j++) {
+			m[i * 4 + j] = r[i][j];
+		}
+		m[i * 4 + 3] = r[i][0] * t.x + r[i][1] * t.y + r[i][2] * t.z;
+	}
+}
+} // namespace
+
+TEST_CASE("ovrd_room playspace: a universe from SteamVR's playspace paths")
+{
+	// Standing origin at (0.5, 0.2, -1.0), turned 0.5 rad about +Y, as SteamVR's path matrix holds it.
+	float standing[12];
+	path_matrix(0.5f, {0.5f, 0.2f, -1.0f}, standing);
+	const float area[2] = {1.6f, 1.2f};
+	const std::vector<float> perimeter = {-0.8f, -0.6f, -0.8f, 0.6f, 0.8f, 0.6f, 0.8f, -0.6f};
+	const std::string u = ovrd_room_universe_from_paths("5022", standing, nullptr, area, perimeter);
+	ovrd_room_universe_info info;
+	REQUIRE(ovrd_room_check_universe(u, &info));
+	CAPTURE(u);
+	CHECK(info.issues.empty());
+	CHECK(info.walls == 4);
+	CHECK(info.play_width == Approx(1.6f));
+	CHECK(info.play_depth == Approx(1.2f));
+	CHECK(info.standing.position.x == Approx(0.5f));
+	CHECK(info.standing.position.y == Approx(0.2f));
+	CHECK(info.standing.position.z == Approx(-1.0f));
+	CHECK(info.standing.yaw == Approx(0.5f).margin(1e-5));
+	// The yaw read back is the one ovrd_room_quat_from_yaw turns by: placing by its inverse brings it to 0.
+	const ovrd_room_transform undo = {ovrd_room_quat_from_yaw(-0.5f), {0, 0, 0}};
+	ovrd_room_universe_info back;
+	REQUIRE(ovrd_room_check_universe(ovrd_room_universe_placed(u, undo, nullptr), &back));
+	CHECK(back.standing.yaw == Approx(0.0f).margin(1e-5));
+	// Without a perimeter there are no walls, and the universe is still valid for SteamVR.
+	const std::string bare = ovrd_room_universe_from_paths("5022", standing, nullptr, nullptr, std::vector<float>());
+	REQUIRE(ovrd_room_check_universe(bare, &info));
+	CHECK(info.walls == 0);
+}
+
+TEST_CASE("ovrd_room playspace: SteamVR's wall quads are the walls as they are")
+{
+	const float standing[12] = {1, 0, 0, 0.1f, 0, 1, 0, 0, 0, 0, 1, 0.2f};
+	const std::vector<float> quads = {-0.8f, 0, -0.6f, -0.8f, 2.43f, -0.6f, -0.8f, 2.43f, 0.6f,  -0.8f, 0, 0.6f,
+	                                  -0.8f, 0, 0.6f,  -0.8f, 2.43f, 0.6f,  0.8f,  2.43f, 0.6f,  0.8f,  0, 0.6f,
+	                                  0.8f,  0, 0.6f,  0.8f,  2.43f, 0.6f,  0.8f,  2.43f, -0.6f, 0.8f,  0, -0.6f,
+	                                  0.8f,  0, -0.6f, 0.8f,  2.43f, -0.6f, -0.8f, 2.43f, -0.6f, -0.8f, 0, -0.6f};
+	const std::string u = ovrd_room_universe_from_paths("5022", standing, nullptr, nullptr, std::vector<float>{1, 2}, quads);
+	ovrd_room_universe_info info;
+	REQUIRE(ovrd_room_check_universe(u, &info));
+	CAPTURE(u);
+	CHECK(info.walls == 4);
+	CHECK(info.issues.empty());
+	CHECK(info.perimeter_m == Approx(5.6f).margin(1e-3));
+}
+
+TEST_CASE("ovrd_room playspace: the setup-standing origin (the play area's centre) is kept and placed")
+{
+	float standing[12], setup[12];
+	path_matrix(0.0f, {0, 0, 0}, standing);
+	path_matrix(0.0f, {-0.4f, 0, 0.6f}, setup);
+	const std::vector<float> quads = {-0.8f, 0, -0.6f, -0.8f, 2.43f, -0.6f, -0.8f, 2.43f, 0.6f, -0.8f, 0, 0.6f};
+	const std::string u = ovrd_room_universe_from_paths("5022", standing, nullptr, nullptr, std::vector<float>(), quads, setup);
+	ovrd_room_universe_info info;
+	REQUIRE(ovrd_room_check_universe(u, &info));
+	CHECK(info.has_setup_standing);
+	const ovrd_room_transform T = {ovrd_room_quat_from_yaw(0.0f), {1.0f, 0.0f, 0.0f}};
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> p(cJSON_Parse(ovrd_room_universe_placed(u, T, nullptr).c_str()),
+	                                                 cJSON_Delete);
+	// Shifted 1 m along +x: the translation (minus the position) goes from -0.4 to -1.4.
+	CHECK(cJSON_GetArrayItem(field(p.get(), "setup_standing2", "translation"), 0)->valuedouble == Approx(-1.4));
+	// A saved playspace with geometry warnings (e.g. the play area judged from the standing origin) still loads.
+	const std::string dir = temp_dir();
+	REQUIRE(ovrd_room_save_playspace(dir + "/p.json", u, "test"));
+	std::string loaded;
+	CHECK(ovrd_room_load_playspace(dir + "/p.json", &loaded));
+}
+
+TEST_CASE("ovrd_room playspace: after a commit the standing origin becomes the setup-standing one, walls unchanged")
+{
+	// SteamVR's commit: walls relative to the setup-standing origin (measured 2026-12-02 15:35/15:36), which differs
+	// from the standing origin. The hand-back makes the standing origin exactly the setup-standing one.
+	float standing[12], setup[12];
+	path_matrix(-0.075f, {0.033f, 0.0f, -0.256f}, standing);
+	path_matrix(1.79f, {-0.324f, -0.457f, -1.312f}, setup);
+	const std::vector<float> quads = {-0.8f, 0, -0.6f, -0.8f, 2.43f, -0.6f, -0.8f, 2.43f, 0.6f,  -0.8f, 0, 0.6f,
+	                                  -0.8f, 0, 0.6f,  -0.8f, 2.43f, 0.6f,  0.9f,  2.43f, 0.7f,  0.9f,  0, 0.7f};
+	const float area[2] = {1.0f, 1.0f};
+	const std::string u = ovrd_room_universe_from_paths("5022", standing, nullptr, area, std::vector<float>(), quads, setup);
+	const std::string r = ovrd_room_universe_recentred(u);
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> a(cJSON_Parse(u.c_str()), cJSON_Delete), b(cJSON_Parse(r.c_str()), cJSON_Delete);
+	REQUIRE(a);
+	REQUIRE(b);
+	CHECK(cJSON_Compare(field(b.get(), "standing"), field(a.get(), "setup_standing2"), true));
+	CHECK(field(b.get(), "setup_standing2") == nullptr);
+	CHECK(cJSON_Compare(field(b.get(), "collision_bounds"), field(a.get(), "collision_bounds"), true));
+	CHECK(cJSON_Compare(field(b.get(), "play_area"), field(a.get(), "play_area"), true));
+	CHECK(ovrd_room_universe_recentred(kDrawn) == std::string(kDrawn));
+}
+
+TEST_CASE("ovrd_room playspace: SteamVR's path matrices read back as the origins handed over (measured pairs)")
+{
+	// 2026-12-02 15:13:29/30: handed standing (-0.369, 0.094, 0.425) yaw 47.3 deg; SteamVR's matrix then read
+	// translation (-0.562, 0.094, 0.017) with m00 0.678, m02 -0.735 (yaw printed as -47.3).
+	const float m[12] = {0.678f, 0, -0.735f, -0.562f, 0, 1, 0, 0.094f, 0.735f, 0, 0.678f, 0.017f};
+	ovrd_room_universe_info info;
+	REQUIRE(ovrd_room_check_universe(ovrd_room_universe_from_paths("5022", m, nullptr, nullptr, std::vector<float>()), &info));
+	CHECK(info.standing.position.x == Approx(-0.369f).margin(3e-3));
+	CHECK(info.standing.position.z == Approx(0.425f).margin(3e-3));
+	CHECK(info.standing.yaw * 57.29578f == Approx(47.3f).margin(0.2f));
+	// 15:13:37: handed (-0.452, -0.194) yaw 20.6 -> read (-0.354, -0.341), m00 0.936 m02 -0.352.
+	const float m2[12] = {0.936f, 0, -0.352f, -0.354f, 0, 1, 0, 0.094f, 0.352f, 0, 0.936f, -0.341f};
+	REQUIRE(ovrd_room_check_universe(ovrd_room_universe_from_paths("5022", m2, nullptr, nullptr, std::vector<float>()), &info));
+	CHECK(info.standing.position.x == Approx(-0.452f).margin(3e-3));
+	CHECK(info.standing.position.z == Approx(-0.194f).margin(3e-3));
+	CHECK(info.standing.yaw * 57.29578f == Approx(20.6f).margin(0.2f));
+}
+
+TEST_CASE("ovrd_room playspace: a real commit handed back is drawn where SteamVR stored it (2026-12-02 15:40:22)")
+{
+	// SteamVR's paths after the user's Playspace Setup commit (P8): the walls lie 0.10 m (the brush) outside the
+	// user's laser trace when placed relative to the setup-standing origin.
+	const float standing[12] = {0.9999616f, 0.0f, 0.008764155f, 2.063446f, 0.0f, 1.0f, 0.0f, 0.0f, -0.008764155f, 0.0f, 0.9999616f, -2.247744f};
+	const float seated[12] = {1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+	const float setup[12] = {0.9947541f, 0.0f, -0.1022945f, 2.722104f, 0.0f, 1.0f, 0.0f, 0.0f, 0.1022945f, 0.0f, 0.9947541f, -2.376565f};
+	const float area[2] = {1.0f, 1.0f};
+	const std::vector<float> quads = {-0.9398379f, 0.0f, 0.6828497f, -0.9398379f, 2.43f, 0.6828497f, -1.124448f, 2.43f, 0.55121f, -1.124448f, 0.0f, 0.55121f, -1.124448f, 0.0f, 0.55121f, -1.124448f, 2.43f, 0.55121f, -1.161f, 2.43f, 0.4743817f, -1.161f, 0.0f, 0.4743817f, -1.161f, 0.0f, 0.4743817f, -1.161f, 2.43f, 0.4743817f, -1.177732f, 2.43f, 0.291712f, -1.177732f, 0.0f, 0.291712f, -1.177732f, 0.0f, 0.291712f, -1.177732f, 2.43f, 0.291712f, -1.152109f, 2.43f, 0.2152983f, -1.152109f, 0.0f, 0.2152983f, -1.152109f, 0.0f, 0.2152983f, -1.152109f, 2.43f, 0.2152983f, -1.075634f, 2.43f, 0.1297167f, -1.075634f, 0.0f, 0.1297167f, -1.075634f, 0.0f, 0.1297167f, -1.075634f, 2.43f, 0.1297167f, -0.9453278f, 2.43f, 0.05193648f, -0.9453278f, 0.0f, 0.05193648f, -0.9453278f, 0.0f, 0.05193648f, -0.9453278f, 2.43f, 0.05193648f, -0.3495939f, 2.43f, -0.5680775f, -0.3495939f, 0.0f, -0.5680775f, -0.3495939f, 0.0f, -0.5680775f, -0.3495939f, 2.43f, -0.5680775f, -0.01693177f, 2.43f, -0.7645857f, -0.01693177f, 0.0f, -0.7645857f, -0.01693177f, 0.0f, -0.7645857f, -0.01693177f, 2.43f, -0.7645857f, 0.1096475f, 2.43f, -0.8817927f, 0.1096475f, 0.0f, -0.8817927f, 0.1096475f, 0.0f, -0.8817927f, 0.1096475f, 2.43f, -0.8817927f, 0.1955447f, 2.43f, -1.000583f, 0.1955447f, 0.0f, -1.000583f, 0.1955447f, 0.0f, -1.000583f, 0.1955447f, 2.43f, -1.000583f, 0.3048632f, 2.43f, -1.058902f, 0.3048632f, 0.0f, -1.058902f, 0.3048632f, 0.0f, -1.058902f, 0.3048632f, 2.43f, -1.058902f, 0.504153f, 2.43f, -1.24801f, 0.504153f, 0.0f, -1.24801f, 0.504153f, 0.0f, -1.24801f, 0.504153f, 2.43f, -1.24801f, 0.7011709f, 2.43f, -1.400533f, 0.7011709f, 0.0f, -1.400533f, 0.7011709f, 0.0f, -1.400533f, 0.7011709f, 2.43f, -1.400533f, 0.7827904f, 2.43f, -1.40516f, 0.7827904f, 0.0f, -1.40516f, 0.7827904f, 0.0f, -1.40516f, 0.7827904f, 2.43f, -1.40516f, 0.8307009f, 2.43f, -1.34947f, 0.8307009f, 0.0f, -1.34947f, 0.8307009f, 0.0f, -1.34947f, 0.8307009f, 2.43f, -1.34947f, 0.8281367f, 2.43f, -1.267108f, 0.8281367f, 0.0f, -1.267108f, 0.8281367f, 0.0f, -1.267108f, 0.8281367f, 2.43f, -1.267108f, 0.7044978f, 2.43f, -1.123197f, 0.7044978f, 0.0f, -1.123197f, 0.7044978f, 0.0f, -1.123197f, 0.7044978f, 2.43f, -1.123197f, 0.738693f, 2.43f, -1.074095f, 0.738693f, 0.0f, -1.074095f, 0.738693f, 0.0f, -1.074095f, 0.738693f, 2.43f, -1.074095f, 1.178941f, 2.43f, -0.7606734f, 1.178941f, 0.0f, -0.7606734f, 1.178941f, 0.0f, -0.7606734f, 1.178941f, 2.43f, -0.7606734f, 1.268505f, 2.43f, -0.6429547f, 1.268505f, 0.0f, -0.6429547f, 1.268505f, 0.0f, -0.6429547f, 1.268505f, 2.43f, -0.6429547f, 1.31649f, 2.43f, -0.4181326f, 1.31649f, 0.0f, -0.4181326f, 1.31649f, 0.0f, -0.4181326f, 1.31649f, 2.43f, -0.4181326f, 1.291716f, 2.43f, -0.3339597f, 1.291716f, 0.0f, -0.3339597f, 1.291716f, 0.0f, -0.3339597f, 1.291716f, 2.43f, -0.3339597f, 1.103894f, 2.43f, -0.1759907f, 1.103894f, 0.0f, -0.1759907f, 1.103894f, 0.0f, -0.1759907f, 1.103894f, 2.43f, -0.1759907f, 0.9626153f, 2.43f, 0.02404961f, 0.9626153f, 0.0f, 0.02404961f, 0.9626153f, 0.0f, 0.02404961f, 0.9626153f, 2.43f, 0.02404961f, 0.5963826f, 2.43f, 0.283149f, 0.5963826f, 0.0f, 0.283149f, 0.5963826f, 0.0f, 0.283149f, 0.5963826f, 2.43f, 0.283149f, 0.5002626f, 2.43f, 0.4172507f, 0.5002626f, 0.0f, 0.4172507f, 0.5002626f, 0.0f, 0.4172507f, 0.5002626f, 2.43f, 0.4172507f, 0.0555172f, 2.43f, 0.8105884f, 0.0555172f, 0.0f, 0.8105884f, 0.0555172f, 0.0f, 0.8105884f, 0.0555172f, 2.43f, 0.8105884f, -0.1451619f, 2.43f, 0.9407427f, -0.1451619f, 0.0f, 0.9407427f, -0.1451619f, 0.0f, 0.9407427f, -0.1451619f, 2.43f, 0.9407427f, -0.3481269f, 2.43f, 1.107861f, -0.3481269f, 0.0f, 1.107861f, -0.3481269f, 0.0f, 1.107861f, -0.3481269f, 2.43f, 1.107861f, -0.4424274f, 2.43f, 1.1247f, -0.4424274f, 0.0f, 1.1247f, -0.4424274f, 0.0f, 1.1247f, -0.4424274f, 2.43f, 1.1247f, -0.5294225f, 2.43f, 1.080711f, -0.5294225f, 0.0f, 1.080711f, -0.5294225f, 0.0f, 1.080711f, -0.5294225f, 2.43f, 1.080711f, -0.6842954f, 2.43f, 0.9072801f, -0.6842954f, 0.0f, 0.9072801f, -0.6842954f, 0.0f, 0.9072801f, -0.6842954f, 2.43f, 0.9072801f, -0.9398379f, 2.43f, 0.6828497f, -0.9398379f, 0.0f, 0.6828497f};
+	const std::string u = ovrd_room_universe_from_paths("5022", standing, seated, area, std::vector<float>(), quads, setup);
+	const std::string r = ovrd_room_universe_recentred(u);
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> h(cJSON_Parse(r.c_str()), cJSON_Delete);
+	REQUIRE(h);
+	// 1. SteamVR's standing path matrix after the hand-back ([R_y(-a) | R_y(-a) t]) is the setup-standing one.
+	{
+		cJSON *t = field(h.get(), "standing", "translation");
+		float m[12];
+		path_matrix((float)field(h.get(), "standing", "yaw")->valuedouble,
+		            {(float)cJSON_GetArrayItem(t, 0)->valuedouble, (float)cJSON_GetArrayItem(t, 1)->valuedouble,
+		             (float)cJSON_GetArrayItem(t, 2)->valuedouble},
+		            m);
+		for (int i = 0; i < 12; i++) {
+			CHECK(m[i] == Approx(setup[i]).margin(1e-4));
+		}
+	}
+	// 2. Every wall corner is drawn where the setup-standing origin puts it: R^T (q - m_t).
+	const size_t n = quads.size() / 12;
+	REQUIRE(n == 33);
+	for (size_t w = 0; w < n; w++) {
+		for (int k = 0; k < 4; k++) {
+			const float *q = &quads[w * 12 + (size_t)k * 3];
+			const float d[3] = {q[0] - setup[3], q[1] - setup[7], q[2] - setup[11]};
+			const xrt_vec3 want = {setup[0] * d[0] + setup[4] * d[1] + setup[8] * d[2],
+			                       setup[1] * d[0] + setup[5] * d[1] + setup[9] * d[2],
+			                       setup[2] * d[0] + setup[6] * d[1] + setup[10] * d[2]};
+			check_vec(world_corner(h.get(), (int)w, k), want, 2e-4f);
+		}
+	}
+	// 3. Nothing else lost: walls, play area as SteamVR made them, no separate setup-standing origin.
+	ovrd_room_universe_info info;
+	REQUIRE(ovrd_room_check_universe(r, &info));
+	CHECK(info.walls == 33);
+	CHECK_FALSE(info.has_setup_standing);
+	CHECK(info.play_width == Approx(area[0]));
+
+	// 4. The play area: the largest box inside the walls (offline fit of this commit: 2.28 x 1.14 m), the standing
+	//    origin at its centre, and every wall still exactly where SteamVR stored it.
+	ovrd_room_box box;
+	const auto t0 = std::chrono::steady_clock::now();
+	const std::string b = ovrd_room_universe_boxed(r, &box);
+	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+	WARN("box fit: " << ms << " ms, " << box.width << " x " << box.depth << " m, turn " << box.turn * 57.29578f);
+	REQUIRE(box.found);
+	ovrd_room_universe_info binfo;
+	REQUIRE(ovrd_room_check_universe(b, &binfo));
+	CHECK(binfo.walls == 33);
+	CHECK(std::max(binfo.play_width, binfo.play_depth) == Approx(2.28).margin(0.06));
+	CHECK(std::min(binfo.play_width, binfo.play_depth) == Approx(1.14).margin(0.06));
+	CHECK(fabsf(box.turn) <= (float)M_PI / 4.0f + 1e-4f);
+	std::unique_ptr<cJSON, decltype(&cJSON_Delete)> bj(cJSON_Parse(b.c_str()), cJSON_Delete);
+	REQUIRE(bj);
+	for (int w = 0; w < 33; w++) {
+		for (int k = 0; k < 4; k++) {
+			check_vec(world_corner(bj.get(), w, k), world_corner(h.get(), w, k), 5e-4f);
+		}
+	}
+	// The box, centred on the new standing origin and lined up with it, lies inside the walls (relative to it now).
+	std::vector<std::pair<float, float>> poly;
+	for (int w = 0; w < 33; w++) {
+		cJSON *c = cJSON_GetArrayItem(cJSON_GetArrayItem(field(bj.get(), "collision_bounds"), w), 0);
+		poly.emplace_back((float)cJSON_GetArrayItem(c, 0)->valuedouble, (float)cJSON_GetArrayItem(c, 2)->valuedouble);
+	}
+	auto inside = [&](float x, float z) {
+		bool in = false;
+		for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++) {
+			if ((poly[i].second > z) != (poly[j].second > z) &&
+			    x < (poly[j].first - poly[i].first) * (z - poly[i].second) / (poly[j].second - poly[i].second) +
+			            poly[i].first) {
+				in = !in;
+			}
+		}
+		return in;
+	};
+	const float hw = binfo.play_width / 2, hd = binfo.play_depth / 2;
+	for (int s = 0; s <= 200; s++) {
+		const float f = -1.0f + 2.0f * (float)s / 200.0f;
+		CHECK(inside(f * hw, -hd));
+		CHECK(inside(f * hw, hd));
+		CHECK(inside(-hw, f * hd));
+		CHECK(inside(hw, f * hd));
+	}
+	// 5. Handed back and read again, the same playspace: not boxed a second time.
+	CHECK(ovrd_room_universe_boxed(b) == b);
 }

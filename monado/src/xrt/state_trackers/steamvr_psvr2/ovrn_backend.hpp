@@ -330,6 +330,13 @@ public:
 	//! A chaperone for SteamVR when the backend has no room of its own (empty: none).
 	virtual std::string
 	chaperoneJson() = 0;
+	//! Changes whenever chaperoneJson() does while running: the provider then hands SteamVR the new one (the way the
+	//! Steam Frame's PC driver updates the playspace). 0: never changes.
+	virtual uint64_t
+	chaperoneVersion()
+	{
+		return 0;
+	}
 	//! The driver-owned chaperone file SteamVR keeps the rooms in (Prop_DriverProvidedChaperonePath_String; empty:
 	//! SteamVR's own file).
 	virtual std::string
