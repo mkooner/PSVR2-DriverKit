@@ -57,6 +57,8 @@ static bool g_tracker = false;
 static bool g_apply_trim = true;
 static double g_flip_s = 0;
 static double g_drift = 15e-6;
+static double g_ambient_level = 2.0;
+static double g_miss_rate = 0.0;
 static bool g_drift_no_bt = false;
 // SIM_BREAKDOWN=1: time in each count calibration state until the first hold, per controller (ms, summed over runs).
 static double g_state_ms[2][16];
@@ -90,6 +92,7 @@ poisson(double lambda)
 struct sim_ctrl
 {
 	struct t_led_sync_refinement r;
+	int64_t miss_until_ns; // SIM_MISS_RATE: tracker misses it until then
 	double window_left_ns; // true left edge, in calibration offset units
 	int leds;              // LEDs seen when fully lit
 	// Applied LED state
@@ -179,6 +182,10 @@ main(int argc, char **argv)
 	rng_state ^= (uint64_t)(argc > 4 ? atoll(argv[4]) : 1) * 0x9E3779B97F4A7C15ULL;
 	double exposure_ns = exposure_us * 1000.0;
 	g_ambient_walk = getenv("SIM_AMBIENT_WALK") != NULL;
+	if (getenv("SIM_MISS_RATE"))
+		g_miss_rate = atof(getenv("SIM_MISS_RATE"));
+	if (getenv("SIM_AMBIENT_LEVEL"))
+		g_ambient_level = atof(getenv("SIM_AMBIENT_LEVEL"));
 	g_tracker = getenv("SIM_TRACKER") != NULL;
 	g_apply_trim = getenv("SIM_NO_TRIM") == NULL;
 	g_flip_s = getenv("SIM_DRIFT_FLIP_S") ? atof(getenv("SIM_DRIFT_FLIP_S")) : 0;
@@ -352,7 +359,9 @@ main(int argc, char **argv)
 			}
 			// Background blobs are fixed lamps and reflections: their number follows the level, with a little noise.
 			int vis[2];
-			int count = g_ambient_walk ? (int)lround(g_ambient) + poisson(2.0) : poisson(2.0);
+			// SIM_AMBIENT_LEVEL=<n>: a steady level of background dots (lamps, reflections) instead of 2: a user's room
+			// (samuel 2026-12-02) showed 10-19 with the LEDs off, against ~3 in ours.
+			int count = g_ambient_walk ? (int)lround(g_ambient) + poisson(2.0) : poisson(g_ambient_level);
 			// SIM_AMBIENT_FLICKER: reflections near the detection threshold coming and going from frame to frame
 			// (12:59: total count sd 5.9 between consecutive frames).
 			if (g_flicker > 0) {
@@ -412,6 +421,17 @@ main(int argc, char **argv)
 						s->prev_phase = ph;
 					} else {
 						s->pending_match = (vis[i] >= 4 && urand() < 0.7) ? vis[i] : 0;
+					}
+					// SIM_MISS_RATE=<per s>: the tracker misses the controller for 0.2-0.6 s although its LEDs are lit
+					// (a cluttered room: samuel 2026-12-02 lost both controllers 25 times in 100 s, the LEDs visible
+					// at the held timing when checked).
+					if (g_miss_rate > 0) {
+						if (proc < s->miss_until_ns) {
+							s->pending_match = 0;
+						} else if (urand() < g_miss_rate / 60.0) {
+							s->miss_until_ns = proc + (int64_t)((0.2 + 0.4 * urand()) * 1e9);
+							s->pending_match = 0;
+						}
 					}
 					s->pending_seq = ev.sequence_id;
 					s->pending_bright = led_brightness(s, exposure_ns, exposure_start);
