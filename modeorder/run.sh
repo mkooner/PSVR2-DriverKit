@@ -33,3 +33,15 @@ echo "== driver setup"
 env -u XDG_DATA_HOME HOME="$T/home" XDG_RUNTIME_DIR="$T/run" "$T/setup_test" lib || exit 1
 rm -rf "$T"
 echo "SETUP OK"
+
+# The layer as an implicit layer in a program linked to libvulkan (monado-service's case).
+T=$(mktemp -d)
+cc -O2 -o "$T/app" loader_app.c -lvulkan
+LIB=$(cd "$(dirname "$LAYER")" && pwd)/$(basename "$LAYER")
+cat > "$T/l.json" <<JSON
+{ "file_format_version": "1.1.0", "layer": { "name": "VK_LAYER_PSVR2_display_mode_order", "type": "GLOBAL", "library_path": "$LIB", "api_version": "1.4.0", "implementation_version": "1", "description": "test", "disable_environment": { "PSVR2_MODE_ORDER_DISABLE": "1" } } }
+JSON
+echo "== implicit layer in a program linked to libvulkan"
+env -u VK_INSTANCE_LAYERS VK_ADD_IMPLICIT_LAYER_PATH="$T" VK_LOADER_LAYERS_DISABLE='~implicit~' VK_LOADER_LAYERS_ENABLE=VK_LAYER_PSVR2_display_mode_order "$T/app" || { echo "FAIL: crashed or failed"; rm -rf "$T"; exit 1; }
+rm -rf "$T"
+echo "LOADER OK"
