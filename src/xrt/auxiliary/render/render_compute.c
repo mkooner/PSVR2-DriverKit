@@ -13,6 +13,123 @@
 #include "vk/vk_mini_helpers.h"
 
 #include "render/render_interface.h"
+#include "util/u_debug.h"
+#include "util/u_logging.h"
+
+#include <math.h>
+#include <stdbool.h>
+
+/*!
+ * PS VR2 colour correction (off unless set): PSVR2_COLOR_CORRECTION = strength, 0..1 or 1..100 (percent). The PS VR2's
+ * EDID (read 2026-12-03 over the PC adapter) gives wide-gamut primaries R 0.6757/0.3232, G 0.2207/0.7275, B
+ * 0.1367/0.0458, white 0.3125/0.3291: sRGB values shown on them as they are come out over-saturated. With a strength
+ * the distortion pass converts linear sRGB to those primaries (all entries positive: sRGB lies inside the panel's
+ * gamut), mixed with the uncorrected colour by the strength. Whether the headset already does such a conversion itself
+ * is not known: that's what the switch is for.
+ */
+DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_color_correction, "PSVR2_COLOR_CORRECTION", 0.0f)
+
+//! The matrix from linear sRGB (D65) to linear display RGB with the given primaries and white (xy chromaticities).
+static void
+colour_matrix_srgb_to(const double prim[3][2], const double white[2], float out[3][4])
+{
+	const double srgb_prim[3][2] = {{0.64, 0.33}, {0.30, 0.60}, {0.15, 0.06}};
+	const double srgb_white[2] = {0.3127, 0.3290};
+	double to_xyz[2][3][3];
+	for (int set = 0; set < 2; set++) {
+		const double(*p)[2] = set == 0 ? srgb_prim : prim;
+		const double *w = set == 0 ? srgb_white : white;
+		double P[3][3];
+		for (int c = 0; c < 3; c++) {
+			P[0][c] = p[c][0] / p[c][1];
+			P[1][c] = 1.0;
+			P[2][c] = (1.0 - p[c][0] - p[c][1]) / p[c][1];
+		}
+		const double W[3] = {w[0] / w[1], 1.0, (1.0 - w[0] - w[1]) / w[1]};
+		// Scale each primary so they sum to the white: S = P^-1 W (Cramer).
+		double det = P[0][0] * (P[1][1] * P[2][2] - P[1][2] * P[2][1]) -
+		             P[0][1] * (P[1][0] * P[2][2] - P[1][2] * P[2][0]) +
+		             P[0][2] * (P[1][0] * P[2][1] - P[1][1] * P[2][0]);
+		double S[3];
+		for (int k = 0; k < 3; k++) {
+			double Q[3][3];
+			for (int r = 0; r < 3; r++) {
+				for (int c = 0; c < 3; c++) {
+					Q[r][c] = c == k ? W[r] : P[r][c];
+				}
+			}
+			S[k] = (Q[0][0] * (Q[1][1] * Q[2][2] - Q[1][2] * Q[2][1]) - Q[0][1] * (Q[1][0] * Q[2][2] - Q[1][2] * Q[2][0]) +
+			        Q[0][2] * (Q[1][0] * Q[2][1] - Q[1][1] * Q[2][0])) /
+			       det;
+		}
+		for (int r = 0; r < 3; r++) {
+			for (int c = 0; c < 3; c++) {
+				to_xyz[set][r][c] = P[r][c] * S[c];
+			}
+		}
+	}
+	// out = inverse(display to XYZ) * (sRGB to XYZ)
+	const double(*D)[3] = to_xyz[1];
+	double det = D[0][0] * (D[1][1] * D[2][2] - D[1][2] * D[2][1]) - D[0][1] * (D[1][0] * D[2][2] - D[1][2] * D[2][0]) +
+	             D[0][2] * (D[1][0] * D[2][1] - D[1][1] * D[2][0]);
+	double inv[3][3] = {
+	    {(D[1][1] * D[2][2] - D[1][2] * D[2][1]) / det, (D[0][2] * D[2][1] - D[0][1] * D[2][2]) / det,
+	     (D[0][1] * D[1][2] - D[0][2] * D[1][1]) / det},
+	    {(D[1][2] * D[2][0] - D[1][0] * D[2][2]) / det, (D[0][0] * D[2][2] - D[0][2] * D[2][0]) / det,
+	     (D[0][2] * D[1][0] - D[0][0] * D[1][2]) / det},
+	    {(D[1][0] * D[2][1] - D[1][1] * D[2][0]) / det, (D[0][1] * D[2][0] - D[0][0] * D[2][1]) / det,
+	     (D[0][0] * D[1][1] - D[0][1] * D[1][0]) / det},
+	};
+	for (int r = 0; r < 3; r++) {
+		double sum = 0;
+		for (int c = 0; c < 3; c++) {
+			double v = 0;
+			for (int k = 0; k < 3; k++) {
+				v += inv[r][k] * to_xyz[0][k][c];
+			}
+			out[r][c] = (float)v;
+			sum += v;
+		}
+		// White stays exactly white (the panel's white is 0.0002 off D65: 0.2 % per channel otherwise).
+		for (int c = 0; c < 3; c++) {
+			out[r][c] = (float)(out[r][c] / sum);
+		}
+		out[r][3] = 0.0f;
+	}
+}
+
+//! The colour correction for the distortion pass (computed once).
+static void
+colour_correction(float matrix[3][4], float params[4])
+{
+	static bool done = false;
+	static float m[3][4];
+	static float strength = 0.0f;
+	if (!done) {
+		done = true;
+		float s = debug_get_float_option_psvr2_color_correction();
+		if (s > 1.0f) {
+			s /= 100.0f; // given in percent
+		}
+		strength = isfinite(s) ? fminf(fmaxf(s, 0.0f), 1.0f) : 0.0f;
+		const double prim[3][2] = {{0.6757, 0.3232}, {0.2207, 0.7275}, {0.1367, 0.0458}};
+		const double white[2] = {0.3125, 0.3291};
+		colour_matrix_srgb_to(prim, white, m);
+		if (strength > 0.0f) {
+			U_LOG_I("PS VR2 colour correction on, strength %.0f%%: sRGB -> panel primaries [%.4f %.4f %.4f; %.4f %.4f "
+			        "%.4f; %.4f %.4f %.4f]",
+			        strength * 100.0f, m[0][0], m[0][1], m[0][2], m[1][0], m[1][1], m[1][2], m[2][0], m[2][1],
+			        m[2][2]);
+		}
+	}
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 4; c++) {
+			matrix[r][c] = m[r][c];
+		}
+	}
+	params[0] = strength;
+	params[1] = params[2] = params[3] = 0.0f;
+}
 
 
 /*
@@ -303,6 +420,7 @@ dispatch_project_pipeline(struct render_compute *render,
 		data->views[i] = views[i];
 		data->post_transforms[i] = src_norm_rects[i];
 	}
+	colour_correction(data->colour_matrix, data->colour_params);
 
 
 	/*

@@ -1391,6 +1391,10 @@ struct render_compute_distortion_ubo_data
 	struct xrt_normalized_rect post_transforms[XRT_MAX_VIEWS];
 	struct xrt_matrix_4x4 transform_timewarp_scanout_begin[XRT_MAX_VIEWS];
 	struct xrt_matrix_4x4 transform_timewarp_scanout_end[XRT_MAX_VIEWS];
+	//! Linear sRGB -> the display's primaries, one row per output channel (xyz used, std140 vec4s).
+	float colour_matrix[3][4];
+	//! [0]: strength 0..1, 0 leaves the colour untouched (the default).
+	float colour_params[4];
 };
 
 /*!
