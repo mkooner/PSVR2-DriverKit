@@ -420,6 +420,13 @@ if [ "${RECORD_SLAM:-0}" = 1 ]; then
 	export PSVR2_RECORD_SLAM_RAW="$LOGDIR/slamraw-$STAMP.pv2c"
 	echo "  RECORD_SLAM=1: raw SLAM records to $PSVR2_RECORD_SLAM_RAW"
 fi
+# RECORD_RELOC=1: turn the headset's RelocPre (room relocalisation) output on, as Sony's driver does, and record it
+if [ "${RECORD_RELOC:-0}" = 1 ]; then
+	export PSVR2_RECORD_RELOC="$LOGDIR/reloc-$STAMP.pv2c"
+	# The head poses (30/s) go with it: relocalisation is checked against them offline.
+	export OVRN_PLAYSPACE_TRACE=1
+	echo "  RECORD_RELOC=1: RelocPre transfers to $PSVR2_RECORD_RELOC, head poses in the SteamVR log"
+fi
 # REFRESH=90 (default) or REFRESH=120: the PS VR2 panel's refresh rate (PSVR2_REFRESH_HZ 89.91 / 119.88). SteamVR and
 # Monado direct both pick the display mode to match. XRT_COMPOSITOR_DESIRED_MODE=<index> still forces a mode in Monado.
 case "${REFRESH:-90}" in
