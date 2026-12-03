@@ -20,7 +20,7 @@
  * Not yet known: the frame the vertices are in (the per-camera matrix's input). The probe mode below finds out in one
  * headset run; stage 2 replaces the test meshes with stereo depth.
  *
- * OVRN_ROOM_MESH: probe (default for now: 15 s each, from when Room View 3D starts: sphere, sphere with the other
+ * OVRN_ROOM_MESH: camera (default: a grid over each camera's own picture, 2 m), probe ( 15 s each, from when Room View 3D starts: sphere, sphere with the other
  * winding, a grid in front of the camera in OpenVR camera axes, the same in OpenCV camera axes), sphere, sphere-flip,
  * openvr, opencv, off. OVRN_ROOM_MESH_DISTANCE: metres (2).
  *
@@ -29,6 +29,7 @@
 
 #pragma once
 
+#include "ovrn_backend.hpp"
 #include "ovrn_log.hpp"
 #include "ovrn_steamvr_internal.hpp"
 
@@ -50,6 +51,7 @@ enum class RoomMeshShape
 	SphereFlip, //!< the same, rows reversed (the other winding)
 	OpenVR,     //!< in front of the camera along -Z, +Y up
 	OpenCV,     //!< in front of the camera along +Z, +Y down
+	Camera,     //!< over the camera's own picture: each vertex on a pixel's ray (the lens model), OpenVR axes
 };
 
 inline const char *
@@ -60,6 +62,7 @@ room_mesh_shape_name(RoomMeshShape s)
 	case RoomMeshShape::SphereFlip: return "sphere, other winding";
 	case RoomMeshShape::OpenVR: return "grid in front, OpenVR camera axes (-Z forward, +Y up)";
 	case RoomMeshShape::OpenCV: return "grid in front, OpenCV camera axes (+Z forward, +Y down)";
+	case RoomMeshShape::Camera: return "grid over the camera's picture";
 	}
 	return "?";
 }
@@ -105,6 +108,59 @@ room_mesh_test_grid(RoomMeshShape shape, int w, int h, float distance, float *ou
 }
 
 /*!
+ * Camera @p cam's grid over its own picture (@p info: the calibration as SteamVR's camera gets it): vertex (r, c) on
+ * the ray of pixel (c / (w-1) * width, r / (h-1) * height), points outside the picture's usable circle moved onto it,
+ * @p distance metres away, in the camera's OpenVR axes (-Z forward, +Y up, +X right; as Prop_CameraToHeadTransforms).
+ * The ray comes from inverting the fitted Extended_FTheta model (r_d = t + k0 t^3 + k1 t^5 + k2 t^7 + k3 t^9), which
+ * matches the camera's own model within 1.5 / 3.4 px over the picture (calibration of 2026-12-03's headset).
+ */
+inline void
+room_mesh_camera_grid(const CameraInfo &info, int cam, int w, int h, float distance, float *out)
+{
+	const double W = info.width, H = info.height;
+	const double fx = info.fx[cam], fy = info.fy[cam], cx = info.cx[cam], cy = info.cy[cam];
+	const double rmax = 0.5 * std::min(W, H) - 1.0; // the usable circle, pixels
+	const double *k = info.ftheta[cam];
+	for (int r = 0; r < h; r++) {
+		for (int c = 0; c < w; c++) {
+			double px = (w > 1 ? (double)c / (w - 1) : 0.5) * W;
+			double py = (h > 1 ? (double)r / (h - 1) : 0.5) * H;
+			const double dpx = px - cx, dpy = py - cy, dr = std::hypot(dpx, dpy);
+			if (dr > rmax) {
+				px = cx + dpx * rmax / dr;
+				py = cy + dpy * rmax / dr;
+			}
+			const double xd = (px - cx) / fx, yd = (py - cy) / fy, rd = std::hypot(xd, yd);
+			// Solve rd = t + k0 t^3 + ... for the angle t (Newton, from t = rd).
+			double t = rd;
+			for (int it = 0; it < 30; it++) {
+				double f = t - rd, df = 1.0;
+				for (int i = 0; i < 4; i++) {
+					f += k[i] * std::pow(t, 2 * i + 3);
+					df += (2 * i + 3) * k[i] * std::pow(t, 2 * i + 2);
+				}
+				if (std::fabs(df) < 1e-9) {
+					break;
+				}
+				const double step = f / df;
+				t -= step;
+				if (std::fabs(step) < 1e-10) {
+					break;
+				}
+			}
+			t = std::max(0.0, std::min(t, 1.5)); // at most ~86 degrees off the axis
+			const double sx = rd > 1e-12 ? xd / rd : 0.0, sy = rd > 1e-12 ? yd / rd : 0.0;
+			// OpenCV axes (x right, y down, z forward) to OpenVR camera axes (x right, y up, -z forward).
+			const double x = std::sin(t) * sx, y = -std::sin(t) * sy, z = -std::cos(t);
+			float *v = out + 3 * (size_t)(r * w + c);
+			v[0] = (float)(x * distance);
+			v[1] = (float)(y * distance);
+			v[2] = (float)(z * distance);
+		}
+	}
+}
+
+/*!
  * The rawMesh queue and the thread that fills it while SteamVR asks for it (processingMode 1). Created with the
  * camera's SteamVR queue (Camera::setProperties), stopped with it.
  */
@@ -122,10 +178,11 @@ public:
 
 	//! Creates the queue on @p queue / @p paths (SteamVR's internal interfaces) and starts the thread.
 	bool
-	start(steamvr::FrameQueue *queue, steamvr::Paths *paths)
+	start(steamvr::FrameQueue *queue, steamvr::Paths *paths, const CameraInfo &info)
 	{
+		m_info = info;
 		const char *mode = getenv("OVRN_ROOM_MESH");
-		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "probe";
+		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "camera";
 		if (m_mode == "off") {
 			log("ovrn: room mesh for Room View 3D: off (OVRN_ROOM_MESH=off): Room View 3D stays black\n");
 			return false;
@@ -186,6 +243,11 @@ public:
 			*out = RoomMeshShape::OpenVR;
 		} else if (mode == "opencv") {
 			*out = RoomMeshShape::OpenCV;
+		} else if (mode == "camera") {
+			*out = RoomMeshShape::Camera;
+		} else if (mode == "radius") {
+			// 20 s each: the sphere at 15 m (SteamVR's own dome's radius), then at the set distance (2 m).
+			*out = ((long)(seconds / kRadiusSeconds)) % 2 == 0 ? RoomMeshShape::Sphere : RoomMeshShape::SphereFlip;
 		} else if (mode == "probe") {
 			static const RoomMeshShape order[4] = {RoomMeshShape::Sphere, RoomMeshShape::SphereFlip,
 			                                       RoomMeshShape::OpenVR, RoomMeshShape::OpenCV};
@@ -197,6 +259,8 @@ public:
 	}
 
 	static constexpr double kProbeSeconds = 15.0;
+	static constexpr double kRadiusSeconds = 20.0;
+	static constexpr float kFarMetres = 15.0f;
 
 private:
 	int32_t
@@ -224,8 +288,20 @@ private:
 		}
 		float *f = static_cast<float *>(buffer);
 		const int per = kW * kH * 3;
-		room_mesh_test_grid(shape, kW, kH, m_distance, f);
-		room_mesh_test_grid(shape, kW, kH, m_distance, f + per);
+		RoomMeshShape draw = shape;
+		float distance = m_distance;
+		if (m_mode == "radius") {
+			distance = shape == RoomMeshShape::Sphere ? kFarMetres : m_distance;
+			draw = RoomMeshShape::Sphere;
+		}
+		if (draw == RoomMeshShape::Camera) {
+			room_mesh_camera_grid(m_info, 0, kW, kH, distance, f);
+			room_mesh_camera_grid(m_info, 1, kW, kH, distance, f + per);
+		} else {
+			room_mesh_test_grid(draw, kW, kH, distance, f);
+			room_mesh_test_grid(draw, kW, kH, distance, f + per);
+		}
+		m_lastDistance = distance;
 		m_id++;
 		steamvr::set_path(m_paths, block, "/lighthouse/depthAugmentedPassthrough/meshId", (uint64_t)m_id);
 		steamvr::set_path(m_paths, block, "/lighthouse/depthAugmentedPassthrough/leftMeshElementCount",
@@ -272,8 +348,9 @@ private:
 			}
 			if (write(shape)) {
 				shown = (int)shape;
-				log("ovrn: room mesh: showing %s (mesh %llu, %.0f s after Room View 3D started)\n",
-				    room_mesh_shape_name(shape), (unsigned long long)m_id, s);
+				log("ovrn: room mesh: showing %s at %.1f m (mesh %llu, %.0f s after Room View 3D started)\n",
+				    m_mode == "radius" ? "sphere" : room_mesh_shape_name(shape), m_lastDistance,
+				    (unsigned long long)m_id, s);
 			} else {
 				log("ovrn: room mesh: no free block in %s\n", kQueue);
 			}
@@ -284,7 +361,9 @@ private:
 	steamvr::Paths *m_paths = nullptr;
 	vr::PropertyContainerHandle_t m_handle = vr::k_ulInvalidPropertyContainer;
 	std::string m_mode;
+	CameraInfo m_info;
 	float m_distance = 2.0f;
+	float m_lastDistance = 2.0f;
 	uint64_t m_id = 0;
 	std::mutex m_mutex;
 	std::condition_variable m_cv;

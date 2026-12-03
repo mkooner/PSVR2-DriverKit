@@ -211,7 +211,7 @@ public:
 			steamvr::set_path(m_paths, m_queueHandle, "/format", (int32_t)vr::CVS_FORMAT_NV12);
 			m_watcher = std::thread(&Camera::watchLoop, this);
 			// Room View 3D's mesh (ovrn_room_mesh.hpp), on the same internal interfaces.
-			m_roomMesh.start(m_queue, m_paths);
+			m_roomMesh.start(m_queue, m_paths, m_info);
 		} else {
 			m_queue = nullptr;
 			m_queueHandle = vr::k_ulInvalidPropertyContainer;
