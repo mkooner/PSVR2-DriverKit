@@ -310,7 +310,14 @@ int main(int argc, char **argv)
 			c->PostPresent(&thr);
 			n++;
 		}
+		int arr_spare = 0, arr_late = 0, arr_before = 0;
+		dm.testArrivals(&arr_spare, &arr_late, &arr_before);
 		dm.stop();
+		printf("output: SteamVR frame arrival: %d while waited for, %d late, %d before the wake-up (%d Presents)\n",
+		       arr_spare, arr_late, arr_before, n - skipped);
+		check(arr_spare > 0, "output: arrival measured while the hand-over thread waited");
+		check(n - skipped - (arr_spare + arr_late + arr_before) <= 10,
+		      "output: every Present's arrival classified (those before Monado's first frame, about 50 ms, aside)");
 		std::lock_guard<std::mutex> l(fc.m);
 		printf("output: %d Monado frames, %d committed (%d with layers), %d discarded (%d after the first shown), "
 		       "%d SteamVR frames skipped, %d copies (%d failed)\n",
