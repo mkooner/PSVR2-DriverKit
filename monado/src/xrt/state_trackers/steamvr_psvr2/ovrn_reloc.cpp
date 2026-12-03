@@ -82,6 +82,16 @@ constexpr double kSlowDegPerS = 50.0;
 #define OVRN_RELOC_NEED_LOCATED 12
 #endif
 constexpr int kNeedLocated = OVRN_RELOC_NEED_LOCATED;
+/*!
+ * Fewer packets will do when they agree more tightly: 8 within 2 deg. A desk session (2026-12-02 21:41) against a map
+ * with desk views located 10 within 1.5 deg in its 42 s, and that answer agreed to 0.6 deg with the turn measured
+ * directly between two desk sessions' pictures; a session's scattered matches against a map without its views
+ * (17-35 deg) stay far from 2 deg.
+ */
+constexpr int kNeedLocatedTight = 8;
+//! Below this many located packets the answer is their median, not the joint fit (see try_recognise).
+constexpr size_t kJointFitPackets = 20;
+constexpr double kTightSpreadDeg = 2.0;
 constexpr size_t kMaxPoints = 120000;
 //! The saved map with every session's points added (oldest dropped past this).
 constexpr size_t kMaxMapPoints = 250000;
@@ -114,7 +124,39 @@ constexpr double kMaxReprojPx = 12.0;
 #define OVRN_RELOC_MAP_RATE 6.0
 #endif
 constexpr double kMapRate = OVRN_RELOC_MAP_RATE;
-constexpr char kMagic[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '1'};
+//! Map files: version 1 raw SIFT descriptors, version 2 RootSIFT (x255).
+constexpr char kMagic1[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '1'};
+constexpr char kMagic[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '2'};
+#ifndef OVRN_RELOC_FEATURES
+#define OVRN_RELOC_FEATURES 3000
+#endif
+#ifndef OVRN_RELOC_QUERY_RATIO
+#define OVRN_RELOC_QUERY_RATIO 0.8
+#endif
+#ifndef OVRN_RELOC_MIN_INLIERS
+#define OVRN_RELOC_MIN_INLIERS 15
+#endif
+
+/*!
+ * RootSIFT (Arandjelovic & Zisserman 2012): each SIFT descriptor L1-normalised, square-rooted, x255 so it still fits a
+ * byte. Euclidean distance on it is the Hellinger kernel on SIFT, which matches better across changes of viewpoint;
+ * the user's seated sessions didn't match a map built standing (2026-12-02 21:16-21:41).
+ */
+void
+root_sift(cv::Mat &d)
+{
+	for (int r = 0; r < d.rows; r++) {
+		float *p = d.ptr<float>(r);
+		double sum = 0;
+		for (int c = 0; c < d.cols; c++) {
+			sum += std::abs(p[c]);
+		}
+		const double k = sum > 0 ? 1.0 / sum : 0.0;
+		for (int c = 0; c < d.cols; c++) {
+			p[c] = (float)(255.0 * std::sqrt(std::abs(p[c]) * k));
+		}
+	}
+}
 
 M4
 make(const M3 &R, const V3 &t)
@@ -225,7 +267,7 @@ public:
 	Impl(std::string path, HeadAt head, Recognised done)
 	    : m_path(std::move(path)), m_head(std::move(head)), m_done(std::move(done))
 	{
-		m_sift = cv::SIFT::create(2000);
+		m_sift = cv::SIFT::create(OVRN_RELOC_FEATURES);
 #ifndef OVRN_RELOC_LOG_STDERR
 		// ovrd_log's handle is per file (static in ovrn_room_log.hpp): this file's own, or its lines go nowhere.
 		ovrd_log_init(vr::VRDriverLog());
@@ -442,6 +484,9 @@ private:
 		std::vector<cv::KeyPoint> kps;
 		Key k;
 		m_sift->detectAndCompute(img, cv::noArray(), kps, k.desc);
+		if (!k.desc.empty()) {
+			root_sift(k.desc);
+		}
 		if (kps.size() < 20 || k.desc.empty()) {
 			return;
 		}
@@ -643,7 +688,7 @@ private:
 			     "pose link %s (%zu packets, needs %zu)\n",
 			     m_tried, m_located.size(), kNeedLocated, m_S_ok ? "good" : "not yet", m_S_pairs, kNeedPairs);
 		}
-		const std::vector<cv::DMatch> ms = ratio_matches(*m_map_matcher, k.desc, cv::Mat(), 0.8);
+		const std::vector<cv::DMatch> ms = ratio_matches(*m_map_matcher, k.desc, cv::Mat(), OVRN_RELOC_QUERY_RATIO);
 		if (ms.size() < 12) {
 			return;
 		}
@@ -656,7 +701,7 @@ private:
 		cv::Mat rvec, tvec;
 		std::vector<int> inl;
 		if (!cv::solvePnPRansac(X, uv, cv::Mat(k.K), cv::noArray(), rvec, tvec, false, 1000, 3.0f, 0.999, inl) ||
-		    inl.size() < 15) {
+		    inl.size() < (size_t)OVRN_RELOC_MIN_INLIERS) {
 			return;
 		}
 		cv::Mat Rm;
@@ -699,11 +744,11 @@ private:
 			}
 			RLOG("Room recognition: %zu located so far, their turns (deg):%s\n", m_located.size(), turns.c_str());
 		}
-		if (!m_S_ok || m_S_pairs < kNeedPairs || (int)m_located.size() < kNeedLocated) {
+		if (!m_S_ok || m_S_pairs < kNeedPairs || (int)m_located.size() < kNeedLocatedTight) {
 			return;
 		}
-		if (m_located_at_fit > 0 && m_located.size() < m_located_at_fit + kRefitEvery) {
-			return; // fitted again with every kRefitEvery more
+		if (m_have_answer && m_located.size() < m_located_at_fit + kRefitEvery) {
+			return; // refined with every kRefitEvery more (before the first answer: with every new one)
 		}
 		m_located_at_fit = m_located.size();
 		std::vector<double> yaws, xs, ys, zs;
@@ -725,6 +770,9 @@ private:
 			dev.push_back(std::abs(a - yaw0) * 180 / M_PI);
 		}
 		const double mad = median(dev);
+		if ((int)m_located.size() < kNeedLocated && mad > kTightSpreadDeg) {
+			return; // fewer than kNeedLocated: only if they agree tightly
+		}
 		if (mad > 2.5) {
 			if (m_located.size() % 10 == 0) {
 				RLOG("Room recognition: %zu packets located, they don't agree yet (yaw spread %.1f deg)\n",
@@ -801,6 +849,35 @@ private:
 				break;
 			}
 		}
+		/*
+		 * With few packets the joint fit can be pulled off by a couple with many points (2026-12-02 21:41 replay: 9
+		 * packets, joint fit 40.2 deg, the packets 45-46 deg, the session's placement from 22 packets 47.1 deg): below
+		 * kJointFitPackets, or when it strays from the packets by more than 2 deg, the median of their own answers.
+		 */
+		{
+			std::vector<double> cy, cx, cyy, cz;
+			for (size_t i = 0; i < m_located.size(); i++) {
+				if (dev[i] > 3 * std::max(mad, 0.5)) {
+					continue;
+				}
+				const M4 T = candidate(m_located[i]);
+				cy.push_back(yaws[i]);
+				cx.push_back(T(0, 3));
+				cyy.push_back(T(1, 3));
+				cz.push_back(T(2, 3));
+			}
+			const double ym = median(cy);
+			const double stray = std::abs(std::remainder(p[0] - ym, 2 * M_PI)) * 180 / M_PI;
+			if (m_located.size() < kJointFitPackets || stray > 2.0) {
+				if (stray > 2.0 && m_located.size() >= kJointFitPackets) {
+					RLOG("Room recognition: the joint fit strays %.1f deg from the packets: their median used\n", stray);
+				}
+				p[0] = ym;
+				p[1] = median(cx);
+				p[2] = median(cyy);
+				p[3] = median(cz);
+			}
+		}
 		residuals(p, r0);
 		std::vector<double> e;
 		for (size_t n = 0; n < r0.size() / 2; n++) {
@@ -808,8 +885,10 @@ private:
 		}
 		const double reproj = median(e);
 		if (reproj > kMaxReprojPx) {
-			RLOG("Room recognition: %zu packets located, the fit isn't good enough yet (%.1f px median)\n",
-			     m_located.size(), reproj);
+			if (m_located.size() % 5 == 0) {
+				RLOG("Room recognition: %zu packets located, the fit isn't good enough yet (%.1f px median)\n",
+				     m_located.size(), reproj);
+			}
 			return;
 		}
 		if (m_have_answer) {
@@ -853,7 +932,8 @@ private:
 		}
 		char magic[8];
 		uint32_t n = 0;
-		bool ok = fread(magic, 1, 8, f) == 8 && memcmp(magic, kMagic, 8) == 0 && fread(&n, 4, 1, f) == 1 && n > 0 &&
+		bool ok = fread(magic, 1, 8, f) == 8 && (memcmp(magic, kMagic, 8) == 0 || memcmp(magic, kMagic1, 8) == 0) &&
+		          fread(&n, 4, 1, f) == 1 && n > 0 &&
 		          n <= 4 * kMaxPoints;
 		if (ok) {
 			m_map.resize(n);
@@ -861,6 +941,9 @@ private:
 			ok = fread(m_map.data(), sizeof(cv::Point3f), n, f) == n && fread(d.data(), 1, d.size(), f) == d.size();
 			if (ok) {
 				cv::Mat(n, 128, CV_8UC1, d.data()).convertTo(m_map_desc, CV_32F);
+				if (memcmp(magic, kMagic1, 8) == 0) {
+					root_sift(m_map_desc); // a version 1 map (raw SIFT): converted on loading
+				}
 			}
 		}
 		fclose(f);
