@@ -207,6 +207,22 @@ struct FakeSteamVR : ovrn::steamvr::FrameQueue, ovrn::steamvr::Paths
 	}
 };
 
+//! A camera like the PS VR2's: 1016 px, ~150 degrees, a fisheye fitted as Extended_FTheta.
+ovrn::CameraInfo
+testInfo()
+{
+	ovrn::CameraInfo i;
+	i.width = i.height = 1016;
+	for (int c = 0; c < 2; c++) {
+		i.fx[c] = i.fy[c] = 300;
+		i.cx[c] = 508 + (c ? 4 : -3);
+		i.cy[c] = 510;
+		i.ftheta[c][0] = -0.05;
+		i.ftheta[c][1] = 0.004;
+	}
+	return i;
+}
+
 double
 len(const float *v)
 {
@@ -263,6 +279,12 @@ TEST_CASE("room mesh: probe order")
 	RoomMesh::shapeAt("probe", 61, &s);
 	CHECK(s == RoomMeshShape::Sphere);
 	CHECK_FALSE(RoomMesh::shapeAt("nonsense", 0, &s));
+	REQUIRE(RoomMesh::shapeAt("radius", 0, &s));
+	CHECK(s == RoomMeshShape::Sphere); // far
+	RoomMesh::shapeAt("radius", 21, &s);
+	CHECK(s == RoomMeshShape::SphereFlip); // near (drawn as the sphere at the set distance)
+	RoomMesh::shapeAt("radius", 41, &s);
+	CHECK(s == RoomMeshShape::Sphere);
 }
 
 TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
@@ -273,7 +295,7 @@ TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
 	FakeSteamVR::Read r;
 	{
 		RoomMesh mesh;
-		REQUIRE(mesh.start(&fake, &fake));
+		REQUIRE(mesh.start(&fake, &fake, testInfo()));
 		CHECK(fake.queueName == "/lighthouse/depthAugmentedPassthrough/rawMesh");
 		CHECK(fake.dataBytes >= 2u * RoomMesh::kW * RoomMesh::kH * 3 * sizeof(float));
 		int32_t w = 0, h = 0;
@@ -319,7 +341,50 @@ TEST_CASE("room mesh: off")
 	setenv("OVRN_ROOM_MESH", "off", 1);
 	FakeSteamVR fake;
 	RoomMesh mesh;
-	CHECK_FALSE(mesh.start(&fake, &fake));
+	CHECK_FALSE(mesh.start(&fake, &fake, testInfo()));
 	CHECK(fake.queueName.empty());
 	unsetenv("OVRN_ROOM_MESH");
+}
+
+TEST_CASE("room mesh: grid over the camera's picture")
+{
+	const ovrn::CameraInfo info = testInfo();
+	const int w = RoomMesh::kW, h = RoomMesh::kH;
+	std::vector<float> g(w * h * 3);
+	for (int cam = 0; cam < 2; cam++) {
+		ovrn::room_mesh_camera_grid(info, cam, w, h, 2.0f, g.data());
+		double worst = 0;
+		for (int i = 0; i < w * h; i++) {
+			worst = std::max(worst, std::fabs(len(&g[3 * i]) - 2.0));
+			CHECK(std::isfinite(g[3 * i]));
+		}
+		CHECK(worst < 1e-4);
+		// The picture's centre looks straight ahead (-Z); its top-left corner up and to the left; nothing behind.
+		const float *mid = &g[3 * ((h / 2) * w + w / 2)];
+		CHECK(mid[2] < -1.9f);
+		CHECK(g[0] < 0);
+		CHECK(g[1] > 0);
+		for (int i = 0; i < w * h; i++) {
+			CHECK(g[3 * i + 2] < 0.2f);
+		}
+		// Each vertex projects back onto its pixel through the fitted model (inside the usable circle).
+		const int r = 10, c = 20;
+		const float *v = &g[3 * (r * w + c)];
+		const double x = v[0], y = -v[1], z = -v[2]; // to OpenCV axes
+		const double t = std::atan2(std::hypot(x, y), z);
+		double rd = t;
+		for (int k = 0; k < 4; k++) {
+			rd += info.ftheta[cam][k] * std::pow(t, 2 * k + 3);
+		}
+		const double px = info.cx[cam] + info.fx[cam] * rd * x / std::hypot(x, y);
+		const double py = info.cy[cam] + info.fy[cam] * rd * y / std::hypot(x, y);
+		const double wantx = (double)c / (w - 1) * info.width, wanty = (double)r / (h - 1) * info.height;
+		if (std::hypot(wantx - info.cx[cam], wanty - info.cy[cam]) < 0.5 * info.width - 1) {
+			CHECK(px == Catch::Approx(wantx).margin(0.05));
+			CHECK(py == Catch::Approx(wanty).margin(0.05));
+		}
+	}
+	RoomMeshShape s;
+	REQUIRE(RoomMesh::shapeAt("camera", 5, &s));
+	CHECK(s == RoomMeshShape::Camera);
 }

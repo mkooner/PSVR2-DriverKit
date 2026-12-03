@@ -1020,3 +1020,100 @@ TEST_CASE("ovrn camera: the passthrough cameras' true placement from a calibrati
 	const float dx = c[1].position.x - c[0].position.x;
 	CHECK(dx == Approx(0.079f).margin(0.01f));
 }
+
+/*
+ * SteamVR's undistortion table (GetCameraDistortion over the zoomed undistorted image) with our fitted FTheta model vs
+ * the camera's own model, as PSVR2Toolkit computes it (applyDistortionTransform with Sony's 20 parameters). Needs a
+ * calibration block (OVRN_CAMERA_TEST_BLOCK); prints where the two disagree.
+ */
+TEST_CASE("ovrn camera: undistortion table, fitted model vs the camera's own (OVRN_CAMERA_TEST_BLOCK)")
+{
+	const char *path = getenv("OVRN_CAMERA_TEST_BLOCK");
+	if (path == nullptr) {
+		SUCCEED("no calibration block given");
+		return;
+	}
+	std::ifstream f(path, std::ios::binary);
+	REQUIRE(f.good());
+	std::vector<uint8_t> block((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	REQUIRE(block.size() >= 0x18 + 4 * 228);
+	for (int e = 0; e < 4; e++) {
+		const uint8_t *p = block.data() + 0x18 + 228 * e;
+		uint32_t id;
+		uint16_t w, h;
+		float K[9];
+		double coff[20];
+		memcpy(&id, p, 4);
+		memcpy(&w, p + 4, 2);
+		memcpy(&h, p + 6, 2);
+		memcpy(K, p + 8, 36);
+		memcpy(coff, p + 44, 160);
+		if (id >= 2 || K[0] <= 0) {
+			continue;
+		}
+		struct t_camera_calibration cc = {};
+		cc.image_size_pixels.w = w;
+		cc.image_size_pixels.h = h;
+		cc.intrinsics[0][0] = K[0];
+		cc.intrinsics[1][1] = K[4];
+		cc.intrinsics[0][2] = K[2];
+		cc.intrinsics[1][2] = K[5];
+		cc.intrinsics[2][2] = 1;
+		cc.distortion_model = T_DISTORTION_PSVR2;
+		for (int i = 0; i < 20; i++) {
+			cc.psvr2.params[i] = coff[i];
+		}
+		double ft[8];
+		const float rms = ovrn::fit_ftheta(cc, ft);
+		struct t_camera_model_params mp;
+		t_camera_model_params_from_t_camera_calibration(&cc, &mp);
+		const double fx = K[0], fy = K[4], cxt = K[2], cy = K[5];
+		const double cxm = id == 1 ? w - cxt : cxt; // SteamVR's centre for the camera (mirrored for camera 1)
+		const double Z = 3.25;
+		const int N = 48;
+		int ours_out_true_in = 0, true_out = 0, both_in = 0;
+		double worst = 0;
+		std::string map;
+		for (int iv = 0; iv < N; iv++) {
+			for (int iu = 0; iu < N; iu++) {
+				const double u = (iu + 0.5) / N, v = (iv + 0.5) / N;
+				const double x = (u * w - cxm) / fx * Z, y = (v * h - cy) / fy * Z;
+				// Ours: the fitted FTheta, as Camera::GetCameraDistortion.
+				const double r = std::hypot(x, y), t = std::atan(r);
+				double rd = t;
+				for (int k = 0; k < 4; k++) {
+					rd += ft[k] * std::pow(t, 2 * k + 3);
+				}
+				const double s = r > 1e-9 ? rd / r : 1.0;
+				const double ou = (x * s * fx + cxm) / w, ov = (y * s * fy + cy) / h;
+				// The camera's own model.
+				float px, py;
+				const bool ok = t_camera_models_project(&mp, (float)x, (float)y, 1.0f, &px, &py) &&
+				                std::isfinite(px) && std::isfinite(py);
+				const double tu = ok ? (((px - cxt) / fx) * fx + cxm) / w : -1, tv = ok ? py / h : -1;
+				const bool tin = ok && std::hypot(px - cxt, py - cy) < 0.5 * std::min(w, h);
+				const bool oin = ou >= 0 && ou <= 1 && ov >= 0 && ov <= 1 &&
+				                 std::hypot(ou * w - cxm, ov * h - cy) < 0.5 * std::min(w, h);
+				char ch = ' ';
+				if (tin && oin) {
+					both_in++;
+					const double d = std::hypot((ou - tu) * w, (ov - tv) * h);
+					worst = std::max(worst, d);
+					ch = d > 10 ? 'd' : '.';
+				} else if (tin && !oin) {
+					ours_out_true_in++;
+					ch = 'X';
+				} else if (!tin) {
+					true_out++;
+					ch = oin ? 'g' : ' ';
+				}
+				map += ch;
+			}
+			map += '\n';
+		}
+		printf("camera %u: FTheta fit rms %.2f px; table %dx%d: both usable %d, ours lost where the camera sees %d, "
+		       "outside the camera %d; worst disagreement %.1f px\n%s",
+		       id, rms, N, N, both_in, ours_out_true_in, true_out, worst, map.c_str());
+		CHECK(rms < 5.0f);
+	}
+}
