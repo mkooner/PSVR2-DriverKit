@@ -427,6 +427,7 @@ count_calib_finish(struct t_led_sync_refinement *refinement)
 	cc->hold_corrections = 0;
 	cc->hold_in_view = true;
 	cc->hold_start_ns = cc->hold_last_probe_ns;
+	cc->hold_empty_side = 0;
 	cc->hold_trim_last_ns = cc->hold_last_probe_ns;
 	cc->hold_corrections_sum_ns = 0;
 	cc->hold_trim_integral_ns = 0;
@@ -1305,6 +1306,10 @@ handle_count_hold_edges(struct t_led_sync_refinement *refinement)
 //! Samples per side, or how long to collect them (about one latch).
 #define COUNT_HOLD_NUDGE_SAMPLES 6
 #define COUNT_HOLD_NUDGE_WINDOW_NS (U_TIME_1MS_IN_NS * 250)
+//! A nudge reading with one side unmatched is checked again this much later (see handle_count_hold_nudge).
+#ifndef COUNT_HOLD_EMPTY_RETRY_NS
+#define COUNT_HOLD_EMPTY_RETRY_NS (U_TIME_1S_IN_NS)
+#endif
 
 static void
 count_hold_push_sample(struct t_led_sync_refinement *refinement, const struct t_constellation_tracker_sample *sample)
@@ -1381,6 +1386,38 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 			verdict = "moved earlier";
 		}
 	}
+	/*
+	 * One side without tracker samples while the other has them: usually the tracker missed the controller during
+	 * that side's latch, not the LEDs going dark (300us off centre still leaves most of the exposure lit). In a user's
+	 * cluttered room (samuel 2026-12-02, 10-19 background blobs) such readings ("-300us 0.000 (0) +300us 0.291 (6)")
+	 * moved the right controller's centre +600us in three probes, chased and trimmed, until it lost the LEDs and the
+	 * recovery found them at -976us from there. calib_sim with 13 background blobs and 0.5 tracker misses/s: centre
+	 * error up to 1645us. So such a reading is checked again COUNT_HOLD_EMPTY_RETRY_NS later and only taken when the
+	 * second one points the same way (a real drift still does; two misses on the same side in a row are rare).
+	 */
+	const bool one_empty = (cc->hold_minus_n < 2) != (n < 2);
+	/*
+	 * Only when nothing backs the move: under a real fast drift nearly every reading has a side dark, and checking
+	 * each again cost calib_sim at 100 ppm (worst centre error 328 -> 429us on average, even re-checking at once). So
+	 * not when the last correction already went the same way (a drift being followed) or high drift is confirmed. In
+	 * samuel's log the first wrong move had none before it.
+	 */
+	const bool backed = cc->high_drift || (cc->hold_dir_streak != 0 && (cc->hold_dir_streak > 0) == (e > 0));
+	if (in_view && e != 0 && one_empty && !backed && cc->hold_empty_side != e) {
+		cc->hold_empty_side = e;
+		LOG_INFO(refinement,
+		         "[%s] Count hold probe: brightness -%dus %.3f (%u) +%dus %.3f (%u), one side without tracker samples:"
+		         " checking again in %.0fs before moving the centre",
+		         LED_SYNC_NAME(refinement), (int)(COUNT_HOLD_NUDGE_NS / U_TIME_1US_IN_NS), bm, cc->hold_minus_n,
+		         (int)(COUNT_HOLD_NUDGE_NS / U_TIME_1US_IN_NS), bp, n,
+		         (double)COUNT_HOLD_EMPTY_RETRY_NS / U_TIME_1S_IN_NS);
+		count_calib_set_offset(refinement, cc->hold_centre_ns);
+		cc->hold_sub = 0;
+		cc->hold_last_probe_ns = now_ns - cc->hold_interval_ns + COUNT_HOLD_EMPTY_RETRY_NS;
+		return;
+	}
+	cc->hold_empty_side = 0;
+
 	char detail[128];
 	snprintf(detail, sizeof(detail), "brightness -%dus %.3f (%u) +%dus %.3f (%u)",
 	         (int)(COUNT_HOLD_NUDGE_NS / U_TIME_1US_IN_NS), bm, cc->hold_minus_n,

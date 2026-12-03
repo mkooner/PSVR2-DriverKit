@@ -190,6 +190,173 @@ diag_maybe_report(ConstellationTracker *tracker)
 	}
 }
 
+/*
+ *
+ * Loss log (see Device::LossDiag)
+ *
+ */
+
+static const char *const loss_miss_names[CS_MISS_COUNT] = {
+    "too few LEDs", "poor fit", "extra blobs in its area", "off the prediction", "other",
+};
+
+//! Lost: has been seen, and no pose for longer than T_CONSTELLATION_LOST_MS. Call with data_lock held.
+static bool
+loss_is_lost(Device *device, int64_t ts_ns)
+{
+	const auto &last = device->locked_data.last_known_pose;
+	return last.has_value() &&
+	       ts_ns - last->timestamp_ns > (int64_t)U_TIME_1MS_IN_NS * debug_get_num_option_constellation_tracker_lost_ms();
+}
+
+//! The summary of the loss so far (data_lock held).
+static void
+loss_log_progress(ConstellationTracker *tracker, Device *device, int64_t now_ns, const char *what)
+{
+	Device::LossDiag &l = device->loss;
+	char cams[160] = "";
+	size_t n = 0;
+	for (uint32_t c = 0; c < Device::LossDiag::kCams && n < sizeof(cams); c++) {
+		if (l.searches[c] == 0) {
+			continue;
+		}
+		n += (size_t)snprintf(cams + n, sizeof(cams) - n, "%scam%u %" PRIu64 "x %.1f/%.1f", n > 0 ? ", " : "", c,
+		                      l.searches[c], (double)l.blobs[c] / (double)l.searches[c],
+		                      (double)l.free_blobs[c] / (double)l.searches[c]);
+	}
+	char best[128] = "none";
+	if (l.have_best) {
+		snprintf(best, sizeof(best), "%u LEDs matched of %u expected, %u extra blobs, fit %.2f px^2/LED on cam%u (%s)", l.best_matched,
+		         l.best_visible, l.best_unmatched, l.best_err, l.best_cam, loss_miss_names[l.best_reason]);
+	}
+	CT_INFO(tracker,
+	        "Device %d %s after %.1fs lost: searches per camera (blobs / not the other device's) [%s], skipped while "
+	        "the LEDs weren't synced %" PRIu64 ", without a prediction %" PRIu64
+	        "; candidates turned down: out of range %" PRIu64 ", gravity %" PRIu64 ", IMU up %" PRIu64
+	        ", no LEDs in view %" PRIu64 ", too few LEDs %" PRIu64 ", poor fit %" PRIu64
+	        ", extra blobs in its area %" PRIu64 ", off the prediction %" PRIu64 ", other %" PRIu64 "; closest: %s",
+	        device->id, what, (double)(now_ns - l.since_ns) / (double)U_TIME_1S_IN_NS, n > 0 ? cams : "none",
+	        l.unsynced_skips, l.no_prior, l.rej_range, l.rej_gravity, l.rej_imu_up, l.rej_no_leds,
+	        l.miss[CS_MISS_FEW_LEDS], l.miss[CS_MISS_ERROR], l.miss[CS_MISS_EXTRA_BLOBS], l.miss[CS_MISS_OFF_PRIOR],
+	        l.miss[CS_MISS_OTHER], best);
+	l.last_log_ns = now_ns;
+}
+
+//! Start a loss if the device just got lost (data_lock held): log what its last accepted poses looked like.
+static bool
+loss_maybe_start(ConstellationTracker *tracker, Device *device, int64_t ts_ns)
+{
+	Device::LossDiag &l = device->loss;
+	if (l.active) {
+		return true;
+	}
+	if (!loss_is_lost(device, ts_ns)) {
+		return false;
+	}
+	const int64_t last_ns = device->locked_data.last_known_pose->timestamp_ns;
+	// Keep what the accepted poses left (averages, cameras), clear the loss counters.
+	Device::LossDiag fresh{};
+	fresh.have_good = l.have_good;
+	fresh.good_matched = l.good_matched;
+	fresh.good_visible = l.good_visible;
+	fresh.good_unmatched = l.good_unmatched;
+	fresh.good_err = l.good_err;
+	fresh.good_cam = l.good_cam;
+	fresh.good_fast = l.good_fast;
+	std::memcpy(fresh.cam_accept_ns, l.cam_accept_ns, sizeof(fresh.cam_accept_ns));
+	l = fresh;
+	l.active = true;
+	l.since_ns = last_ns;
+	l.last_log_ns = ts_ns; // camera frame time, as since_ns (live the host clock, in a replay the recording's)
+	char cams[48] = "";
+	size_t n = 0;
+	for (uint32_t c = 0; c < Device::LossDiag::kCams; c++) {
+		if (l.cam_accept_ns[c] != 0 && last_ns - l.cam_accept_ns[c] <= (int64_t)U_TIME_1MS_IN_NS * 500) {
+			n += (size_t)snprintf(cams + n, sizeof(cams) - n, "%s%u", n > 0 ? "," : "", c);
+		}
+	}
+	CT_INFO(tracker,
+	        "Device %d lost (no pose for %.2fs): its last poses had %.1f of %.1f LEDs matched, %.1f extra blobs in "
+	        "its area, fit %.2f px^2/LED; the last on cam%u (%s path); cameras with a pose in its last 0.5s: %s",
+	        device->id, (double)(ts_ns - last_ns) / (double)U_TIME_1S_IN_NS, l.good_matched, l.good_visible,
+	        l.good_unmatched, l.good_err, l.good_cam, l.good_fast ? "fast" : "search", n > 0 ? cams : "none");
+	return true;
+}
+
+//! A slow search for a device ran (found or not) on camera @p cam: count what it saw while the device is lost.
+static void
+loss_note_search(ConstellationTracker *tracker,
+                 Device *device,
+                 uint32_t cam,
+                 const CameraSample &sample,
+                 const correspondence_search *cs,
+                 bool had_prior)
+{
+	std::lock_guard<os::Mutex> lock(device->data_lock);
+	if (!loss_maybe_start(tracker, device, sample.timestamp_ns)) {
+		return;
+	}
+	Device::LossDiag &l = device->loss;
+	const uint32_t c = std::min(cam, Device::LossDiag::kCams - 1);
+	const cs_search_diag &d = cs->diag;
+	l.searches[c]++;
+	l.blobs[c] += sample.blob_count;
+	l.free_blobs[c] += d.candidate_blobs;
+	l.no_prior += had_prior ? 0 : 1;
+	l.rej_range += d.rej_range;
+	l.rej_gravity += d.rej_gravity;
+	l.rej_imu_up += d.rej_imu_up;
+	l.rej_no_leds += d.rej_no_leds;
+	for (int i = 0; i < CS_MISS_COUNT; i++) {
+		l.miss[i] += d.miss[i];
+	}
+	if (d.have_best_miss && (!l.have_best || d.best_miss_matched > l.best_matched ||
+	                         (d.best_miss_matched == l.best_matched && d.best_miss_error_per_led < l.best_err))) {
+		l.have_best = true;
+		l.best_reason = d.best_miss_reason;
+		l.best_matched = d.best_miss_matched;
+		l.best_visible = d.best_miss_visible;
+		l.best_unmatched = d.best_miss_unmatched;
+		l.best_err = d.best_miss_error_per_led;
+		l.best_cam = c;
+	}
+	if (sample.timestamp_ns - l.last_log_ns >= (int64_t)U_TIME_1S_IN_NS * 5) {
+		loss_log_progress(tracker, device, sample.timestamp_ns, "still lost");
+	}
+}
+
+//! A slow search was skipped because the device's LEDs aren't synced to the exposures.
+static void
+loss_note_unsynced(ConstellationTracker *tracker, Device *device, const CameraSample &sample)
+{
+	std::lock_guard<os::Mutex> lock(device->data_lock);
+	if (loss_maybe_start(tracker, device, sample.timestamp_ns)) {
+		device->loss.unsynced_skips++;
+	}
+}
+
+//! A pose was accepted on camera @p cam (data_lock held): end a loss, and keep the averages for the next one.
+static void
+loss_note_accepted(ConstellationTracker *tracker, Device *device, uint32_t cam, const pose_metrics &score, bool fast, int64_t ts_ns)
+{
+	Device::LossDiag &l = device->loss;
+	if (l.active) {
+		loss_log_progress(tracker, device, ts_ns, "found again");
+		l.active = false;
+	}
+	const float err = score.matched_blobs > 0 ? (float)(score.reprojection_error / score.matched_blobs) : 0.0f;
+	const float a = l.have_good ? 0.2f : 1.0f;
+	l.good_matched += a * ((float)score.matched_blobs - l.good_matched);
+	l.good_visible += a * ((float)score.visible_leds - l.good_visible);
+	l.good_unmatched += a * ((float)score.unmatched_blobs - l.good_unmatched);
+	l.good_err += a * (err - l.good_err);
+	l.have_good = true;
+	const uint32_t c = std::min(cam, Device::LossDiag::kCams - 1);
+	l.good_cam = c;
+	l.good_fast = fast;
+	l.cam_accept_ns[c] = ts_ns;
+}
+
 //! Gets the gravity vector of a pose, in the pose's local frame.
 static void
 get_pose_gravity_vector(xrt_pose &T_world_pose, xrt_vec3 &gravity)
@@ -1075,6 +1242,9 @@ Camera::processSampleSlow(CameraSample &sample)
 			}
 			// LEDs not synchronised to the exposures: a search can't find them, see is_led_synced.
 			if (device->device->is_led_synced != NULL && !device->device->is_led_synced(device->device)) {
+				if (pass == 0) {
+					loss_note_unsynced(tracker, device, sample);
+				}
 				continue;
 			}
 			bool shallow = pass == 0;
@@ -1228,6 +1398,10 @@ Camera::processSampleSlow(CameraSample &sample)
 			    have_imu_up ? &up_in_camera : NULL,                //
 			    DEG_TO_RAD(tracker->gravity_gate_deg),             //
 			    &score);                                           //
+			if (!found_pose) {
+				loss_note_search(tracker, device, this->index, sample, data.cs,
+				                 (search_flags & CS_FLAG_HAVE_POSE_PRIOR) != 0);
+			}
 			if (found_pose) {
 				diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::slow_found);
 				const auto solve_type = shallow ? CONSTELLATION_SOLVE_TYPE_SHALLOW_CORRESPONDENCE_SEARCH
@@ -1807,6 +1981,10 @@ Camera::pushPose(CameraSample &camera_sample,
 
 		device->locked_data.last_known_pose =
 		    DeviceLastPose(Txr_world_device.value(), Tcv_cam_device, camera_sample.timestamp_ns);
+		loss_note_accepted(tracker, device, this->index, score,
+		                   solve_type != CONSTELLATION_SOLVE_TYPE_SHALLOW_CORRESPONDENCE_SEARCH &&
+		                       solve_type != CONSTELLATION_SOLVE_TYPE_DEEP_CORRESPONDENCE_SEARCH,
+		                   camera_sample.timestamp_ns);
 	}
 
 	diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::accepted);
