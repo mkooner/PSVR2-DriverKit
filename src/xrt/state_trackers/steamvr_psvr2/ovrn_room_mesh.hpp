@@ -1,0 +1,295 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  The room mesh for SteamVR's Room View 3D ("depth augmented passthrough"), stage 1: test meshes.
+ *
+ * SteamVR 2.19.6's compositor draws Room View 3D from a mesh it reads from the internal block queue
+ * "/lighthouse/depthAugmentedPassthrough/rawMesh"; nothing in SteamVR for Linux creates that queue, so without it the
+ * view is black ("Failed to connect to the raw mesh block queue"). What the compositor reads (vrcompositor
+ * disassembly, 0x2c8df0..0x2ccfea, 2026-12-03):
+ *  - on the queue, once: meshWidth, meshHeight (int32): the grid of each camera's mesh;
+ *  - on the queue, each poll: meshIsUpToDate (bool); when true it takes the newest block;
+ *  - on the block: meshId (uint64, a repeated id is skipped), leftMeshElementCount, rightMeshElementCount (int32);
+ *  - the block's data: meshWidth x meshHeight vertices of 3 floats for camera 0, then the same for camera 1 starting
+ *    leftMeshElementCount floats in;
+ *  - it draws them as a grid, vertex row * meshWidth + column, triangles (i, i+1, i+W+1) and (i, i+W+1, i+W), through
+ *    tracked_camera_reprojection_vs/ps: each vertex is moved by a per-camera matrix and the camera picture is
+ *    projected onto it (so the vertices only have to be where the room is, no texture coordinates);
+ *  - it writes processingMode (int32) on the queue: 1 while Room View 3D shows, 0 when it stops.
+ * Not yet known: the frame the vertices are in (the per-camera matrix's input). The probe mode below finds out in one
+ * headset run; stage 2 replaces the test meshes with stereo depth.
+ *
+ * OVRN_ROOM_MESH: probe (default for now: 15 s each, from when Room View 3D starts: sphere, sphere with the other
+ * winding, a grid in front of the camera in OpenVR camera axes, the same in OpenCV camera axes), sphere, sphere-flip,
+ * openvr, opencv, off. OVRN_ROOM_MESH_DISTANCE: metres (2).
+ *
+ * @ingroup st_ovrn
+ */
+
+#pragma once
+
+#include "ovrn_log.hpp"
+#include "ovrn_steamvr_internal.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace ovrn {
+
+enum class RoomMeshShape
+{
+	Sphere,     //!< all around the camera: any axes, only the winding can matter
+	SphereFlip, //!< the same, rows reversed (the other winding)
+	OpenVR,     //!< in front of the camera along -Z, +Y up
+	OpenCV,     //!< in front of the camera along +Z, +Y down
+};
+
+inline const char *
+room_mesh_shape_name(RoomMeshShape s)
+{
+	switch (s) {
+	case RoomMeshShape::Sphere: return "sphere";
+	case RoomMeshShape::SphereFlip: return "sphere, other winding";
+	case RoomMeshShape::OpenVR: return "grid in front, OpenVR camera axes (-Z forward, +Y up)";
+	case RoomMeshShape::OpenCV: return "grid in front, OpenCV camera axes (+Z forward, +Y down)";
+	}
+	return "?";
+}
+
+/*!
+ * One camera's test mesh: @p w x @p h vertices (row-major, row 0 at the top, column 0 at the left as the camera sees
+ * it), @p distance metres from the camera, into @p out (3 floats each).
+ */
+inline void
+room_mesh_test_grid(RoomMeshShape shape, int w, int h, float distance, float *out)
+{
+	const double pi = 3.14159265358979323846;
+	for (int r = 0; r < h; r++) {
+		for (int c = 0; c < w; c++) {
+			float *v = out + 3 * (size_t)(r * w + c);
+			const double u = w > 1 ? (double)c / (w - 1) : 0.5; // 0 left .. 1 right
+			const double t = h > 1 ? (double)r / (h - 1) : 0.5; // 0 top .. 1 bottom
+			double x, y, z;
+			if (shape == RoomMeshShape::Sphere || shape == RoomMeshShape::SphereFlip) {
+				// Latitude +90 (top row) .. -90, longitude -180 .. +180 around the OpenVR forward (-Z).
+				const double tt = shape == RoomMeshShape::SphereFlip ? 1.0 - t : t;
+				const double lat = (0.5 - tt) * pi, lon = (u - 0.5) * 2.0 * pi;
+				x = std::cos(lat) * std::sin(lon);
+				y = std::sin(lat);
+				z = -std::cos(lat) * std::cos(lon);
+			} else {
+				// 160 x 160 degrees in front (the cameras see about 150), equal angles.
+				const double half = 80.0 * pi / 180.0;
+				const double ax = (u - 0.5) * 2.0 * half, ay = (0.5 - t) * 2.0 * half; // right, up
+				const double dx = std::tan(ax * 0.5) * 2.0, dy = std::tan(ay * 0.5) * 2.0;
+				const double n = std::sqrt(dx * dx + dy * dy + 1.0);
+				if (shape == RoomMeshShape::OpenVR) {
+					x = dx / n, y = dy / n, z = -1.0 / n;
+				} else {
+					x = dx / n, y = -dy / n, z = 1.0 / n;
+				}
+			}
+			v[0] = (float)(x * distance);
+			v[1] = (float)(y * distance);
+			v[2] = (float)(z * distance);
+		}
+	}
+}
+
+/*!
+ * The rawMesh queue and the thread that fills it while SteamVR asks for it (processingMode 1). Created with the
+ * camera's SteamVR queue (Camera::setProperties), stopped with it.
+ */
+class RoomMesh
+{
+public:
+	static constexpr int kW = 64;
+	static constexpr int kH = 48;
+	static constexpr const char *kQueue = "/lighthouse/depthAugmentedPassthrough/rawMesh";
+
+	~RoomMesh()
+	{
+		stop();
+	}
+
+	//! Creates the queue on @p queue / @p paths (SteamVR's internal interfaces) and starts the thread.
+	bool
+	start(steamvr::FrameQueue *queue, steamvr::Paths *paths)
+	{
+		const char *mode = getenv("OVRN_ROOM_MESH");
+		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "probe";
+		if (m_mode == "off") {
+			log("ovrn: room mesh for Room View 3D: off (OVRN_ROOM_MESH=off): Room View 3D stays black\n");
+			return false;
+		}
+		const char *dist = getenv("OVRN_ROOM_MESH_DISTANCE");
+		if (dist != nullptr && atof(dist) > 0.1) {
+			m_distance = (float)atof(dist);
+		}
+		if (queue == nullptr || paths == nullptr) {
+			log("ovrn: room mesh for Room View 3D: SteamVR offers no internal queue: Room View 3D stays black\n");
+			return false;
+		}
+		const uint32_t bytes = (uint32_t)(2 * kW * kH * 3 * sizeof(float));
+		if (queue->Create(&m_handle, kQueue, bytes, 512, 4) != steamvr::QueueResult::Ok) {
+			m_handle = vr::k_ulInvalidPropertyContainer;
+			log("ovrn: room mesh for Room View 3D: SteamVR didn't create %s: Room View 3D stays black\n", kQueue);
+			return false;
+		}
+		m_queue = queue;
+		m_paths = paths;
+		steamvr::set_path(m_paths, m_handle, "/lighthouse/depthAugmentedPassthrough/meshWidth", (int32_t)kW);
+		steamvr::set_path(m_paths, m_handle, "/lighthouse/depthAugmentedPassthrough/meshHeight", (int32_t)kH);
+		steamvr::set_path(m_paths, m_handle, "/lighthouse/depthAugmentedPassthrough/meshIsUpToDate", false);
+		m_quit = false;
+		m_thread = std::thread(&RoomMesh::loop, this);
+		log("ovrn: room mesh for Room View 3D: %s ready (%dx%d per camera, %.1f m, OVRN_ROOM_MESH=%s)\n", kQueue, kW,
+		    kH, m_distance, m_mode.c_str());
+		return true;
+	}
+
+	void
+	stop()
+	{
+		{
+			std::lock_guard<std::mutex> l(m_mutex);
+			m_quit = true;
+			m_cv.notify_all();
+		}
+		if (m_thread.joinable()) {
+			m_thread.join();
+		}
+		if (m_queue != nullptr && m_handle != vr::k_ulInvalidPropertyContainer) {
+			m_queue->Destroy(m_handle);
+		}
+		m_queue = nullptr;
+		m_handle = vr::k_ulInvalidPropertyContainer;
+	}
+
+	//! For tests: the shape shown @p seconds after Room View 3D started, in mode @p mode.
+	static bool
+	shapeAt(const std::string &mode, double seconds, RoomMeshShape *out)
+	{
+		if (mode == "sphere") {
+			*out = RoomMeshShape::Sphere;
+		} else if (mode == "sphere-flip") {
+			*out = RoomMeshShape::SphereFlip;
+		} else if (mode == "openvr") {
+			*out = RoomMeshShape::OpenVR;
+		} else if (mode == "opencv") {
+			*out = RoomMeshShape::OpenCV;
+		} else if (mode == "probe") {
+			static const RoomMeshShape order[4] = {RoomMeshShape::Sphere, RoomMeshShape::SphereFlip,
+			                                       RoomMeshShape::OpenVR, RoomMeshShape::OpenCV};
+			*out = order[((long)(seconds / kProbeSeconds)) % 4];
+		} else {
+			return false;
+		}
+		return true;
+	}
+
+	static constexpr double kProbeSeconds = 15.0;
+
+private:
+	int32_t
+	processingMode()
+	{
+		int32_t v = 0;
+		vr::PropertyTypeTag_t tag = 0;
+		uint32_t need = 0;
+		if (steamvr::read_path(m_paths, m_handle, "/lighthouse/depthAugmentedPassthrough/processingMode", &v,
+		                       sizeof(v), &tag, &need) != vr::TrackedProp_Success ||
+		    tag != vr::k_unInt32PropertyTag) {
+			return 0;
+		}
+		return v;
+	}
+
+	bool
+	write(RoomMeshShape shape)
+	{
+		vr::PropertyContainerHandle_t block = vr::k_ulInvalidPropertyContainer;
+		void *buffer = nullptr;
+		if (m_queue->AcquireWriteOnlyBlock(m_handle, &block, &buffer) != steamvr::QueueResult::Ok ||
+		    buffer == nullptr) {
+			return false;
+		}
+		float *f = static_cast<float *>(buffer);
+		const int per = kW * kH * 3;
+		room_mesh_test_grid(shape, kW, kH, m_distance, f);
+		room_mesh_test_grid(shape, kW, kH, m_distance, f + per);
+		m_id++;
+		steamvr::set_path(m_paths, block, "/lighthouse/depthAugmentedPassthrough/meshId", (uint64_t)m_id);
+		steamvr::set_path(m_paths, block, "/lighthouse/depthAugmentedPassthrough/leftMeshElementCount",
+		                  (int32_t)per);
+		steamvr::set_path(m_paths, block, "/lighthouse/depthAugmentedPassthrough/rightMeshElementCount",
+		                  (int32_t)per);
+		m_queue->ReleaseWriteOnlyBlock(m_handle, block);
+		steamvr::set_path(m_paths, m_handle, "/lighthouse/depthAugmentedPassthrough/meshIsUpToDate", true);
+		return true;
+	}
+
+	void
+	loop()
+	{
+		bool on = false;
+		std::chrono::steady_clock::time_point started;
+		int shown = -1;
+		for (;;) {
+			{
+				std::unique_lock<std::mutex> l(m_mutex);
+				m_cv.wait_for(l, std::chrono::milliseconds(100), [this]() { return m_quit; });
+				if (m_quit) {
+					return;
+				}
+			}
+			const bool want = processingMode() == 1;
+			if (want != on) {
+				on = want;
+				shown = -1;
+				started = std::chrono::steady_clock::now();
+				log("ovrn: room mesh: SteamVR %s Room View 3D (processingMode %d)\n", on ? "started" : "stopped",
+				    on ? 1 : 0);
+			}
+			if (!on) {
+				continue;
+			}
+			const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+			RoomMeshShape shape = RoomMeshShape::Sphere;
+			if (!shapeAt(m_mode, s, &shape)) {
+				shapeAt("sphere", 0, &shape);
+			}
+			if ((int)shape == shown) {
+				continue;
+			}
+			if (write(shape)) {
+				shown = (int)shape;
+				log("ovrn: room mesh: showing %s (mesh %llu, %.0f s after Room View 3D started)\n",
+				    room_mesh_shape_name(shape), (unsigned long long)m_id, s);
+			} else {
+				log("ovrn: room mesh: no free block in %s\n", kQueue);
+			}
+		}
+	}
+
+	steamvr::FrameQueue *m_queue = nullptr;
+	steamvr::Paths *m_paths = nullptr;
+	vr::PropertyContainerHandle_t m_handle = vr::k_ulInvalidPropertyContainer;
+	std::string m_mode;
+	float m_distance = 2.0f;
+	uint64_t m_id = 0;
+	std::mutex m_mutex;
+	std::condition_variable m_cv;
+	bool m_quit = false;
+	std::thread m_thread;
+};
+
+} // namespace ovrn

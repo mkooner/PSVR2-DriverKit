@@ -1,0 +1,325 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief Room View 3D's mesh queue (ovrn_room_mesh.hpp) against a fake SteamVR that reads it as vrcompositor 2.19.6
+ *        does (its disassembly, 0x2c8df0..0x2ccfea).
+ */
+
+#include "catch_amalgamated.hpp"
+
+#include "ovrn_room_mesh.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using ovrn::RoomMesh;
+using ovrn::RoomMeshShape;
+
+namespace {
+
+//! SteamVR's internal queue and paths, in memory: one queue, a few blocks, path values by name per container.
+struct FakeSteamVR : ovrn::steamvr::FrameQueue, ovrn::steamvr::Paths
+{
+	std::mutex m;
+	std::map<uint64_t, std::string> names; // path handle -> name
+	std::map<std::pair<uint64_t, std::string>, std::vector<uint8_t>> values;
+	std::map<std::pair<uint64_t, std::string>, uint32_t> tags;
+	std::string queueName;
+	uint32_t dataBytes = 0, blockCount = 0;
+	std::vector<std::vector<uint8_t>> blocks;
+	int written = -1, writing = -1, destroyed = 0;
+
+	static constexpr uint64_t kQueue = 0x7000;
+	static uint64_t
+	blockHandle(int i)
+	{
+		return 0x8000 + (uint64_t)i;
+	}
+
+	ovrn::steamvr::QueueResult
+	Create(vr::PropertyContainerHandle_t *out, const char *path, uint32_t data, uint32_t, uint32_t count,
+	       uint32_t) override
+	{
+		std::lock_guard<std::mutex> l(m);
+		queueName = path;
+		dataBytes = data;
+		blockCount = count;
+		blocks.assign(count, std::vector<uint8_t>(data));
+		*out = kQueue;
+		return ovrn::steamvr::QueueResult::Ok;
+	}
+	void
+	unused_connect() override
+	{}
+	ovrn::steamvr::QueueResult
+	Destroy(vr::PropertyContainerHandle_t) override
+	{
+		destroyed++;
+		return ovrn::steamvr::QueueResult::Ok;
+	}
+	ovrn::steamvr::QueueResult
+	AcquireWriteOnlyBlock(vr::PropertyContainerHandle_t, vr::PropertyContainerHandle_t *out, void **buf) override
+	{
+		std::lock_guard<std::mutex> l(m);
+		writing = (written + 1) % (int)blockCount;
+		*out = blockHandle(writing);
+		*buf = blocks[writing].data();
+		return ovrn::steamvr::QueueResult::Ok;
+	}
+	ovrn::steamvr::QueueResult
+	ReleaseWriteOnlyBlock(vr::PropertyContainerHandle_t, vr::PropertyContainerHandle_t b) override
+	{
+		std::lock_guard<std::mutex> l(m);
+		written = (int)(b - 0x8000);
+		return ovrn::steamvr::QueueResult::Ok;
+	}
+	void
+	unused_wait_and_acquire_read() override
+	{}
+	void
+	unused_acquire_read() override
+	{}
+	void
+	unused_release_read() override
+	{}
+	ovrn::steamvr::QueueResult
+	QueueHasReader(vr::PropertyContainerHandle_t, bool *out) override
+	{
+		*out = true;
+		return ovrn::steamvr::QueueResult::Ok;
+	}
+
+	vr::ETrackedPropertyError
+	ReadPathBatch(vr::PropertyContainerHandle_t c, ovrn::steamvr::PathRead *r, uint32_t n) override
+	{
+		std::lock_guard<std::mutex> l(m);
+		for (uint32_t i = 0; i < n; i++) {
+			auto k = std::make_pair((uint64_t)c, names[r[i].path]);
+			if (!values.count(k)) {
+				r[i].error = vr::TrackedProp_ValueNotProvidedByDevice;
+				continue;
+			}
+			const auto &v = values[k];
+			r[i].tag = tags[k];
+			r[i].required_bytes = (uint32_t)v.size();
+			memcpy(r[i].buffer, v.data(), std::min<size_t>(v.size(), r[i].buffer_bytes));
+		}
+		return vr::TrackedProp_Success;
+	}
+	vr::ETrackedPropertyError
+	WritePathBatch(vr::PropertyContainerHandle_t c, ovrn::steamvr::PathWrite *w, uint32_t n) override
+	{
+		std::lock_guard<std::mutex> l(m);
+		for (uint32_t i = 0; i < n; i++) {
+			auto k = std::make_pair((uint64_t)c, names[w[i].path]);
+			const uint8_t *b = static_cast<const uint8_t *>(w[i].buffer);
+			values[k] = std::vector<uint8_t>(b, b + w[i].buffer_bytes);
+			tags[k] = w[i].tag;
+		}
+		return vr::TrackedProp_Success;
+	}
+	vr::ETrackedPropertyError
+	StringToHandle(ovrn::steamvr::PathHandle *out, const char *path) override
+	{
+		std::lock_guard<std::mutex> l(m);
+		for (const auto &e : names) {
+			if (e.second == path) {
+				*out = e.first;
+				return vr::TrackedProp_Success;
+			}
+		}
+		*out = names.size() + 1;
+		names[*out] = path;
+		return vr::TrackedProp_Success;
+	}
+	void
+	unused_handle_to_string() override
+	{}
+
+	template <typename T>
+	bool
+	get(uint64_t c, const std::string &name, uint32_t tag, T *out)
+	{
+		std::lock_guard<std::mutex> l(m);
+		auto k = std::make_pair(c, "/lighthouse/depthAugmentedPassthrough/" + name);
+		if (!values.count(k) || tags[k] != tag || values[k].size() != sizeof(T)) {
+			return false;
+		}
+		memcpy(out, values[k].data(), sizeof(T));
+		return true;
+	}
+	//! The compositor's processingMode write (int32 on the queue).
+	void
+	setProcessing(int32_t v)
+	{
+		std::lock_guard<std::mutex> l(m);
+		auto k = std::make_pair(kQueue, std::string("/lighthouse/depthAugmentedPassthrough/processingMode"));
+		values[k] = std::vector<uint8_t>((uint8_t *)&v, (uint8_t *)&v + 4);
+		tags[k] = vr::k_unInt32PropertyTag;
+	}
+
+	//! One read as vrcompositor does it; false when there's no new mesh.
+	struct Read
+	{
+		uint64_t id = 0;
+		std::vector<float> left, right;
+	};
+	bool
+	read(uint64_t *last_id, Read *out)
+	{
+		bool up = false;
+		int32_t w = 0, h = 0, lc = 0, rc = 0;
+		uint64_t id = 0;
+		if (!get(kQueue, "meshIsUpToDate", vr::k_unBoolPropertyTag, &up) || !up) {
+			return false;
+		}
+		REQUIRE(get(kQueue, "meshWidth", vr::k_unInt32PropertyTag, &w));
+		REQUIRE(get(kQueue, "meshHeight", vr::k_unInt32PropertyTag, &h));
+		int b;
+		{
+			std::lock_guard<std::mutex> l(m);
+			b = written;
+		}
+		if (b < 0) {
+			return false;
+		}
+		REQUIRE(get(blockHandle(b), "meshId", vr::k_unUint64PropertyTag, &id));
+		if (id == *last_id) {
+			return false;
+		}
+		REQUIRE(get(blockHandle(b), "leftMeshElementCount", vr::k_unInt32PropertyTag, &lc));
+		REQUIRE(get(blockHandle(b), "rightMeshElementCount", vr::k_unInt32PropertyTag, &rc));
+		const size_t n = (size_t)w * h * 3;
+		std::lock_guard<std::mutex> l(m);
+		REQUIRE((size_t)lc + n <= dataBytes / sizeof(float));
+		const float *f = reinterpret_cast<const float *>(blocks[b].data());
+		out->id = id;
+		out->left.assign(f, f + n);
+		out->right.assign(f + lc, f + lc + n);
+		*last_id = id;
+		return true;
+	}
+};
+
+double
+len(const float *v)
+{
+	return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+} // namespace
+
+TEST_CASE("room mesh: test grids")
+{
+	std::vector<float> g(RoomMesh::kW * RoomMesh::kH * 3);
+	const int w = RoomMesh::kW, h = RoomMesh::kH;
+	for (RoomMeshShape s : {RoomMeshShape::Sphere, RoomMeshShape::SphereFlip, RoomMeshShape::OpenVR,
+	                        RoomMeshShape::OpenCV}) {
+		ovrn::room_mesh_test_grid(s, w, h, 2.0f, g.data());
+		double worst = 0;
+		for (int i = 0; i < w * h; i++) {
+			worst = std::max(worst, std::fabs(len(&g[3 * i]) - 2.0));
+		}
+		CHECK(worst < 1e-4); // every vertex 2 m from the camera
+	}
+	// In front of the camera: OpenVR looks along -Z with +Y up, OpenCV along +Z with +Y down; the top-left vertex is
+	// up and to the left in both.
+	ovrn::room_mesh_test_grid(RoomMeshShape::OpenVR, w, h, 2.0f, g.data());
+	for (int i = 0; i < w * h; i++) {
+		CHECK(g[3 * i + 2] < 0);
+	}
+	CHECK(g[0] < 0);
+	CHECK(g[1] > 0);
+	ovrn::room_mesh_test_grid(RoomMeshShape::OpenCV, w, h, 2.0f, g.data());
+	for (int i = 0; i < w * h; i++) {
+		CHECK(g[3 * i + 2] > 0);
+	}
+	CHECK(g[0] < 0);
+	CHECK(g[1] < 0);
+	// The sphere's top row is straight up; the flipped one has it straight down.
+	ovrn::room_mesh_test_grid(RoomMeshShape::Sphere, w, h, 2.0f, g.data());
+	CHECK(g[1] == Catch::Approx(2.0).margin(1e-4));
+	ovrn::room_mesh_test_grid(RoomMeshShape::SphereFlip, w, h, 2.0f, g.data());
+	CHECK(g[1] == Catch::Approx(-2.0).margin(1e-4));
+}
+
+TEST_CASE("room mesh: probe order")
+{
+	RoomMeshShape s;
+	REQUIRE(RoomMesh::shapeAt("probe", 0, &s));
+	CHECK(s == RoomMeshShape::Sphere);
+	RoomMesh::shapeAt("probe", 16, &s);
+	CHECK(s == RoomMeshShape::SphereFlip);
+	RoomMesh::shapeAt("probe", 31, &s);
+	CHECK(s == RoomMeshShape::OpenVR);
+	RoomMesh::shapeAt("probe", 46, &s);
+	CHECK(s == RoomMeshShape::OpenCV);
+	RoomMesh::shapeAt("probe", 61, &s);
+	CHECK(s == RoomMeshShape::Sphere);
+	CHECK_FALSE(RoomMesh::shapeAt("nonsense", 0, &s));
+}
+
+TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
+{
+	setenv("OVRN_ROOM_MESH", "sphere", 1);
+	FakeSteamVR fake;
+	uint64_t last = 0;
+	FakeSteamVR::Read r;
+	{
+		RoomMesh mesh;
+		REQUIRE(mesh.start(&fake, &fake));
+		CHECK(fake.queueName == "/lighthouse/depthAugmentedPassthrough/rawMesh");
+		CHECK(fake.dataBytes >= 2u * RoomMesh::kW * RoomMesh::kH * 3 * sizeof(float));
+		int32_t w = 0, h = 0;
+		CHECK(fake.get(FakeSteamVR::kQueue, "meshWidth", vr::k_unInt32PropertyTag, &w));
+		CHECK(fake.get(FakeSteamVR::kQueue, "meshHeight", vr::k_unInt32PropertyTag, &h));
+		CHECK(w == RoomMesh::kW);
+		CHECK(h == RoomMesh::kH);
+		// Nothing until SteamVR asks (processingMode 1).
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK_FALSE(fake.read(&last, &r));
+		fake.setProcessing(1);
+		bool got = false;
+		for (int i = 0; i < 30 && !got; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			got = fake.read(&last, &r);
+		}
+		REQUIRE(got);
+		CHECK(r.id == 1);
+		REQUIRE(r.left.size() == (size_t)RoomMesh::kW * RoomMesh::kH * 3);
+		REQUIRE(r.right.size() == r.left.size());
+		CHECK(len(&r.left[0]) == Catch::Approx(2.0).margin(1e-4));
+		CHECK(len(&r.right[3 * 100]) == Catch::Approx(2.0).margin(1e-4));
+		// The same mesh isn't sent again; after a stop and a new start it is (a new id).
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK_FALSE(fake.read(&last, &r));
+		fake.setProcessing(0);
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		fake.setProcessing(1);
+		got = false;
+		for (int i = 0; i < 30 && !got; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+			got = fake.read(&last, &r);
+		}
+		CHECK(got);
+		CHECK(r.id == 2);
+	}
+	CHECK(fake.destroyed == 1); // the queue is taken away at stop
+	unsetenv("OVRN_ROOM_MESH");
+}
+
+TEST_CASE("room mesh: off")
+{
+	setenv("OVRN_ROOM_MESH", "off", 1);
+	FakeSteamVR fake;
+	RoomMesh mesh;
+	CHECK_FALSE(mesh.start(&fake, &fake));
+	CHECK(fake.queueName.empty());
+	unsetenv("OVRN_ROOM_MESH");
+}

@@ -71,7 +71,7 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_presence)
 	list(APPEND tests tests_ovrn_gestures)
 	list(APPEND tests tests_ovrn_finger_pinch tests_ovrn_dash_click tests_ovrn_dash_fist
-	     tests_ovrn_direct_room
+	     tests_ovrn_direct_room tests_ovrn_room_mesh
 		)
 	list(APPEND tests tests_ovrn_hand_aim)
 	list(APPEND tests tests_hand_view tests_ovrn_battery tests_xr_models)
@@ -257,6 +257,8 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	target_include_directories(tests_ovrn_battery PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
 	target_include_directories(tests_ovrn_hand_aim PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
 	target_include_directories(tests_ovrn_direct_room PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
+	target_include_directories(tests_ovrn_room_mesh PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
+	target_link_libraries(tests_ovrn_room_mesh PRIVATE xrt-external-openvr)
 	target_include_directories(tests_ovrn_dash_click PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
 	target_include_directories(
 		tests_ovrn_dash_fist PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2

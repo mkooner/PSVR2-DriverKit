@@ -29,6 +29,7 @@
 #include "ovrn_ring_log.hpp"
 #include "ovrn_backend.hpp"
 #include "ovrn_log.hpp"
+#include "ovrn_room_mesh.hpp"
 #include "ovrn_steamvr_internal.hpp"
 
 #include "openvr_driver.h"
@@ -136,6 +137,7 @@ public:
 		if (m_watcher.joinable()) {
 			m_watcher.join();
 		}
+		m_roomMesh.stop();
 		{
 			std::lock_guard<std::mutex> l(m_controlMutex);
 			if (m_shutDown) {
@@ -208,6 +210,8 @@ public:
 			steamvr::set_path(m_paths, m_queueHandle, "/height", (int32_t)m_h);
 			steamvr::set_path(m_paths, m_queueHandle, "/format", (int32_t)vr::CVS_FORMAT_NV12);
 			m_watcher = std::thread(&Camera::watchLoop, this);
+			// Room View 3D's mesh (ovrn_room_mesh.hpp), on the same internal interfaces.
+			m_roomMesh.start(m_queue, m_paths);
 		} else {
 			m_queue = nullptr;
 			m_queueHandle = vr::k_ulInvalidPropertyContainer;
@@ -1082,6 +1086,7 @@ private:
 
 	steamvr::FrameQueue *m_queue = nullptr;
 	steamvr::Paths *m_paths = nullptr;
+	RoomMesh m_roomMesh; //!< Room View 3D's mesh queue (ovrn_room_mesh.hpp)
 	vr::PropertyContainerHandle_t m_queueHandle = vr::k_ulInvalidPropertyContainer;
 
 	std::mutex m_controlMutex; //!< start / stop, from SteamVR's calls and the queue watcher
