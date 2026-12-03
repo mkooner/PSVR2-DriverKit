@@ -174,6 +174,12 @@ DEBUG_GET_ONCE_OPTION(psvr2_record_images, "PSVR2_RECORD_IMAGES", NULL)
  * the headset's tracking state among the record's unknown bytes. Off when unset.
  */
 DEBUG_GET_ONCE_OPTION(psvr2_record_slam_raw, "PSVR2_RECORD_SLAM_RAW", NULL)
+/*!
+ * Turn the headset's RelocPre output on (report 0xA subcommand 4, as Sony's driver does at start) and record every
+ * RelocPre transfer (interface 9) to this file (PV2C format of psvr2_camera_recorder.h), for building room
+ * relocalisation offline. Off when unset: the stream stays off and its transfers are dropped as before.
+ */
+DEBUG_GET_ONCE_OPTION(psvr2_record_reloc, "PSVR2_RECORD_RELOC", NULL)
 //! Optical hand tracking from the bottom camera pair (Mercury), see psvr2_hand_tracking.h. Off when unset.
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_hand_tracking, "PSVR2_HAND_TRACKING", false)
 /*!
@@ -251,6 +257,7 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 	psvr2_usb_destroy(hmd);
 	psvr2_camera_recorder_destroy(&hmd->camera_recorder);
 	psvr2_camera_recorder_destroy(&hmd->slam_recorder);
+	psvr2_camera_recorder_destroy(&hmd->reloc_recorder);
 
 	// @note We appear to be hitting a bug in libusb, so this is commented out
 	//       see: https://github.com/libusb/libusb/issues/1605
@@ -1540,6 +1547,30 @@ dump_xfer_cb(struct libusb_transfer *xfer)
 
 	PSVR2_TRACE(hmd, "%s xfer size %u", name, xfer->actual_length);
 	PSVR2_TRACE_HEX(hmd, xfer->buffer, xfer->actual_length);
+	if (xfer == hmd->relocalizer_xfer && xfer->actual_length > 0) {
+		hmd->reloc_count++;
+		if (hmd->reloc_count == 1 || hmd->reloc_count % 200 == 0) {
+			// The general log: the driver's own INFO level is off by default (PSVR2_LOG).
+			U_LOG_I("psvr2: RelocPre transfer %llu: %d bytes", (unsigned long long)hmd->reloc_count,
+			        xfer->actual_length);
+		}
+		const int64_t host_ns = os_monotonic_get_ns();
+		if (hmd->reloc_recorder != NULL) {
+			psvr2_camera_recorder_push(hmd->reloc_recorder, host_ns, xfer->buffer, (size_t)xfer->actual_length);
+		}
+		os_mutex_lock(&hmd->data_lock);
+		psvr2_reloc_cb cb = hmd->reloc_cb;
+		void *user = hmd->reloc_user;
+		os_mutex_unlock(&hmd->data_lock);
+		if (cb != NULL) {
+			cb(user, xfer->buffer, (size_t)xfer->actual_length, host_ns);
+		}
+		if ((hmd->reloc_recorder != NULL || cb != NULL) && xfer->actual_length >= 0x30) {
+			// The packet's timestamp: the first u32 after the 0x2C byte header (Sony echoes it back).
+			memcpy(&hmd->reloc_reply_ts, xfer->buffer + 0x2c, sizeof(hmd->reloc_reply_ts));
+			hmd->reloc_reply_due = true;
+		}
+	}
 
 	os_mutex_lock(&hmd->data_lock);
 	libusb_submit_transfer(xfer);
@@ -1756,6 +1787,10 @@ psvr2_watch_start(struct psvr2_hmd *hmd, struct psvr2_start_watch *watch)
 static void
 psvr2_release_interfaces(struct psvr2_hmd *hmd);
 
+static bool
+send_psvr2_control_value(
+    struct psvr2_hmd *hmd, uint16_t report_id, uint8_t subcmd, uint16_t w_value, uint8_t *pkt_data, uint32_t pkt_len);
+
 static void *
 psvr2_usb_thread(void *ptr)
 {
@@ -1775,6 +1810,34 @@ psvr2_usb_thread(void *ptr)
 		libusb_handle_events_timeout_completed(hmd->ctx, &wait, &hmd->usb_complete);
 
 		psvr2_watch_start(hmd, &start_watch);
+
+		if (hmd->reloc_enable_due && !hmd->reloc_on) {
+			hmd->reloc_enable_due = false;
+			uint8_t on[PSVR2_RELOC_PAYLOAD_SIZE] = {0};
+			on[0] = 1; // u32 1, little endian
+			// wValue 0 as Sony's driver sends it (its USB send puts 0 there for this report).
+			hmd->reloc_on = send_psvr2_control_value(hmd, PSVR2_REPORT_ID_SET_RELOC_PRE, PSVR2_RELOC_SUBCMD_OUTPUT, 0,
+			                                         on, sizeof(on));
+			U_LOG_I("psvr2: RelocPre output on (report 0xA subcommand 4): %s", hmd->reloc_on ? "sent" : "FAILED");
+		}
+		if (hmd->reloc_reply_due) {
+			/*
+			 * "Not relocalised" as Sony's driver answers without a match (RunLocalizer's output, 2026-12-02
+			 * disassembly): u32 packet timestamp, u32 flag 0, u32 keyframe -1, the rest zero.
+			 */
+			hmd->reloc_reply_due = false;
+			uint8_t reply[PSVR2_RELOC_PAYLOAD_SIZE] = {0};
+			const uint32_t no_keyframe = 0xffffffffu;
+			memcpy(reply, &hmd->reloc_reply_ts, 4);
+			memcpy(reply + 8, &no_keyframe, 4);
+			const bool sent = send_psvr2_control_value(hmd, PSVR2_REPORT_ID_SET_RELOC_PRE, PSVR2_RELOC_SUBCMD_RESULT,
+			                                           0, reply, sizeof(reply));
+			hmd->reloc_replies++;
+			if (!sent || hmd->reloc_replies == 1 || hmd->reloc_replies % 200 == 0) {
+				U_LOG_I("psvr2: RelocPre answer %llu (not relocalised): %s", (unsigned long long)hmd->reloc_replies,
+				        sent ? "sent" : "FAILED");
+			}
+		}
 
 		if (!calib_checked &&
 		    os_monotonic_get_ns() - start_ns > time_s_to_ns(debug_get_float_option_psvr2_calib_wait_s())) {
@@ -2250,6 +2313,10 @@ psvr2_usb_start(struct psvr2_hmd *hmd)
 		goto out;
 	}
 	psvr2_usb_count_xfer(hmd);
+	if (hmd->reloc_recorder != NULL) {
+		hmd->reloc_enable_due = true; // sent from the USB thread's loop
+		U_LOG_I("psvr2: RelocPre recording to %s", debug_get_option_psvr2_record_reloc());
+	}
 
 	/* VD endpoint */
 	hmd->vd_xfer = libusb_alloc_transfer(0);
@@ -2747,6 +2814,11 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 		hmd->slam_recorder =
 		    psvr2_camera_recorder_create(debug_get_option_psvr2_record_slam_raw(), 0.0f, USB_SLAM_XFER_SIZE);
 	}
+	if (debug_get_option_psvr2_record_reloc() != NULL) {
+		// Every transfer, up to the transfer size.
+		hmd->reloc_recorder =
+		    psvr2_camera_recorder_create(debug_get_option_psvr2_record_reloc(), 0.0f, USB_RP_XFER_SIZE);
+	}
 	psvr2_slam_carry_init(&hmd->slam_carry, debug_get_bool_option_psvr2_slam_carry());
 
 	if (os_mutex_init(&hmd->data_lock) != 0) {
@@ -3024,6 +3096,19 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 cleanup:
 	psvr2_hmd_destroy(&hmd->base);
 	return NULL;
+}
+
+void
+psvr2_set_reloc_callback(struct xrt_device *xdev, psvr2_reloc_cb cb, void *user)
+{
+	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
+	os_mutex_lock(&hmd->data_lock);
+	hmd->reloc_cb = cb;
+	hmd->reloc_user = user;
+	if (cb != NULL) {
+		hmd->reloc_enable_due = true; // the USB thread turns the output on
+	}
+	os_mutex_unlock(&hmd->data_lock);
 }
 
 void
