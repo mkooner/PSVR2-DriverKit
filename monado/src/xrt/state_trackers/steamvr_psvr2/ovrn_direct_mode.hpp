@@ -595,6 +595,7 @@ public:
 		p.lastSubmitNs = m_lastSubmitNs;
 		p.predictS = m_lastPredictS;
 		if (m_out.xcn != NULL) {
+			noteArrivalLocked(now);
 			if (m_pending.valid) {
 				// The frame thread didn't take the previous frame yet: this newer one replaces it.
 				m_replaced++;
@@ -941,9 +942,13 @@ private:
 			Pending p = {};
 			{
 				std::unique_lock<std::mutex> lock(m_mutex);
+				m_deadlineNs = deadline;
+				m_lastFrameMissed = false;
+				m_waitingForFrame = true;
 				const auto until = std::chrono::steady_clock::now() +
 				                   std::chrono::nanoseconds(std::max<int64_t>(0, deadline - os_monotonic_get_ns()));
 				m_frameCv.wait_until(lock, until, [this]() { return m_pending.valid || !m_running; });
+				m_waitingForFrame = false;
 				if (m_pending.valid) {
 					p = m_pending;
 					m_pending.valid = false;
@@ -952,6 +957,7 @@ private:
 			if (!p.valid) {
 				const bool repeated = repeatLast(id, display);
 				std::lock_guard<std::mutex> lock(m_mutex);
+				m_lastFrameMissed = true;
 				m_missed++;
 				m_repeated += repeated ? 1 : 0;
 				recordFrameLocked(woke, id, display, vsync_ns, p, 0, 0, 4);
@@ -1539,6 +1545,30 @@ private:
 		}
 	}
 
+	/*!
+	 * Where a SteamVR frame arrived against the hand-over cut-off (measurement only): while the hand-over thread waited
+	 * for it (spare time before the cut-off), after that Monado frame gave up and showed the last one again (late),
+	 * or before the thread woke for the next Monado frame.
+	 */
+	void
+	noteArrivalLocked(int64_t now)
+	{
+		const int64_t v = m_lastVsyncNs.load();
+		if (v != 0) {
+			m_afterVsyncMs.push_back((now - v) / 1e6);
+		}
+		if (m_deadlineNs == 0) {
+			return;
+		}
+		if (m_waitingForFrame) {
+			m_spareMs.push_back((m_deadlineNs - now) / 1e6);
+		} else if (m_lastFrameMissed && now > m_deadlineNs) {
+			m_lateMs.push_back((now - m_deadlineNs) / 1e6);
+		} else {
+			m_beforeWake++;
+		}
+	}
+
 	void
 	summaryLocked(int64_t now)
 	{
@@ -1564,7 +1594,10 @@ private:
 		         "us), %d timed out, %d without semaphore, %d errors; Present call median %.0f us, max %.0f us; %d "
 		         "frames replaced, %d Monado frames without one, %d shown again; labels found %d, unknown %d; pose target delay "
 		         "%.2f ms, shown - pose time median %+.2f (p10 %+.2f, p90 %+.2f) ms; GPU copy median %.0f us, p99 %.0f "
-		         "us, %d failed\n",
+		         "us, %d failed; SteamVR frame arrival (hand-over cut-off %.1f ms before display): %d while waited for, "
+		         "spare median %.2f p10 %.2f p1 %.2f ms; %d after the cut-off (frame shown again), late by median "
+		         "%.2f max %.2f ms; %d before the hand-over thread woke; Present - declared vsync median %+.2f p90 "
+		         "%+.2f p99 %+.2f ms\n",
 		         secs, m_frames, m_frames / secs, m_frames ? (double)m_layerSum / m_frames : 0.0,
 		         pct(m_presentGapsMs, 0.5), pct(m_presentGapsMs, 0.99), pct(pred_ms, 0.5), pct(pred_ms, 0.01),
 		         pct(pred_ms, 0.99), m_sets.size(), m_submitted, m_waitFails, pct(m_errMm, 0.5),
@@ -1573,7 +1606,14 @@ private:
 		         pct(m_syncWaitUs, 0.5), pct(m_syncWaitUs, 0.99), m_syncStates[2], m_syncStates[3],
 		         m_syncStates[4], pct(m_presentCallUs, 0.5), pct(m_presentCallUs, 1.0), m_replaced, m_missed,
 		         m_repeated, m_labelFound, m_labelUnknown, m_delayNs.load() / 1e6, pct(m_delayErrMs, 0.5), pct(m_delayErrMs, 0.1),
-		         pct(m_delayErrMs, 0.9), pct(m_copyUs, 0.5), pct(m_copyUs, 0.99), m_copyFails);
+		         pct(m_delayErrMs, 0.9), pct(m_copyUs, 0.5), pct(m_copyUs, 0.99), m_copyFails,
+		         handoff_margin_ns / 1e6, (int)m_spareMs.size(), pct(m_spareMs, 0.5), pct(m_spareMs, 0.1),
+		         pct(m_spareMs, 0.01), (int)m_lateMs.size(), pct(m_lateMs, 0.5), pct(m_lateMs, 1.0), m_beforeWake,
+		         pct(m_afterVsyncMs, 0.5), pct(m_afterVsyncMs, 0.9), pct(m_afterVsyncMs, 0.99));
+		m_spareMs.clear();
+		m_lateMs.clear();
+		m_beforeWake = 0;
+		m_afterVsyncMs.clear();
 		m_copyUs.clear();
 		m_copyFails = 0;
 		m_labelFound = 0;
@@ -1685,6 +1725,14 @@ private:
 	std::atomic<int64_t> m_lastFrameVsyncNs{0};
 	int m_replaced = 0;                  //!< presented frames replaced before the frame thread took them
 	int m_missed = 0;                    //!< Monado frames SteamVR delivered no frame for in time
+	// SteamVR frame arrival vs the hand-over cut-off (measurement only, m_mutex).
+	int64_t m_deadlineNs = 0;            //!< the hand-over cut-off of the Monado frame being handled
+	bool m_waitingForFrame = false;      //!< the hand-over thread waits for a SteamVR frame now
+	bool m_lastFrameMissed = false;      //!< that Monado frame got no SteamVR frame (shown again)
+	std::vector<double> m_spareMs;       //!< arrived while waited for: ms before the cut-off
+	std::vector<double> m_lateMs;        //!< arrived after its Monado frame gave up: ms after the cut-off
+	int m_beforeWake = 0;                //!< arrived before the hand-over thread woke for its Monado frame
+	std::vector<double> m_afterVsyncMs;  //!< Present - the vsync declared to SteamVR
 	int m_repeated = 0;                  //!< Monado frames given the last frame again (repeatLast)
 	std::vector<double> m_presentCallUs; //!< time spent in Present (SteamVR's thread)
 	OvrnFrameRecorder m_rec;             //!< OVRN_FRAME_LOG
@@ -1730,6 +1778,16 @@ public:
 			key = m_lastSrcKey;
 		}
 		return key != 0 && m_vk.readFirstSourcePixel(key, out);
+	}
+
+	//! For tests: SteamVR frames since the last summary that arrived while waited for, late, before the wake-up.
+	void
+	testArrivals(int *spare, int *late, int *before_wake)
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		*spare = (int)m_spareMs.size();
+		*late = (int)m_lateMs.size();
+		*before_wake = m_beforeWake;
 	}
 
 	//! For tests: the median of the last shown - pose time errors (ms), NAN if none.
