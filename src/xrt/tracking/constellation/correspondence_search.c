@@ -162,6 +162,49 @@ dump_pose(const struct correspondence_search *cs,
 #endif
 }
 
+/*!
+ * A candidate that wasn't good enough: which of pose_metrics_evaluate_pose_with_prior_ranked's conditions it failed
+ * (the same order and thresholds), and keep it if it matched the most LEDs so far.
+ */
+static void
+cs_note_miss(struct correspondence_search *cs,
+             const struct t_constellation_search_model *model,
+             const struct cs_model_info *mi,
+             const struct pose_metrics *score)
+{
+	const struct t_constellation_tracker_led_model *leds = model->led_model;
+	const bool with_prior = (mi->search_flags & CS_FLAG_HAVE_POSE_PRIOR) != 0;
+	const bool on_prior = with_prior && POSE_HAS_FLAGS(score, POSE_MATCH_POSITION | POSE_MATCH_ORIENT);
+	const uint32_t min_leds = on_prior ? leds->match_parameters.min_leds_for_correspondence_search_with_prior
+	                                   : leds->match_parameters.min_leds_for_correspondence_search_without_prior;
+	const float err = score->matched_blobs > 0 ? (float)(score->reprojection_error / score->matched_blobs) : 0.0f;
+	const bool few_extra = score->unmatched_blobs * 4 <= score->matched_blobs ||
+	                       2 * score->visible_leds <= 3 * score->matched_blobs;
+	enum cs_miss_reason reason;
+	if (score->matched_blobs < 3 || score->matched_blobs < min_leds) {
+		reason = CS_MISS_FEW_LEDS;
+	} else if (err >= (on_prior ? 2.0f : 3.0f)) {
+		reason = CS_MISS_ERROR;
+	} else if (!few_extra) {
+		reason = CS_MISS_EXTRA_BLOBS;
+	} else if (with_prior && !on_prior && (score->visible_leds <= 4 || score->matched_blobs <= 4)) {
+		reason = CS_MISS_OFF_PRIOR;
+	} else {
+		reason = CS_MISS_OTHER;
+	}
+	struct cs_search_diag *d = &cs->diag;
+	d->miss[reason]++;
+	if (!d->have_best_miss || score->matched_blobs > d->best_miss_matched ||
+	    (score->matched_blobs == d->best_miss_matched && err < d->best_miss_error_per_led)) {
+		d->have_best_miss = true;
+		d->best_miss_reason = reason;
+		d->best_miss_matched = score->matched_blobs;
+		d->best_miss_visible = score->visible_leds;
+		d->best_miss_unmatched = score->unmatched_blobs;
+		d->best_miss_error_per_led = err;
+	}
+}
+
 static bool
 correspondence_search_project_pose(struct correspondence_search *cs,
                                    const struct t_constellation_search_model *model,
@@ -179,6 +222,7 @@ correspondence_search_project_pose(struct correspondence_search *cs,
 	// Invalid position, out of range
 	if (pose->position.z < CLOSEST_ACCEPTABLE_POSE_M || pose->position.z > FARTHEST_ACCEPTABLE_POSE_M) {
 		CS_FULL_LOG(cs, "Pose out of range - Z @ %f metres", pose->position.z);
+		cs->diag.rej_range++;
 		return false;
 	}
 
@@ -201,6 +245,7 @@ correspondence_search_project_pose(struct correspondence_search *cs,
 			    pose->orientation.z, pose->orientation.w, pose_gravity_swing.x, pose_gravity_swing.y,
 			    pose_gravity_swing.z, pose_gravity_swing.w, mi->gravity_swing.x, mi->gravity_swing.y,
 			    mi->gravity_swing.z, mi->gravity_swing.w);
+			cs->diag.rej_gravity++;
 			return false;
 		}
 	}
@@ -221,6 +266,7 @@ correspondence_search_project_pose(struct correspondence_search *cs,
 		if (cos_a < cosf(mi->imu_up_tolerance_rad)) {
 			CS_FULL_LOG(cs, "model %d failed pose match - up %f deg from the IMU", mi->id,
 			            RAD_TO_DEG(acosf(fmaxf(-1.0f, fminf(1.0f, cos_a)))));
+			cs->diag.rej_imu_up++;
 			return false;
 		}
 	}
@@ -241,6 +287,7 @@ correspondence_search_project_pose(struct correspondence_search *cs,
 
 	// Evaluating pose failed
 	if (!success) {
+		cs->diag.rej_no_leds++;
 		return false;
 	}
 
@@ -317,6 +364,7 @@ correspondence_search_project_pose(struct correspondence_search *cs,
 
 	CS_FULL_LOG(cs, "Failed pose match - only %u blobs matched %u visible LEDs. %u unmatched blobs. Error %f",
 	            score.matched_blobs, score.visible_leds, score.unmatched_blobs, score.reprojection_error);
+	cs_note_miss(cs, model, mi, &score);
 
 	return false;
 }
@@ -707,6 +755,14 @@ search_pose_for_model(struct correspondence_search *cs, struct cs_model_info *mi
 
 	// Clear stats
 	cs->num_trials = cs->num_pose_checks = 0;
+	memset(&cs->diag, 0, sizeof(cs->diag));
+	for (b = 0; b < cs->num_points; b++) {
+		const struct t_blob *bl = cs->points[b].blob;
+		if ((mi->search_flags & CS_FLAG_MATCH_ALL_BLOBS) || bl->matched_device_led_id == XRT_CONSTELLATION_INVALID_LED_ID ||
+		    bl->matched_device_id == mi->id) {
+			cs->diag.candidate_blobs++;
+		}
+	}
 
 	// Configure search params from the flags
 	if (mi->search_flags & CS_FLAG_SHALLOW_SEARCH) {
