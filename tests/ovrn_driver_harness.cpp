@@ -1197,6 +1197,14 @@ main(int argc, char **argv)
 		          prop(0, Prop_IsOnDesktop_Bool, &on_desktop) && !on_desktop,
 		      "the headset is declared as a display that is not on the desktop");
 		{
+			// A camera for SteamVR (a real headset, --monado) offers Room View 3D too (GitHub issue #10).
+			bool has_camera = false, depth = false;
+			if (prop(0, Prop_HasCameraComponent_Bool, &has_camera) && has_camera) {
+				check(prop(0, Prop_SupportsRoomViewDepthProjection_Bool, &depth) && depth,
+				      "camera: Room View 3D offered (Prop_SupportsRoomViewDepthProjection_Bool)");
+			}
+		}
+		{
 			std::lock_guard<std::mutex> l(g_mutex);
 			check(g_eyeToHead[0] == 1, "eye-to-head transforms are given to SteamVR once");
 		}

@@ -166,6 +166,10 @@ public:
 		p->SetBoolProperty(c, vr::Prop_HasCameraComponent_Bool, true);
 		p->SetBoolProperty(c, vr::Prop_AllowCameraToggle_Bool, true);
 		p->SetInt32Property(c, vr::Prop_NumCameras_Int32, 2);
+		// Room View 3D (SteamVR Settings > Camera): without this SteamVR offers only 2D and says "Room View 3D is not
+		// supported on this headset / system configuration" (its settings page: !m_bSupportsRoomViewDepthProjection).
+		// 3D projects the picture with the lens model and the cameras' placement, both set below.
+		p->SetBoolProperty(c, vr::Prop_SupportsRoomViewDepthProjection_Bool, true);
 		p->SetUint64Property(c, vr::Prop_FPGAVersion_Uint64, 0x104);
 		p->SetUint64Property(c, vr::Prop_FirmwareVersion_Uint64, 0x56456BA0);
 		p->SetUint64Property(c, vr::Prop_CameraFirmwareVersion_Uint64, 0x200040049);
