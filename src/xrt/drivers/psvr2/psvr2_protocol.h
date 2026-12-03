@@ -57,11 +57,26 @@
 enum psvr2_report_id
 {
 	PSVR2_REPORT_ID_SET_PERIPHERAL = 0x8,
+	//! RelocPre (room relocalisation) output: subcommands from Sony's driver, see PSVR2_RELOC_SUBCMD_*.
+	PSVR2_REPORT_ID_SET_RELOC_PRE = 0xA,
 	PSVR2_REPORT_ID_SET_CAMERA_MODE = 0xB,
 	PSVR2_REPORT_ID_SET_GAZE_STREAM = 0xC,
 	PSVR2_REPORT_ID_SET_GAZE_USER_CALIBRATION = 0xD,
 	PSVR2_REPORT_ID_SET_BRIGHTNESS = 0x12,
 };
+
+/*!
+ * Report 0xA subcommands as Sony's driver (driver_playstation_vr2.dll, setRelocPreOutput) sends them, each with a
+ * 216 byte payload: 4 = output on (first u32 = 1, sent at start), 1 = the PC relocaliser's result back to the headset,
+ * 3 = parameters (only in one mode). Read from the disassembly (2026-12-02), only 4 is used here.
+ */
+enum psvr2_reloc_pre_subcommand
+{
+	PSVR2_RELOC_SUBCMD_RESULT = 0x01,
+	PSVR2_RELOC_SUBCMD_PARAMS = 0x03,
+	PSVR2_RELOC_SUBCMD_OUTPUT = 0x04,
+};
+#define PSVR2_RELOC_PAYLOAD_SIZE 216
 
 enum psvr2_gaze_stream_subcommand
 {
