@@ -388,3 +388,68 @@ TEST_CASE("room mesh: grid over the camera's picture")
 	REQUIRE(RoomMesh::shapeAt("camera", 5, &s));
 	CHECK(s == RoomMeshShape::Camera);
 }
+
+TEST_CASE("room mesh: follow keeps a sphere on each camera in raw tracking space")
+{
+	setenv("OVRN_ROOM_MESH", "follow", 1);
+	FakeSteamVR fake;
+	std::mutex m;
+	ovrn::Vec3 at[2] = {{-1.07, 1.41, -0.58}, {-0.99, 1.41, -0.58}}; // cameras 8 cm apart, 1.8 m from the origin
+	bool tracked = true;
+	uint64_t last = 0;
+	FakeSteamVR::Read r;
+	RoomMesh mesh;
+	REQUIRE(mesh.start(&fake, &fake, testInfo(), [&](ovrn::Vec3 out[2]) {
+		std::lock_guard<std::mutex> l(m);
+		out[0] = at[0];
+		out[1] = at[1];
+		return tracked;
+	}));
+	fake.setProcessing(1);
+	auto wait_mesh = [&]() {
+		for (int i = 0; i < 40; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+			if (fake.read(&last, &r)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	REQUIRE(wait_mesh());
+	auto check_around = [&](const std::vector<float> &v, const ovrn::Vec3 &c) {
+		double worst = 0;
+		for (size_t i = 0; i < v.size() / 3; i++) {
+			const double d = std::sqrt((v[3 * i] - c.x) * (v[3 * i] - c.x) + (v[3 * i + 1] - c.y) * (v[3 * i + 1] - c.y) +
+			                           (v[3 * i + 2] - c.z) * (v[3 * i + 2] - c.z));
+			worst = std::max(worst, std::fabs(d - 2.0));
+		}
+		return worst;
+	};
+	CHECK(check_around(r.left, at[0]) < 1e-4); // every left vertex 2 m from camera 0
+	CHECK(check_around(r.right, at[1]) < 1e-4);
+	// A 2 mm move: no new mesh; a 3 cm move: a new one around the new place.
+	{
+		std::lock_guard<std::mutex> l(m);
+		at[0].x += 0.002;
+		at[1].x += 0.002;
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	CHECK_FALSE(fake.read(&last, &r));
+	{
+		std::lock_guard<std::mutex> l(m);
+		at[0].z += 0.03;
+		at[1].z += 0.03;
+	}
+	REQUIRE(wait_mesh());
+	CHECK(check_around(r.left, at[0]) < 1e-4);
+	// Head not tracked: nothing new, the last mesh stays.
+	{
+		std::lock_guard<std::mutex> l(m);
+		tracked = false;
+		at[0].y += 0.5;
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	CHECK_FALSE(fake.read(&last, &r));
+	mesh.stop();
+	unsetenv("OVRN_ROOM_MESH");
+}
