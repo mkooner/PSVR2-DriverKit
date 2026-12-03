@@ -290,11 +290,12 @@ can_do_one_projection_layer_fast_path(struct comp_compositor *c)
 
 	// Check if chroma key is active for projection layers
 	if (type == XRT_LAYER_PROJECTION) {
-		if (layer->data.proj.chroma_key.curve > 0.0f) {
+		// Any key (a colour range, curve > 0, or the known-background mode, curve < 0) needs the layer shader.
+		if (layer->data.proj.chroma_key.curve != 0.0f) {
 			return false;
 		}
 	} else if (type == XRT_LAYER_PROJECTION_DEPTH) {
-		if (layer->data.depth.chroma_key.curve > 0.0f) {
+		if (layer->data.depth.chroma_key.curve != 0.0f) {
 			return false;
 		}
 	}

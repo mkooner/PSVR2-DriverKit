@@ -203,6 +203,20 @@ enum xrt_blend_factor
 
 
 /*!
+ * A chroma key @ref xrt_layer_chroma_key_data::curve that selects the known-background mode instead of a colour range:
+ * the layer was drawn over one known colour (@ref xrt_layer_chroma_key_data::hsv_min, sRGB HSV), and each pixel's own
+ * coverage is worked out from it (the least opacity consistent with a foreground in range), so what was drawn
+ * semi-transparently over the background stays, at its opacity, instead of being keyed out with it. Each pixel keeps
+ * at least the opacity a colour-range key would give it (one known background can't tell dark grey from a dimmed one,
+ * or purple from the background): hsv_max holds that range as (hue half-width around the background's hue, minimum
+ * saturation, minimum value), despill its curve. Used by the PS VR2 SteamVR driver's direct-mode room while SteamVR's room
+ * setup is open: a colour range cut SteamVR's 20 % opacity Playspace Setup paint and its laser out together with the
+ * magenta background (2026-12-02). Not the colour range all the time: that would also show SteamVR's semi-transparent
+ * boundary grid over the camera picture.
+ */
+#define XRT_CHROMA_KEY_CURVE_KNOWN_BACKGROUND (-1.0f)
+
+/*!
  * Chroma key parameters in HSV space.
  * Alpha 0-1 interpolates between hsv_min and hsv_max
  * with curve as a power curve defined by the curve exponent.

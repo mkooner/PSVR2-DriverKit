@@ -1,0 +1,937 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Room recognition from the PS VR2's RelocPre packets (see ovrn_reloc.hpp).
+ * @ingroup st_ovrn
+ */
+
+#include "ovrn_reloc.hpp"
+#include "ovrn_room_log.hpp"
+
+#include <opencv2/calib3d.hpp>
+#include <opencv2/core.hpp>
+#include <opencv2/features2d.hpp>
+
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+// The replay tool (no SteamVR) builds with OVRN_RELOC_LOG_STDERR.
+#ifdef OVRN_RELOC_LOG_STDERR
+#define RLOG(...) fprintf(stderr, __VA_ARGS__)
+#else
+#define RLOG(...) ovrd_log(__VA_ARGS__)
+#endif
+
+namespace ovrn {
+namespace {
+
+using M3 = cv::Matx33d;
+using M4 = cv::Matx44d;
+using V3 = cv::Vec3d;
+
+/*
+ * RelocPre transfer layout (Sony's driver's copy of it and recordings, 2026-12-02): a 0x2C byte header, then the
+ * packet; at packet + 0x36E68 the 640x640 picture, at packet + 0x9AE68 the camera: i32 camera id, then floats (index
+ * from there) 2..10 the pinhole matrix K, 60..62 pose B's position, 63..71 its rotation (row major, reference -> world).
+ */
+constexpr size_t kHeader = 0x2c;
+constexpr size_t kImage = 0x36e68;
+constexpr int kSide = 640;
+constexpr size_t kTail = 0x9ae68;
+constexpr size_t kNeeded = kHeader + kTail + 72 * 4;
+
+/*
+ * Each camera's mount on pose B's reference (camera -> reference, OpenCV camera axes), fitted to the 2026-12-02 19:14
+ * session's packet pairs (rotation 1.8 deg on the other session; cameras 0 and 1 7.9 cm apart as the factory's stereo
+ * baseline). Measured on one headset (serial ...976): to come from the factory calibration later.
+ */
+struct Mount
+{
+	double r[9];
+	double t[3];
+};
+constexpr Mount kMount[4] = {
+    {{0.999570, -0.019882, 0.021533, 0.019908, 0.999801, -0.001013, -0.021509, 0.001441, 0.999768}, {0.0168, -0.0024, 0.0141}},
+    {{0.999426, -0.013967, 0.030871, 0.013901, 0.999901, 0.002342, -0.030901, -0.001911, 0.999521}, {0.0972, 0.0002, 0.0066}},
+    {{0.459100, -0.305318, -0.834271, 0.193062, 0.950933, -0.241771, 0.867153, -0.050069, 0.495519}, {-0.0042, -0.0589, -0.0036}},
+    {{0.428803, 0.215283, 0.877372, -0.095337, 0.976551, -0.193025, -0.898353, -0.000876, 0.439273}, {0.0816, -0.0777, 0.0514}},
+};
+/*
+ * L's rotation (pose B's reference -> head) in H = S * B * L: the same in both 2026-12-02 sessions to 0.08 deg. Its
+ * position (a few cm) is fitted each session with S.
+ */
+constexpr double kL[9] = {0.999592, 0.000320, 0.028574, -0.007005, -0.966682, 0.255885, 0.027703, -0.255980, -0.966285};
+//! A packet's pose belongs to the head pose this long before it arrived (fitted: 90 ms in both sessions).
+constexpr int64_t kLagNs = 90 * 1000 * 1000;
+//! Faster head turns blur the pictures: pose error 0.7 deg below 20 deg/s, 2.6 deg above 100 deg/s.
+constexpr double kSlowDegPerS = 50.0;
+#ifndef OVRN_RELOC_NEED_LOCATED
+#define OVRN_RELOC_NEED_LOCATED 12
+#endif
+constexpr int kNeedLocated = OVRN_RELOC_NEED_LOCATED;
+constexpr size_t kMaxPoints = 120000;
+//! The saved map with every session's points added (oldest dropped past this).
+constexpr size_t kMaxMapPoints = 250000;
+/*!
+ * A session's points join the saved map only if its recognition met the bar the room is placed with (a wrong one would
+ * spoil the map). 30 / 2.0 deg refused both 2026-12-02 replays against a map built while drawing (20 and 28 located):
+ * that map matched in ~50 s, one from looking around in 10 s, so the map has to grow.
+ */
+constexpr size_t kMergeLocated = (size_t)kNeedLocated;
+constexpr double kMergeSpreadDeg = 2.5;
+constexpr int kRecent = 10;
+/*!
+ * The headset pose link must have this many packets (5 s) before the room is placed. With the plain fit 50 put it 7 cm
+ * off in height; the robust fit (fit_S) got within 2 cm from 50 (2026-12-02 replay), and refinement corrects more than
+ * 2 deg / 5 cm afterwards. 150 (15 s) made the user wait 20 s for the room (20:46 headset run).
+ */
+constexpr size_t kNeedPairs = 50;
+//! After the first answer, refit with every this many more located packets; hand over again when it moves this much.
+constexpr int kRefitEvery = 20;
+constexpr double kMoveDeg = 2.0, kMoveM = 0.05; // below: the scatter (1-1.5 deg), not a correction
+//! No more than this many located packets (the refit's cost grows with them).
+constexpr size_t kMaxLocated = 300;
+/*!
+ * A fit worse than this (median reprojection) isn't handed over. About 8.5 px is this method's normal level (offline 9 px
+ * with the two directions agreeing to 0.2 deg, 2026-12-02): the per-packet poses scatter by a degree or two.
+ */
+constexpr double kMaxReprojPx = 12.0;
+//! While mapping only (recognised or nothing to recognise): at most this many packets a second, it's a background job.
+#ifndef OVRN_RELOC_MAP_RATE
+#define OVRN_RELOC_MAP_RATE 6.0
+#endif
+constexpr double kMapRate = OVRN_RELOC_MAP_RATE;
+constexpr char kMagic[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '1'};
+
+M4
+make(const M3 &R, const V3 &t)
+{
+	M4 T = M4::eye();
+	for (int r = 0; r < 3; r++) {
+		for (int c = 0; c < 3; c++) {
+			T(r, c) = R(r, c);
+		}
+		T(r, 3) = t[r];
+	}
+	return T;
+}
+M3
+rot(const M4 &T)
+{
+	return M3(T(0, 0), T(0, 1), T(0, 2), T(1, 0), T(1, 1), T(1, 2), T(2, 0), T(2, 1), T(2, 2));
+}
+V3
+pos(const M4 &T)
+{
+	return V3(T(0, 3), T(1, 3), T(2, 3));
+}
+M4
+inv(const M4 &T)
+{
+	const M3 Rt = rot(T).t();
+	return make(Rt, -(Rt * pos(T)));
+}
+V3
+apply(const M4 &T, const V3 &p)
+{
+	return rot(T) * p + pos(T);
+}
+double
+angle_deg(const M3 &R)
+{
+	return std::acos(std::clamp((cv::trace(R) - 1.0) / 2.0, -1.0, 1.0)) * 180.0 / M_PI;
+}
+//! Rotation about +Y (positive turns left), as ovrd_room_quat_from_yaw.
+M3
+yaw_mat(double a)
+{
+	const double c = std::cos(a), s = std::sin(a);
+	return M3(c, 0, s, 0, 1, 0, -s, 0, c);
+}
+double
+yaw_of(const M3 &R)
+{
+	return std::atan2(R(0, 2), R(2, 2));
+}
+M4
+mount(int cam)
+{
+	const Mount &m = kMount[cam];
+	return make(M3(m.r), V3(m.t[0], m.t[1], m.t[2]));
+}
+M4
+from_pose(const xrt_pose &p)
+{
+	const double x = p.orientation.x, y = p.orientation.y, z = p.orientation.z, w = p.orientation.w;
+	const M3 R(1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 2 * (x * y + z * w),
+	           1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 2 * (x * z - y * w), 2 * (y * z + x * w),
+	           1 - 2 * (x * x + y * y));
+	return make(R, V3(p.position.x, p.position.y, p.position.z));
+}
+double
+median(std::vector<double> v)
+{
+	if (v.empty()) {
+		return 0;
+	}
+	std::nth_element(v.begin(), v.begin() + (long)v.size() / 2, v.end());
+	return v[v.size() / 2];
+}
+
+struct Packet
+{
+	int cam = -1;
+	uint32_t ts = 0;
+	int64_t host_ns = 0;
+	M3 K;
+	M4 B;
+	std::vector<uint8_t> img;
+};
+
+struct Key
+{
+	M4 C; //!< camera -> session (pose B's) frame
+	M3 K;
+	std::vector<cv::Point2f> kp;
+	cv::Mat desc;
+};
+
+//! One located packet: what's needed to refit with all of them.
+struct Located
+{
+	M4 C_B; //!< camera -> this session's B frame
+	M3 K;
+	std::vector<cv::Point2f> uv;
+	std::vector<cv::Point3f> X; //!< saved frame
+	M4 W;                        //!< saved frame -> camera (PnP)
+};
+
+class Impl final : public RoomRecognition
+{
+public:
+	Impl(std::string path, HeadAt head, Recognised done)
+	    : m_path(std::move(path)), m_head(std::move(head)), m_done(std::move(done))
+	{
+		m_sift = cv::SIFT::create(2000);
+#ifndef OVRN_RELOC_LOG_STDERR
+		// ovrd_log's handle is per file (static in ovrn_room_log.hpp): this file's own, or its lines go nowhere.
+		ovrd_log_init(vr::VRDriverLog());
+#endif
+		load();
+		m_thread = std::thread([this] { run(); });
+	}
+
+	~Impl() override
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_stop = true;
+		}
+		m_cv.notify_all();
+		if (m_thread.joinable()) {
+			m_thread.join();
+		}
+	}
+
+	void
+	push(const uint8_t *packet, size_t size, int64_t host_ns) override
+	{
+		if (size < kNeeded) {
+			return;
+		}
+		Packet p;
+		const uint8_t *d = packet + kHeader;
+		memcpy(&p.ts, d, 4);
+		int32_t cam = -1;
+		memcpy(&cam, d + kTail, 4);
+		if (cam < 0 || cam > 3) {
+			return;
+		}
+		p.cam = cam;
+		p.host_ns = host_ns;
+		float t[72];
+		memcpy(t, d + kTail, sizeof(t));
+		p.K = M3(t[2], t[3], t[4], t[5], t[6], t[7], t[8], t[9], t[10]);
+		p.B = make(M3(t[63], t[64], t[65], t[66], t[67], t[68], t[69], t[70], t[71]), V3(t[60], t[61], t[62]));
+		if (std::abs(p.K(0, 0)) < 1 || !std::isfinite(p.B(0, 0))) {
+			return;
+		}
+		// The head pose now, while it's in the history (the worker may be busy for a while).
+		xrt_pose h;
+		if (m_head && m_head(host_ns - kLagNs, &h)) {
+			std::lock_guard<std::mutex> lock(m_pairs_mutex);
+			if (m_pairs.size() < 4000) {
+				m_pairs.push_back({p.B, from_pose(h)});
+			}
+		}
+		p.img.assign(d + kImage, d + kImage + (size_t)kSide * kSide);
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_queue.push_back(std::move(p));
+			while (m_queue.size() > 2) {
+				m_queue.pop_front(); // the worker takes the newest
+			}
+		}
+		m_cv.notify_one();
+	}
+
+	void
+	save(const ovrd_room_transform &raw_from_saved) override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_save_due = true;
+		m_saved_once = true;
+		m_raw_from_saved = raw_from_saved;
+		m_cv.notify_one();
+	}
+
+	bool
+	has_map() const override
+	{
+		return m_map_loaded;
+	}
+
+	bool
+	busy() override
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		return m_working || !m_queue.empty() || m_save_due;
+	}
+
+private:
+	std::string m_path;
+	HeadAt m_head;
+	Recognised m_done;
+	cv::Ptr<cv::SIFT> m_sift;
+
+	std::mutex m_mutex;
+	std::condition_variable m_cv;
+	std::deque<Packet> m_queue;
+	bool m_stop = false;
+	bool m_working = false; //!< the worker is handling something (busy())
+	bool m_save_due = false, m_saved_once = false;
+	ovrd_room_transform m_raw_from_saved = ovrd_room_transform_identity();
+	std::thread m_thread;
+
+	std::mutex m_pairs_mutex;
+	std::vector<std::pair<M4, M4>> m_pairs; //!< (B, head) for S
+
+	// Worker thread only.
+	bool m_have_prev = false;
+	M4 m_prev_B;
+	uint32_t m_prev_ts = 0;
+	int64_t m_last_map_ns = 0;
+	std::deque<Key> m_recent;
+	std::vector<cv::Point3f> m_points; //!< this session's map, B frame
+	cv::Mat m_point_desc;              //!< CV_32F, one row a point
+	bool m_S_ok = false;
+	size_t m_S_pairs = 0;
+	bool m_have_answer = false;
+	double m_answer_spread = 99;          //!< yaw spread (deg) of the packets behind the answer
+	int64_t m_progress_ns = 0;            //!< last "looking for the room" line
+	size_t m_listed = 0;                  //!< located packets last listed
+	double m_answer[4] = {0, 0, 0, 0};
+	size_t m_located_at_fit = 0;
+	M4 m_S;
+	size_t m_pairs_at_fit = 0;
+	bool m_map_loaded = false, m_recognised = false;
+	std::vector<cv::Point3f> m_map;
+	cv::Mat m_map_desc;
+	std::unique_ptr<cv::FlannBasedMatcher> m_map_matcher;
+	std::vector<Located> m_located;
+	int m_tried = 0;
+
+	void
+	run()
+	{
+		setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10); // below the pose and frame threads
+		while (true) {
+			Packet p;
+			bool save_now = false, have = false;
+			ovrd_room_transform rfs;
+			{
+				std::unique_lock<std::mutex> lock(m_mutex);
+				m_cv.wait(lock, [this] { return m_stop || m_save_due || !m_queue.empty(); });
+				m_working = true;
+				if (m_save_due) {
+					m_save_due = false;
+					save_now = true;
+					rfs = m_raw_from_saved;
+				} else if (!m_queue.empty()) {
+					p = std::move(m_queue.back());
+					m_queue.clear();
+					have = true;
+				} else if (m_stop) {
+					break;
+				}
+			}
+			if (save_now) {
+				fit_S(true);
+				write_map(rfs, false);
+				continue;
+			}
+			if (have) {
+				handle(p);
+			}
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_working = false;
+		}
+		// The session ends: a map saved this session gets everything seen since.
+		bool again;
+		ovrd_room_transform rfs;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			again = m_saved_once;
+			rfs = m_raw_from_saved;
+		}
+		if (again) {
+			fit_S(true);
+			write_map(rfs, false);
+		} else if (m_have_answer) {
+			if (m_located.size() >= kMergeLocated && m_answer_spread <= kMergeSpreadDeg) {
+				// Recognised and nothing drawn: this session's points join the saved map (the room's coverage grows).
+				fit_S(true);
+				ovrd_room_transform T;
+				T.rotation = ovrd_room_quat_from_yaw((float)m_answer[0]);
+				T.translation = {(float)m_answer[1], (float)m_answer[2], (float)m_answer[3]};
+				write_map(T, true);
+			} else {
+				RLOG("Room recognition: this session's points NOT added to the saved map (%zu packets located, yaw "
+				     "spread %.1f deg: needs %zu and %.1f)\n",
+				     m_located.size(), m_answer_spread, kMergeLocated, kMergeSpreadDeg);
+			}
+		}
+	}
+
+	void
+	handle(const Packet &p)
+	{
+		fit_S(false);
+		bool slow = false;
+		if (m_have_prev) {
+			const double dt = (double)(uint32_t)(p.ts - m_prev_ts) / 1e6;
+			if (dt > 0 && dt < 0.3) {
+				slow = angle_deg(rot(m_prev_B).t() * rot(p.B)) / dt < kSlowDegPerS;
+			}
+		}
+		m_have_prev = true;
+		m_prev_B = p.B;
+		m_prev_ts = p.ts;
+		if (!slow) {
+			return;
+		}
+		const bool querying = m_map_loaded && m_located.size() < kMaxLocated;
+		if (!querying && (p.host_ns - m_last_map_ns) < (int64_t)(1e9 / kMapRate)) {
+			return; // a background job: the map grows a couple of times a second
+		}
+		m_last_map_ns = p.host_ns;
+		const cv::Mat img(kSide, kSide, CV_8UC1, (void *)p.img.data());
+		std::vector<cv::KeyPoint> kps;
+		Key k;
+		m_sift->detectAndCompute(img, cv::noArray(), kps, k.desc);
+		if (kps.size() < 20 || k.desc.empty()) {
+			return;
+		}
+		for (const cv::KeyPoint &kp : kps) {
+			k.kp.push_back(kp.pt);
+		}
+		k.K = p.K;
+		const M4 C_B = p.B * mount(p.cam);
+		k.C = C_B;
+		if (querying) {
+			locate(k, C_B);
+		}
+		if (m_points.size() < kMaxPoints) {
+			triangulate(k);
+		}
+		m_recent.push_back(std::move(k));
+		while ((int)m_recent.size() > kRecent) {
+			m_recent.pop_front();
+		}
+	}
+
+	//! @p b empty: against the matcher's trained set.
+	static std::vector<cv::DMatch>
+	ratio_matches(cv::DescriptorMatcher &m, const cv::Mat &a, const cv::Mat &b, double r)
+	{
+		std::vector<std::vector<cv::DMatch>> knn;
+		if (b.empty()) {
+			m.knnMatch(a, knn, 2);
+		} else {
+			m.knnMatch(a, b, knn, 2);
+		}
+		std::vector<cv::DMatch> out;
+		for (const auto &v : knn) {
+			if (v.size() == 2 && v[0].distance < r * v[1].distance) {
+				out.push_back(v[0]);
+			}
+		}
+		return out;
+	}
+
+	void
+	triangulate(const Key &k)
+	{
+		cv::FlannBasedMatcher fm;
+		const M4 Wj = inv(k.C);
+		for (const Key &o : m_recent) {
+			if (cv::norm(pos(o.C) - pos(k.C)) < 0.04) {
+				continue;
+			}
+			const std::vector<cv::DMatch> ms = ratio_matches(fm, o.desc, k.desc, 0.75);
+			if (ms.size() < 15) {
+				continue;
+			}
+			std::vector<cv::Point2f> ua, ub;
+			for (const cv::DMatch &m : ms) {
+				ua.push_back(o.kp[m.queryIdx]);
+				ub.push_back(k.kp[m.trainIdx]);
+			}
+			const M4 Wi = inv(o.C);
+			cv::Matx34d Pi, Pj;
+			for (int r = 0; r < 3; r++) {
+				for (int c = 0; c < 4; c++) {
+					Pi(r, c) = Wi(r, c);
+					Pj(r, c) = Wj(r, c);
+				}
+			}
+			cv::Mat Xh;
+			cv::triangulatePoints(cv::Mat(o.K * Pi), cv::Mat(k.K * Pj), ua, ub, Xh);
+			Xh.convertTo(Xh, CV_64F);
+			for (int n = 0; n < Xh.cols; n++) {
+				const double w = Xh.at<double>(3, n);
+				if (std::abs(w) < 1e-9) {
+					continue;
+				}
+				const V3 X(Xh.at<double>(0, n) / w, Xh.at<double>(1, n) / w, Xh.at<double>(2, n) / w);
+				bool ok = true;
+				for (int view = 0; view < 2 && ok; view++) {
+					const M4 &W = view == 0 ? Wi : Wj;
+					const M3 &K = view == 0 ? o.K : k.K;
+					const cv::Point2f uv = view == 0 ? ua[n] : ub[n];
+					const V3 Xc = apply(W, X);
+					if (Xc[2] < 0.2 || Xc[2] > 6.0) {
+						ok = false;
+						break;
+					}
+					const V3 pr = K * Xc;
+					ok = std::hypot(pr[0] / pr[2] - uv.x, pr[1] / pr[2] - uv.y) < 1.5;
+				}
+				if (!ok) {
+					continue;
+				}
+				const V3 ri = X - pos(o.C), rj = X - pos(k.C);
+				const double ang = std::acos(std::clamp(ri.dot(rj) / cv::norm(ri) / cv::norm(rj), -1.0, 1.0));
+				if (ang < 2.0 * M_PI / 180.0) {
+					continue;
+				}
+				m_points.emplace_back((float)X[0], (float)X[1], (float)X[2]);
+				m_point_desc.push_back(o.desc.row(ms[n].queryIdx));
+			}
+		}
+	}
+
+	/*!
+	 * S (pose B's frame -> SteamVR's tracking frame) from (B, head) pairs: H = S B L, S a yaw and a shift (both frames
+	 * gravity aligned), L's rotation fixed (kL), its position fitted with S's (linear least squares).
+	 */
+	void
+	fit_S(bool force)
+	{
+		std::vector<std::pair<M4, M4>> pairs;
+		{
+			std::lock_guard<std::mutex> lock(m_pairs_mutex);
+			if (m_pairs.size() < 40 || (!force && m_pairs.size() < m_pairs_at_fit + 50)) {
+				return;
+			}
+			pairs = m_pairs;
+		}
+		m_pairs_at_fit = pairs.size();
+		m_S_pairs = pairs.size();
+		const M3 L(kL);
+		double sx = 0, sy = 0;
+		for (const auto &pr : pairs) {
+			const double a = yaw_of(rot(pr.second) * L.t() * rot(pr.first).t());
+			sx += std::cos(a);
+			sy += std::sin(a);
+		}
+		const double yaw = std::atan2(sy, sx);
+		const M3 SR = yaw_mat(yaw);
+		std::vector<double> err;
+		for (const auto &pr : pairs) {
+			err.push_back(angle_deg(SR * rot(pr.first) * L * rot(pr.second).t()));
+		}
+		/*
+		 * The positions, robustly: fit, drop pairs more than 3x the median error (min 2 cm) off, fit again. The start
+		 * of a session (the headset's tracking settling) put the plain fit 7 cm off in height (2026-12-02 19:16 replay,
+		 * against the head-height difference between the sessions).
+		 */
+		cv::Vec6d x = cv::Vec6d::all(0);
+		std::vector<double> perr(pairs.size(), 0.0);
+		double cut = 1e9;
+		for (int pass = 0; pass < 3; pass++) {
+			cv::Matx66d AtA = cv::Matx66d::zeros();
+			cv::Vec6d Atb = cv::Vec6d::all(0);
+			for (size_t i = 0; i < pairs.size(); i++) {
+				if (perr[i] > cut) {
+					continue;
+				}
+				const auto &pr = pairs[i];
+				const M3 SB = SR * rot(pr.first);
+				const V3 y = pos(pr.second) - SR * pos(pr.first);
+				cv::Matx<double, 3, 6> A;
+				for (int r = 0; r < 3; r++) {
+					for (int c = 0; c < 3; c++) {
+						A(r, c) = r == c ? 1.0 : 0.0;
+						A(r, 3 + c) = SB(r, c);
+					}
+				}
+				AtA += A.t() * A;
+				Atb += A.t() * y;
+			}
+			cv::solve(AtA, Atb, x, cv::DECOMP_SVD);
+			for (size_t i = 0; i < pairs.size(); i++) {
+				const auto &pr = pairs[i];
+				const V3 h = SR * (pos(pr.first) + rot(pr.first) * V3(x[3], x[4], x[5])) + V3(x[0], x[1], x[2]);
+				perr[i] = cv::norm(h - pos(pr.second));
+			}
+			cut = std::max(0.02, 3.0 * median(perr));
+		}
+		size_t used = 0;
+		for (double e : perr) {
+			used += e <= cut ? 1 : 0;
+		}
+		const double re = median(err), pe = median(perr);
+		const bool ok = re < 1.0 && pe < 0.03;
+		if (ok != m_S_ok || force) {
+			RLOG("Room recognition: headset pose link from %zu packets (%zu kept): rotation %.2f deg, position %.1f cm "
+			     "median, %s\n",
+			     pairs.size(), used, re, pe * 100, ok ? "good" : "NOT good enough yet");
+		}
+		if (ok) {
+			m_S = make(SR, V3(x[0], x[1], x[2]));
+		}
+		m_S_ok = ok || m_S_ok;
+	}
+
+	void
+	locate(const Key &k, const M4 &C_B)
+	{
+		if (!m_map_matcher || m_map.empty()) {
+			return;
+		}
+		m_tried++;
+		const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		                        std::chrono::steady_clock::now().time_since_epoch())
+		                        .count();
+		if (!m_have_answer && now - m_progress_ns > 5000000000LL) {
+			m_progress_ns = now;
+			RLOG("Room recognition: looking for the room: %d packets tried, %zu located (needs %d agreeing), headset "
+			     "pose link %s (%zu packets, needs %zu)\n",
+			     m_tried, m_located.size(), kNeedLocated, m_S_ok ? "good" : "not yet", m_S_pairs, kNeedPairs);
+		}
+		const std::vector<cv::DMatch> ms = ratio_matches(*m_map_matcher, k.desc, cv::Mat(), 0.8);
+		if (ms.size() < 12) {
+			return;
+		}
+		std::vector<cv::Point3f> X;
+		std::vector<cv::Point2f> uv;
+		for (const cv::DMatch &m : ms) {
+			X.push_back(m_map[m.trainIdx]);
+			uv.push_back(k.kp[m.queryIdx]);
+		}
+		cv::Mat rvec, tvec;
+		std::vector<int> inl;
+		if (!cv::solvePnPRansac(X, uv, cv::Mat(k.K), cv::noArray(), rvec, tvec, false, 1000, 3.0f, 0.999, inl) ||
+		    inl.size() < 15) {
+			return;
+		}
+		cv::Mat Rm;
+		cv::Rodrigues(rvec, Rm);
+		Located l;
+		l.C_B = C_B;
+		l.K = k.K;
+		l.W = make(M3((double *)Rm.ptr<double>()), V3(tvec.at<double>(0), tvec.at<double>(1), tvec.at<double>(2)));
+		for (int i : inl) {
+			l.X.push_back(X[i]);
+			l.uv.push_back(uv[i]);
+		}
+		m_located.push_back(std::move(l));
+		if (!m_have_answer && m_S_ok) {
+			const M4 T = candidate(m_located.back());
+			RLOG("Room recognition: packet %zu located (%zu inliers): turn %.1f deg, shift %.2f %.2f %.2f m\n",
+			     m_located.size(), m_located.back().X.size(), yaw_of(rot(T)) * 180 / M_PI, T(0, 3), T(1, 3), T(2, 3));
+		}
+		try_recognise();
+	}
+
+	//! saved frame -> tracking frame from one located packet.
+	M4
+	candidate(const Located &l) const
+	{
+		return m_S * l.C_B * l.W;
+	}
+
+	void
+	try_recognise()
+	{
+		if (m_S_ok && m_S_pairs >= kNeedPairs && !m_have_answer && (int)m_located.size() < kNeedLocated &&
+		    m_located.size() != m_listed) {
+			m_listed = m_located.size();
+			std::string turns;
+			for (const Located &l : m_located) {
+				char b[16];
+				snprintf(b, sizeof(b), " %.1f", yaw_of(rot(candidate(l))) * 180 / M_PI);
+				turns += b;
+			}
+			RLOG("Room recognition: %zu located so far, their turns (deg):%s\n", m_located.size(), turns.c_str());
+		}
+		if (!m_S_ok || m_S_pairs < kNeedPairs || (int)m_located.size() < kNeedLocated) {
+			return;
+		}
+		if (m_located_at_fit > 0 && m_located.size() < m_located_at_fit + kRefitEvery) {
+			return; // fitted again with every kRefitEvery more
+		}
+		m_located_at_fit = m_located.size();
+		std::vector<double> yaws, xs, ys, zs;
+		for (const Located &l : m_located) {
+			const M4 T = candidate(l);
+			yaws.push_back(yaw_of(rot(T)));
+			xs.push_back(T(0, 3));
+			ys.push_back(T(1, 3));
+			zs.push_back(T(2, 3));
+		}
+		// Circular median around the first estimate.
+		double ref = yaws[0];
+		for (double &a : yaws) {
+			a = ref + std::remainder(a - ref, 2 * M_PI);
+		}
+		const double yaw0 = median(yaws);
+		std::vector<double> dev;
+		for (double a : yaws) {
+			dev.push_back(std::abs(a - yaw0) * 180 / M_PI);
+		}
+		const double mad = median(dev);
+		if (mad > 2.5) {
+			if (m_located.size() % 10 == 0) {
+				RLOG("Room recognition: %zu packets located, they don't agree yet (yaw spread %.1f deg)\n",
+				         m_located.size(), mad);
+			}
+			return;
+		}
+		// One transform for all of them: yaw and shift, robust reprojection (Gauss-Newton, numeric Jacobian).
+		double p[4] = {yaw0, median(xs), median(ys), median(zs)};
+		std::vector<std::pair<const Located *, int>> obs;
+		for (const Located &l : m_located) {
+			if (dev[&l - m_located.data()] > 3 * std::max(mad, 0.5)) {
+				continue; // a packet far off the others
+			}
+			for (size_t i = 0; i < l.X.size(); i++) {
+				obs.push_back({&l, (int)i});
+			}
+		}
+		auto residuals = [&](const double *q, std::vector<double> &r) {
+			const M4 T = make(yaw_mat(q[0]), V3(q[1], q[2], q[3]));
+			r.resize(obs.size() * 2);
+			const Located *last = nullptr;
+			M4 W;
+			for (size_t n = 0; n < obs.size(); n++) {
+				const Located &l = *obs[n].first;
+				if (&l != last) {
+					W = inv(m_S * l.C_B) * T; // saved frame -> camera
+					last = &l;
+				}
+				const cv::Point3f &X = l.X[obs[n].second];
+				const V3 Xc = apply(W, V3(X.x, X.y, X.z));
+				const V3 pr = l.K * Xc;
+				const double z = std::max(pr[2], 1e-3);
+				r[2 * n] = pr[0] / z - l.uv[obs[n].second].x;
+				r[2 * n + 1] = pr[1] / z - l.uv[obs[n].second].y;
+			}
+		};
+		std::vector<double> r0, r1;
+		for (int it = 0; it < 12; it++) {
+			residuals(p, r0);
+			std::vector<double> w(r0.size() / 2);
+			for (size_t n = 0; n < w.size(); n++) {
+				const double e = std::hypot(r0[2 * n], r0[2 * n + 1]);
+				w[n] = e < 2.0 ? 1.0 : 2.0 / e; // Huber
+			}
+			cv::Matx44d JtJ = cv::Matx44d::zeros();
+			cv::Vec4d Jtr = cv::Vec4d::all(0);
+			const double h[4] = {1e-5, 1e-5, 1e-5, 1e-5};
+			std::vector<std::vector<double>> J(4);
+			for (int k = 0; k < 4; k++) {
+				double q[4] = {p[0], p[1], p[2], p[3]};
+				q[k] += h[k];
+				residuals(q, r1);
+				J[k].resize(r0.size());
+				for (size_t n = 0; n < r0.size(); n++) {
+					J[k][n] = (r1[n] - r0[n]) / h[k];
+				}
+			}
+			for (size_t n = 0; n < r0.size(); n++) {
+				const double wn = w[n / 2];
+				for (int a = 0; a < 4; a++) {
+					Jtr[a] += wn * J[a][n] * r0[n];
+					for (int b = 0; b < 4; b++) {
+						JtJ(a, b) += wn * J[a][n] * J[b][n];
+					}
+				}
+			}
+			cv::Vec4d dx;
+			cv::solve(JtJ, -Jtr, dx, cv::DECOMP_SVD);
+			for (int k = 0; k < 4; k++) {
+				p[k] += dx[k];
+			}
+			if (cv::norm(dx) < 1e-7) {
+				break;
+			}
+		}
+		residuals(p, r0);
+		std::vector<double> e;
+		for (size_t n = 0; n < r0.size() / 2; n++) {
+			e.push_back(std::hypot(r0[2 * n], r0[2 * n + 1]));
+		}
+		const double reproj = median(e);
+		if (reproj > kMaxReprojPx) {
+			RLOG("Room recognition: %zu packets located, the fit isn't good enough yet (%.1f px median)\n",
+			     m_located.size(), reproj);
+			return;
+		}
+		if (m_have_answer) {
+			const double dyaw = std::abs(std::remainder(p[0] - m_answer[0], 2 * M_PI)) * 180 / M_PI;
+			const double dpos = std::sqrt((p[1] - m_answer[1]) * (p[1] - m_answer[1]) +
+			                              (p[2] - m_answer[2]) * (p[2] - m_answer[2]) +
+			                              (p[3] - m_answer[3]) * (p[3] - m_answer[3]));
+			if (dyaw < kMoveDeg && dpos < kMoveM) {
+				return; // the same place: nothing to hand over
+			}
+			RLOG("Room recognition: refined with %zu packets: moved %.1f deg, %.1f cm\n", m_located.size(), dyaw,
+			     dpos * 100);
+		}
+		m_have_answer = true;
+		m_answer_spread = mad;
+		for (int k = 0; k < 4; k++) {
+			m_answer[k] = p[k];
+		}
+		m_recognised = true;
+		ovrd_room_transform T;
+		T.rotation = ovrd_room_quat_from_yaw((float)p[0]);
+		T.translation = {(float)p[1], (float)p[2], (float)p[3]};
+		char summary[256];
+		snprintf(summary, sizeof(summary),
+		         "%zu of %d packets located (yaw spread %.1f deg), turn %.1f deg, shift %.3f %.3f %.3f m, reprojection "
+		         "%.1f px median",
+		         m_located.size(), m_tried, mad, p[0] * 180 / M_PI, p[1], p[2], p[3], reproj);
+		RLOG("Room recognition: the room is recognised: %s\n", summary);
+		if (m_done) {
+			m_done(T, summary);
+		}
+	}
+
+	void
+	load()
+	{
+		FILE *f = fopen(m_path.c_str(), "rb");
+		if (f == nullptr) {
+			RLOG("Room recognition: no saved room map yet (%s): it's saved with the next playspace\n", m_path.c_str());
+			return;
+		}
+		char magic[8];
+		uint32_t n = 0;
+		bool ok = fread(magic, 1, 8, f) == 8 && memcmp(magic, kMagic, 8) == 0 && fread(&n, 4, 1, f) == 1 && n > 0 &&
+		          n <= 4 * kMaxPoints;
+		if (ok) {
+			m_map.resize(n);
+			std::vector<uint8_t> d((size_t)n * 128);
+			ok = fread(m_map.data(), sizeof(cv::Point3f), n, f) == n && fread(d.data(), 1, d.size(), f) == d.size();
+			if (ok) {
+				cv::Mat(n, 128, CV_8UC1, d.data()).convertTo(m_map_desc, CV_32F);
+			}
+		}
+		fclose(f);
+		if (!ok) {
+			m_map.clear();
+			RLOG("Room recognition: the saved room map %s is unreadable: ignored\n", m_path.c_str());
+			return;
+		}
+		m_map_matcher = std::make_unique<cv::FlannBasedMatcher>(cv::makePtr<cv::flann::KDTreeIndexParams>(4),
+		                                                        cv::makePtr<cv::flann::SearchParams>(32));
+		m_map_matcher->add(std::vector<cv::Mat>{m_map_desc});
+		m_map_matcher->train();
+		m_map_loaded = true;
+		RLOG("Room recognition: saved room map loaded (%u points): looking for the room\n", n);
+	}
+
+	//! @p merge: the saved map's points (already in the saved frame) first, this session's added.
+	void
+	write_map(const ovrd_room_transform &raw_from_saved, bool merge)
+	{
+		if (!m_S_ok || m_points.empty()) {
+			RLOG("Room recognition: room map NOT saved (%s)\n",
+			         !m_S_ok ? "the headset pose link isn't there yet" : "no map points yet: look around the room");
+			return;
+		}
+		// B frame -> tracking frame (S) -> saved frame (inverse of raw_from_saved).
+		const float a = 2.0f * std::atan2(raw_from_saved.rotation.y, raw_from_saved.rotation.w);
+		const M4 R = make(yaw_mat(a), V3(raw_from_saved.translation.x, raw_from_saved.translation.y,
+		                                   raw_from_saved.translation.z));
+		const M4 to_saved = inv(R) * m_S;
+		std::vector<cv::Point3f> out;
+		cv::Mat desc;
+		if (merge && !m_map.empty()) {
+			// The oldest saved points go first when the map is full.
+			const size_t keep = std::min(m_map.size(), kMaxMapPoints > m_points.size() ? kMaxMapPoints - m_points.size() : 0);
+			const size_t from = m_map.size() - keep;
+			out.assign(m_map.begin() + (long)from, m_map.end());
+			desc = m_map_desc.rowRange((int)from, (int)m_map.size()).clone();
+		}
+		for (size_t i = 0; i < m_points.size(); i++) {
+			const V3 X = apply(to_saved, V3(m_points[i].x, m_points[i].y, m_points[i].z));
+			out.emplace_back((float)X[0], (float)X[1], (float)X[2]);
+		}
+		if (desc.empty()) {
+			desc = m_point_desc;
+		} else {
+			cv::vconcat(desc, m_point_desc, desc);
+		}
+		cv::Mat d8;
+		desc.convertTo(d8, CV_8U);
+		const std::string tmp = m_path + ".tmp";
+		FILE *f = fopen(tmp.c_str(), "wb");
+		const uint32_t n = (uint32_t)out.size();
+		bool ok = f != nullptr && fwrite(kMagic, 1, 8, f) == 8 && fwrite(&n, 4, 1, f) == 1 &&
+		          fwrite(out.data(), sizeof(cv::Point3f), n, f) == n &&
+		          fwrite(d8.data, 1, (size_t)n * 128, f) == (size_t)n * 128;
+		if (f != nullptr) {
+			ok = (fclose(f) == 0) && ok;
+		}
+		ok = ok && rename(tmp.c_str(), m_path.c_str()) == 0;
+		RLOG("Room recognition: room map %s (%u points%s) %s\n", ok ? "saved" : "saving FAILED", n,
+		     merge ? ", this session's added to the saved ones" : "", m_path.c_str());
+	}
+};
+
+} // namespace
+
+std::unique_ptr<RoomRecognition>
+RoomRecognition::create(const std::string &map_path, HeadAt head, Recognised done)
+{
+	return std::make_unique<Impl>(map_path, std::move(head), std::move(done));
+}
+
+} // namespace ovrn

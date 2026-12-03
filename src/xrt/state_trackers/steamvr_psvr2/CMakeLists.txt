@@ -54,4 +54,11 @@ endif()
 # The room calibration follows the headset's SLAM; the passthrough fits SteamVR's lens model to the cameras' own.
 if(XRT_BUILD_DRIVER_PSVR2)
 	target_link_libraries(st_ovrn PRIVATE drv_psvr2 drv_includes aux_tracking)
+	# Room recognition from the headset's RelocPre packets (a saved playspace back where it was drawn): needs OpenCV.
+	if(XRT_HAVE_OPENCV)
+		target_sources(st_ovrn PRIVATE ovrn_reloc.cpp ovrn_reloc.hpp)
+		target_include_directories(st_ovrn SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
+		target_link_libraries(st_ovrn PRIVATE ${OpenCV_LIBRARIES})
+		target_compile_definitions(st_ovrn PRIVATE OVRN_HAVE_ROOM_RECOGNITION)
+	endif()
 endif()

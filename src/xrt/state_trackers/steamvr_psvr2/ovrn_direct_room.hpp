@@ -13,6 +13,7 @@
 #include "xrt/xrt_compositor.h"
 #include "xrt/xrt_passthrough.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <string>
@@ -37,6 +38,40 @@ roomKey()
 	k.despill = 1.0f;
 	return k;
 }
+
+/*!
+ * SteamVR's background cut out by working out what was drawn over it (XRT_CHROMA_KEY_CURVE_KNOWN_BACKGROUND), with
+ * @p srgb the background as measured in SteamVR's picture (DirectRoom::keyColour: SteamVR may dim it). A colour range
+ * (roomKey) also cut out what SteamVR draws semi-transparently over it: Playspace Setup's paint (20 % opacity) and its
+ * laser vanished (2026-12-02; the user painted blind).
+ */
+inline struct xrt_layer_chroma_key_data
+roomUnmix(const float srgb[3])
+{
+	struct xrt_layer_chroma_key_data k = {};
+	const float r = srgb[0], g = srgb[1], b = srgb[2];
+	const float hi = std::max(r, std::max(g, b)), lo = std::min(r, std::min(g, b)), d = hi - lo;
+	float h = 0.0f;
+	if (d > 1e-6f) {
+		h = hi == r ? (g - b) / d : hi == g ? 2.0f + (b - r) / d : 4.0f + (r - g) / d;
+		h /= 6.0f;
+		if (h < 0.0f) {
+			h += 1.0f;
+		}
+	}
+	k.hsv_min.h = h;
+	k.hsv_min.s = hi > 0.0f ? d / hi : 0.0f;
+	k.hsv_min.v = hi;
+	// At least what the colour range keeps (roomKey: hue 0.78-0.885 around magenta's 0.833, s >= 0.55, v >= 0.25).
+	const struct xrt_layer_chroma_key_data range = roomKey();
+	k.hsv_max.h = 0.5f * (range.hsv_max.h - range.hsv_min.h);
+	k.hsv_max.s = range.hsv_min.s;
+	k.hsv_max.v = range.hsv_min.v;
+	k.despill = range.curve;
+	k.curve = XRT_CHROMA_KEY_CURVE_KNOWN_BACKGROUND;
+	return k;
+}
+
 
 /*!
  * When and how the room is shown.
@@ -78,6 +113,18 @@ public:
 	setWanted(bool on)
 	{
 		m_wanted = on;
+	}
+
+	//! SteamVR's room setup is open (RunFrame thread; read on the frame thread): what it draws over the room shows.
+	void
+	setRoomSetup(bool on)
+	{
+		m_roomSetup = on;
+	}
+	bool
+	roomSetup() const
+	{
+		return m_roomSetup;
 	}
 
 	bool
@@ -172,11 +219,34 @@ public:
 	setPixels(const std::vector<uint8_t> &px)
 	{
 		size_t n = px.size() / 4, key = 0;
+		std::vector<uint8_t> ch[3];
 		for (size_t i = 0; i < n; i++) {
-			key += isKey(&px[4 * i]);
+			if (isKey(&px[4 * i])) {
+				key++;
+				for (int c = 0; c < 3; c++) {
+					ch[c].push_back(px[4 * i + c]);
+				}
+			}
 		}
 		m_key = n > 0 && key * 50 >= n;
+		if (m_key) {
+			// The background as it is now (SteamVR may dim it): the median of the key-coloured points, per channel.
+			for (int c = 0; c < 3; c++) {
+				std::nth_element(ch[c].begin(), ch[c].begin() + ch[c].size() / 2, ch[c].end());
+				m_keyColour[c] = ch[c][ch[c].size() / 2] / 255.0f;
+			}
+			// Magenta is the same in RGBA and BGRA, and red and blue are averaged so the order doesn't matter.
+			const float rb = 0.5f * (m_keyColour[0] + m_keyColour[2]);
+			m_keyColour[0] = m_keyColour[2] = rb;
+		}
 		return m_key;
+	}
+
+	//! SteamVR's background colour as last measured (sRGB, 0..1; frame thread).
+	const float *
+	keyColour() const
+	{
+		return m_keyColour;
 	}
 
 	//! Magenta: the same in RGBA and BGRA.
@@ -202,9 +272,10 @@ private:
 
 	struct xrt_passthrough_source *m_source = nullptr;
 	bool m_told = false; //!< (RunFrame thread) SteamVR said something about its dashboard
-	std::atomic<bool> m_wanted{false}, m_maybeDashboard{true}, m_ready{false};
+	std::atomic<bool> m_wanted{false}, m_maybeDashboard{true}, m_ready{false}, m_roomSetup{false};
 	// The frame thread's:
 	bool m_key = false, m_was = false;
+	float m_keyColour[3] = {1.0f, 0.0f, 1.0f}; //!< kRoomKeyColor until measured
 	int64_t m_pixelsNs = 0, m_changeNs = 0, m_freshNs = 0;
 };
 

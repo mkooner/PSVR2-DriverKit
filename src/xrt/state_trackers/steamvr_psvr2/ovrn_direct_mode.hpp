@@ -1268,13 +1268,18 @@ private:
 		return isScene(d) && (show == ovrn::DirectRoom::Show::Room || show == ovrn::DirectRoom::Show::Over);
 	}
 
-	//! The room behind SteamVR's only picture: the key colour is cut out of it.
-	static void
+	/*!
+	 * The room behind SteamVR's only picture, its background (the key colour) cut out. While SteamVR's room setup is
+	 * open, what SteamVR draws semi-transparently over the background (Playspace Setup's paint, its laser) is kept at
+	 * its opacity (ovrn::roomUnmix); otherwise the colour range (ovrn::roomKey), which also keeps SteamVR's
+	 * semi-transparent boundary grid off the camera picture (the user doesn't want it there, 2026-12-02).
+	 */
+	void
 	cutOut(ovrn::DirectRoom::Show show, struct xrt_layer_data *d)
 	{
 		if (show == ovrn::DirectRoom::Show::Keyed && isScene(*d)) {
 			// Not blended by its own alpha: what SteamVR or a game left in there isn't meant for this.
-			d->proj.chroma_key = ovrn::roomKey();
+			d->proj.chroma_key = room.roomSetup() ? ovrn::roomUnmix(room.keyColour()) : ovrn::roomKey();
 		}
 	}
 
