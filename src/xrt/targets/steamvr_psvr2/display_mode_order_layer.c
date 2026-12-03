@@ -340,14 +340,17 @@ layer_DestroyDevice(VkDevice device, const VkAllocationCallbacks *alloc)
 	}
 }
 
-EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
-vkGetDeviceProcAddr(VkDevice device, const char *name);
-
-EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
-vkGetDeviceProcAddr(VkDevice device, const char *name)
+/*
+ * The entry points are static and returned by address: an exported function referred to by name binds to the first
+ * definition in the process, which in a program linked to libvulkan (monado-service) is the loader's own
+ * vkGetInstanceProcAddr. The loader then called itself until the stack ran out (2026-12-03, SIGSEGV in
+ * vkCreateInstance). The exported names below only forward.
+ */
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+layer_GetDeviceProcAddr(VkDevice device, const char *name)
 {
 	if (strcmp(name, "vkGetDeviceProcAddr") == 0) {
-		return (PFN_vkVoidFunction)vkGetDeviceProcAddr;
+		return (PFN_vkVoidFunction)layer_GetDeviceProcAddr;
 	}
 	if (strcmp(name, "vkDestroyDevice") == 0) {
 		return (PFN_vkVoidFunction)layer_DestroyDevice;
@@ -362,14 +365,11 @@ vkGetDeviceProcAddr(VkDevice device, const char *name)
 	return next != NULL ? next(device, name) : NULL;
 }
 
-EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
-vkGetInstanceProcAddr(VkInstance instance, const char *name);
-
-EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
-vkGetInstanceProcAddr(VkInstance instance, const char *name)
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+layer_GetInstanceProcAddr(VkInstance instance, const char *name)
 {
 	if (strcmp(name, "vkGetInstanceProcAddr") == 0) {
-		return (PFN_vkVoidFunction)vkGetInstanceProcAddr;
+		return (PFN_vkVoidFunction)layer_GetInstanceProcAddr;
 	}
 	if (strcmp(name, "vkCreateInstance") == 0) {
 		return (PFN_vkVoidFunction)layer_CreateInstance;
@@ -381,7 +381,7 @@ vkGetInstanceProcAddr(VkInstance instance, const char *name)
 		return (PFN_vkVoidFunction)layer_CreateDevice;
 	}
 	if (strcmp(name, "vkGetDeviceProcAddr") == 0 || strcmp(name, "vkDestroyDevice") == 0) {
-		return vkGetDeviceProcAddr(VK_NULL_HANDLE, name);
+		return layer_GetDeviceProcAddr(VK_NULL_HANDLE, name);
 	}
 	if (instance != VK_NULL_HANDLE && active()) {
 		if (strcmp(name, "vkGetDisplayModePropertiesKHR") == 0) {
@@ -401,6 +401,22 @@ vkGetInstanceProcAddr(VkInstance instance, const char *name)
 	return next != NULL ? next(instance, name) : NULL;
 }
 
+EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+vkGetInstanceProcAddr(VkInstance instance, const char *name);
+EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+vkGetInstanceProcAddr(VkInstance instance, const char *name)
+{
+	return layer_GetInstanceProcAddr(instance, name);
+}
+
+EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+vkGetDeviceProcAddr(VkDevice device, const char *name);
+EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+vkGetDeviceProcAddr(VkDevice device, const char *name)
+{
+	return layer_GetDeviceProcAddr(device, name);
+}
+
 EXPORT VKAPI_ATTR VkResult VKAPI_CALL
 vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v);
 
@@ -413,8 +429,8 @@ vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v)
 	if (v->loaderLayerInterfaceVersion > 2) {
 		v->loaderLayerInterfaceVersion = 2;
 	}
-	v->pfnGetInstanceProcAddr = vkGetInstanceProcAddr;
-	v->pfnGetDeviceProcAddr = vkGetDeviceProcAddr;
+	v->pfnGetInstanceProcAddr = layer_GetInstanceProcAddr;
+	v->pfnGetDeviceProcAddr = layer_GetDeviceProcAddr;
 	v->pfnGetPhysicalDeviceProcAddr = NULL;
 	return VK_SUCCESS;
 }
