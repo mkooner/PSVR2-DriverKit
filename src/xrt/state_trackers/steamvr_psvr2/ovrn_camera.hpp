@@ -211,7 +211,21 @@ public:
 			steamvr::set_path(m_paths, m_queueHandle, "/format", (int32_t)vr::CVS_FORMAT_NV12);
 			m_watcher = std::thread(&Camera::watchLoop, this);
 			// Room View 3D's mesh (ovrn_room_mesh.hpp), on the same internal interfaces.
-			m_roomMesh.start(m_queue, m_paths, m_info);
+			// The cameras' positions in SteamVR's raw tracking space (the head pose with the room's worldFromDriver).
+			m_roomMesh.start(m_queue, m_paths, m_info, [this](Vec3 out[2]) {
+				TrackedPose head;
+				if (!m_backend->headPose(now_ns(), &head) || !head.position_valid) {
+					return false;
+				}
+				const WorldTransform w = m_backend->worldFromDriver();
+				for (int c = 0; c < 2; c++) {
+					const Vec3 o = quat_rotate(head.pose.orientation, m_info.cam_in_head[c].position);
+					const Vec3 p{head.pose.position.x + o.x, head.pose.position.y + o.y, head.pose.position.z + o.z};
+					const Vec3 r = quat_rotate(w.rotation, p);
+					out[c] = Vec3{r.x + w.translation.x, r.y + w.translation.y, r.z + w.translation.z};
+				}
+				return true;
+			});
 		} else {
 			m_queue = nullptr;
 			m_queueHandle = vr::k_ulInvalidPropertyContainer;

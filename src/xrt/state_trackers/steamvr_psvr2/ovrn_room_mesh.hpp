@@ -17,10 +17,17 @@
  *    tracked_camera_reprojection_vs/ps: each vertex is moved by a per-camera matrix and the camera picture is
  *    projected onto it (so the vertices only have to be where the room is, no texture coordinates);
  *  - it writes processingMode (int32) on the queue: 1 while Room View 3D shows, 0 when it stops.
- * Not yet known: the frame the vertices are in (the per-camera matrix's input). The probe mode below finds out in one
- * headset run; stage 2 replaces the test meshes with stereo depth.
+ * The vertices are in SteamVR's raw tracking space (the driver's pose space with its worldFromDriver applied): with a
+ * mesh, the draw's model matrix is IVRSystem_026 slot 14, GetRawZeroPoseToStandingAbsoluteTrackingPose (vrcompositor
+ * 0x2cc308..0x2cc4c1; without a mesh it's the identity constant at 0xffd20). The earlier test meshes were built
+ * around that space's origin instead of the cameras: with the head 1.8 m from it, the 2 m sphere's surface came within
+ * 0.3 m of the eye over up to 66% of the view (clipping, stretched triangles: the black boxes), the picture grid left
+ * up to 98% with no mesh (offline check, psvr2-test room-view-3d sim, 2026-12-03). The default mesh now follows the
+ * cameras: a sphere around each camera's position in raw space, rebuilt as the head moves; stage 2 replaces it with
+ * the room's geometry, which stays put in that space.
  *
- * OVRN_ROOM_MESH: camera (default: a grid over each camera's own picture, 2 m), probe ( 15 s each, from when Room View 3D starts: sphere, sphere with the other
+ * OVRN_ROOM_MESH: follow (default: a sphere around each camera in raw space, 2 m, kept on the cameras), camera (a grid
+ * over each camera's picture, read in raw space: test only), probe ( 15 s each, from when Room View 3D starts: sphere, sphere with the other
  * winding, a grid in front of the camera in OpenVR camera axes, the same in OpenCV camera axes), sphere, sphere-flip,
  * openvr, opencv, off. OVRN_ROOM_MESH_DISTANCE: metres (2).
  *
@@ -33,7 +40,9 @@
 #include "ovrn_log.hpp"
 #include "ovrn_steamvr_internal.hpp"
 
+#include <atomic>
 #include <chrono>
+#include <functional>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -52,6 +61,7 @@ enum class RoomMeshShape
 	OpenVR,     //!< in front of the camera along -Z, +Y up
 	OpenCV,     //!< in front of the camera along +Z, +Y down
 	Camera,     //!< over the camera's own picture: each vertex on a pixel's ray (the lens model), OpenVR axes
+	Follow,     //!< a sphere around each camera's position in SteamVR's raw tracking space
 };
 
 inline const char *
@@ -63,6 +73,7 @@ room_mesh_shape_name(RoomMeshShape s)
 	case RoomMeshShape::OpenVR: return "grid in front, OpenVR camera axes (-Z forward, +Y up)";
 	case RoomMeshShape::OpenCV: return "grid in front, OpenCV camera axes (+Z forward, +Y down)";
 	case RoomMeshShape::Camera: return "grid over the camera's picture";
+	case RoomMeshShape::Follow: return "sphere around each camera (raw tracking space)";
 	}
 	return "?";
 }
@@ -167,6 +178,9 @@ room_mesh_camera_grid(const CameraInfo &info, int cam, int w, int h, float dista
 class RoomMesh
 {
 public:
+	//! Each camera's position in SteamVR's raw tracking space now; false while the head isn't tracked.
+	using Placement = std::function<bool(Vec3 out[2])>;
+
 	static constexpr int kW = 64;
 	static constexpr int kH = 48;
 	static constexpr const char *kQueue = "/lighthouse/depthAugmentedPassthrough/rawMesh";
@@ -178,11 +192,12 @@ public:
 
 	//! Creates the queue on @p queue / @p paths (SteamVR's internal interfaces) and starts the thread.
 	bool
-	start(steamvr::FrameQueue *queue, steamvr::Paths *paths, const CameraInfo &info)
+	start(steamvr::FrameQueue *queue, steamvr::Paths *paths, const CameraInfo &info, Placement placement = nullptr)
 	{
 		m_info = info;
+		m_placement = std::move(placement);
 		const char *mode = getenv("OVRN_ROOM_MESH");
-		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "camera";
+		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "follow";
 		if (m_mode == "off") {
 			log("ovrn: room mesh for Room View 3D: off (OVRN_ROOM_MESH=off): Room View 3D stays black\n");
 			return false;
@@ -235,7 +250,9 @@ public:
 	static bool
 	shapeAt(const std::string &mode, double seconds, RoomMeshShape *out)
 	{
-		if (mode == "sphere") {
+		if (mode == "follow") {
+			*out = RoomMeshShape::Follow;
+		} else if (mode == "sphere") {
 			*out = RoomMeshShape::Sphere;
 		} else if (mode == "sphere-flip") {
 			*out = RoomMeshShape::SphereFlip;
@@ -260,6 +277,14 @@ public:
 
 	static constexpr double kProbeSeconds = 15.0;
 	static constexpr double kRadiusSeconds = 20.0;
+	//! Follow: a new mesh once a camera moved this far (2 m sphere: 5 mm is ~0.15 deg of parallax at most).
+	static constexpr double kFollowStepMetres = 0.005;
+	//! Tests: how many follow meshes were sent.
+	uint64_t
+	followSent() const
+	{
+		return m_followSent;
+	}
 	static constexpr float kFarMetres = 15.0f;
 
 private:
@@ -294,7 +319,17 @@ private:
 			distance = shape == RoomMeshShape::Sphere ? kFarMetres : m_distance;
 			draw = RoomMeshShape::Sphere;
 		}
-		if (draw == RoomMeshShape::Camera) {
+		if (draw == RoomMeshShape::Follow) {
+			for (int c = 0; c < 2; c++) {
+				float *g = f + (size_t)c * per;
+				room_mesh_test_grid(RoomMeshShape::Sphere, kW, kH, distance, g);
+				for (int i = 0; i < kW * kH; i++) {
+					g[3 * i + 0] += (float)m_at[c].x;
+					g[3 * i + 1] += (float)m_at[c].y;
+					g[3 * i + 2] += (float)m_at[c].z;
+				}
+			}
+		} else if (draw == RoomMeshShape::Camera) {
 			room_mesh_camera_grid(m_info, 0, kW, kH, distance, f);
 			room_mesh_camera_grid(m_info, 1, kW, kH, distance, f + per);
 		} else {
@@ -322,7 +357,7 @@ private:
 		for (;;) {
 			{
 				std::unique_lock<std::mutex> l(m_mutex);
-				m_cv.wait_for(l, std::chrono::milliseconds(100), [this]() { return m_quit; });
+				m_cv.wait_for(l, std::chrono::milliseconds(16), [this]() { return m_quit; });
 				if (m_quit) {
 					return;
 				}
@@ -343,6 +378,32 @@ private:
 			if (!shapeAt(m_mode, s, &shape)) {
 				shapeAt("sphere", 0, &shape);
 			}
+			if (shape == RoomMeshShape::Follow) {
+				Vec3 at[2];
+				if (!m_placement || !m_placement(at)) {
+					continue; // not tracked: the last mesh stays
+				}
+				double moved = 0;
+				for (int c = 0; c < 2; c++) {
+					moved = std::max(moved, std::sqrt((at[c].x - m_at[c].x) * (at[c].x - m_at[c].x) +
+					                                  (at[c].y - m_at[c].y) * (at[c].y - m_at[c].y) +
+					                                  (at[c].z - m_at[c].z) * (at[c].z - m_at[c].z)));
+				}
+				if ((int)shape == shown && moved < kFollowStepMetres) {
+					continue;
+				}
+				m_at[0] = at[0];
+				m_at[1] = at[1];
+				if (write(shape)) {
+					m_followSent++;
+					if (shown != (int)shape) {
+						log("ovrn: room mesh: showing %s at %.1f m (camera 0 at %.2f %.2f %.2f)\n",
+						    room_mesh_shape_name(shape), m_distance, at[0].x, at[0].y, at[0].z);
+					}
+					shown = (int)shape;
+				}
+				continue;
+			}
 			if ((int)shape == shown) {
 				continue;
 			}
@@ -362,6 +423,9 @@ private:
 	vr::PropertyContainerHandle_t m_handle = vr::k_ulInvalidPropertyContainer;
 	std::string m_mode;
 	CameraInfo m_info;
+	Placement m_placement;
+	Vec3 m_at[2] = {};
+	std::atomic<uint64_t> m_followSent{0};
 	float m_distance = 2.0f;
 	float m_lastDistance = 2.0f;
 	uint64_t m_id = 0;
