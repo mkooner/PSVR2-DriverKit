@@ -420,6 +420,12 @@ if [ "${RECORD_SLAM:-0}" = 1 ]; then
 	export PSVR2_RECORD_SLAM_RAW="$LOGDIR/slamraw-$STAMP.pv2c"
 	echo "  RECORD_SLAM=1: raw SLAM records to $PSVR2_RECORD_SLAM_RAW"
 fi
+# COLOR_CORRECTION=1..100: the PS VR2 colour correction at that strength (percent; sRGB to the panel's wide-gamut
+# primaries from its EDID). Off when unset.
+if [ -n "${COLOR_CORRECTION:-}" ]; then
+	export PSVR2_COLOR_CORRECTION="$COLOR_CORRECTION"
+	echo "  COLOR_CORRECTION=$COLOR_CORRECTION: colour correction at ${COLOR_CORRECTION}%"
+fi
 # RECORD_RELOC=1: turn the headset's RelocPre (room relocalisation) output on, as Sony's driver does, and record it
 if [ "${RECORD_RELOC:-0}" = 1 ]; then
 	export PSVR2_RECORD_RELOC="$LOGDIR/reloc-$STAMP.pv2c"
