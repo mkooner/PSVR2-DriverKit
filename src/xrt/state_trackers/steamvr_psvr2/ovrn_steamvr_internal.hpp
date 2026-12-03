@@ -149,6 +149,11 @@ tag_of(double)
 {
 	return vr::k_unDoublePropertyTag;
 }
+inline vr::PropertyTypeTag_t
+tag_of(bool)
+{
+	return vr::k_unBoolPropertyTag;
+}
 } // namespace detail
 
 //! Reads one path property into @p buffer: the error, with the type tag and the size it needs.
