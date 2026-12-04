@@ -405,6 +405,9 @@ public:
 	TrackCheck track_check[2];
 	//! Where MediaPipe's landmarks in the two cameras meet this frame (camera 0), per [hand][joint]; not valid with one.
 	Meeting stereo[2][21];
+	//! Per [hand][joint]: the disputed-joint weight (weigh_joints), 1 = full; and the frame it was last updated for.
+	float dispute_w[2][21] = {};
+	uint64_t dispute_ns[2] = {0, 0};
 	//! The size of the camera's own picture the frames carry; 0: they don't.
 	int fine_width = 0, fine_height = 0;
 	//! The user's hand size, measured beside the fits.
