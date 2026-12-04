@@ -197,34 +197,55 @@ inline const char *const kDefaultConfig = R"json({
     "status": "not a rule: the open hand is what's left when no other gesture is active (as a rule it also fired on every other recorded state)"
    },
    "middle_pinch": {
-    "enabled": false,
-    "output": "none",
-    "priority": 0,
+    "enabled": true,
+    "output": "pinch",
+    "priority": 1,
     "min_confidence": 0.5,
-    "activate_ms": 66,
-    "release_ms": 66,
-    "terms": [],
-    "status": "no recorded examples: needs a recording (gesture_prompts.py)"
+    "activate_ms": 33,
+    "release_ms": 33,
+    "terms": [
+     {
+      "feature": "thumb_middle",
+      "op": "<=",
+      "on": 0.4,
+      "off": 0.45
+     }
+    ],
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to middle tip <= 0.4 palm widths, off above 0.45; the 15:01 headset session's held pinches read 0.29-0.37, fists in the 235359 recording 0.38-0.71, relaxed hands about 0.8-1.5"
    },
    "ring_pinch": {
-    "enabled": false,
-    "output": "none",
-    "priority": 0,
+    "enabled": true,
+    "output": "pinch",
+    "priority": 1,
     "min_confidence": 0.5,
-    "activate_ms": 66,
-    "release_ms": 66,
-    "terms": [],
-    "status": "no recorded examples: needs a recording (gesture_prompts.py)"
+    "activate_ms": 33,
+    "release_ms": 33,
+    "terms": [
+     {
+      "feature": "thumb_ring",
+      "op": "<=",
+      "on": 0.45,
+      "off": 0.5
+     }
+    ],
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to ring tip <= 0.45 palm widths, off above 0.5; the 15:01 headset session's held pinches read 0.26-0.42, fists in the 235359 recording 0.64-1.06, relaxed hands about 0.8-1.5"
    },
    "little_pinch": {
-    "enabled": false,
-    "output": "none",
-    "priority": 0,
+    "enabled": true,
+    "output": "pinch",
+    "priority": 1,
     "min_confidence": 0.5,
-    "activate_ms": 66,
-    "release_ms": 66,
-    "terms": [],
-    "status": "no recorded examples: needs a recording (gesture_prompts.py)"
+    "activate_ms": 33,
+    "release_ms": 33,
+    "terms": [
+     {
+      "feature": "thumb_little",
+      "op": "<=",
+      "on": 0.42,
+      "off": 0.47
+     }
+    ],
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to little tip <= 0.42 palm widths, off above 0.47; the 15:01 headset session's held pinches read 0.10-0.37, fists in the 235359 recording 0.73-1.27, relaxed hands about 0.8-1.5"
    },
    "two_finger_grip": {
     "enabled": false,
@@ -427,34 +448,55 @@ inline const char *const kDefaultConfig = R"json({
     "status": "not a rule: the open hand is what's left when no other gesture is active (as a rule it also fired on every other recorded state)"
    },
    "middle_pinch": {
-    "enabled": false,
-    "output": "none",
-    "priority": 0,
+    "enabled": true,
+    "output": "pinch",
+    "priority": 1,
     "min_confidence": 0.5,
-    "activate_ms": 66,
-    "release_ms": 66,
-    "terms": [],
-    "status": "no recorded examples: needs a recording (gesture_prompts.py)"
+    "activate_ms": 33,
+    "release_ms": 33,
+    "terms": [
+     {
+      "feature": "thumb_middle",
+      "op": "<=",
+      "on": 0.4,
+      "off": 0.45
+     }
+    ],
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to middle tip <= 0.4 palm widths, off above 0.45; the 15:01 headset session's held pinches read 0.29-0.37, fists in the 235359 recording 0.38-0.71, relaxed hands about 0.8-1.5"
    },
    "ring_pinch": {
-    "enabled": false,
-    "output": "none",
-    "priority": 0,
+    "enabled": true,
+    "output": "pinch",
+    "priority": 1,
     "min_confidence": 0.5,
-    "activate_ms": 66,
-    "release_ms": 66,
-    "terms": [],
-    "status": "no recorded examples: needs a recording (gesture_prompts.py)"
+    "activate_ms": 33,
+    "release_ms": 33,
+    "terms": [
+     {
+      "feature": "thumb_ring",
+      "op": "<=",
+      "on": 0.45,
+      "off": 0.5
+     }
+    ],
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to ring tip <= 0.45 palm widths, off above 0.5; the 15:01 headset session's held pinches read 0.26-0.42, fists in the 235359 recording 0.64-1.06, relaxed hands about 0.8-1.5"
    },
    "little_pinch": {
-    "enabled": false,
-    "output": "none",
-    "priority": 0,
+    "enabled": true,
+    "output": "pinch",
+    "priority": 1,
     "min_confidence": 0.5,
-    "activate_ms": 66,
-    "release_ms": 66,
-    "terms": [],
-    "status": "no recorded examples: needs a recording (gesture_prompts.py)"
+    "activate_ms": 33,
+    "release_ms": 33,
+    "terms": [
+     {
+      "feature": "thumb_little",
+      "op": "<=",
+      "on": 0.42,
+      "off": 0.47
+     }
+    ],
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to little tip <= 0.42 palm widths, off above 0.47; the 15:01 headset session's held pinches read 0.10-0.37, fists in the 235359 recording 0.73-1.27, relaxed hands about 0.8-1.5"
    },
    "two_finger_grip": {
     "enabled": false,
