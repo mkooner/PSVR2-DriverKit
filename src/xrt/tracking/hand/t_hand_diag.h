@@ -22,6 +22,8 @@
  *   result's age when published, and whether the 11 ms filter gate fired, the result was older than the last one,
  *   or a lost hand was being held.
  * - EVENT: a MediaPipe view rejected as not on the track's hand, and the like.
+ * - SHOWN: the pose a query returned, after filter and glide, at most every 11 ms per hand: what SteamVR draws
+ *   (same fields as RESULT; frame = the result shown, aux = the query time, flags 4 = held).
  * @ingroup aux_tracking
  */
 #pragma once
@@ -39,6 +41,7 @@ enum t_hand_diag_kind
 	T_HAND_DIAG_FRAME = 2,
 	T_HAND_DIAG_RESULT = 3,
 	T_HAND_DIAG_EVENT = 4,
+	T_HAND_DIAG_SHOWN = 5, //!< the pose a query returned (what SteamVR draws), at most every 11 ms per hand
 };
 
 //! FRAME flags.

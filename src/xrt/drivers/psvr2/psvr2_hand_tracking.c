@@ -422,6 +422,7 @@ struct psvr2_hand_tracking
 	struct psvr2_ht_glide glide[2];
 	int64_t last_found_ns[2];
 	bool diag_holding[2]; //!< a held hand was recorded for the diagnostics (t_hand_diag.h)
+	int64_t diag_shown_ns[2]; //!< the last SHOWN record's query time
 	//! Gestures (psvr2_hand_tracking_get_gestures): Mercury (NULL until running), whether the latest query found
 	//! each hand (not held), and the newest camera frame's timestamp given to Mercury (all under pose_lock).
 	struct t_hand_tracking_sync *sync;
@@ -1107,6 +1108,40 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 	set->hand_pose.pose = palm;
 }
 
+/*!
+ * Diagnostics (t_hand_diag.h SHOWN): the pose this query returns, what SteamVR draws, at most every 11 ms per hand
+ * (under pose_lock).
+ */
+static void
+diag_shown(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, int64_t result_ns, bool held,
+           const struct xrt_hand_joint_set *set)
+{
+	if (!t_hand_diag_on() || !set->is_active || at_ns - h->diag_shown_ns[hand] < 11 * U_TIME_1MS_IN_NS) {
+		return;
+	}
+	h->diag_shown_ns[hand] = at_ns;
+	struct t_hand_diag_rec r = {0};
+	r.kind = T_HAND_DIAG_SHOWN;
+	r.hand = (int8_t)hand;
+	r.view = -1;
+	r.flags = held ? T_HAND_DIAG_RESULT_HELD : 0;
+	r.frame_ns = result_ns;
+	r.aux_ns = at_ns;
+	struct xrt_pose wrist, tip, knuckle;
+	math_pose_transform(&set->hand_pose.pose, &set->values.hand_joint_set_default[XRT_HAND_JOINT_WRIST].relation.pose,
+	                    &wrist);
+	math_pose_transform(&set->hand_pose.pose,
+	                    &set->values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_TIP].relation.pose, &tip);
+	math_pose_transform(&set->hand_pose.pose,
+	                    &set->values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_PROXIMAL].relation.pose, &knuckle);
+	r.a[0] = wrist.position.x, r.a[1] = wrist.position.y, r.a[2] = wrist.position.z;
+	r.b[0] = tip.position.x, r.b[1] = tip.position.y, r.b[2] = tip.position.z;
+	r.c[0] = knuckle.position.x, r.c[1] = knuckle.position.y, r.c[2] = knuckle.position.z;
+	r.q[0] = wrist.orientation.x, r.q[1] = wrist.orientation.y, r.q[2] = wrist.orientation.z;
+	r.q[3] = wrist.orientation.w;
+	t_hand_diag_put(&r);
+}
+
 static xrt_result_t
 psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
                            enum xrt_input_name name,
@@ -1229,6 +1264,7 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 				t_hand_diag_put(&r);
 			}
 			h->diag_holding[hand] = true;
+			diag_shown(h, hand, at_timestamp_ns, h->last_found_ns[hand], true, out_value);
 		}
 		os_mutex_unlock(&h->pose_lock);
 		return XRT_SUCCESS;
@@ -1298,6 +1334,7 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 			r.aux_ns = at_timestamp_ns;
 			t_hand_diag_put(&r);
 		}
+		diag_shown(h, hand, at_timestamp_ns, *out_timestamp_ns, false, out_value);
 		os_mutex_unlock(&h->pose_lock);
 		return XRT_SUCCESS;
 	}
@@ -1341,6 +1378,7 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		r.f[0] = (float)((double)(os_monotonic_get_ns() - *out_timestamp_ns) / 1e6);
 		t_hand_diag_put(&r);
 	}
+	diag_shown(h, hand, at_timestamp_ns, *out_timestamp_ns, false, out_value);
 	os_mutex_unlock(&h->pose_lock);
 	return XRT_SUCCESS;
 }
