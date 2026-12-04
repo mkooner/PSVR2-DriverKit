@@ -81,7 +81,9 @@ def summarise(path):
               f"p95 {pct(dev, 95):.2f} max {max(dev):.2f} ms")
     for h, name in ((0, "left"), (1, "right")):
         fr = [r for r in rows if r["kind"] == "frame" and r["hand"] == h]
-        rs = [r for r in rows if r["kind"] == "result" and r["hand"] == h and not (r["flags"] & 4)]
+        # Held hands and ignored older results (flags 4 / 2) carry no new pose.
+        rs = [r for r in rows if r["kind"] == "result" and r["hand"] == h and not (r["flags"] & 6)]
+        older = sum(1 for r in rows if r["kind"] == "result" and r["hand"] == h and (r["flags"] & 2))
         held = sum(1 for r in rows if r["kind"] == "result" and r["hand"] == h and (r["flags"] & 4))
         ev = [r for r in rows if r["kind"] == "event" and r["hand"] == h]
         if not fr and not rs:
@@ -117,7 +119,6 @@ def summarise(path):
         if rs:
             ages = [r["f0"] for r in rs]
             gated = sum(1 for r in rs if r["flags"] & 1)
-            older = sum(1 for r in rs if r["flags"] & 2)
             wr = [(r["ax"], r["ay"], r["az"]) for r in rs]
             tp = [(r["bx"], r["by"], r["bz"]) for r in rs]
             jumps = turns = 0
