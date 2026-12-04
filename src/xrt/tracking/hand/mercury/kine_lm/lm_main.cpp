@@ -446,7 +446,6 @@ diff_stereographic(const Vec3<T> &model_joint_pos_rel_camera_,
                    const vec2_5 &observed_ray_sg,
                    const HandScalar confidence_xy,
                    const HandScalar stereographic_radius,
-                   const HandScalar robust_scale,
                    ResidualHelper<T> &helper)
 {
 	Vec3<T> model_joint_pos_rel_camera = model_joint_pos_rel_camera_;
@@ -454,27 +453,10 @@ diff_stereographic(const Vec3<T> &model_joint_pos_rel_camera_,
 	Vec2<T> stereographic_model_dir;
 	unit_vector_stereographic_projection(model_joint_pos_rel_camera, stereographic_model_dir);
 
-	T rx = stereographic_model_dir.x - (T)(observed_ray_sg.pos_2d.x * stereographic_radius);
-	T ry = stereographic_model_dir.y - (T)(observed_ray_sg.pos_2d.y * stereographic_radius);
-	if (robust_scale > 0) {
-		/*
-		 * Cauchy loss on this landmark's error r (both coordinates scaled by sqrt(rho(r^2)) / r, rho(s) = c^2 log(1 +
-		 * s / c^2)): a landmark far off the rest of the hand in this camera counts for less. Twitches came from one or
-		 * two landmarks in one camera jumping for a frame (2026-12-04: 60-75% of raw-fit spikes, mostly the little
-		 * finger's knuckle or the index tip), which least squares let pull the whole hand.
-		 */
-		using std::log;
-		using std::sqrt;
-		const T c2 = T(robust_scale * robust_scale);
-		const T r2 = rx * rx + ry * ry;
-		if (r2 > c2 * T(1e-4)) {
-			const T k = sqrt(c2 * log(T(1) + r2 / c2) / r2);
-			rx = rx * k;
-			ry = ry * k;
-		}
-	}
-	helper.AddValue(rx * confidence_xy);
-	helper.AddValue(ry * confidence_xy);
+	helper.AddValue((stereographic_model_dir.x - (T)(observed_ray_sg.pos_2d.x * stereographic_radius)) *
+	                confidence_xy);
+	helper.AddValue((stereographic_model_dir.y - (T)(observed_ray_sg.pos_2d.y * stereographic_radius)) *
+	                confidence_xy);
 }
 
 
@@ -569,7 +551,6 @@ CostFunctor_PositionsPart(const OptimizerHand<T> &hand,
 			                      state.observation->views[view].keypoints_in_scaled_stereographic[i], //
 			                      out[i].confidence_xy,                                                //
 			                      stereographic_radius,                                                //
-			                      state.robust_scale,                                                  //
 			                      helper);
 
 
@@ -1036,18 +1017,6 @@ optimizer_run(KinematicHandLM *hand,
 	state.depth_err_mul = amt_use_depth;
 
 	state.use_stability = !state.first_frame;
-	/*
-	 * MERCURY_ROBUST_DEG (default 2, 0: off): the landmark error where the robust loss starts to count a landmark less,
-	 * in degrees (stereographic ~ angle / 2 near the crop's middle). Only for a hand tracked the frame before: a hand
-	 * found again starts far from its landmarks, where a flattened loss would slow the fit.
-	 */
-	static const float robust_deg = [] {
-		const char *e = getenv("MERCURY_ROBUST_DEG");
-		return e != nullptr ? (float)atof(e) : 2.0f;
-	}();
-	state.robust_scale = (!hand_was_untracked_last_frame && robust_deg > 0)
-	                         ? (HandScalar)(0.5 * robust_deg * 3.14159265358979 / 180.0)
-	                         : (HandScalar)0;
 
 	state.observation = &observation;
 
