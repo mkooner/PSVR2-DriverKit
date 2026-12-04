@@ -1133,3 +1133,114 @@ TEST_CASE("ovrn camera: picture time stamps in SteamVR's clock (CLOCK_MONOTONIC_
 	// 30 ms ago in our clock is 30 ms ago in SteamVR's.
 	CHECK(std::llabs((ovrn::Camera::steamvr_ticks(mono - 30000000) - got) + 30000000) < 1000);
 }
+
+namespace {
+
+//! The decode as it was (bcdec_bc4 into a 4x4 buffer, then the brightening table), for the comparison below.
+void
+reference_decode(const uint8_t *pair, uint8_t *nv12, int scale, const uint8_t lut[256])
+{
+	const uint32_t ow = W / scale, mw = 2 * ow, mh = H / scale;
+	const size_t row_bytes = (STRIDE / 4) * BCDEC_BC4_BLOCK_SIZE, image_bytes = (size_t)STRIDE * H / 2;
+	uint8_t block[16];
+	for (int cam = 0; cam < 2; cam++) {
+		const uint8_t *src = pair + cam * image_bytes;
+		for (uint32_t by = 0; by < H / 4; by++) {
+			for (uint32_t bx = 0; bx < W / 4; bx++) {
+				bcdec_bc4(src + by * row_bytes + bx * BCDEC_BC4_BLOCK_SIZE, block, 4, 0);
+				if (scale == 1) {
+					for (int y = 0; y < 4; y++) {
+						for (int x = 0; x < 4; x++) {
+							nv12[(size_t)(by * 4 + y) * mw + cam * ow + bx * 4 + x] = lut[block[y * 4 + x]];
+						}
+					}
+					continue;
+				}
+				for (int y = 0; y < 2; y++) {
+					for (int x = 0; x < 2; x++) {
+						const uint8_t *q = block + y * 8 + x * 2;
+						nv12[(size_t)(by * 2 + y) * mw + cam * ow + bx * 2 + x] =
+						    lut[(q[0] + q[1] + q[4] + q[5] + 2) / 4];
+					}
+				}
+			}
+		}
+	}
+	memset(nv12 + (size_t)mw * mh, 128, (size_t)mw * mh / 2);
+}
+
+} // namespace
+
+TEST_CASE("ovrn camera: the decode gives bcdec's picture bit for bit (random blocks, full and half size), and its time")
+{
+	unsetenv("OVRN_CAMERA_GAMMA"); // the default brightening
+	std::vector<uint8_t> src(2 * IMAGE_BYTES);
+	uint64_t r = 0x9E3779B97F4A7C15ull;
+	for (auto &b : src) {
+		r ^= r << 13, r ^= r >> 7, r ^= r << 17;
+		b = (uint8_t)r;
+	}
+	for (int half = 0; half < 2; half++) {
+		FakeBackend backend;
+		ovrn::CameraInfo i = info();
+		i.half = half != 0;
+		ovrn::Camera cam(&backend, i);
+		const int scale = half ? 2 : 1;
+		const size_t bytes = (size_t)(2 * W / scale) * (H / scale) * 3 / 2;
+		std::vector<uint8_t> got(bytes), want(bytes);
+		uint8_t lut[256];
+		const float gamma = 0.5f; // DriverKit's default (OVRN_CAMERA_GAMMA unset)
+		for (int k = 0; k < 256; k++) {
+			lut[k] = (uint8_t)lroundf(255.0f * powf(k / 255.0f, gamma));
+		}
+		cam.decode(src.data(), got.data());
+		reference_decode(src.data(), want.data(), scale, lut);
+		CHECK(got == want);
+		// The path for CPUs without SSSE3, row by row.
+		std::vector<uint8_t> plain(bytes);
+		const size_t row_bytes = (STRIDE / 4) * 8;
+		for (int c = 0; c < 2; c++) {
+			for (uint32_t by = 0; by < H / 4; by++) {
+				cam.decode_row_plain(src.data() + c * IMAGE_BYTES + by * row_bytes,
+				                     plain.data() + (size_t)(by * 4 / scale) * (2 * W / scale) + c * (W / scale));
+			}
+		}
+		memset(plain.data() + (size_t)(2 * W / scale) * (H / scale), 128, bytes - (size_t)(2 * W / scale) * (H / scale));
+		CHECK(plain == want);
+		const int n = 30;
+		auto t0 = std::chrono::steady_clock::now();
+		for (int k = 0; k < n; k++) {
+			reference_decode(src.data(), want.data(), scale, lut);
+		}
+		auto t1 = std::chrono::steady_clock::now();
+		for (int k = 0; k < n; k++) {
+			cam.decode(src.data(), got.data());
+		}
+		auto t2 = std::chrono::steady_clock::now();
+		printf("decode %s: before %.2f ms, now %.2f ms per picture pair\n", half ? "half size" : "full size",
+		       std::chrono::duration<double, std::milli>(t1 - t0).count() / n,
+		       std::chrono::duration<double, std::milli>(t2 - t1).count() / n);
+	}
+}
+
+TEST_CASE("ovrn camera: the BC4 palette table equals bcdec for every endpoint pair")
+{
+	int bad = 0;
+	for (int a0 = 0; a0 < 256; a0++) {
+		for (int a1 = 0; a1 < 256; a1++) {
+			for (int k = 0; k < 8; k++) {
+				uint64_t b = (uint64_t)a0 | ((uint64_t)a1 << 8);
+				for (int i = 0; i < 16; i++) {
+					b |= (uint64_t)k << (16 + 3 * i);
+				}
+				uint8_t raw[8], blk[16];
+				memcpy(raw, &b, 8); // bcdec reads the block through a pointer cast: give it bytes
+				bcdec_bc4(raw, blk, 4, 0);
+				alignas(16) uint8_t pal[16] = {};
+				ovrn::Camera::bc4_palette(b, pal);
+				bad += pal[k] != blk[0];
+			}
+		}
+	}
+	CHECK(bad == 0);
+}
