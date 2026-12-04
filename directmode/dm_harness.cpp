@@ -244,32 +244,36 @@ int main(int argc, char **argv)
 		const bool moved = feed(game, 4 * OvrnDelayLearner::kWindow, false, [&](int i) { return (i % 2) * 50000; });
 		check(!moved, "delay: changes under 0.2 ms are left alone");
 	}
-	// The vsync lead learner (OvrnLeadLearner): cut-off + the late tail of Present - declared vsync + 0.5 ms.
+	// The vsync lead learner (OvrnLeadLearner): as early as possible, just before the next refresh's wake-up.
 	{
-		const int64_t ms = 1000000, margin = 8 * ms;
+		const int64_t ms = 1000000, T = 8340000;
 		OvrnLeadLearner l;
 		int64_t lead = 12 * ms;
-		check(l.update(lead, margin, 8340000) == lead, "lead: unchanged until there are enough arrivals");
+		check(l.update(lead, T) == lead, "lead: unchanged until there are enough samples");
 		for (int i = 0; i < 500; i++) {
-			l.add(i % 100 == 0 ? 6 * ms : 2 * ms, 8340000); // p99 6 ms (WWHD at 120 Hz)
-			l.add(9 * ms, 8340000);                          // a refresh late: left out
+			l.addCompose(i % 100 == 0 ? 5 * ms : ms, T); // p99 5 ms
+			l.addCompose(9 * ms, T);                     // a refresh late: left out
+			l.addWake(10 * ms);
+			l.addReady(i % 100 == 0 ? 6 * ms : 2 * ms, T); // p99 6 ms
+			l.addCopy(i % 100 == 0 ? 2 * ms : ms / 2);      // p99 2 ms
 		}
-		int steps = 0;
-		for (int i = 0; i < 20 && lead != l.wantNs(); i++, steps++) {
-			const int64_t next = l.update(lead, margin, 8340000);
-			check(std::llabs(next - lead) <= 500000, "lead: moves by at most 0.5 ms a step");
+		bool up_ok = true;
+		for (int i = 0; i < 20; i++) {
+			const int64_t next = l.update(lead, T);
+			up_ok &= next - lead <= 1000000 && next >= lead;
 			lead = next;
 		}
-		printf("lead: wanted %.2f ms, reached in %d steps\n", l.wantNs() / 1e6, steps);
-		check(std::llabs(lead - 14500000) < 1000, "lead: cut-off 8 + p99 6 + 0.5 = 14.5 ms (frames a refresh late left out)");
+		check(up_ok, "lead: rises by at most 1 ms a step");
+		printf("lead: %.2f ms (needed %.2f)\n", lead / 1e6, l.needNs() / 1e6);
+		check(std::llabs(lead - (10 * ms + T - 1 * ms)) < 1000, "lead: wake-up + one refresh - 1 ms (17.34 at 120 Hz with a 10 ms wake-up)");
+		check(std::llabs(l.needNs() - 15500000) < 1000, "lead: the need logged: max(wake-up + compose, 7 + GPU ready + copy) + 0.5 ms");
+		// The wake-up moves earlier: the lead comes down by at most 0.25 ms a step.
+		for (int i = 0; i < 600; i++) l.addWake(8 * ms);
+		const int64_t next = l.update(lead, T);
+		check(lead - next == 250000, "lead: falls by at most 0.25 ms a step");
 		OvrnLeadLearner fast;
-		for (int i = 0; i < 300; i++) fast.add(1 * ms, 11122000);
-		check(fast.update(12 * ms, margin, 11122000) == 12 * ms, "lead: never below 12 ms (the value confirmed at 90 Hz)");
-		OvrnLeadLearner slow;
-		for (int i = 0; i < 300; i++) slow.add(8 * ms, 8340000);
-		int64_t sl = 12 * ms;
-		for (int i = 0; i < 30; i++) sl = slow.update(sl, margin, 8340000);
-		check(sl == margin + 8340000, "lead: never more than the cut-off + one refresh");
+		for (int i = 0; i < 300; i++) { fast.addCompose(ms / 2, 11122000); fast.addWake(ms); }
+		check(fast.update(12 * ms, 11122000) == 12 * ms, "lead: never below 12 ms (the value confirmed at 90 Hz)");
 	}
 
 	{
@@ -383,7 +387,7 @@ int main(int argc, char **argv)
 		dm.stop();
 		printf("output: SteamVR frame arrival: %d while waited for, %d late, %d before the wake-up (%d Presents)\n",
 		       arr_spare, arr_late, arr_before, n - skipped);
-		check(arr_spare > 0, "output: arrival measured while the hand-over thread waited");
+		check(arr_spare == 0 && arr_late + arr_before > 0, "output: taken at Monado's wake-up, no waiting (arrivals before the wake-up or late)");
 		check(n - skipped - (arr_spare + arr_late + arr_before) <= 10,
 		      "output: every Present's arrival classified (those before Monado's first frame, about 50 ms, aside)");
 		std::lock_guard<std::mutex> l(fc.m);

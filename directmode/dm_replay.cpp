@@ -52,10 +52,11 @@ int main(int argc, char **argv)
 	std::map<int64_t, int64_t> shown; for (auto &f : fs) if (f.present && (f.flags & 1)) shown[f.present] = f.disp;
 	// the lead learner over the Presents, once a second
 	OvrnLeadLearner ll; int64_t cur_lead = lead, next_upd = 0, lead_min = lead, lead_max = lead;
+	for (auto &f : fs) ll.addWake(f.disp - f.woke);
 	for (int64_t t : pt) {
 		int64_t v = vsync_before(t); if (!v) continue;
-		ll.add(t - v, period);
-		if (t >= next_upd) { next_upd = t + 1000000000LL; cur_lead = ll.update(cur_lead, 8000000, period); lead_min = std::min(lead_min, cur_lead); lead_max = std::max(lead_max, cur_lead); }
+		ll.addCompose(t - v, period);
+		if (t >= next_upd) { next_upd = t + 1000000000LL; cur_lead = ll.update(cur_lead, period); lead_min = std::min(lead_min, cur_lead); lead_max = std::max(lead_max, cur_lead); }
 	}
 	// the delay learner, then every image checked against the delay in use when its pose was handed out
 	OvrnDelayLearner dl; int64_t delay = lead; std::vector<std::pair<int64_t, int64_t>> delay_at; // (time, delay from then)
