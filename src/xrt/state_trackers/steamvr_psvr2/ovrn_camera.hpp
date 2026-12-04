@@ -1199,13 +1199,6 @@ private:
 		} else if (m_construct != Construct::Off) {
 			rate = Rate::Reduced;
 		}
-		/*
-		 * Room View 3D's shape follows SteamVR's own Room View state, nothing of ours: with a game, SteamVR's shown /
-		 * hidden events for it (m_wantFull, its last word kept: no event says it changes when a game starts or ends);
-		 * without one, its Room View setting, or the headset button's toggle, which SteamVR sends no event for
-		 * without a game (openvr_driver.h). Without a picture (an upload pause) nothing: black.
-		 */
-		m_roomMesh.setVisible(m_pauseUntilNs == 0 && (m_wantFull || (!m_game && m_construct == Construct::On)));
 		// Room setup too: its own uploads on top of every picture overflowed the buffer (kSetupRate).
 		if (rate != Rate::None || m_pauseUntilNs != 0 || m_roomSetupUntilNs != 0) {
 			m_draining = false;
@@ -1219,6 +1212,12 @@ private:
 		if (m_draining) {
 			rate = Rate::Full;
 		}
+		/*
+		 * Room View 3D's shape whenever pictures go to SteamVR; whether it's drawn is SteamVR's (RoomMesh: while it runs
+		 * Room View 3D). Not while no pictures go (a SteamVR that aborts, Room View closed; an upload pause): its shape
+		 * would be black.
+		 */
+		m_roomMesh.setVisible(rate != Rate::None && m_pauseUntilNs == 0);
 		if (m_rate.exchange(rate) != rate) {
 			log("ovrn: camera picture %s (%s)\n",
 			    rate == Rate::Full ? "at the full rate" : (rate == Rate::Reduced ? "at 15 a second" : "not sent"), why);
