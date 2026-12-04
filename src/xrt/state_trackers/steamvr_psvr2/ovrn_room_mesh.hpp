@@ -329,6 +329,13 @@ public:
 		m_visible = on;
 	}
 
+	//! Whether the shape is offered (setVisible), for tests.
+	bool
+	visible() const
+	{
+		return m_visible.load();
+	}
+
 	//! For tests: the shape shown @p seconds after Room View 3D started, in mode @p mode.
 	static bool
 	shapeAt(const std::string &mode, double seconds, RoomMeshShape *out)

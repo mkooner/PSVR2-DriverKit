@@ -1180,8 +1180,15 @@ private:
 		} else if (m_construct != Construct::Off) {
 			rate = Rate::Reduced;
 		}
-		// Room View 3D's shape only while Room View is on: before the drain below, whose pictures nobody should see.
-		m_roomMesh.setVisible(rate != Rate::None);
+		/*
+		 * Room View 3D's shape only while Room View is really shown (SteamVR's setting without a game, its shown /
+		 * hidden events in a game, the headset button, room setup), not while pictures merely go on: hidden in a game
+		 * they go on at 15 a second (so reopening isn't black), and with the shape still offered SteamVR, whose Room
+		 * View 3D processing runs on through the game, kept drawing it: the room locked on however the dashboard toggled
+		 * it (2026-12-03 23:52-23:55). Not during an upload pause either (no pictures: black).
+		 */
+		m_roomMesh.setVisible(m_pauseUntilNs == 0 && (m_wantFull || (m_construct == Construct::On && !m_gameHidden) ||
+		                                              m_roomSetupUntilNs != 0));
 		// Room setup too: its own uploads on top of every picture overflowed the buffer (kSetupRate).
 		if (rate != Rate::None || m_pauseUntilNs != 0 || m_roomSetupUntilNs != 0) {
 			m_draining = false;
@@ -1462,6 +1469,12 @@ private:
 	double m_lastAgeAtHandoverMs = NAN;   //!< (m_inMutex) tests
 
 public:
+	//! For tests: whether Room View 3D's shape is offered to SteamVR now.
+	bool
+	roomMeshVisible() const
+	{
+		return m_roomMesh.visible();
+	}
 	//! How often the picture ages are logged (tests shorten it).
 	int64_t age_log_interval_ns = 10000000000LL;
 	//! For tests: the last picture-age line and its median age at hand-over (ms).
