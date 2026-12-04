@@ -612,3 +612,99 @@ TEST_CASE("room mesh: with Room View off SteamVR gets an empty mesh (its sky sta
 	CHECK(empty(r.right));
 	mesh.stop();
 }
+
+TEST_CASE("room mesh: the room-size cone: drawn whole by SteamVR, facing the camera, at room distances")
+{
+	const int w = RoomMesh::kW, h = RoomMesh::kH;
+	const auto tris = drawn_triangles(w, h);
+	const ovrn::Vec3 c{0.3, 1.6, -0.4};
+	std::vector<float> g(w * h * 3);
+	ovrn::room_mesh_cone(c, w, h, g.data(), ovrn::room_cone_scale());
+	auto at = [&](int i) { return ovrn::Vec3{g[3 * i], g[3 * i + 1], g[3 * i + 2]}; };
+	int real = 0;
+	for (const auto &t : tris) {
+		const ovrn::Vec3 a = at(t[0]), p = at(t[1]), b = at(t[2]);
+		const double fx = (p.y - a.y) * (b.z - a.z) - (p.z - a.z) * (b.y - a.y);
+		const double fy = (p.z - a.z) * (b.x - a.x) - (p.x - a.x) * (b.z - a.z);
+		const double fz = (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x);
+		if (std::sqrt(fx * fx + fy * fy + fz * fz) < 1e-9) {
+			continue;
+		}
+		real++;
+		CHECK(fx * (c.x - a.x) + fy * (c.y - a.y) + fz * (c.z - a.z) < 0); // the facing SteamVR's culling keeps
+	}
+	CHECK(real > 60);
+	// Distance along a direction (elevation e, any heading) from the camera to the cone's mantle: the line from the apex
+	// (0, -A) to the ring (R, H) in the vertical plane, r = (y + A) * R / (A + H).
+	const double k = ovrn::room_cone_scale(), A = 30.0 * k, H = 52.0 * k, R = 30.0 * k;
+	auto dist = [&](double elev_deg) {
+		const double e = elev_deg * 3.14159265358979323846 / 180.0;
+		// r = s cos e, y = s sin e: s cos e = (s sin e + A) R / (A + H)
+		return A * R / ((A + H) * std::cos(e) - R * std::sin(e));
+	};
+	printf("room cone: level %.2f m, 28 deg down %.2f m, 60 deg down %.2f m, 30 deg up %.2f m\n", dist(0), dist(-28),
+	       dist(-60), dist(30));
+	CHECK(dist(0) == Catch::Approx(2.5).margin(0.01));
+	CHECK(dist(-28) > 2.0);
+	CHECK(dist(-28) < 4.0);
+	CHECK(dist(-60) < 4.0);
+	CHECK(dist(55) > 0.0); // still covered near the ring's 60 degrees
+	// Coverage: every ring segment drawn.
+	std::vector<int> seg(w - 1, 0);
+	for (const auto &t : tris) {
+		if (t[2] % w == t[0] % w + 1) {
+			seg[t[0] % w]++;
+		}
+	}
+	for (int s = 0; s < w - 1; s++) {
+		CHECK(seg[s] > 0);
+	}
+}
+
+TEST_CASE("room mesh: the room cone stays where it was placed, placed again after 1.5 m")
+{
+	unsetenv("OVRN_ROOM_MESH"); // the default
+	FakeSteamVR fake;
+	std::mutex m;
+	ovrn::Vec3 at[2] = {{0.0, 1.6, 0.0}, {0.08, 1.6, 0.0}};
+	uint64_t last = 0;
+	FakeSteamVR::Read r;
+	RoomMesh mesh;
+	REQUIRE(mesh.start(&fake, &fake, testInfo(), [&](ovrn::Vec3 out[2]) {
+		std::lock_guard<std::mutex> l(m);
+		out[0] = at[0];
+		out[1] = at[1];
+		return true;
+	}));
+	auto wait_mesh = [&]() {
+		for (int i = 0; i < 40; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+			if (fake.read(&last, &r)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	mesh.setVisible(true);
+	fake.setProcessing(1);
+	REQUIRE(wait_mesh());
+	const float apex_y = r.left[1];
+	CHECK(apex_y == Catch::Approx(1.6 - 30.0 * ovrn::room_cone_scale()).margin(1e-4));
+	// Walking 1 m: the cone stays (head movement is corrected against it).
+	{
+		std::lock_guard<std::mutex> l(m);
+		at[0].x += 1.0;
+		at[1].x += 1.0;
+	}
+	std::this_thread::sleep_for(std::chrono::milliseconds(250));
+	CHECK_FALSE(fake.read(&last, &r));
+	// 1.6 m from where it was placed: placed again around the cameras.
+	{
+		std::lock_guard<std::mutex> l(m);
+		at[0].x += 0.6;
+		at[1].x += 0.6;
+	}
+	REQUIRE(wait_mesh());
+	CHECK(r.left[0] == Catch::Approx(1.6).margin(1e-4)); // the apex under camera 0's new place
+	mesh.stop();
+}
