@@ -204,6 +204,74 @@ int main(int argc, char **argv)
 	int fails = 0;
 	auto check = [&](bool ok, const char *what) { printf("%s: %s\n", ok ? "PASS" : "FAIL", what); fails += !ok; };
 
+	// The pose delay learner (OvrnDelayLearner): SteamVR's pipeline from first images, grouped by whole refreshes.
+	{
+		const int64_t T = 11122000, ms = 1000000;
+		int64_t now = 1000 * ms;
+		auto feed = [&](OvrnDelayLearner &l, int n, bool app, std::function<int64_t(int)> sample) {
+			bool changed = false;
+			for (int i = 0; i < n; i++) {
+				now += T;
+				changed |= l.add(sample(i), T, app, now);
+			}
+			return changed;
+		};
+		OvrnDelayLearner own;
+		feed(own, 48, false, [&](int i) { return (i % 10 == 3 ? T : 0) + (i % 3) * 20000; }); // 90% on time, 10% a refresh later
+		check(std::llabs(own.pipelineNs()) < 100000, "delay: SteamVR's own frames -> no pipeline beyond the lead (delay = lead)");
+		OvrnDelayLearner game;
+		// WWHD at 90 Hz: first images 69% three refreshes after the vsync's display time, the rest 0, 1 and 4.
+		feed(game, 96, true, [&](int i) { const int k = i % 13 == 0 ? 0 : i % 13 == 1 ? 1 : i % 13 < 4 ? 4 : 3; return k * T + 300000; });
+		check(std::llabs(game.pipelineNs() - (3 * T + 300000)) < 1000, "delay: an application's images -> its largest group (lead + 3 refreshes)");
+		// SteamVR's own images in between (pipeline 0) don't move it while the application draws.
+		for (int i = 0; i < 200; i++) {
+			now += T;
+			game.add(i % 3 == 0 ? 3 * T + 300000 : 0, T, i % 3 == 0, now);
+		}
+		check(std::llabs(game.pipelineNs() - (3 * T + 300000)) < 1000, "delay: SteamVR's own images during a game are left out");
+		// One window of another group doesn't move it a whole refresh; two in a row do (a fresh learner: whole windows).
+		OvrnDelayLearner h;
+		feed(h, 2 * OvrnDelayLearner::kWindow, true, [&](int) { return 3 * T; });
+		feed(h, OvrnDelayLearner::kWindow, true, [&](int) { return 2 * T; });
+		check(std::llabs(h.pipelineNs() - 3 * T) < 1000, "delay: one window a refresh away doesn't move it");
+		feed(h, OvrnDelayLearner::kWindow, true, [&](int) { return 2 * T; });
+		check(std::llabs(h.pipelineNs() - 2 * T) < 1000, "delay: two windows in a row move it");
+		// The game stops: SteamVR's own images take over after a second, again with two agreeing windows.
+		now += 2000 * ms;
+		feed(game, 2 * OvrnDelayLearner::kWindow, false, [&](int) { return 0; });
+		check(std::llabs(game.pipelineNs()) < 1000, "delay: SteamVR's own images again once the application stopped");
+		// Microsecond noise isn't a change.
+		const bool moved = feed(game, 4 * OvrnDelayLearner::kWindow, false, [&](int i) { return (i % 2) * 50000; });
+		check(!moved, "delay: changes under 0.2 ms are left alone");
+	}
+	// The vsync lead learner (OvrnLeadLearner): cut-off + the late tail of Present - declared vsync + 0.5 ms.
+	{
+		const int64_t ms = 1000000, margin = 8 * ms;
+		OvrnLeadLearner l;
+		int64_t lead = 12 * ms;
+		check(l.update(lead, margin, 8340000) == lead, "lead: unchanged until there are enough arrivals");
+		for (int i = 0; i < 500; i++) {
+			l.add(i % 100 == 0 ? 6 * ms : 2 * ms, 8340000); // p99 6 ms (WWHD at 120 Hz)
+			l.add(9 * ms, 8340000);                          // a refresh late: left out
+		}
+		int steps = 0;
+		for (int i = 0; i < 20 && lead != l.wantNs(); i++, steps++) {
+			const int64_t next = l.update(lead, margin, 8340000);
+			check(std::llabs(next - lead) <= 500000, "lead: moves by at most 0.5 ms a step");
+			lead = next;
+		}
+		printf("lead: wanted %.2f ms, reached in %d steps\n", l.wantNs() / 1e6, steps);
+		check(std::llabs(lead - 14500000) < 1000, "lead: cut-off 8 + p99 6 + 0.5 = 14.5 ms (frames a refresh late left out)");
+		OvrnLeadLearner fast;
+		for (int i = 0; i < 300; i++) fast.add(1 * ms, 11122000);
+		check(fast.update(12 * ms, margin, 11122000) == 12 * ms, "lead: never below 12 ms (the value confirmed at 90 Hz)");
+		OvrnLeadLearner slow;
+		for (int i = 0; i < 300; i++) slow.add(8 * ms, 8340000);
+		int64_t sl = 12 * ms;
+		for (int i = 0; i < 30; i++) sl = slow.update(sl, margin, 8340000);
+		check(sl == margin + 8340000, "lead: never more than the cut-off + one refresh");
+	}
+
 	{
 		OvrnDirectMode dm;
 		dm.start(89.91f, log);
