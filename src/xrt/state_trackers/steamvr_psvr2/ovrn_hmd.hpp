@@ -16,6 +16,8 @@
 #include "ovrn_device.hpp"
 #include "ovrn_presence_log.hpp"
 #include "ovrn_settings.hpp"
+#include "ovrn_facet_file.hpp"
+#include "ovrn_mode_order.hpp"
 
 #include "os/os_time.h"
 
@@ -159,7 +161,7 @@ public:
 	bool
 	directRoom() const
 	{
-		return m_direct != nullptr && m_direct->room.available();
+		return m_direct != nullptr && m_direct->room.available() && !m_directSteamVRCamera;
 	}
 
 	//! SteamVR's settings for DirectBackground.
@@ -952,10 +954,31 @@ private:
 		 * facetrenderer.cpp:3572" < 1 s after Room View was created, 2026-11-24 11:37:30 and 11:37:54 (-203);
 		 * SteamVR-for-Linux #909, the same assert with a PS VR2: Facet lacks the event queries the camera uses.
 		 */
-		if (m_direct != nullptr && direct_mode_camera_test()) {
-			log("ovrn: headset cameras: on in direct mode (OVRN_DIRECT_MODE_CAMERA=1, test: needs the SteamVRLinuxFixes "
-			    "layer's Facet patch, OVRN_LINUX_FIXES=1)\n");
+		/*
+		 * Since 2026-12-04 our Vulkan layer fills in Facet's two missing event queries (facet_event_query.c), so in
+		 * direct mode SteamVR gets the camera as in normal mode and draws Room View itself (2D and 3D); Monado's own
+		 * room stays off then. Only when the layer is registered and this SteamVR's compositor has exactly the stubs
+		 * it patches (ovrn_facet_find.h, the same check the layer makes): otherwise SteamVR would abort on the camera,
+		 * and the room drawn by Monado's compositor is used as before. PSVR2_FACET_PATCH=0: neither.
+		 */
+		std::string facet_why = "not direct mode";
+		bool facet = false;
+		if (m_direct != nullptr) {
+			const char *off = getenv("PSVR2_FACET_PATCH");
+			if (off != nullptr && strcmp(off, "0") == 0) {
+				facet_why = "PSVR2_FACET_PATCH=0";
+			} else if (!mode_order_layer_registered()) {
+				facet_why = "our Vulkan layer isn't registered";
+			} else {
+				facet = facet_find_file(RingLog::compositorPath(), &facet_why) != 0;
+			}
+		}
+		if (m_direct != nullptr && (facet || direct_mode_camera_test())) {
+			m_directSteamVRCamera = true;
+			log("ovrn: headset cameras: SteamVR's in direct mode too, SteamVR draws Room View (%s)\n",
+			    facet ? facet_why.c_str() : "OVRN_DIRECT_MODE_CAMERA=1, test");
 		} else if (m_direct != nullptr) {
+			log("ovrn: headset cameras: SteamVR's Facet patch not applied (%s)\n", facet_why.c_str());
 			log("ovrn: headset cameras: none for SteamVR in direct mode (its Facet renderer, which direct mode uses, "
 			    "can't show its camera views: SteamVR-for-Linux #909)\n");
 			m_directPage = directCameraPage(m_backend);
@@ -1096,6 +1119,7 @@ private:
 	Settings m_settings;
 	DirectBackground<Settings> m_background; //!< (RunFrame thread)
 	bool m_backgroundStarted = false;
+	bool m_directSteamVRCamera = false; //!< direct mode: SteamVR has the camera and draws Room View (setupCamera)
 	bool m_directShown = false;  //!< (RunFrame thread) SteamVR's last shown / hidden for a game (direct mode)
 	bool m_settingNoted = false; //!< (RunFrame thread) an earlier driver's change of the setting is noted
 	static constexpr const char *kOwnSection = "driver_monado_psvr2";
