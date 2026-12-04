@@ -24,6 +24,9 @@
  * - EVENT: a MediaPipe view rejected as not on the track's hand, and the like.
  * - SHOWN: the pose a query returned, after filter and glide, at most every 11 ms per hand: what SteamVR draws
  *   (same fields as RESULT; frame = the result shown, aux = the query time, flags 4 = held).
+ * - MARKS (tracker, per hand, camera and frame MediaPipe ran): its raw landmarks (before the mark filter) as unit
+ *   directions in that camera: a = wrist, b = index tip, c = index knuckle, q[0..2] = little-finger knuckle; f0 its
+ *   presence, f1 1 if the view went to the fit. Tells landmark jumps in one camera from the fit flipping.
  * @ingroup aux_tracking
  */
 #pragma once
@@ -42,6 +45,7 @@ enum t_hand_diag_kind
 	T_HAND_DIAG_RESULT = 3,
 	T_HAND_DIAG_EVENT = 4,
 	T_HAND_DIAG_SHOWN = 5, //!< the pose a query returned (what SteamVR draws), at most every 11 ms per hand
+	T_HAND_DIAG_MARKS = 6, //!< MediaPipe's raw landmarks in one camera, as directions
 };
 
 //! FRAME flags.
