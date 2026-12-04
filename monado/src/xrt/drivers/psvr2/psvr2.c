@@ -764,23 +764,12 @@ img_xfer_cb(struct libusb_transfer *xfer)
 
 	struct psvr2_hmd *hmd = xfer->user_data;
 	if (xfer->actual_length > 0) {
-		// Whatever mode the headset sends: with mode 10 requested it streamed 819456 byte (mode 1) transfers at
-		// 120/s (19:58 run), which the mode 10 only hook never saw.
-		int64_t arrival_ns = os_monotonic_get_ns();
-		psvr2_camera_recorder_push(hmd->camera_recorder, arrival_ns, xfer->buffer, (size_t)xfer->actual_length);
-#ifdef XRT_BUILD_DRIVER_HANDTRACKING
-		// Copies the mode 0x10 transfer for the hand tracking worker if it's free (ignores other sizes).
-		struct xrt_device *ht = hmd->hand_tracker;
-		if (ht != NULL) {
-			psvr2_hand_tracking_push_transfer(ht, xfer->buffer, (size_t)xfer->actual_length, arrival_ns);
-		}
-#endif
-		PSVR2_TRACE(hmd, "Camera frame - %d bytes", xfer->actual_length);
-		PSVR2_TRACE_HEX(hmd, xfer->buffer, MIN(256, xfer->actual_length));
-
+		const int64_t arrival_ns = os_monotonic_get_ns(); // for the recorder and hand tracking below
 		if (xfer->actual_length == USB_CAM_MODE10_XFER_SIZE) {
 			// A client of the bottom camera images (the SteamVR plugin's passthrough): exposure time on the host
-			// clock (VTS as below, plus the VTS -> host offset).
+			// clock (VTS as below, plus the VTS -> host offset). First, before the recorder and hand tracking's copy:
+			// SteamVR places each picture with a pose predicted back to its exposure, which is worse the older the
+			// picture is (2026-12-03).
 			os_mutex_lock(&hmd->data_lock);
 			psvr2_camera_image_cb cb = hmd->camera_image_cb;
 			void *user = hmd->camera_image_user;
@@ -807,6 +796,19 @@ img_xfer_cb(struct libusb_transfer *xfer)
 				}
 			}
 		}
+
+		// Whatever mode the headset sends: with mode 10 requested it streamed 819456 byte (mode 1) transfers at
+		// 120/s (19:58 run), which the mode 10 only hook never saw.
+		psvr2_camera_recorder_push(hmd->camera_recorder, arrival_ns, xfer->buffer, (size_t)xfer->actual_length);
+#ifdef XRT_BUILD_DRIVER_HANDTRACKING
+		// Copies the mode 0x10 transfer for the hand tracking worker if it's free (ignores other sizes).
+		struct xrt_device *ht = hmd->hand_tracker;
+		if (ht != NULL) {
+			psvr2_hand_tracking_push_transfer(ht, xfer->buffer, (size_t)xfer->actual_length, arrival_ns);
+		}
+#endif
+		PSVR2_TRACE(hmd, "Camera frame - %d bytes", xfer->actual_length);
+		PSVR2_TRACE_HEX(hmd, xfer->buffer, MIN(256, xfer->actual_length));
 
 		if (xfer->actual_length == USB_CAM_MODE10_XFER_SIZE && hmd->basalt != NULL) {
 			// Header u32 at 8: exposure VTS in us; extended to 64 bits next to the IMU's VTS (wraps every 71 min).

@@ -47,58 +47,6 @@ public:
 			log("%s\n", line.c_str());
 		}
 		checkFrameRate(now);
-		if (!at_shutdown) {
-			testRoomView(now);
-		}
-	}
-
-	/*!
-	 * Test switch for unattended measurements (OVRN_TEST_ROOM_VIEW_AFTER_S=<seconds>): that long after the headset was
-	 * added, SteamVR's Room View setting (the dashboard's view) is switched off if it's on, and 3 s later the headset
-	 * button is pressed for 150 ms through our compositor binding (SteamVR's "Toggle Room View", which opens Room View
-	 * 3D with its mesh; the setting doesn't). The setting is put back at shutdown. Off by default.
-	 */
-	void
-	testRoomView(int64_t now)
-	{
-		if (m_testRoomViewAt == 0) {
-			const char *s = getenv("OVRN_TEST_ROOM_VIEW_AFTER_S");
-			const double sec = s != nullptr ? atof(s) : 0.0;
-			m_testRoomViewAt = sec > 0.0 ? now + (int64_t)(sec * 1e9) : -1;
-		}
-		if (m_testRoomViewAt > 0 && now >= m_testRoomViewAt) {
-			m_testRoomViewAt = -1;
-			m_testPressAt = now + 3000000000LL;
-			vr::EVRSettingsError e = vr::VRSettingsError_None;
-			if (vr::VRSettings() != nullptr && vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, kRoomViewSetting, &e) &&
-			    e == vr::VRSettingsError_None) {
-				vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, false);
-				m_testRestoreSetting = true;
-			}
-			// Room View 3D, as SteamVR's Camera page writes it when Room View is turned on there (roomView 2; the
-			// see-through settings set 1 for the session and put the user's value back at shutdown).
-			if (vr::VRSettings() != nullptr) {
-				vr::VRSettings()->SetInt32(vr::k_pch_Camera_Section, vr::k_pch_Camera_RoomView_Int32, 2);
-			}
-			log("ovrn: test: SteamVR's Room View setting %s, camera/roomView 2 (3D); the headset button in 3 s "
-			    "(OVRN_TEST_ROOM_VIEW_AFTER_S)\n",
-			    m_testRestoreSetting ? "switched off" : "already off");
-		}
-		if (m_testPressAt > 0 && now >= m_testPressAt) {
-			m_testPressAt = -1;
-			m_testPressUntil = now + 150000000LL;
-			log("ovrn: test: headset button pressed (Toggle Room View)\n");
-		}
-	}
-
-	//! Puts back the Room View setting testRoomView switched off.
-	void
-	restoreTestRoomView()
-	{
-		if (m_testRestoreSetting && vr::VRSettings() != nullptr) {
-			m_testRestoreSetting = false;
-			vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, true);
-		}
 	}
 
 	/*!
@@ -157,7 +105,13 @@ public:
 		if (m_camera) {
 			m_camera->setRoomViewShown(on); // the full picture rate only while it's on screen
 		}
-		pauseGame(on);
+		/*
+		 * The game isn't paused (it was from 2026-12-01, c71dfd709, until 2026-12-04): a paused game is moved out of
+		 * view (its OpenXR session went to SYNCHRONIZED, wwhd 2026-12-04 00:05) and sends no frames, and without a
+		 * game frame SteamVR's compositor draws its construct, whose Room View follows the dashboard's Room View
+		 * setting instead of the game's (vrcompositor 2.19.6 0x262942 / 0x262350): Room View couldn't be closed in
+		 * the game and the game was hidden with it. SteamVR draws its Room View over a running game by itself.
+		 */
 	}
 
 	//! Asks SteamVR to pause the game and render less (RunFrame thread).
@@ -201,7 +155,7 @@ public:
 			return; // directButton
 		}
 		// While bare hands are in use the button belongs to them (the dashboard, see setButtonToHands).
-		const bool down = now < m_testPressUntil || (m_buttonToHands ? false : m_backend->headButton());
+		const bool down = m_buttonToHands ? false : m_backend->headButton();
 		if (down != m_buttonSent) {
 			m_buttonSent = down;
 			vr::VRDriverInput()->UpdateBooleanComponent(m_buttonHandle, down, 0.0);
@@ -301,7 +255,6 @@ public:
 			restoreSetting();
 		}
 		restoreSetupRoomView();
-		restoreTestRoomView();
 	}
 
 	/*!
@@ -319,7 +272,7 @@ public:
 		if (step != m_roomSetupStep) {
 			m_roomSetupStep = step;
 			log("ovrn: SteamVR's room setup step %u (%s)\n", step,
-			    open ? "room setup open: camera picture on" : step == 6 ? "its automatic floor detection" : "closed");
+			    open ? "room setup open" : step == 6 ? "its automatic floor detection" : "closed");
 		}
 		if (open == m_roomSetupOpen) {
 			return;
@@ -331,51 +284,22 @@ public:
 		if (directRoom()) {
 			m_direct->room.setRoomSetup(open);
 			applyDirectRoom(open ? "room setup open" : "room setup closed");
-		} else if (m_camera) {
-			setupRoomView(open);
 		}
+		// Without direct mode SteamVR's Room View during room setup is the user's own setting (2026-12-04: the driver
+		// no longer switches it; restoreSetupRoomView puts back what an earlier driver left switched on).
 	}
 
-	/*!
-	 * Without direct mode SteamVR draws the camera picture itself: its Room View setting on while room setup is open,
-	 * only if it was off, and off again after. A note in our settings section puts it back at the next start if the
-	 * session ends in between.
-	 */
-	void
-	setupRoomView(bool open)
-	{
-		if (vr::VRSettings() == nullptr) {
-			return;
-		}
-		if (open) {
-			vr::EVRSettingsError e = vr::VRSettingsError_None;
-			const bool on = vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, kRoomViewSetting, &e);
-			if (e != vr::VRSettingsError_None || on) {
-				return; // on already (the user's), or not in this SteamVR
-			}
-			m_settings.setBool(kOwnSection, kSetupNote, true);
-			vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, true);
-			m_setupRoomView = true;
-			log("ovrn: SteamVR's Room View on for the room setup\n");
-		} else if (m_setupRoomView) {
-			restoreSetupRoomView();
-		}
-	}
-
-	//! Puts back SteamVR's Room View setting setupRoomView turned on (this session or one that ended during setup).
+	//! Puts back SteamVR's Room View setting an earlier driver turned on for room setup (a session that ended during it).
 	void
 	restoreSetupRoomView()
 	{
 		bool there = false;
-		if (m_setupRoomView || (m_settings.getBool(kOwnSection, kSetupNote, &there) && there)) {
+		if (m_settings.getBool(kOwnSection, kSetupNote, &there) && there) {
 			if (vr::VRSettings() != nullptr) {
 				vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, false);
 			}
 			m_settings.remove(kOwnSection, kSetupNote);
-			if (m_setupRoomView) {
-				log("ovrn: SteamVR's Room View off again after the room setup\n");
-			}
-			m_setupRoomView = false;
+			log("ovrn: SteamVR's Room View off again (an earlier session switched it on for room setup)\n");
 		}
 	}
 
@@ -408,6 +332,9 @@ public:
 	{
 		const bool was = m_scene;
 		m_scene = on;
+		if (m_camera) {
+			m_camera->setGame(on);
+		}
 		if (m_direct != nullptr) {
 			m_direct->room.setScene(on);
 		}
@@ -1110,9 +1037,6 @@ private:
 	bool m_wornSent = false;
 	PresenceLog m_presence; //!< wear sensor, head tracking and SteamVR's standby verdicts, logged every 30 s
 	int64_t m_rateCheckNs = 0;  //!< checkFrameRate: last check
-	int64_t m_testRoomViewAt = 0; //!< testRoomView: when (0 not read yet, -1 none or done)
-	int64_t m_testPressAt = 0;     //!< testRoomView: when to press the button (0/-1 none)
-	int64_t m_testPressUntil = 0;  //!< testRoomView: the button held down until then
 	bool m_testRestoreSetting = false;
 	float m_rateLogged = -1.0f; //!< checkFrameRate: SteamVR's frame rate last logged
 	bool m_wornSentOnce = false;
@@ -1206,7 +1130,6 @@ private:
 	bool m_directUser = false;    //!< (RunFrame thread) the user's choice for the room in direct mode
 	bool m_roomSetupOpen = false; //!< (RunFrame thread) SteamVR's room setup is open (roomSetupStep)
 	uint32_t m_roomSetupStep = 0; //!< (RunFrame thread) its last step
-	bool m_setupRoomView = false; //!< (RunFrame thread) setupRoomView turned SteamVR's Room View on
 	DirectButton m_directButton;  //!< (RunFrame thread)
 	bool m_directPage = false;    //!< SteamVR's Camera settings are offered (directCameraPage)
 	bool m_directCamera = true;   //!< (RunFrame thread) SteamVR's "Enable camera"
