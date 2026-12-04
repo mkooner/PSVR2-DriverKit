@@ -10,7 +10,8 @@ Numbers (per hand):
   jitter       wrist / index tip deviation from a centred 9-result average, only where the hand is still (the
                average moves less than 5 cm/s): shake, not movement
   jumps        wrist steps > 3 cm between consecutive results < 100 ms apart; turns > 15 deg
-  length       spread of the wrist-to-index-tip distance (a stand-in for bone-length consistency)
+  length       spread of the wrist-to-index-knuckle distance, a rigid segment (bone-length consistency; the
+               wrist-to-tip distance changes as the finger curls)
   age          result age when published (ms); frame processing time (ms)
   gate/older   results the filter's 11 ms gate swallowed; results older than the stored one
   rejects      MediaPipe views rejected as not on the track's hand
@@ -35,7 +36,7 @@ def load(path):
         lines = [l for l in f if not l.startswith("#")]
     for r in csv.DictReader(lines):
         try:
-            for k in ("t_ms", "frame_ms", "aux", "ax", "ay", "az", "bx", "by", "bz", "qx", "qy", "qz", "qw",
+            for k in ("t_ms", "frame_ms", "aux", "ax", "ay", "az", "bx", "by", "bz", "cx", "cy", "cz", "qx", "qy", "qz", "qw",
                       "f0", "f1", "f2", "f3"):
                 r[k] = float(r[k])
             r["hand"] = int(r["hand"])
@@ -109,9 +110,9 @@ def summarise(path):
                   f"{100.0 * both / nfound:.0f}% of found")
             print(f"    frame time median {pct(proc, 50):.2f} p95 {pct(proc, 95):.2f} max {max(proc):.2f} ms; "
                   f"reprojection median {pct(reproj, 50):.2f} p95 {pct(reproj, 95):.2f}")
-            lens = [dist((r["ax"], r["ay"], r["az"]), (r["bx"], r["by"], r["bz"])) for r in fr if r["flags"] & 1]
+            lens = [dist((r["ax"], r["ay"], r["az"]), (r["cx"], r["cy"], r["cz"])) for r in fr if r["flags"] & 1]
             if len(lens) > 2:
-                print(f"    wrist-to-index-tip length (raw fit) median {1000 * statistics.median(lens):.1f} mm, "
+                print(f"    wrist-to-index-knuckle (rigid) length, raw fit: median {1000 * statistics.median(lens):.1f} mm, "
                       f"spread (p95-p5) {1000 * (pct(lens, 95) - pct(lens, 5)):.1f} mm")
         if rs:
             ages = [r["f0"] for r in rs]
