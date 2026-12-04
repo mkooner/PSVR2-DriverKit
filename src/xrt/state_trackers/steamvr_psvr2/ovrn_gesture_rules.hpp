@@ -358,6 +358,29 @@ public:
 				break;
 			}
 		}
+		/*
+		 * A gesture let go this frame and a candidate has held long enough (it waited for the active one): it takes
+		 * over in the same frame. A candidate listed before the one that let go was passed over this frame, so the
+		 * output dropped for one frame: a pinch rolling from one finger's rule to another clicked twice (2026-12-04,
+		 * with the middle, ring and little pinches on).
+		 */
+		if (active < 0) {
+			int best = -1;
+			for (size_t gi = 0; gi < m_hand.gestures.size(); gi++) {
+				const int i = (int)gi;
+				if (m_phase[i] == Phase::Candidate && t_ns - m_since[i] >= m_hand.gestures[gi].activate_ns &&
+				    (best < 0 || m_hand.gestures[gi].priority > m_hand.gestures[best].priority)) {
+					best = i;
+				}
+			}
+			if (best >= 0) {
+				note(best, Phase::Active, "held long enough (took over)");
+				if (m_hand.gestures[best].output == Output::Pinch) {
+					m_touch = false;
+					m_opened = false;
+				}
+			}
+		}
 		return n;
 	}
 
