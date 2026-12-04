@@ -10,6 +10,7 @@
 
 #include "ovrn_room_mesh.hpp"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -198,6 +199,10 @@ struct FakeSteamVR : ovrn::steamvr::FrameQueue, ovrn::steamvr::Paths
 		const size_t n = (size_t)w * h * 3;
 		std::lock_guard<std::mutex> l(m);
 		REQUIRE((size_t)lc + n <= dataBytes / sizeof(float));
+		// As the compositor uses them: the left count is where the right vertices start (floats), the right count the
+		// byte size of the right eye's 20-byte vertex buffer upload.
+		REQUIRE((size_t)lc == n);
+		REQUIRE((size_t)rc == (size_t)w * h * 20);
 		const float *f = reinterpret_cast<const float *>(blocks[b].data());
 		out->id = id;
 		out->left.assign(f, f + n);
@@ -452,4 +457,105 @@ TEST_CASE("room mesh: follow keeps a sphere on each camera in raw tracking space
 	CHECK_FALSE(fake.read(&last, &r));
 	mesh.stop();
 	unsetenv("OVRN_ROOM_MESH");
+}
+
+// The triangles SteamVR 2.19.6 really draws from a mesh: its 32-bit grid indices read as 16-bit, first half only.
+static std::vector<std::array<int, 3>>
+drawn_triangles(int w, int h)
+{
+	std::vector<uint32_t> idx;
+	for (int r = 0; r < h - 1; r++) {
+		for (int c = 0; c < w - 1; c++) {
+			const uint32_t i = (uint32_t)(r * w + c);
+			for (uint32_t v : {i, i + 1, i + w + 1, i, i + w + 1, i + (uint32_t)w}) {
+				idx.push_back(v);
+			}
+		}
+	}
+	const uint16_t *s = reinterpret_cast<const uint16_t *>(idx.data()); // little-endian, as the GPU reads it
+	std::vector<std::array<int, 3>> tris;
+	for (size_t t = 0; t + 2 < idx.size(); t += 3) { // the 32-bit count, read as 16-bit values
+		std::array<int, 3> tri = {s[t], s[t + 1], s[t + 2]};
+		if (tri[0] != tri[1] && tri[1] != tri[2] && tri[0] != tri[2]) {
+			tris.push_back(tri);
+		}
+	}
+	return tris;
+}
+
+TEST_CASE("room mesh: facing reference: the fans SteamVR drew from the sphere's top pole")
+{
+	// In the headset frames of the sphere mesh (capture B14) the drawn triangles were (i, 0, i+1) with vertex 0 the
+	// sphere's top pole: their facing is the one SteamVR's culling keeps.
+	const int w = RoomMesh::kW, h = RoomMesh::kH;
+	std::vector<float> g(w * h * 3);
+	ovrn::room_mesh_test_grid(RoomMeshShape::Sphere, w, h, 2.0f, g.data());
+	auto at = [&](int i) { return ovrn::Vec3{g[3 * i], g[3 * i + 1], g[3 * i + 2]}; };
+	int checked = 0;
+	for (const auto &t : drawn_triangles(w, h)) {
+		const ovrn::Vec3 a = at(t[0]), p = at(t[1]), b = at(t[2]);
+		const double fx = (p.y - a.y) * (b.z - a.z) - (p.z - a.z) * (b.y - a.y);
+		const double fy = (p.z - a.z) * (b.x - a.x) - (p.x - a.x) * (b.z - a.z);
+		const double fz = (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x);
+		const double area = std::sqrt(fx * fx + fy * fy + fz * fz);
+		if (area < 1e-6) {
+			continue;
+		}
+		checked++;
+		CHECK(fx * (0 - a.x) + fy * (0 - a.y) + fz * (0 - a.z) < 0); // camera at the sphere's centre (origin)
+	}
+	CHECK(checked > 100);
+}
+
+TEST_CASE("room mesh: the cone survives SteamVR's 16-bit reading of its index buffer")
+{
+	const int w = RoomMesh::kW, h = RoomMesh::kH;
+	const auto tris = drawn_triangles(w, h);
+	REQUIRE(tris.size() > 1000);
+	for (const auto &t : tris) {
+		REQUIRE(t[1] == 0); // every drawn triangle fans from vertex 0
+	}
+	const ovrn::Vec3 c{0.05, 1.6, -0.2};
+	std::vector<float> g(w * h * 3);
+	ovrn::room_mesh_cone(c, w, h, g.data());
+	// Every drawn triangle: the apex and two neighbouring ring points (or the same point twice: degenerate), the
+	// triangle's plane more than 10 m from the camera.
+	auto at = [&](int i) { return ovrn::Vec3{g[3 * i], g[3 * i + 1], g[3 * i + 2]}; };
+	int real = 0;
+	double nearest = 1e9;
+	for (const auto &t : tris) {
+		const ovrn::Vec3 a = at(t[0]), p = at(t[1]), b = at(t[2]);
+		CHECK(p.y == Catch::Approx(c.y - 30.0).margin(1e-3));
+		CHECK(a.y == Catch::Approx(c.y + 52.0).margin(1e-3));
+		CHECK(b.y == Catch::Approx(c.y + 52.0).margin(1e-3));
+		const double ux = a.x - p.x, uy = a.y - p.y, uz = a.z - p.z, vx = b.x - p.x, vy = b.y - p.y, vz = b.z - p.z;
+		const double nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+		const double nl = std::sqrt(nx * nx + ny * ny + nz * nz);
+		if (nl < 1e-6) {
+			continue; // degenerate (a ring point repeated)
+		}
+		real++;
+		// Facing: n = (p - a) x (b - a) must point away from the camera, as for the fans SteamVR drew from the top
+		// pole of our sphere (kept by its back-face culling; the other side was culled, all black, capture B15).
+		const double fx = (p.y - a.y) * (b.z - a.z) - (p.z - a.z) * (b.y - a.y);
+		const double fy = (p.z - a.z) * (b.x - a.x) - (p.x - a.x) * (b.z - a.z);
+		const double fz = (p.x - a.x) * (b.y - a.y) - (p.y - a.y) * (b.x - a.x);
+		CHECK(fx * (c.x - a.x) + fy * (c.y - a.y) + fz * (c.z - a.z) < 0);
+		const double d = std::fabs((c.x - p.x) * nx + (c.y - p.y) * ny + (c.z - p.z) * nz) / nl;
+		nearest = std::min(nearest, d);
+	}
+	printf("cone: %d drawn triangles, nearest plane %.1f m from the camera\n", real, nearest);
+	CHECK(real > 60);
+	CHECK(nearest > 10.0);
+	// The fans close the cone: every ring segment (c, c+1) for c = 0..62 is drawn at least once.
+	std::vector<int> seg(w - 1, 0);
+	for (const auto &t : tris) {
+		const int ca = t[0] % w, cb = t[2] % w;
+		if (cb == ca + 1) {
+			seg[ca]++;
+		}
+	}
+	for (int k = 0; k < w - 1; k++) {
+		CHECK(seg[k] > 0);
+	}
 }

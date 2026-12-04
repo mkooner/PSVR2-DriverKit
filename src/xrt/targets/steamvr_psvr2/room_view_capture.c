@@ -961,9 +961,12 @@ note_upload(const char *how, uint64_t dst, int64_t off, int64_t size, uint64_t s
 		return;
 	}
 	const double t = now_s();
-	if (t - g_last_detail_log < 0.5) {
+	// Every upload for the first 300, then twice a second.
+	static int all_logged = 0;
+	if (all_logged >= 300 && t - g_last_detail_log < 0.5) {
 		return;
 	}
+	all_logged++;
 	g_last_detail_log = t;
 	struct kv *b = tfind(&g_buffers, dst);
 	fprintf(g_out, "upload t=%.3f %s into vertex buffer %#llx (size %lld): offset %lld, %lld bytes (%lld vertices of 20 "
@@ -985,6 +988,33 @@ h_CmdUpdateBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize
 		c->seq[c->nseq++] = 'C';
 	}
 	note_upload("vkCmdUpdateBuffer", (uint64_t)b, (int64_t)off, (int64_t)size, 0);
+	// The uploaded vertices themselves (20 bytes each: xyz + 2 floats), a few from the top, middle and bottom rows
+	// of a 64-wide grid, once per buffer every 2 s.
+	{
+		static double last[4];
+		static uint64_t who[4];
+		int slot = -1;
+		for (int i = 0; i < 4; i++) {
+			if (who[i] == (uint64_t)b || who[i] == 0) {
+				slot = i;
+				break;
+			}
+		}
+		const double tn = now_s();
+		if (slot >= 0 && tfind(&g_meshbufs, (uint64_t)b) != NULL && off == 0 && size >= 20 * 3072 &&
+		    tn - last[slot] >= 2.0) {
+			who[slot] = (uint64_t)b;
+			last[slot] = tn;
+			const float *v = (const float *)data;
+			const int idx[] = {0, 32, 64 * 12, 64 * 23 + 32, 64 * 24 + 32, 64 * 30 + 32, 64 * 40, 64 * 47 + 63};
+			fprintf(g_out, "vertices t=%.3f buffer %#llx:", tn, (unsigned long long)b);
+			for (unsigned k = 0; k < sizeof(idx) / sizeof(idx[0]); k++) {
+				const float *p = v + 5 * idx[k];
+				fprintf(g_out, " [%d] %.3f %.3f %.3f|%.2f %.2f", idx[k], p[0], p[1], p[2], p[3], p[4]);
+			}
+			fprintf(g_out, "\n");
+		}
+	}
 	remember_update((uint64_t)b, (int64_t)off, (uint32_t)size, data);
 	if (size <= RVC_BLOCK) {
 		c->last_upd.buffer = (uint64_t)b;

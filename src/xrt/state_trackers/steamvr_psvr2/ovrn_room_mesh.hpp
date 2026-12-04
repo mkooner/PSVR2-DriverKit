@@ -26,7 +26,8 @@
  * cameras: a sphere around each camera's position in raw space, rebuilt as the head moves; stage 2 replaces it with
  * the room's geometry, which stays put in that space.
  *
- * OVRN_ROOM_MESH: follow (default: a sphere around each camera in raw space, 2 m, kept on the cameras), camera (a grid
+ * OVRN_ROOM_MESH: cone (default: see room_mesh_cone), follow (a sphere around each camera in raw space, 2 m: drawn only
+ * half by SteamVR 2.19.6, test only), camera (a grid
  * over each camera's picture, read in raw space: test only), probe ( 15 s each, from when Room View 3D starts: sphere, sphere with the other
  * winding, a grid in front of the camera in OpenVR camera axes, the same in OpenCV camera axes), sphere, sphere-flip,
  * openvr, opencv, off. OVRN_ROOM_MESH_DISTANCE: metres (2).
@@ -62,6 +63,7 @@ enum class RoomMeshShape
 	OpenCV,     //!< in front of the camera along +Z, +Y down
 	Camera,     //!< over the camera's own picture: each vertex on a pixel's ray (the lens model), OpenVR axes
 	Follow,     //!< a sphere around each camera's position in SteamVR's raw tracking space
+	Cone,       //!< a closed cone around each camera, the one shape SteamVR 2.19.6 draws whole (see room_mesh_cone)
 };
 
 inline const char *
@@ -74,6 +76,7 @@ room_mesh_shape_name(RoomMeshShape s)
 	case RoomMeshShape::OpenCV: return "grid in front, OpenCV camera axes (+Z forward, +Y down)";
 	case RoomMeshShape::Camera: return "grid over the camera's picture";
 	case RoomMeshShape::Follow: return "sphere around each camera (raw tracking space)";
+	case RoomMeshShape::Cone: return "cone around each camera (raw tracking space, far)";
 	}
 	return "?";
 }
@@ -172,6 +175,41 @@ room_mesh_camera_grid(const CameraInfo &info, int cam, int w, int h, float dista
 }
 
 /*!
+ * The mesh as SteamVR 2.19.6's compositor actually draws it: it builds the grid's index buffer with 32-bit indices
+ * (vrcompositor 0x2c4c62: (i, i+1, i+W+1, i, i+W+1, i+W) per cell, 4 bytes each) but binds it as 16-bit
+ * (vkCmdBindIndexBuffer VK_INDEX_TYPE_UINT16, capture 2026-12-03) and draws the 32-bit count of indices. The GPU then
+ * reads every second index as 0 and only the first half: per cell (r, c), i = r * W + c, of the first half of the cells,
+ * the triangles (i, 0, i+1) and (i, 0, i+W+1), all fanning from vertex 0. Any other mesh comes out half drawn: the
+ * black lower half with the saw-tooth edge in the headset frames. A SteamVR bug; this is the shape that survives it:
+ * vertex 0 an apex far below the camera and every other vertex on one ring far above and around (column c at
+ * 360 * c / (W-1) degrees, so the first and last close the ring), so every drawn fan is the same closed cone, more
+ * than 10 m from the camera everywhere (a far projection, as the 15 m test sphere that looked right). Ring order:
+ * longitude decreasing, so each drawn triangle faces the camera the way the fans SteamVR drew from our sphere's top
+ * pole did (normal check); the other order was culled whole (all-black headset frames, capture B15).
+ */
+inline void
+room_mesh_cone(const Vec3 &c, int w, int h, float *out)
+{
+	const double pi = 3.14159265358979323846;
+	const double apex_down = 30.0, ring_up = 52.0, ring_r = 30.0; // ring 60 degrees above the camera's horizon
+	for (int r = 0; r < h; r++) {
+		for (int col = 0; col < w; col++) {
+			float *v = out + 3 * (size_t)(r * w + col);
+			if (r == 0 && col == 0) {
+				v[0] = (float)c.x;
+				v[1] = (float)(c.y - apex_down);
+				v[2] = (float)c.z;
+				continue;
+			}
+			const double lon = pi - 2.0 * pi * (double)col / (double)(w - 1);
+			v[0] = (float)(c.x + ring_r * std::sin(lon));
+			v[1] = (float)(c.y + ring_up);
+			v[2] = (float)(c.z - ring_r * std::cos(lon));
+		}
+	}
+}
+
+/*!
  * The rawMesh queue and the thread that fills it while SteamVR asks for it (processingMode 1). Created with the
  * camera's SteamVR queue (Camera::setProperties), stopped with it.
  */
@@ -183,6 +221,8 @@ public:
 
 	static constexpr int kW = 64;
 	static constexpr int kH = 48;
+	//! The compositor's vertex: xyz and two floats it doesn't fill (tracked_camera_reprojection_vs, stride 20).
+	static constexpr int kVertexBytes = 20;
 	static constexpr const char *kQueue = "/lighthouse/depthAugmentedPassthrough/rawMesh";
 
 	~RoomMesh()
@@ -197,7 +237,7 @@ public:
 		m_info = info;
 		m_placement = std::move(placement);
 		const char *mode = getenv("OVRN_ROOM_MESH");
-		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "follow";
+		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "cone";
 		if (m_mode == "off") {
 			log("ovrn: room mesh for Room View 3D: off (OVRN_ROOM_MESH=off): Room View 3D stays black\n");
 			return false;
@@ -250,7 +290,9 @@ public:
 	static bool
 	shapeAt(const std::string &mode, double seconds, RoomMeshShape *out)
 	{
-		if (mode == "follow") {
+		if (mode == "cone") {
+			*out = RoomMeshShape::Cone;
+		} else if (mode == "follow") {
 			*out = RoomMeshShape::Follow;
 		} else if (mode == "sphere") {
 			*out = RoomMeshShape::Sphere;
@@ -279,6 +321,8 @@ public:
 	static constexpr double kRadiusSeconds = 20.0;
 	//! Follow: a new mesh once a camera moved this far (2 m sphere: 5 mm is ~0.15 deg of parallax at most).
 	static constexpr double kFollowStepMetres = 0.005;
+	//! Cone: a new mesh once a camera moved this far (10 m away: 5 cm is 0.3 degrees at most).
+	static constexpr double kConeStepMetres = 0.05;
 	//! Tests: how many follow meshes were sent.
 	uint64_t
 	followSent() const
@@ -319,7 +363,10 @@ private:
 			distance = shape == RoomMeshShape::Sphere ? kFarMetres : m_distance;
 			draw = RoomMeshShape::Sphere;
 		}
-		if (draw == RoomMeshShape::Follow) {
+		if (draw == RoomMeshShape::Cone) {
+			room_mesh_cone(m_at[0], kW, kH, f);
+			room_mesh_cone(m_at[1], kW, kH, f + per);
+		} else if (draw == RoomMeshShape::Follow) {
 			for (int c = 0; c < 2; c++) {
 				float *g = f + (size_t)c * per;
 				room_mesh_test_grid(RoomMeshShape::Sphere, kW, kH, distance, g);
@@ -339,10 +386,16 @@ private:
 		m_lastDistance = distance;
 		m_id++;
 		steamvr::set_path(m_paths, block, "/lighthouse/depthAugmentedPassthrough/meshId", (uint64_t)m_id);
+		// leftMeshElementCount: where camera 1's vertices start in the block, in floats (the compositor reads them at
+		// data + count * 4). rightMeshElementCount: the byte size of camera 1's vertex buffer upload (the compositor
+		// stores it as that buffer's upload size, mov [buffer+8], r13d at 0x2ccc63): its 20-byte vertices (xyz and two
+		// unused floats), 64 x 48 x 20. With the float count there (9216) only 9216 bytes, 460 of 3072 vertices, reached
+		// that eye's buffer and the rest stayed invalid: warped, black and changing as the head moved (capture
+		// 2026-12-03 B13: 61440 bytes into one eye's buffer, 9216 into the other's).
 		steamvr::set_path(m_paths, block, "/lighthouse/depthAugmentedPassthrough/leftMeshElementCount",
 		                  (int32_t)per);
 		steamvr::set_path(m_paths, block, "/lighthouse/depthAugmentedPassthrough/rightMeshElementCount",
-		                  (int32_t)per);
+		                  (int32_t)(kW * kH * kVertexBytes));
 		m_queue->ReleaseWriteOnlyBlock(m_handle, block);
 		steamvr::set_path(m_paths, m_handle, "/lighthouse/depthAugmentedPassthrough/meshIsUpToDate", true);
 		return true;
@@ -378,7 +431,7 @@ private:
 			if (!shapeAt(m_mode, s, &shape)) {
 				shapeAt("sphere", 0, &shape);
 			}
-			if (shape == RoomMeshShape::Follow) {
+			if (shape == RoomMeshShape::Follow || shape == RoomMeshShape::Cone) {
 				Vec3 at[2];
 				if (!m_placement || !m_placement(at)) {
 					continue; // not tracked: the last mesh stays
@@ -389,7 +442,9 @@ private:
 					                                  (at[c].y - m_at[c].y) * (at[c].y - m_at[c].y) +
 					                                  (at[c].z - m_at[c].z) * (at[c].z - m_at[c].z)));
 				}
-				if ((int)shape == shown && moved < kFollowStepMetres) {
+				// The cone is far away: a new one only once a camera moved 5 cm (rare uploads); the sphere every 5 mm.
+				const double step = shape == RoomMeshShape::Cone ? kConeStepMetres : kFollowStepMetres;
+				if ((int)shape == shown && moved < step) {
 					continue;
 				}
 				m_at[0] = at[0];
@@ -407,8 +462,8 @@ private:
 						m_rateCount = m_followSent;
 					}
 					if (shown != (int)shape) {
-						log("ovrn: room mesh: showing %s at %.1f m (camera 0 at %.2f %.2f %.2f)\n",
-						    room_mesh_shape_name(shape), m_distance, at[0].x, at[0].y, at[0].z);
+						log("ovrn: room mesh: showing %s (camera 0 at %.2f %.2f %.2f)\n", room_mesh_shape_name(shape),
+						    at[0].x, at[0].y, at[0].z);
 					}
 					shown = (int)shape;
 				}
