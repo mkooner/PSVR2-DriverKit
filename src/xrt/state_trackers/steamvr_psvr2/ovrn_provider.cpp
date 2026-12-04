@@ -260,7 +260,7 @@ public:
 				if (m_hmd) {
 					m_hmd->setSeeThrough(on);
 				}
-				log("ovrn: see-through %s\n", on ? "on (game paused, SteamVR renders less)" : "off");
+				log("ovrn: see-through %s\n", on ? "on (over the running game)" : "off");
 				continue;
 			}
 			/*

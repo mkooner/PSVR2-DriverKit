@@ -157,7 +157,13 @@ public:
 		if (m_camera) {
 			m_camera->setRoomViewShown(on); // the full picture rate only while it's on screen
 		}
-		pauseGame(on);
+		/*
+		 * The game isn't paused (it was from 2026-12-01, c71dfd709, until 2026-12-04): a paused game is moved out of
+		 * view (its OpenXR session went to SYNCHRONIZED, wwhd 2026-12-04 00:05) and sends no frames, and without a
+		 * game frame SteamVR's compositor draws its construct, whose Room View follows the dashboard's Room View
+		 * setting instead of the game's (vrcompositor 2.19.6 0x262942 / 0x262350): Room View couldn't be closed in
+		 * the game and the game was hidden with it. SteamVR draws its Room View over a running game by itself.
+		 */
 	}
 
 	//! Asks SteamVR to pause the game and render less (RunFrame thread).
