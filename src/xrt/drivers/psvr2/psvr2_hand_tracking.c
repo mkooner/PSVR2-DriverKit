@@ -30,6 +30,7 @@
 #include "tracking/t_camera_models.h"
 #include "tracking/t_hand_tracking.h"
 #include "hand/mercury/hg_interface.h"
+#include "hand/t_hand_diag.h"
 
 // The implementation (u_sink_converter.c) is built with the precise BC4 decoder, so declare the same signature.
 #define BCDEC_BC4BC5_PRECISE
@@ -37,6 +38,7 @@
 
 #include "psvr2_decode_share.h"
 
+#include <endian.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -419,6 +421,7 @@ struct psvr2_hand_tracking
 	//! Under pose_lock: each hand's last results, shown evenly between them (PSVR2_HT_GLIDE).
 	struct psvr2_ht_glide glide[2];
 	int64_t last_found_ns[2];
+	bool diag_holding[2]; //!< a held hand was recorded for the diagnostics (t_hand_diag.h)
 	//! Gestures (psvr2_hand_tracking_get_gestures): Mercury (NULL until running), whether the latest query found
 	//! each hand (not held), and the newest camera frame's timestamp given to Mercury (all under pose_lock).
 	struct t_hand_tracking_sync *sync;
@@ -1220,6 +1223,17 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 			}
 			*out_timestamp_ns = at_timestamp_ns;
 			h->stats_held[hand]++;
+			if (!h->diag_holding[hand] && t_hand_diag_on()) {
+				struct t_hand_diag_rec r = {0};
+				r.kind = T_HAND_DIAG_RESULT;
+				r.hand = (int8_t)hand;
+				r.view = -1;
+				r.flags = T_HAND_DIAG_RESULT_HELD;
+				r.frame_ns = h->last_found_ns[hand];
+				r.aux_ns = at_timestamp_ns;
+				t_hand_diag_put(&r);
+			}
+			h->diag_holding[hand] = true;
 		}
 		os_mutex_unlock(&h->pose_lock);
 		return XRT_SUCCESS;
@@ -1265,6 +1279,11 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 	                                     XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
 	                                     XRT_SPACE_RELATION_POSITION_TRACKED_BIT));
 	os_mutex_lock(&h->pose_lock);
+	// For the diagnostics: whether the filter's 11 ms gate is about to return the previous pose, and whether this
+	// result is older than the stored one (another thread stored a newer one first).
+	const bool diag_gated = h->prof.filter && h->filter[hand].last_ns != 0 &&
+	                        *out_timestamp_ns - h->filter[hand].last_ns < 11 * U_TIME_1MS_IN_NS;
+	const bool diag_older = *out_timestamp_ns < h->last_found_ns[hand];
 	if (h->prof.filter) {
 		smooth_hand(h, hand, out_value, *out_timestamp_ns, head.pose.position);
 	}
@@ -1278,6 +1297,28 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		psvr2_ht_glide_get(&h->glide[hand], at_timestamp_ns, lead_ns, out_value);
 	}
 	h->last_found_ns[hand] = *out_timestamp_ns;
+	h->diag_holding[hand] = false;
+	if (new_result && t_hand_diag_on()) {
+		// The result as published: wrist and index tip in the room after filter and glide (t_hand_diag.h RESULT).
+		struct t_hand_diag_rec r = {0};
+		r.kind = T_HAND_DIAG_RESULT;
+		r.hand = (int8_t)hand;
+		r.view = -1;
+		r.flags = (uint8_t)((diag_gated ? T_HAND_DIAG_RESULT_GATED : 0) | (diag_older ? T_HAND_DIAG_RESULT_OLDER : 0));
+		r.frame_ns = *out_timestamp_ns;
+		r.aux_ns = at_timestamp_ns;
+		struct xrt_pose wrist, tip;
+		math_pose_transform(&out_value->hand_pose.pose,
+		                    &out_value->values.hand_joint_set_default[XRT_HAND_JOINT_WRIST].relation.pose, &wrist);
+		math_pose_transform(&out_value->hand_pose.pose,
+		                    &out_value->values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_TIP].relation.pose, &tip);
+		r.a[0] = wrist.position.x, r.a[1] = wrist.position.y, r.a[2] = wrist.position.z;
+		r.b[0] = tip.position.x, r.b[1] = tip.position.y, r.b[2] = tip.position.z;
+		r.q[0] = wrist.orientation.x, r.q[1] = wrist.orientation.y, r.q[2] = wrist.orientation.z;
+		r.q[3] = wrist.orientation.w;
+		r.f[0] = (float)((double)(os_monotonic_get_ns() - *out_timestamp_ns) / 1e6);
+		t_hand_diag_put(&r);
+	}
 	os_mutex_unlock(&h->pose_lock);
 	return XRT_SUCCESS;
 }
@@ -1333,6 +1374,7 @@ psvr2_ht_destroy(struct xrt_device *xdev)
 	h->sync = NULL; // no gesture reads from here on
 	os_mutex_unlock(&h->pose_lock);
 	xrt_frame_context_destroy_nodes(&h->xfctx); // the async helper and Mercury
+	t_hand_diag_stop(); // saves a failure window still being collected
 	if (h->crops != NULL) {
 		fclose(h->crops);
 		h->crops = NULL;
@@ -1429,7 +1471,8 @@ psvr2_hand_tracking_push_transfer(struct xrt_device *xdev, const uint8_t *data, 
 		return;
 	}
 	h->offered++;
-	if (!h->have_transfer) {
+	const bool taken = !h->have_transfer;
+	if (taken) {
 		// One copy under the lock (~1 MB); the worker copies it out before decoding, so this never waits long.
 		memcpy(h->transfer, data, CAM_TRANSFER_BYTES);
 		h->transfer_ns = timestamp_ns;
@@ -1438,6 +1481,19 @@ psvr2_hand_tracking_push_transfer(struct xrt_device *xdev, const uint8_t *data, 
 		os_thread_helper_signal_locked(&h->worker);
 	}
 	os_thread_helper_unlock(&h->worker);
+	if (t_hand_diag_on()) {
+		// Arrival and the headset's exposure stamp (header u32 at 8, us), taken or dropped (t_hand_diag.h CAPTURE).
+		uint32_t vts_us;
+		memcpy(&vts_us, (const uint8_t *)data + 8, sizeof(vts_us));
+		struct t_hand_diag_rec r = {0};
+		r.kind = T_HAND_DIAG_CAPTURE;
+		r.hand = -1;
+		r.view = -1;
+		r.flags = taken ? T_HAND_DIAG_CAPTURE_TAKEN : 0;
+		r.frame_ns = timestamp_ns;
+		r.aux_ns = (int64_t)le32toh(vts_us) * 1000;
+		t_hand_diag_put(&r);
+	}
 }
 
 void
