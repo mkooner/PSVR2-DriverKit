@@ -26,6 +26,10 @@ check "binding 0 (vertex constants) (buffer .* +512" "vertex constants at the dy
 check "M0 1000 1001 1002" "vertex constants read: M0 starts 1000 1001 1002"
 check "u16 2088 2089" "pixel constants read: u16 = 2088 2089"
 check "v0 -1.5000 1.2500 -2.0000 | 0.0000 0.0000" "vertex buffer read"
+check "#1: .*" "second draw recorded"
+check "the update before this draw" "constants from the update before the draw"
+if awk '/#1: vs/{f=1} f&&/M0/{print; exit}' "$T/capture.log" | grep -q "M0 3000 "; then echo "PASS: draw 1 has its own update (3000)"; else echo "FAIL: draw 1 constants"; fail=1; fi
+if awk '/#2: vs/{f=1} f&&/M0/{print; exit}' "$T/capture.log" | grep -q "M0 4000 "; then echo "PASS: draw 2 has its own update (4000)"; else echo "FAIL: draw 2 constants"; fail=1; fi
 cat "$T/capture.log" | head -40
 rm -rf "$T"
 [ $fail = 0 ] && echo "CAPTURE OK" || { echo "CAPTURE FAILED"; exit 1; }
