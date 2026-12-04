@@ -72,6 +72,7 @@ struct t_hand_diag_rec
 	int32_t code;
 	float a[3];       //!< FRAME: wrist in camera 0; RESULT: wrist in the room (m)
 	float b[3];       //!< index tip, same frame as a
+	float c[3];       //!< index knuckle (proximal), same frame: wrist-to-knuckle is a rigid length
 	float q[4];       //!< RESULT: wrist orientation in the room (x, y, z, w)
 	float f[4];       //!< FRAME: presence view 0, view 1, reprojection error, frame ms; RESULT: age ms
 };

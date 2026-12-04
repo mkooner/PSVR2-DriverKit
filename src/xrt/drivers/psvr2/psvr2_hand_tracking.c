@@ -1062,16 +1062,11 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 	struct ht_hand_filter *f = &h->filter[hand];
 	const int64_t hold_ns = (int64_t)h->prof.hold_ms * U_TIME_1MS_IN_NS;
 	/*
-	 * One step per display refresh at most. The SteamVR plugin asks for each hand every 1 ms (its pose thread) while
-	 * Mercury delivers ~60 results a second: stepped on every query, each new result arrived as a jump within 1 ms,
-	 * the speed estimate saw that as a very fast hand and opened the filter fully. Measured on the same data (replay
-	 * of camera-20261123-204915 queried every 1 ms): palm orientation wobble 0.82 deg raw, 0.78 stepped per query,
-	 * 0.48 stepped per refresh; index tip 2.9 / 1.7 / 1.0 mm (medians). Queries in between get the last result.
+	 * Called once per new result (the caller hands repeated and older ones the stored result), so the filter steps
+	 * once per camera result. Before (until 2026-12-04) an 11 ms gate on the result's own time stood in for that: two
+	 * results arriving less than 11 ms apart returned the previous pose for the new one, which the caller then pushed
+	 * into glide under the new time and marked handled, so the new result was lost (a stall, then a jump).
 	 */
-	if (f->last_ns != 0 && ts - f->last_ns < 11 * U_TIME_1MS_IN_NS) {
-		*set = h->last_found[hand];
-		return;
-	}
 	if (f->last_ns != 0 && ts - f->last_ns > hold_ns + 100 * U_TIME_1MS_IN_NS) {
 		memset(f, 0, sizeof(*f));
 	}
@@ -1279,11 +1274,33 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 	                                     XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
 	                                     XRT_SPACE_RELATION_POSITION_TRACKED_BIT));
 	os_mutex_lock(&h->pose_lock);
-	// For the diagnostics: whether the filter's 11 ms gate is about to return the previous pose, and whether this
-	// result is older than the stored one (another thread stored a newer one first).
-	const bool diag_gated = h->prof.filter && h->filter[hand].last_ns != 0 &&
-	                        *out_timestamp_ns - h->filter[hand].last_ns < 11 * U_TIME_1MS_IN_NS;
-	const bool diag_older = *out_timestamp_ns < h->last_found_ns[hand];
+	if (h->last_found_ns[hand] != 0 && *out_timestamp_ns <= h->last_found_ns[hand]) {
+		/*
+		 * A result already handled (several threads ask for each hand, the SteamVR plugin's pose thread every 1 ms)
+		 * or an older one, read before another thread stored a newer one: the stored result stands, its time too.
+		 * Before (until 2026-12-04) the older one set the stored time back and, without the filter, its pose too.
+		 */
+		const bool older = *out_timestamp_ns < h->last_found_ns[hand];
+		*out_value = h->last_found[hand];
+		*out_timestamp_ns = h->last_found_ns[hand];
+		if (debug_get_bool_option_psvr2_ht_glide()) {
+			psvr2_ht_glide_get(&h->glide[hand], at_timestamp_ns,
+			                   (int64_t)(debug_get_float_option_psvr2_ht_lead_ms() * 1e6f), out_value);
+		}
+		h->diag_holding[hand] = false;
+		if (older && t_hand_diag_on()) {
+			struct t_hand_diag_rec r = {0};
+			r.kind = T_HAND_DIAG_RESULT;
+			r.hand = (int8_t)hand;
+			r.view = -1;
+			r.flags = T_HAND_DIAG_RESULT_OLDER;
+			r.frame_ns = *out_timestamp_ns;
+			r.aux_ns = at_timestamp_ns;
+			t_hand_diag_put(&r);
+		}
+		os_mutex_unlock(&h->pose_lock);
+		return XRT_SUCCESS;
+	}
 	if (h->prof.filter) {
 		smooth_hand(h, hand, out_value, *out_timestamp_ns, head.pose.position);
 	}
@@ -1304,7 +1321,7 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		r.kind = T_HAND_DIAG_RESULT;
 		r.hand = (int8_t)hand;
 		r.view = -1;
-		r.flags = (uint8_t)((diag_gated ? T_HAND_DIAG_RESULT_GATED : 0) | (diag_older ? T_HAND_DIAG_RESULT_OLDER : 0));
+		r.flags = 0;
 		r.frame_ns = *out_timestamp_ns;
 		r.aux_ns = at_timestamp_ns;
 		struct xrt_pose wrist, tip;
@@ -1314,6 +1331,11 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		                    &out_value->values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_TIP].relation.pose, &tip);
 		r.a[0] = wrist.position.x, r.a[1] = wrist.position.y, r.a[2] = wrist.position.z;
 		r.b[0] = tip.position.x, r.b[1] = tip.position.y, r.b[2] = tip.position.z;
+		struct xrt_pose knuckle;
+		math_pose_transform(&out_value->hand_pose.pose,
+		                    &out_value->values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_PROXIMAL].relation.pose,
+		                    &knuckle);
+		r.c[0] = knuckle.position.x, r.c[1] = knuckle.position.y, r.c[2] = knuckle.position.z;
 		r.q[0] = wrist.orientation.x, r.q[1] = wrist.orientation.y, r.q[2] = wrist.orientation.z;
 		r.q[3] = wrist.orientation.w;
 		r.f[0] = (float)((double)(os_monotonic_get_ns() - *out_timestamp_ns) / 1e6);
