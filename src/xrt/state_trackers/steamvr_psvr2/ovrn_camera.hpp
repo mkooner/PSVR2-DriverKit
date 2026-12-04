@@ -1215,9 +1215,14 @@ private:
 		if (size < need) {
 			return;
 		}
+		const int64_t arrived = now_ns();
 		std::lock_guard<std::mutex> l(m_inMutex);
+		if (m_haveIn) {
+			m_inReplaced++; // the worker hadn't taken the previous pair yet
+		}
 		m_in.assign(pair, pair + need);
 		m_inExposureNs = exposure_ns;
+		m_inArrivedNs = arrived;
 		m_haveIn = true;
 		m_cv.notify_one();
 	}
@@ -1227,7 +1232,7 @@ private:
 	{
 		std::vector<uint8_t> pair;
 		while (true) {
-			int64_t exposure = 0;
+			int64_t exposure = 0, arrived = 0;
 			{
 				std::unique_lock<std::mutex> l(m_inMutex);
 				m_cv.wait(l, [&] { return m_haveIn || !m_running.load(); });
@@ -1236,10 +1241,13 @@ private:
 				}
 				pair.swap(m_in);
 				exposure = m_inExposureNs;
+				arrived = m_inArrivedNs;
 				m_haveIn = false;
 			}
 			if (deliveryCheck(exposure)) {
+				const int64_t picked = now_ns();
 				deliver(pair.data(), exposure);
+				noteAges(exposure, arrived, picked, now_ns());
 			}
 		}
 	}
@@ -1320,6 +1328,79 @@ private:
 		}
 	}
 
+	/*!
+	 * Picture ages (worker thread), logged every 10 s while pictures go to SteamVR: SteamVR places each picture with the
+	 * head pose at its exposure, which it gets by predicting back from the newest pose with its velocity
+	 * (vrcompositor calls IVRSystem::GetDeviceToAbsoluteTrackingPose(raw, -age), 2.19.6, 0x2c87ba). That guess is
+	 * off when the head speeds up or slows down, by more the older the picture (head tracking recordings of
+	 * 2026-12-02: picture-to-picture change p99 0.7-0.9 deg 45 ms back, 1.0-1.2 deg 60 ms back): the Room View
+	 * shake. Every stage the driver adds is measured here: exposure -> USB transfer done -> worker -> handed over.
+	 */
+	void
+	noteAges(int64_t exposure, int64_t arrived, int64_t picked, int64_t done)
+	{
+		m_ageArrive.push_back((arrived - exposure) / 1e6);
+		m_ageWait.push_back((picked - arrived) / 1e6);
+		m_ageWork.push_back((done - picked) / 1e6);
+		m_ageDone.push_back((done - exposure) / 1e6);
+		if (m_agesSinceNs == 0) {
+			m_agesSinceNs = done;
+		}
+		if (done - m_agesSinceNs < age_log_interval_ns) {
+			return;
+		}
+		auto pct = [](std::vector<double> v, double q) {
+			std::sort(v.begin(), v.end());
+			return v[std::min(v.size() - 1, (size_t)(q * (double)v.size()))];
+		};
+		int replaced = 0;
+		{
+			std::lock_guard<std::mutex> l(m_inMutex);
+			replaced = m_inReplaced;
+			m_inReplaced = 0;
+		}
+		char line[512];
+		snprintf(line, sizeof(line),
+		         "ovrn: camera pictures (%.0f s): %zu to SteamVR, %d replaced before the worker took them; age (ms) "
+		         "when the USB transfer finished median %.2f p99 %.2f, waiting for the worker %.2f / %.2f, decode and "
+		         "hand-over %.2f / %.2f, at hand-over %.2f / %.2f\n",
+		         (done - m_agesSinceNs) / 1e9, m_ageDone.size(), replaced, pct(m_ageArrive, 0.5),
+		         pct(m_ageArrive, 0.99), pct(m_ageWait, 0.5), pct(m_ageWait, 0.99), pct(m_ageWork, 0.5),
+		         pct(m_ageWork, 0.99), pct(m_ageDone, 0.5), pct(m_ageDone, 0.99));
+		log("%s", line);
+		{
+			std::lock_guard<std::mutex> l(m_inMutex);
+			m_lastAgeLine = line;
+			m_lastAgeAtHandoverMs = pct(m_ageDone, 0.5);
+		}
+		m_ageArrive.clear();
+		m_ageWait.clear();
+		m_ageWork.clear();
+		m_ageDone.clear();
+		m_agesSinceNs = done;
+	}
+
+	std::vector<double> m_ageArrive, m_ageWait, m_ageWork, m_ageDone; //!< (worker thread) noteAges
+	int64_t m_agesSinceNs = 0;
+	std::string m_lastAgeLine;            //!< (m_inMutex) tests
+	double m_lastAgeAtHandoverMs = NAN;   //!< (m_inMutex) tests
+
+public:
+	//! How often the picture ages are logged (tests shorten it).
+	int64_t age_log_interval_ns = 10000000000LL;
+	//! For tests: the last picture-age line and its median age at hand-over (ms).
+	std::string
+	lastAgeLine(double *age_ms = nullptr)
+	{
+		std::lock_guard<std::mutex> l(m_inMutex);
+		if (age_ms != nullptr) {
+			*age_ms = m_lastAgeAtHandoverMs;
+		}
+		return m_lastAgeLine;
+	}
+
+private:
+
 	Backend *const m_backend;
 	const CameraInfo m_info;
 	bool m_noImagesLogged = false; //!< (m_controlMutex)
@@ -1376,6 +1457,8 @@ private:
 	std::condition_variable m_cv;
 	std::vector<uint8_t> m_in;
 	int64_t m_inExposureNs = 0;
+	int64_t m_inArrivedNs = 0; //!< when onImage got the pair (USB thread)
+	int m_inReplaced = 0;       //!< pairs replaced before the worker took them (m_inMutex)
 	bool m_haveIn = false;
 
 	std::mutex m_frameMutex; //!< the published frame

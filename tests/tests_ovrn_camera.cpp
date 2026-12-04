@@ -1244,3 +1244,37 @@ TEST_CASE("ovrn camera: the BC4 palette table equals bcdec for every endpoint pa
 	}
 	CHECK(bad == 0);
 }
+
+TEST_CASE("ovrn camera: picture ages are measured per stage and logged (exposure -> USB done -> worker -> SteamVR)")
+{
+	unsetenv("OVRN_CAMERA_GAMMA");
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	cam.age_log_interval_ns = 100000000; // 0.1 s
+	vr::IVRCameraComponent *c = &cam;
+	int count = 0;
+	uint32_t bytes = 0;
+	REQUIRE(c->GetCameraFrameBufferingRequirements(&count, &bytes));
+	std::vector<std::vector<uint8_t>> buffers(count, std::vector<uint8_t>(bytes));
+	std::vector<void *> ptrs;
+	for (auto &b : buffers) {
+		ptrs.push_back(b.data());
+	}
+	REQUIRE(c->SetCameraFrameBuffering(count, ptrs.data(), bytes));
+	REQUIRE(c->StartVideoStream());
+	REQUIRE(backend.fn);
+	cam.setRoomViewShown(true);
+	std::vector<uint8_t> src = pair(200, 40, 90);
+	// Pictures exposed 30 ms before they arrive, at 60 a second, for 0.4 s.
+	for (int i = 0; i < 24; i++) {
+		backend.fn(src.data(), src.size(), ovrn::now_ns() - 30000000);
+		std::this_thread::sleep_for(std::chrono::microseconds(16683));
+	}
+	double age = NAN;
+	const std::string line = cam.lastAgeLine(&age);
+	printf("%s", line.c_str());
+	CHECK(line.find("to SteamVR") != std::string::npos);
+	CHECK(age >= 30.0);
+	CHECK(age < 40.0); // 30 ms before arrival + the decode (a few ms)
+	c->StopVideoStream();
+}
