@@ -16,6 +16,8 @@ Numbers (per hand):
   gate/older   results the filter's 11 ms gate swallowed; results older than the stored one
   rejects      MediaPipe views rejected as not on the track's hand
   capture      transfers dropped (worker busy); USB arrival jitter against the headset's exposure stamps
+  drawn pose   twitches in what SteamVR draws (SHOWN records): kinks/reversals, with what happened within 50 ms
+               (the last 12 listed with their times; a request file ends at the moment it was touched, t = 0)
 """
 import csv
 import math
@@ -54,6 +56,49 @@ def dist(a, b):
 def turn(q1, q2):
     d = abs(sum(x * y for x, y in zip(q1, q2)))
     return 2 * math.degrees(math.acos(min(1.0, d)))
+
+
+def shown(rows, h, frames):
+    """Twitches in what SteamVR draws (SHOWN, ~90/s): a detour A->B->C longer than A->C by > 3 mm (wrist or index
+    tip) or > 4 deg (wrist turn), i.e. a kink or reversal, not smooth motion. Each is checked against the camera frames
+    within 50 ms: a skipped frame (Mercury result gap > 25 ms) or a change in the number of cameras with marks."""
+    sh = [r for r in rows if r["kind"] == "shown" and r["hand"] == h and not (r["flags"] & 4)]
+    if len(sh) < 3:
+        return
+    found = [r for r in frames if r["flags"] & 1]
+    res = sorted({r["frame_ms"] for r in rows if r["kind"] == "result" and r["hand"] == h and not (r["flags"] & 6)})
+    tw = []
+    for a, b, c in zip(sh, sh[1:], sh[2:]):
+        if not (0 < c["t_ms"] - a["t_ms"] < 40):
+            continue
+        det = []
+        for k in ("a", "b"):
+            pa, pb, pc = [(r[k + "x"], r[k + "y"], r[k + "z"]) for r in (a, b, c)]
+            d = dist(pa, pb) + dist(pb, pc) - dist(pa, pc)
+            if d > 0.003:
+                det.append(f"{'wrist' if k == 'a' else 'tip'} {1000 * d:.1f} mm")
+        qa, qb, qc = [(r["qx"], r["qy"], r["qz"], r["qw"]) for r in (a, b, c)]
+        dr = turn(qa, qb) + turn(qb, qc) - turn(qa, qc)
+        if dr > 4:
+            det.append(f"turn {dr:.1f} deg")
+        if det:
+            t = b["t_ms"]
+            near = [f for f in found if abs(f["t_ms"] - t) < 50]
+            views = {f["flags"] >> 1 for f in near}
+            gaps = [y - x for x, y in zip(res, res[1:]) if t - 60 < y < t + 10 and y - x > 25]
+            why = []
+            if gaps:
+                why.append(f"skipped frame ({max(gaps):.0f} ms gap)")
+            if len(views) > 1:
+                why.append("camera count changed")
+            tw.append((t, det, why))
+    secs = (sh[-1]["t_ms"] - sh[0]["t_ms"]) / 1000.0
+    n_skip = sum(1 for t in tw if any("skipped" in w for w in t[2]))
+    n_view = sum(1 for t in tw if any("camera" in w for w in t[2]))
+    print(f"    drawn pose ({len(sh)} samples, {len(sh) / secs if secs else 0:.0f}/s): twitches {len(tw)} "
+          f"({60 * len(tw) / secs if secs else 0:.0f}/min); near a skipped frame {n_skip}, near a camera-count change {n_view}")
+    for t, det, why in tw[-12:]:
+        print(f"      t={t / 1000:8.3f} s  {', '.join(det)}  {'; '.join(why) if why else '(neither)'}")
 
 
 def summarise(path):
@@ -150,6 +195,7 @@ def summarise(path):
                   f"{60 * turns / secs if secs else 0:.1f})")
         rej = sum(1 for r in ev if r["code"] == "1")
         print(f"    MediaPipe views rejected (not on the track's hand): {rej}")
+        shown(rows, h, fr)
 
 
 if __name__ == "__main__":
