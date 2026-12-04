@@ -730,6 +730,30 @@ main(int argc, char **argv)
 			      want ? "see-through on: the game isn't paused (SteamVR draws Room View over it)"
 			           : "see-through off: the game isn't paused");
 		}
+		// SteamVR's room setup (its dashboard's step event 809, step 7 painting) leaves SteamVR's Room View setting alone.
+		{
+			VREvent_t ev = {};
+			ev.eventType = 809;
+			const uint32_t step = 7;
+			memcpy(&ev.data, &step, sizeof(step));
+			{
+				std::lock_guard<std::mutex> l(g_mutex);
+				g_bools["camera/enableConstructRoomView"] = false; // the user's: off
+				g_events.push_back(ev);
+			}
+			provider->RunFrame();
+			std::lock_guard<std::mutex> l(g_mutex);
+			check(!g_bools["camera/enableConstructRoomView"] &&
+			          !g_bools.count("driver_monado_psvr2/roomViewForRoomSetup"),
+			      "see-through: room setup doesn't switch SteamVR's Room View on");
+		}
+		{
+			VREvent_t ev = {};
+			ev.eventType = 809; // closed (step 0)
+			std::lock_guard<std::mutex> l(g_mutex);
+			g_events.push_back(ev);
+		}
+		provider->RunFrame();
 		// Room View opened in the dashboard: SteamVR's setting and its camera settings event.
 		for (bool on : {true, false}) {
 			VREvent_t ev = {};
