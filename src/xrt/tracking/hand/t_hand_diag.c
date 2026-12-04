@@ -122,6 +122,7 @@ kind_name(uint8_t k)
 	case T_HAND_DIAG_FRAME: return "frame";
 	case T_HAND_DIAG_RESULT: return "result";
 	case T_HAND_DIAG_EVENT: return "event";
+	case T_HAND_DIAG_SHOWN: return "shown";
 	default: return "?";
 	}
 }
@@ -179,6 +180,8 @@ header(FILE *f, const char *reason, int64_t trigger, uint64_t lost)
 	           "older than the stored result, 4 held (hand lost); a = wrist, b = index tip, c = index knuckle in the room (m), q = wrist "
 	           "orientation; f0 age ms at publication; aux = query time (ms, relative)\n");
 	fprintf(f, "# event: code 1 = MediaPipe view rejected (not on the track's hand)\n");
+	fprintf(f, "# shown: the pose a query returned (what SteamVR draws), every 11 ms per hand at most; fields as result, "
+	           "frame_ms = the result shown, aux = query time\n");
 	fprintf(f, "t_ms,kind,hand,view,flags,code,frame_ms,aux,ax,ay,az,bx,by,bz,cx,cy,cz,qx,qy,qz,qw,f0,f1,f2,f3\n");
 }
 
@@ -194,7 +197,8 @@ row(FILE *f, const struct t_hand_diag_rec *r, int64_t trigger)
 	} else {
 		snprintf(code, sizeof(code), "%d", r->code);
 	}
-	const double aux = r->kind == T_HAND_DIAG_RESULT ? (double)(r->aux_ns - trigger) / 1e6 : (double)r->aux_ns;
+	const double aux = (r->kind == T_HAND_DIAG_RESULT || r->kind == T_HAND_DIAG_SHOWN) ? (double)(r->aux_ns - trigger) / 1e6
+	                                                                                  : (double)r->aux_ns;
 	fprintf(f,
 	        "%.3f,%s,%d,%d,%u,%s,%.3f,%.3f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,"
 	        "%.3f\n",
