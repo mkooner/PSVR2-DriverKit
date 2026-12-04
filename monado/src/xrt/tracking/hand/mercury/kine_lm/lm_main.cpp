@@ -971,7 +971,17 @@ optimizer_run(KinematicHandLM *hand,
 	xrt_pose blah = XRT_POSE_IDENTITY;
 	hand_init_guess(observation, target_hand_size, hand->is_right, state.left_in_right, blah);
 
+	/*
+	 * This call's choice first: the vector below is packed with it (until 2026-12-04 with the previous call's, so after
+	 * a switch the hand size slot held an old value).
+	 */
+	state.optimize_hand_size = optimize_hand_size;
 	if (hand_was_untracked_last_frame) {
+		/*
+		 * first_frame stays false after the very first frame: a hand found again keeps the stability terms (with
+		 * MediaPipe's depth confidence 0 the first frame's depth handling makes no difference). Treating a re-found
+		 * hand as a first frame (no stability) was tried 2026-12-04: more losses in the 235359 replay, kept out.
+		 */
 		OptimizerHandInit(state.last_frame, state.this_frame_pre_rotation);
 		OptimizerHandPackIntoVector(state.last_frame, state.optimize_hand_size,
 		                            state.TinyOptimizerInput.data());
@@ -1002,7 +1012,6 @@ optimizer_run(KinematicHandLM *hand,
 		}
 	}
 
-	state.optimize_hand_size = optimize_hand_size;
 	state.target_hand_size = target_hand_size;
 	state.hand_size_err_mul = hand_size_err_mul;
 	state.depth_err_mul = amt_use_depth;

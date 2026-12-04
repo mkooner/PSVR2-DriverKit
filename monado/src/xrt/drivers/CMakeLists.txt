@@ -297,7 +297,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 				INCLUDE_DIRECTORIES
 				"${CMAKE_CURRENT_SOURCE_DIR}/../state_trackers/steamvr_psvr2;${CMAKE_CURRENT_SOURCE_DIR}/../tracking/hand/mercury"
 			)
-		target_link_libraries(drv_psvr2 PRIVATE t_ht_mercury hand_async drv_cemu xrt-external-cjson)
+		target_link_libraries(drv_psvr2 PRIVATE t_ht_mercury hand_async hand_diag drv_cemu xrt-external-cjson)
 	endif()
 	list(APPEND ENABLED_HEADSET_DRIVERS psvr2)
 endif()

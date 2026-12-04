@@ -24,6 +24,8 @@
 #include "xrt/xrt_defines.h"
 #include "xrt/xrt_frame.h"
 #include "xrt/xrt_tracking.h"
+#include "t_hand_diag.h"
+#include "math/m_api.h"
 
 
 #include <algorithm>
@@ -241,9 +243,8 @@ back_project(struct HandTracking *hgt,              //
 			}
 		}
 
-		// in 2D camera space... normalized?
-		// TODO these stay uninitialized if the point is already considered "invalid" - probable UB later
-		xrt_vec2 keypoints_global[21];
+		// in 2D camera space... normalized? Zeroed: a point already invalid isn't projected (and isn't boxed below).
+		xrt_vec2 keypoints_global[21] = {};
 
 		for (int i = 0; i < 21; i++) {
 			invalid[i] =
@@ -264,10 +265,21 @@ back_project(struct HandTracking *hgt,              //
 		if (num_outside != NULL) {
 			num_outside[view_idx] = std::count(std::begin(invalid), std::end(invalid), true);
 
-			xrt_vec2 min = keypoints_global[0];
-			xrt_vec2 max = keypoints_global[0];
+			/*
+			 * The box around the valid points only: an invalid one (behind the camera, never projected) used to go
+			 * in uninitialised (2026-12-04 audit); with too many invalid the region isn't found anyway.
+			 */
+			int first = 0;
+			while (first < 20 && invalid[first]) {
+				first++;
+			}
+			xrt_vec2 min = keypoints_global[first];
+			xrt_vec2 max = keypoints_global[first];
 
 			for (int i = 0; i < 21; i++) {
+				if (invalid[i]) {
+					continue;
+				}
 				xrt_vec2 &pt = keypoints_global[i];
 				min.x = fmin(pt.x, min.x);
 				min.y = fmin(pt.y, min.y);
@@ -811,6 +823,18 @@ check_tracks(struct HandTracking *hgt)
 			} else {
 				p.valid = false;
 				hgt->mp_filter[hand][view].reset();
+				// Not this hand's marks: out of this frame's fit too (until 2026-12-04 only MediaPipe's own state was
+				// cleared and the other object's 21 points were still fitted, pulling the hand toward it).
+				hgt->keypoint_outputs[hand].views[view].active = false;
+				if (t_hand_diag_on()) {
+					struct t_hand_diag_rec r = {};
+					r.kind = T_HAND_DIAG_EVENT;
+					r.hand = (int8_t)hand;
+					r.view = (int8_t)view;
+					r.code = T_HAND_DIAG_EV_MP_REJECT;
+					r.frame_ns = (int64_t)hgt->current_frame_timestamp;
+					t_hand_diag_put(&r);
+				}
 			}
 		}
 		float presence = 0;
@@ -1439,6 +1463,7 @@ callback_process_unsafe(HandTracking *hgt,
 		const float reprojection_error_threshold = hgt->tuneable_values.max_reprojection_error.val;
 		const float reprojection_error = fits[hand_idx].reprojection_error;
 		const float out_hand_size = fits[hand_idx].out_hand_size;
+		hgt->diag_reprojection[hand_idx] = fits[hand_idx].failed ? -1.0f : reprojection_error;
 
 		if (fits[hand_idx].failed) {
 			hgt->this_frame_hand_detected[hand_idx] = false;
@@ -1694,9 +1719,54 @@ HandTracking::cCallbackProcess(struct t_hand_tracking_sync *ht_sync,
 	*out_timestamp_ns = hgt->current_frame_timestamp;
 
 	const uint64_t frame_start_ns = os_monotonic_get_ns();
+	hgt->diag_reprojection[0] = hgt->diag_reprojection[1] = -1.0f;
 	try {
 		callback_process_unsafe(hgt, left_frame, right_frame, out_left_hand, out_right_hand, out_timestamp_ns);
 		HG_TRACE(hgt, "Frame time %.2f ms", (double)(os_monotonic_get_ns() - frame_start_ns) / 1e6);
+		if (t_hand_diag_on()) {
+			// Mercury's result before any filter of the driver's, per hand (t_hand_diag.h FRAME).
+			const float frame_ms = (float)((double)(os_monotonic_get_ns() - frame_start_ns) / 1e6);
+			struct xrt_hand_joint_set *sets[2] = {out_left_hand, out_right_hand};
+			for (int hand = 0; hand < 2; hand++) {
+				struct t_hand_diag_rec r = {};
+				r.kind = T_HAND_DIAG_FRAME;
+				r.hand = (int8_t)hand;
+				r.view = -1;
+				r.frame_ns = (int64_t)hgt->current_frame_timestamp;
+				r.flags = (uint8_t)((sets[hand]->is_active ? T_HAND_DIAG_FRAME_FOUND : 0) |
+				                    (hgt->keypoint_outputs[hand].views[0].active ? T_HAND_DIAG_FRAME_VIEW0 : 0) |
+				                    (hgt->keypoint_outputs[hand].views[1].active ? T_HAND_DIAG_FRAME_VIEW1 : 0));
+				const char *note = hgt->frame_note[hand] != NULL ? hgt->frame_note[hand] : "";
+				char code[4] = {0};
+				strncpy(code, note, sizeof(code));
+				memcpy(&r.code, code, sizeof(code));
+				for (int v = 0; v < 2; v++) {
+					r.f[v] = hgt->mp_outputs[hand][v].valid ? hgt->mp_outputs[hand][v].presence : -1.0f;
+				}
+				r.f[2] = hgt->diag_reprojection[hand];
+				r.f[3] = frame_ms;
+				if (sets[hand]->is_active) {
+					const struct xrt_pose *hp = &sets[hand]->hand_pose.pose;
+					struct xrt_pose wrist, tip;
+					math_pose_transform(
+					    hp, &sets[hand]->values.hand_joint_set_default[XRT_HAND_JOINT_WRIST].relation.pose,
+					    &wrist);
+					math_pose_transform(
+					    hp, &sets[hand]->values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_TIP].relation.pose,
+					    &tip);
+					r.a[0] = wrist.position.x, r.a[1] = wrist.position.y, r.a[2] = wrist.position.z;
+					r.b[0] = tip.position.x, r.b[1] = tip.position.y, r.b[2] = tip.position.z;
+					struct xrt_pose knuckle;
+					math_pose_transform(
+					    hp, &sets[hand]->values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_PROXIMAL].relation.pose,
+					    &knuckle);
+					r.c[0] = knuckle.position.x, r.c[1] = knuckle.position.y, r.c[2] = knuckle.position.z;
+					r.q[0] = wrist.orientation.x, r.q[1] = wrist.orientation.y;
+					r.q[2] = wrist.orientation.z, r.q[3] = wrist.orientation.w;
+				}
+				t_hand_diag_put(&r);
+			}
+		}
 	} catch (const std::exception &e) {
 		HG_ERROR(hgt, "Exception in hand tracking process callback: %s", e.what());
 

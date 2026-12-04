@@ -10,7 +10,7 @@ xrt_optimized_math_flags()
 # t_ht_mercury_model
 add_library(t_ht_mercury_model STATIC hg_model.cpp)
 
-target_link_libraries(t_ht_mercury_model PRIVATE aux_math aux_tracking aux_os aux_util)
+target_link_libraries(t_ht_mercury_model PRIVATE aux_math aux_tracking aux_os aux_util hand_diag)
 
 target_include_directories(t_ht_mercury_model SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(
@@ -69,6 +69,7 @@ target_link_libraries(
 		t_ht_mercury_kine_lm
 		t_ht_mercury_model
 		t_ht_mercury_distorter
+		hand_diag
 		xrt-optimized-math
 		${OpenCV_LIBRARIES}
 	)
