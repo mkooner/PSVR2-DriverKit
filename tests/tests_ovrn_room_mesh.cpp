@@ -308,18 +308,22 @@ TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
 		CHECK(fake.get(FakeSteamVR::kQueue, "meshHeight", vr::k_unInt32PropertyTag, &h));
 		CHECK(w == RoomMesh::kW);
 		CHECK(h == RoomMesh::kH);
-		// Nothing until SteamVR asks (processingMode 1).
+		// Room View off at the start: the empty mesh at once, before SteamVR asks (processingMode 1).
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
-		CHECK_FALSE(fake.read(&last, &r));
+		REQUIRE(fake.read(&last, &r));
+		CHECK(r.id == 1);
+		CHECK(r.left[0] == r.left[3 * 100]); // every vertex at one point
 		mesh.setVisible(true); // Room View on (Camera::updateRate)
-	fake.setProcessing(1);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		CHECK_FALSE(fake.read(&last, &r)); // Room View on but SteamVR not asking yet: nothing new
+		fake.setProcessing(1);
 		bool got = false;
 		for (int i = 0; i < 30 && !got; i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 			got = fake.read(&last, &r);
 		}
 		REQUIRE(got);
-		CHECK(r.id == 1);
+		CHECK(r.id == 2);
 		REQUIRE(r.left.size() == (size_t)RoomMesh::kW * RoomMesh::kH * 3);
 		REQUIRE(r.right.size() == r.left.size());
 		CHECK(len(&r.left[0]) == Catch::Approx(2.0).margin(1e-4));
@@ -337,7 +341,7 @@ TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
 			got = fake.read(&last, &r);
 		}
 		CHECK(got);
-		CHECK(r.id == 2);
+		CHECK(r.id == 3);
 	}
 	CHECK(fake.destroyed == 1); // the queue is taken away at stop
 	unsetenv("OVRN_ROOM_MESH");
@@ -599,11 +603,16 @@ TEST_CASE("room mesh: with Room View off SteamVR gets an empty mesh (its sky sta
 		}
 		return !v.empty();
 	};
-	// SteamVR starts Room View 3D by itself while Room View is off (2026-12-03 20:43:18, 22:36:01).
-	fake.setProcessing(1);
+	// Room View off from the start: the queue gets the empty mesh before SteamVR runs Room View 3D at all.
 	REQUIRE(wait_mesh());
 	CHECK(empty(r.left));
 	CHECK(empty(r.right));
+	// SteamVR starts Room View 3D by itself while Room View is off (2026-12-03 20:43:18, 22:36:01): still empty.
+	fake.setProcessing(1);
+	if (wait_mesh()) {
+		CHECK(empty(r.left));
+		CHECK(empty(r.right));
+	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(150));
 	CHECK_FALSE(fake.read(&last, &r)); // once per switch-off
 	// Room View on: the cone.

@@ -482,21 +482,23 @@ private:
 				log("ovrn: room mesh: SteamVR %s Room View 3D (processingMode %d)\n", on ? "started" : "stopped",
 				    on ? 1 : 0);
 			}
-			if (!on) {
-				continue;
-			}
 			if (!m_visible.load()) {
 				/*
-				 * Room View off (no camera pictures go to SteamVR): an empty mesh in place of the shape. SteamVR went on
-				 * drawing Room View 3D after Room View was switched off (22:51:36.9 -> 22:51:41.9) or started it with
-				 * Room View off and never stopped (22:36:01, 2026-12-03), and without pictures that was black over its
-				 * sky. Once per switch-off; the shape comes back when Room View does.
+				 * Room View off (no camera pictures go to SteamVR): an empty mesh in place of the shape, whether SteamVR
+				 * runs Room View 3D right now or not, so the queue never holds a shape it could draw without pictures.
+				 * SteamVR went on drawing Room View 3D after Room View was switched off (22:51:36.9 -> 22:51:41.9) or
+				 * started it with Room View off and never stopped (22:36:01, 2026-12-03), and without pictures that was
+				 * black over its sky. Once per switch-off (and per SteamVR start or stop); the shape comes back when Room
+				 * View does.
 				 */
 				if (shown != (int)RoomMeshShape::Empty && write(RoomMeshShape::Empty)) {
 					shown = (int)RoomMeshShape::Empty;
 					log("ovrn: room mesh: Room View off, the mesh emptied (SteamVR's sky stays uncovered)\n");
 				}
 				continue;
+			}
+			if (!on) {
+				continue; // Room View on: the shape is written once SteamVR runs Room View 3D
 			}
 			if (shown == (int)RoomMeshShape::Empty) {
 				shown = -1; // Room View is back: the shape again
