@@ -91,14 +91,15 @@ public:
 	}
 
 	/*!
-	 * See-through view on or off (RunFrame thread): as Sony's driver does in its see-through mode, ask SteamVR to
-	 * pause the game and render less while the camera picture is all there is to see. Controllers stay SteamVR's to
-	 * draw (Sony's driver draws them itself and sets Prop_DriverIsDrawingControllers_Bool; here SteamVR draws).
+	 * SteamVR's Room View shown or hidden for a game (RunFrame thread, VREvent_RoomViewShown / Hidden). Read only: the
+	 * driver follows it (the camera's rate on an older SteamVR, the room in direct mode) and asks SteamVR for nothing.
+	 * Controllers stay SteamVR's to draw.
 	 */
 	void
 	setSeeThrough(bool on)
 	{
 		if (directRoom()) {
+			m_directShown = on; // SteamVR's last word for a game, kept through a game's start and end
 			setDirectRoom(on, "SteamVR's Room View in a game");
 			return;
 		}
@@ -112,17 +113,6 @@ public:
 		 * setting instead of the game's (vrcompositor 2.19.6 0x262942 / 0x262350): Room View couldn't be closed in
 		 * the game and the game was hidden with it. SteamVR draws its Room View over a running game by itself.
 		 */
-	}
-
-	//! Asks SteamVR to pause the game and render less (RunFrame thread).
-	void
-	pauseGame(bool on)
-	{
-		if (!active()) {
-			return;
-		}
-		vr::VRProperties()->SetBoolProperty(m_container, vr::Prop_DriverRequestsApplicationPause_Bool, on);
-		vr::VRProperties()->SetBoolProperty(m_container, vr::Prop_DriverRequestsReducedRendering_Bool, on);
 	}
 
 	/*!
@@ -235,15 +225,14 @@ public:
 			restoreSetupRoomView(); // a session that ended during room setup
 			m_background.start(&m_settings); // also without direct mode: an earlier session may have had it
 		}
+		/*
+		 * SteamVR's background is the key colour only while the room is shown without a game: that's the one picture
+		 * the room goes behind (the dashboard, Playspace Setup). With a game the room takes the game's place in
+		 * Monado's compositor and SteamVR's settings aren't touched. The game isn't paused (2026-12-04): a pause moved
+		 * the game's session out of view (SYNCHRONIZED) and SteamVR then showed its own construct, as in normal mode.
+		 */
 		if (m_backgroundStarted) {
-			m_background.set(m_directPage && directRoom() && m_direct->room.ready());
-		}
-		// Only for what's really shown: without pictures the game goes on.
-		const bool pause = directRoom() && m_direct->room.wanted() && m_direct->room.ready();
-		if (pause != m_directPaused) {
-			m_directPaused = pause;
-			log("ovrn: room %s\n", pause ? "shown, the game paused" : "not shown");
-			pauseGame(pause);
+			m_background.set(m_directPage && directRoom() && !m_scene && m_direct->room.ready());
 		}
 	}
 
@@ -338,8 +327,11 @@ public:
 		if (m_direct != nullptr) {
 			m_direct->room.setScene(on);
 		}
-		if (was && !on && directRoom()) {
-			showSetting(); // it may have been switched in the game
+		if (was != on && directRoom()) {
+			// As in normal mode: with a game the room follows SteamVR's shown / hidden for it (its last word), without one
+			// SteamVR's Room View setting. The dashboard's setting doesn't open the room over a game.
+			m_directUser = (on ? m_directShown : m_directSetting == 1) && m_directCamera;
+			applyDirectRoom(on ? "a game started" : "the game ended");
 		}
 	}
 
@@ -359,7 +351,6 @@ public:
 	{
 		m_directUser = on && m_directCamera;
 		applyDirectRoom(why);
-		showSetting();
 	}
 
 	//! The room shows while the user wants it or SteamVR's room setup is open (camera allowed either way).
@@ -374,24 +365,7 @@ public:
 		log("ovrn: room %s (direct mode, %s)\n", on ? "on" : "off", why);
 	}
 
-	//! The dashboard's button shows this setting while there's no game (in a game there's nothing to set).
-	void
-	showSetting()
-	{
-		const bool on = m_directUser; // the user's choice, never the room setup's
-		if (!m_directPage || m_scene || vr::VRSettings() == nullptr || m_directSetting == (int)on) {
-			return;
-		}
-		if (!m_settingNoted) { // the user's, put back at the end
-			m_settingNoted = true;
-			m_settings.setBool(kOwnSection, kSettingValue, m_directSetting != 0);
-			m_settings.setBool(kOwnSection, kSettingNote, true);
-		}
-		m_directSetting = (int)on;
-		vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, on);
-	}
-
-	//! Puts back what showSetting changed, this session or one that didn't get to it.
+	//! Puts back SteamVR's Room View setting an earlier driver changed in direct mode (a session that didn't put it back).
 	void
 	restoreSetting()
 	{
@@ -424,7 +398,9 @@ public:
 				if (m_settingNoted) {
 					forgetSetting(); // the user's own choice from here on
 				}
-				setDirectRoom(on, "SteamVR's Room View setting");
+				if (!m_scene) {
+					setDirectRoom(on, "SteamVR's Room View setting");
+				}
 			}
 		}
 	}
@@ -1120,8 +1096,8 @@ private:
 	Settings m_settings;
 	DirectBackground<Settings> m_background; //!< (RunFrame thread)
 	bool m_backgroundStarted = false;
-	bool m_directPaused = false; //!< (RunFrame thread)
-	bool m_settingNoted = false; //!< (RunFrame thread) showSetting changed the user's
+	bool m_directShown = false;  //!< (RunFrame thread) SteamVR's last shown / hidden for a game (direct mode)
+	bool m_settingNoted = false; //!< (RunFrame thread) an earlier driver's change of the setting is noted
 	static constexpr const char *kOwnSection = "driver_monado_psvr2";
 	static constexpr const char *kRoomViewSetting = "enableConstructRoomView";
 	static constexpr const char *kSettingNote = "roomViewSettingSet";
