@@ -327,6 +327,8 @@ public:
 	bool this_frame_hand_detected[2] = {false, false};
 	//! Why a hand isn't tracked this frame (diagnosis, logged at trace level per frame); NULL: no reason noted.
 	const char *frame_note[2] = {NULL, NULL};
+	//! The fit's reprojection error this frame (-1: no fit), for the diagnostics (t_hand_diag.h).
+	float diag_reprojection[2] = {-1.0f, -1.0f};
 	//! The reason a view was dropped for a hand during the previous frame's prediction or keypoints (diagnosis).
 	const char *view_drop_note[2] = {NULL, NULL};
 

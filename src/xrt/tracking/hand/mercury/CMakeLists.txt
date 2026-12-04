@@ -69,6 +69,7 @@ target_link_libraries(
 		t_ht_mercury_kine_lm
 		t_ht_mercury_model
 		t_ht_mercury_distorter
+		hand_diag
 		xrt-optimized-math
 		${OpenCV_LIBRARIES}
 	)
