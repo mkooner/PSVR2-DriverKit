@@ -986,10 +986,7 @@ public:
 			return;
 		}
 		m_game = on;
-		m_gameHidden = false; // a game's shown / hidden is that game's alone
-		if (on) {
-			m_wantFull = false; // the game starts as itself; SteamVR's shown event or the button opens the room
-		}
+		m_gameHidden = false; // (the picture rate on a SteamVR that aborts only)
 		updateRate(on ? "a game started" : "the game ended");
 	}
 
@@ -1188,7 +1185,14 @@ private:
 	updateRate(const char *why)
 	{
 		Rate rate = Rate::None;
-		if (m_pauseUntilNs != 0) {
+		if (!m_protect) {
+			/*
+			 * A SteamVR that doesn't abort on a full transfer buffer (2.19.5 on) gets every picture while the camera
+			 * runs: when it shows them is SteamVR's alone. Gating them by our own reading of Room View's state put the
+			 * driver's guesses in SteamVR's way (2026-12-04).
+			 */
+			rate = Rate::Full;
+		} else if (m_pauseUntilNs != 0) {
 			rate = Rate::None;
 		} else if (m_wantFull || (m_construct == Construct::On && !m_gameHidden)) {
 			rate = m_roomSetupUntilNs != 0 ? Rate::Reduced : Rate::Full;
@@ -1196,18 +1200,12 @@ private:
 			rate = Rate::Reduced;
 		}
 		/*
-		 * Room View 3D's shape only while Room View is really shown (SteamVR's setting without a game, its shown /
-		 * hidden events in a game, the headset button, room setup), not while pictures merely go on: hidden in a game
-		 * they go on at 15 a second (so reopening isn't black), and with the shape still offered SteamVR, whose Room
-		 * View 3D processing runs on through the game, kept drawing it: the room locked on however the dashboard toggled
-		 * it (2026-12-03 23:52-23:55). Not during an upload pause either (no pictures: black).
+		 * Room View 3D's shape follows SteamVR's own Room View state, nothing of ours: with a game, SteamVR's shown /
+		 * hidden events for it (m_wantFull, its last word kept: no event says it changes when a game starts or ends);
+		 * without one, its Room View setting, or the headset button's toggle, which SteamVR sends no event for
+		 * without a game (openvr_driver.h). Without a picture (an upload pause) nothing: black.
 		 */
-		// With a game running, SteamVR's setting for Room View without a game doesn't count: the game is shown as
-		// itself, the room only when SteamVR says it's shown for the game (or the headset button opens it). With the
-		// setting on as a game started, SteamVR drew Room View 3D around the game (2026-12-03 23:59:39).
-		m_roomMesh.setVisible(m_pauseUntilNs == 0 &&
-		                      (m_wantFull || (!m_game && m_construct == Construct::On && !m_gameHidden) ||
-		                       m_roomSetupUntilNs != 0));
+		m_roomMesh.setVisible(m_pauseUntilNs == 0 && (m_wantFull || (!m_game && m_construct == Construct::On)));
 		// Room setup too: its own uploads on top of every picture overflowed the buffer (kSetupRate).
 		if (rate != Rate::None || m_pauseUntilNs != 0 || m_roomSetupUntilNs != 0) {
 			m_draining = false;

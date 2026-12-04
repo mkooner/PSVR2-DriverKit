@@ -711,7 +711,8 @@ TEST_CASE("ovrn camera: Room View opened during a pause shows the pictures at on
 			cam.readerCheck(true, 1 * s);
 			cam.pauseUploads(1 * s, "test"); // a program connects, then Room View is opened (2026-12-01 10:14:58)
 			cam.frame(1 * s + s / 2);
-			CHECK(cam.deliveryRate() == 0.0);
+			// Held back only on a SteamVR that may abort; one that doesn't gets every picture (SteamVR shows them).
+			CHECK((cam.deliveryRate() == 0.0) == (a != Aborts::No));
 			open(true);
 			CHECK(cam.deliveryRate() > 59.0);
 			cam.constructRoomView(true, how == 0); // read once a second: still open
@@ -726,10 +727,10 @@ TEST_CASE("ovrn camera: Room View opened during a pause shows the pictures at on
 			cam.frame(3 * s + ovrn::Camera::kUploadPauseNs);
 			CHECK(cam.deliveryRate() > 59.0);
 
-			// Closed: nothing to wait for on one that doesn't abort.
+			// Closed: one that may abort goes on until its buffer has started over, one that doesn't goes on anyway.
 			send(backend, 8);
 			open(false);
-			CHECK((cam.deliveryRate() == 0.0) == (a == Aborts::No));
+			CHECK(cam.deliveryRate() > 59.0);
 			cam.shutdown();
 		}
 	}
@@ -1289,6 +1290,7 @@ TEST_CASE("ovrn camera: Room View 3D's shape follows Room View shown, also hidde
 	cam.constructRoomView(true, true); // on
 	CHECK(cam.roomMeshVisible());
 	// A game: the dashboard toggles Room View, SteamVR sends hidden / shown (2026-12-03 23:54:55-23:55:08).
+	cam.setGame(true);
 	cam.setRoomViewShown(false);
 	CHECK_FALSE(cam.roomMeshVisible()); // hidden: the shape withdrawn, though pictures go on at 15 a second
 	cam.setRoomViewShown(true);
@@ -1314,4 +1316,40 @@ TEST_CASE("ovrn camera: a game starts as itself, not inside Room View 3D (the da
 	CHECK_FALSE(cam.roomMeshVisible());
 	cam.setGame(false); // the game ends: the dashboard's setting counts again
 	CHECK(cam.roomMeshVisible());
+}
+
+TEST_CASE("ovrn camera: on a SteamVR that doesn't abort, every picture goes to SteamVR whatever Room View's state")
+{
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	cam.setAborts(ovrn::RingLog::Aborts::No);
+	auto full = [&] { return cam.deliveryRate() > 59.0; };
+	cam.constructRoomView(true, false);
+	CHECK(full());
+	cam.setGame(true);
+	CHECK(full());
+	cam.setRoomViewShown(true);
+	CHECK(full());
+	cam.setRoomViewShown(false);
+	CHECK(full());
+	cam.setRoomSetup(true, 1000000000);
+	CHECK(full());
+	cam.setGame(false);
+	CHECK(full());
+}
+
+TEST_CASE("ovrn camera: Room View 3D's shape keeps SteamVR's last word through a game's start and end")
+{
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	cam.constructRoomView(true, false);
+	cam.setGame(true);
+	cam.setRoomViewShown(true); // shown for the game
+	CHECK(cam.roomMeshVisible());
+	cam.setGame(false); // no event says SteamVR resets its flag when the game ends: its last word stands
+	CHECK(cam.roomMeshVisible());
+	cam.setGame(true);
+	CHECK(cam.roomMeshVisible());
+	cam.setRoomViewShown(false); // only SteamVR's hidden ends it
+	CHECK_FALSE(cam.roomMeshVisible());
 }

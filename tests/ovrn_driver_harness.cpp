@@ -644,14 +644,10 @@ main(int argc, char **argv)
 		check(provider->Init(&context) == VRInitError_None, "Init succeeds");
 		{
 			std::lock_guard<std::mutex> l(g_mutex);
-			if (off) {
-				check(g_ints["camera/roomViewStyle"] == 2 && !g_bools["camera/enableCamera"] &&
-				          !g_ints.count("camera/roomView") && !g_bools.count("driver_monado_psvr2/seeThroughSettingsSet"),
-				      "camera off: the user's SteamVR camera settings left alone");
-			} else {
-				check(g_ints["camera/roomViewStyle"] == 4 && g_bools["camera/enableCamera"],
-				      "camera noimages: SteamVR's camera set up as with on");
-			}
+			check(g_ints["camera/roomViewStyle"] == 2 && !g_bools["camera/enableCamera"] &&
+			          !g_ints.count("camera/roomView") && !g_bools.count("driver_monado_psvr2/seeThroughSettingsSet"),
+			      off ? "camera off: the user's SteamVR camera settings left alone"
+			          : "camera noimages: the user's SteamVR camera settings left alone");
 		}
 		std::vector<Added> added;
 		{
@@ -678,22 +674,37 @@ main(int argc, char **argv)
 		return g_fails ? 1 : 0;
 	}
 
-	// --see-through: Sony-style see-through. The user's camera settings (style 2 "Colored Ghosts", camera on, no
-	// roomView key) are saved and the opaque view set for the session; SteamVR's Room View shown / hidden events turn
-	// the game pause and reduced rendering on / off; Cleanup puts the user's settings back exactly.
+	// --see-through: the headset button toggles SteamVR's Room View; SteamVR's camera settings stay the user's. An
+	// earlier session that ended without Cleanup left its settings (opaque style, roomView 1) and its notes of the
+	// user's (style 2 "Colored Ghosts", camera on, no roomView key): those are put back once at Init. SteamVR's Room
+	// View shown / hidden events leave the game running.
 	if (argc > 1 && !strcmp(argv[1], "--see-through")) {
 		{
 			std::lock_guard<std::mutex> l(g_mutex);
-			g_ints["camera/roomViewStyle"] = 2;
+			g_ints["camera/roomViewStyle"] = 4;
 			g_bools["camera/enableCamera"] = true;
+			g_ints["camera/roomView"] = 1;
+			g_bools["driver_monado_psvr2/seeThroughSettingsSet"] = true;
+			g_bools["driver_monado_psvr2/seeThroughUser_roomViewStyle_present"] = true;
+			g_ints["driver_monado_psvr2/seeThroughUser_roomViewStyle_value"] = 2;
+			g_bools["driver_monado_psvr2/seeThroughUser_enableCamera_present"] = true;
+			g_ints["driver_monado_psvr2/seeThroughUser_enableCamera_value"] = 1;
+			g_bools["driver_monado_psvr2/seeThroughUser_roomView_present"] = false;
+			g_ints["driver_monado_psvr2/seeThroughUser_roomView_value"] = 0;
 		}
 		check(provider->Init(&context) == VRInitError_None, "Init succeeds");
 		{
 			std::lock_guard<std::mutex> l(g_mutex);
-			check(g_ints["camera/roomViewStyle"] == 4 && g_bools["camera/enableCamera"] && g_ints.count("camera/roomView") &&
-			          g_ints["camera/roomView"] == 1,
-			      "see-through: SteamVR's camera on with the opaque view for the session");
-			check(g_bools["driver_monado_psvr2/seeThroughSettingsSet"], "see-through: noted in the driver's own section");
+			check(g_ints["camera/roomViewStyle"] == 2 && g_bools["camera/enableCamera"] && !g_ints.count("camera/roomView"),
+			      "see-through: an earlier session's camera settings put back to the user's at Init");
+			bool notes = false;
+			for (auto &kv : g_bools) {
+				notes = notes || kv.first.find("driver_monado_psvr2/seeThrough") == 0;
+			}
+			for (auto &kv : g_ints) {
+				notes = notes || kv.first.find("driver_monado_psvr2/seeThrough") == 0;
+			}
+			check(!notes, "see-through: no notes of the driver's for this session (it changes no camera setting)");
 		}
 		std::vector<Added> added;
 		{
@@ -752,7 +763,7 @@ main(int argc, char **argv)
 			std::lock_guard<std::mutex> l(g_mutex);
 			check(g_ints.count("camera/roomViewStyle") && g_ints["camera/roomViewStyle"] == 2 && g_bools["camera/enableCamera"] &&
 			          !g_ints.count("camera/roomView"),
-			      "see-through: the user's camera settings put back exactly at Cleanup");
+			      "see-through: the user's camera settings untouched at Cleanup");
 			bool notes = false;
 			for (auto &kv : g_bools) {
 				notes = notes || kv.first.find("driver_monado_psvr2/seeThrough") == 0;
