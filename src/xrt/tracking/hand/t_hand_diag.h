@@ -31,6 +31,10 @@
  *   the palm width: f[0..3] MediaPipe's (mean over its cameras), q[0..3] how far its cameras' readings are apart,
  *   a[0..2] + b[0] the 3D hand's, b[1] its palm width (m), b[2] how many cameras MediaPipe's came from; flags 1 =
  *   MediaPipe's valid, 2 = the 3D hand's valid. Tells a pinch MediaPipe misses from one the 3D hand doesn't close.
+ * - RULES (SteamVR driver, per hand and gesture frame): what its pinch decisions saw: f[0..3] the rules' smoothed
+ *   thumb-to-index/middle/ring/little features, q[0..3] this frame's raw ones, a[0] confidence, a[1] the finger
+ *   detector's pinching finger (-1 none), a[2] trigger value; code = the active rule's index (-1 none); flags 1 rule
+ *   pinch, 2 pinch blocked, 4 a finger claims the thumb, 8 fist rule, 16 the pinch state's pinch, 32 features valid.
  * @ingroup aux_tracking
  */
 #pragma once
@@ -51,6 +55,7 @@ enum t_hand_diag_kind
 	T_HAND_DIAG_SHOWN = 5, //!< the pose a query returned (what SteamVR draws), at most every 11 ms per hand
 	T_HAND_DIAG_MARKS = 6, //!< MediaPipe's raw landmarks in one camera, as directions
 	T_HAND_DIAG_PINCH = 7, //!< thumb-to-fingertip distances, MediaPipe's and the 3D hand's, per hand and frame
+	T_HAND_DIAG_RULES = 8, //!< what the SteamVR driver's gesture rules see and decide, per hand and frame
 };
 
 //! FRAME flags.
