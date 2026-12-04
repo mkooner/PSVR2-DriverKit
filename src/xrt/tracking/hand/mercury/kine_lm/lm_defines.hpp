@@ -527,6 +527,11 @@ template <typename T> struct ResidualTracker
 struct KinematicHandLM
 {
 	bool first_frame = true;
+	/*!
+	 * Robust loss scale for each landmark's 2D error, in stereographic units (0: plain least squares). Set per call
+	 * (optimizer_run): only while the hand was tracked the frame before.
+	 */
+	HandScalar robust_scale = 0;
 	bool use_stability = false;
 	bool optimize_hand_size = true;
 	bool is_right = false;
