@@ -978,6 +978,21 @@ public:
 		updateRate(on ? "Room View shown" : "Room View hidden");
 	}
 
+	//! A game (SteamVR's scene application) started or ended (RunFrame thread).
+	void
+	setGame(bool on)
+	{
+		if (on == m_game) {
+			return;
+		}
+		m_game = on;
+		m_gameHidden = false; // a game's shown / hidden is that game's alone
+		if (on) {
+			m_wantFull = false; // the game starts as itself; SteamVR's shown event or the button opens the room
+		}
+		updateRate(on ? "a game started" : "the game ended");
+	}
+
 	/*!
 	 * The headset button went down, which toggles SteamVR's Room View (RunFrame thread). SteamVR sends
 	 * VREvent_RoomViewShown for scene apps only, "not for construct" (openvr_driver.h), so without a game the press is
@@ -1187,8 +1202,12 @@ private:
 		 * View 3D processing runs on through the game, kept drawing it: the room locked on however the dashboard toggled
 		 * it (2026-12-03 23:52-23:55). Not during an upload pause either (no pictures: black).
 		 */
-		m_roomMesh.setVisible(m_pauseUntilNs == 0 && (m_wantFull || (m_construct == Construct::On && !m_gameHidden) ||
-		                                              m_roomSetupUntilNs != 0));
+		// With a game running, SteamVR's setting for Room View without a game doesn't count: the game is shown as
+		// itself, the room only when SteamVR says it's shown for the game (or the headset button opens it). With the
+		// setting on as a game started, SteamVR drew Room View 3D around the game (2026-12-03 23:59:39).
+		m_roomMesh.setVisible(m_pauseUntilNs == 0 &&
+		                      (m_wantFull || (!m_game && m_construct == Construct::On && !m_gameHidden) ||
+		                       m_roomSetupUntilNs != 0));
 		// Room setup too: its own uploads on top of every picture overflowed the buffer (kSetupRate).
 		if (rate != Rate::None || m_pauseUntilNs != 0 || m_roomSetupUntilNs != 0) {
 			m_draining = false;
@@ -1525,6 +1544,7 @@ private:
 	Construct m_construct = Construct::Unknown; //!< (RunFrame thread)
 	bool m_constructSeen = false;               //!< (RunFrame thread) constructRoomView was called
 	bool m_gameHidden = false;                  //!< (RunFrame thread) a game's Room View is hidden
+	bool m_game = false;                        //!< (RunFrame thread) a game is running (setGame)
 	bool m_wantFull = false;             //!< (RunFrame thread) Room View open, as far as known
 	int64_t m_roomSetupUntilNs = 0;      //!< (RunFrame thread) room setup running until then; 0 = not
 	int64_t m_pauseUntilNs = 0;          //!< (RunFrame thread) pauseUploads until then; 0 = not
