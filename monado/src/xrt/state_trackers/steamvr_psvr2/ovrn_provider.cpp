@@ -260,7 +260,7 @@ public:
 				if (m_hmd) {
 					m_hmd->setSeeThrough(on);
 				}
-				log("ovrn: see-through %s\n", on ? "on (game paused, SteamVR renders less)" : "off");
+				log("ovrn: see-through %s\n", on ? "on (over the running game)" : "off");
 				continue;
 			}
 			/*
@@ -487,41 +487,26 @@ private:
 	{
 		const char *e = getenv("OVRN_SEE_THROUGH");
 		vr::IVRSettings *settings = vr::VRSettings();
-		std::string source, invalid;
-		// CAMERA=off (ovrn_settings.hpp): no camera for SteamVR, so its camera settings stay the user's own.
+		// OVRN_SEE_THROUGH=0: the driver's notes left alone too.
 		if ((e != nullptr && strcmp(e, "0") == 0) || settings == nullptr) {
 			return;
 		}
 		vr::EVRSettingsError err = vr::VRSettingsError_None;
 		const bool noted = settings->GetBool(kOwnSection, kSeeThroughNoteKey, &err) && err == vr::VRSettingsError_None;
-		if (no_camera || camera_mode(&source, &invalid) == CameraMode::Off) {
-			// A session that ended without Cleanup left ours in place: put the user's back now.
-			if (noted) {
-				m_seeThroughSet = true;
-				restoreSeeThroughSettings();
-			}
-			return;
+		(void)no_camera;
+		/*
+		 * SteamVR's camera settings are the user's alone (2026-12-04): the driver set the camera on, Room View 2D and
+		 * the opaque style for every session (from 2026-11-19), which changed how SteamVR shows its camera
+		 * everywhere (Room View without a game, in games, at the bounds), and its put-back could only restore what it
+		 * had noted, which an earlier session's leftover made ours. The headset button still toggles SteamVR's Room
+		 * View, in the user's style. What an earlier session (ended without Cleanup) left is put back once.
+		 */
+		if (noted) {
+			m_seeThroughSet = true;
+			restoreSeeThroughSettings();
 		}
-		for (const CameraSetting &c : kSeeThroughSettings) {
-			// The user's value, unless a previous session (ended without Cleanup) already noted it.
-			if (!noted) {
-				err = vr::VRSettingsError_None;
-				const int32_t v = c.is_bool ? (int32_t)settings->GetBool(vr::k_pch_Camera_Section, c.key, &err)
-				                            : settings->GetInt32(vr::k_pch_Camera_Section, c.key, &err);
-				const bool present = err == vr::VRSettingsError_None;
-				settings->SetBool(kOwnSection, savedKey(c.key, "_present").c_str(), present);
-				settings->SetInt32(kOwnSection, savedKey(c.key, "_value").c_str(), present ? v : 0);
-			}
-			if (c.is_bool) {
-				settings->SetBool(vr::k_pch_Camera_Section, c.key, c.ours != 0);
-			} else {
-				settings->SetInt32(vr::k_pch_Camera_Section, c.key, c.ours);
-			}
-		}
-		settings->SetBool(kOwnSection, kSeeThroughNoteKey, true);
-		m_seeThroughSet = true;
-		log("ovrn: see-through: the headset button shows the whole camera picture (SteamVR camera on, opaque view; "
-		    "your camera settings come back at shutdown; OVRN_SEE_THROUGH=0 leaves them alone)\n");
+		log("ovrn: see-through: the headset button toggles SteamVR's Room View; SteamVR's camera settings are yours "
+		    "(not changed)\n");
 	}
 
 	void

@@ -26,7 +26,8 @@
  * cameras: a sphere around each camera's position in raw space, rebuilt as the head moves; stage 2 replaces it with
  * the room's geometry, which stays put in that space.
  *
- * OVRN_ROOM_MESH: cone (default: see room_mesh_cone), follow (a sphere around each camera in raw space, 2 m: drawn only
+ * OVRN_ROOM_MESH: room (default: the cone at room size, fixed in the room, room_cone_scale), cone (the far cone, 11 m,
+ * following the cameras: see room_mesh_cone), follow (a sphere around each camera in raw space, 2 m: drawn only
  * half by SteamVR 2.19.6, test only), camera (a grid
  * over each camera's picture, read in raw space: test only), probe ( 15 s each, from when Room View 3D starts: sphere, sphere with the other
  * winding, a grid in front of the camera in OpenVR camera axes, the same in OpenCV camera axes), sphere, sphere-flip,
@@ -64,12 +65,16 @@ enum class RoomMeshShape
 	Camera,     //!< over the camera's own picture: each vertex on a pixel's ray (the lens model), OpenVR axes
 	Follow,     //!< a sphere around each camera's position in SteamVR's raw tracking space
 	Cone,       //!< a closed cone around each camera, the one shape SteamVR 2.19.6 draws whole (see room_mesh_cone)
+	Empty,      //!< every vertex at one point: no triangle covers a pixel (Room View off, RoomMesh::setVisible)
+	RoomCone,   //!< the cone at room size (2.5 m), fixed in the room once placed (room_cone_scale)
 };
 
 inline const char *
 room_mesh_shape_name(RoomMeshShape s)
 {
 	switch (s) {
+	case RoomMeshShape::Empty: return "empty (Room View off)";
+	case RoomMeshShape::RoomCone: return "room-size cone around each camera (2.5 m, fixed in the room)";
 	case RoomMeshShape::Sphere: return "sphere";
 	case RoomMeshShape::SphereFlip: return "sphere, other winding";
 	case RoomMeshShape::OpenVR: return "grid in front, OpenVR camera axes (-Z forward, +Y up)";
@@ -181,32 +186,60 @@ room_mesh_camera_grid(const CameraInfo &info, int cam, int w, int h, float dista
  * reads every second index as 0 and only the first half: per cell (r, c), i = r * W + c, of the first half of the cells,
  * the triangles (i, 0, i+1) and (i, 0, i+W+1), all fanning from vertex 0. Any other mesh comes out half drawn: the
  * black lower half with the saw-tooth edge in the headset frames. A SteamVR bug; this is the shape that survives it:
- * vertex 0 an apex far below the camera and every other vertex on one ring far above and around (column c at
- * 360 * c / (W-1) degrees, so the first and last close the ring), so every drawn fan is the same closed cone, more
+ * vertex 0 an apex far below the camera and the first row's other vertices on one ring far above and around (column
+ * c at 360 * (c-1) / (W-2) degrees, the first and last close the ring; the other rows at the apex, so each wedge is
+ * drawn once), so every drawn fan is the same closed cone, more
  * than 10 m from the camera everywhere (a far projection, as the 15 m test sphere that looked right). Ring order:
  * longitude decreasing, so each drawn triangle faces the camera the way the fans SteamVR drew from our sphere's top
  * pole did (normal check); the other order was culled whole (all-black headset frames, capture B15).
  */
 inline void
-room_mesh_cone(const Vec3 &c, int w, int h, float *out)
+room_mesh_cone(const Vec3 &c, int w, int h, float *out, double scale = 1.0)
 {
 	const double pi = 3.14159265358979323846;
-	const double apex_down = 30.0, ring_up = 52.0, ring_r = 30.0; // ring 60 degrees above the camera's horizon
+	// Ring 60 degrees above the camera's horizon; at scale 1 the cone is 11 m out at the camera's height.
+	const double apex_down = 30.0 * scale, ring_up = 52.0 * scale, ring_r = 30.0 * scale;
 	for (int r = 0; r < h; r++) {
 		for (int col = 0; col < w; col++) {
 			float *v = out + 3 * (size_t)(r * w + col);
-			if (r == 0 && col == 0) {
+			/*
+			 * Only the first row is the ring (columns 1..W-1, the first and last at the same longitude: 62 wedges);
+			 * vertex 0 and every other row are the apex, so the triangles they make have no area. With every row on the
+			 * ring, SteamVR's fans drew each wedge 46-48 times over (depth test off): every pixel of Room View 3D shaded
+			 * ~47 times a frame, its frames came late and SteamVR switched off wait-for-present for the session ("possible
+			 * display bug", 10 of 10 times Room View 3D was first drawn whole, 2026-12-03): jitter everywhere, the
+			 * dashboard too. Now each wedge is drawn once.
+			 */
+			if (r > 0 || col == 0) {
 				v[0] = (float)c.x;
 				v[1] = (float)(c.y - apex_down);
 				v[2] = (float)c.z;
 				continue;
 			}
-			const double lon = pi - 2.0 * pi * (double)col / (double)(w - 1);
+			const double lon = pi - 2.0 * pi * (double)(col - 1) / (double)(w - 2);
 			v[0] = (float)(c.x + ring_r * std::sin(lon));
 			v[1] = (float)(c.y + ring_up);
 			v[2] = (float)(c.z - ring_r * std::cos(lon));
 		}
 	}
+}
+
+/*!
+ * The room-size cone (RoomMeshShape::RoomCone): room_mesh_cone scaled to kRoomConeMetres out at the camera's height,
+ * the same directions covered (up to 60 degrees above the horizon). SteamVR projects each camera picture onto it and
+ * corrects for the head's movement as if the room were at that distance: the far cone (11-50 m) left everything
+ * nearer swimming as the head moved (head positions of 2026-12-02: objects at 1.5 m off by a p90 0.64-0.69 deg over a
+ * picture's 45 ms). From a camera 1.6 m up: walls 2.5 m (cone) / 2-3 m (a room), the floor 28 degrees down 2.4 / 3.4 m,
+ * 60 degrees down 3.1 / 1.85 m (the far cone: 11, ~23, ~30 m). A cone because only cones survive SteamVR's index
+ * reading (room_mesh_cone); one with its tip on the floor would either leave the view above ~2 degrees uncovered or
+ * pass 0.9 m from the cameras.
+ */
+inline constexpr double kRoomConeMetres = 2.5;
+
+inline double
+room_cone_scale()
+{
+	return kRoomConeMetres / (30.0 * 30.0 / 82.0); // room_mesh_cone at scale 1: 30 * 30 / (30 + 52) m out
 }
 
 /*!
@@ -237,7 +270,7 @@ public:
 		m_info = info;
 		m_placement = std::move(placement);
 		const char *mode = getenv("OVRN_ROOM_MESH");
-		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "cone";
+		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "room";
 		if (m_mode == "off") {
 			log("ovrn: room mesh for Room View 3D: off (OVRN_ROOM_MESH=off): Room View 3D stays black\n");
 			return false;
@@ -286,11 +319,30 @@ public:
 		m_handle = vr::k_ulInvalidPropertyContainer;
 	}
 
+	/*!
+	 * Whether Room View is on (camera pictures go to SteamVR): the shape while on, an empty mesh while off (loop).
+	 * Camera::updateRate calls it whenever the picture rate is decided.
+	 */
+	void
+	setVisible(bool on)
+	{
+		m_visible = on;
+	}
+
+	//! Whether the shape is offered (setVisible), for tests.
+	bool
+	visible() const
+	{
+		return m_visible.load();
+	}
+
 	//! For tests: the shape shown @p seconds after Room View 3D started, in mode @p mode.
 	static bool
 	shapeAt(const std::string &mode, double seconds, RoomMeshShape *out)
 	{
-		if (mode == "cone") {
+		if (mode == "room") {
+			*out = RoomMeshShape::RoomCone;
+		} else if (mode == "cone") {
 			*out = RoomMeshShape::Cone;
 		} else if (mode == "follow") {
 			*out = RoomMeshShape::Follow;
@@ -323,6 +375,8 @@ public:
 	static constexpr double kFollowStepMetres = 0.005;
 	//! Cone: a new mesh once a camera moved this far (10 m away: 5 cm is 0.3 degrees at most).
 	static constexpr double kConeStepMetres = 0.05;
+	//! Room cone: placed again once a camera is this far from where it was placed (one jump instead of one per 5 cm).
+	static constexpr double kRoomReplaceMetres = 1.5;
 	//! Tests: how many follow meshes were sent.
 	uint64_t
 	followSent() const
@@ -363,9 +417,21 @@ private:
 			distance = shape == RoomMeshShape::Sphere ? kFarMetres : m_distance;
 			draw = RoomMeshShape::Sphere;
 		}
-		if (draw == RoomMeshShape::Cone) {
+		if (draw == RoomMeshShape::Empty) {
+			// Every vertex at the camera: all triangles have no area, nothing is drawn whatever SteamVR does with it.
+			for (int c = 0; c < 2; c++) {
+				for (int i = 0; i < kW * kH; i++) {
+					f[(size_t)c * per + 3 * i + 0] = (float)m_at[c].x;
+					f[(size_t)c * per + 3 * i + 1] = (float)m_at[c].y;
+					f[(size_t)c * per + 3 * i + 2] = (float)m_at[c].z;
+				}
+			}
+		} else if (draw == RoomMeshShape::Cone) {
 			room_mesh_cone(m_at[0], kW, kH, f);
 			room_mesh_cone(m_at[1], kW, kH, f + per);
+		} else if (draw == RoomMeshShape::RoomCone) {
+			room_mesh_cone(m_at[0], kW, kH, f, room_cone_scale());
+			room_mesh_cone(m_at[1], kW, kH, f + per, room_cone_scale());
 		} else if (draw == RoomMeshShape::Follow) {
 			for (int c = 0; c < 2; c++) {
 				float *g = f + (size_t)c * per;
@@ -423,15 +489,33 @@ private:
 				log("ovrn: room mesh: SteamVR %s Room View 3D (processingMode %d)\n", on ? "started" : "stopped",
 				    on ? 1 : 0);
 			}
-			if (!on) {
+			if (!m_visible.load()) {
+				/*
+				 * Room View off (no camera pictures go to SteamVR): an empty mesh in place of the shape, whether SteamVR
+				 * runs Room View 3D right now or not, so the queue never holds a shape it could draw without pictures.
+				 * SteamVR went on drawing Room View 3D after Room View was switched off (22:51:36.9 -> 22:51:41.9) or
+				 * started it with Room View off and never stopped (22:36:01, 2026-12-03), and without pictures that was
+				 * black over its sky. Once per switch-off (and per SteamVR start or stop); the shape comes back when Room
+				 * View does.
+				 */
+				if (shown != (int)RoomMeshShape::Empty && write(RoomMeshShape::Empty)) {
+					shown = (int)RoomMeshShape::Empty;
+					log("ovrn: room mesh: Room View off, the mesh emptied (SteamVR's sky stays uncovered)\n");
+				}
 				continue;
+			}
+			if (!on) {
+				continue; // Room View on: the shape is written once SteamVR runs Room View 3D
+			}
+			if (shown == (int)RoomMeshShape::Empty) {
+				shown = -1; // Room View is back: the shape again
 			}
 			const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 			RoomMeshShape shape = RoomMeshShape::Sphere;
 			if (!shapeAt(m_mode, s, &shape)) {
 				shapeAt("sphere", 0, &shape);
 			}
-			if (shape == RoomMeshShape::Follow || shape == RoomMeshShape::Cone) {
+			if (shape == RoomMeshShape::Follow || shape == RoomMeshShape::Cone || shape == RoomMeshShape::RoomCone) {
 				Vec3 at[2];
 				if (!m_placement || !m_placement(at)) {
 					continue; // not tracked: the last mesh stays
@@ -443,7 +527,12 @@ private:
 					                                  (at[c].z - m_at[c].z) * (at[c].z - m_at[c].z)));
 				}
 				// The cone is far away: a new one only once a camera moved 5 cm (rare uploads); the sphere every 5 mm.
-				const double step = shape == RoomMeshShape::Cone ? kConeStepMetres : kFollowStepMetres;
+				// The room cone stays where it was placed (in the room: head movement is then corrected against it; a
+				// cone that followed the head jumped the picture at each move), until a camera is kRoomReplaceMetres
+				// away. The far cone and the test sphere follow.
+				const double step = shape == RoomMeshShape::RoomCone ? kRoomReplaceMetres
+				                    : shape == RoomMeshShape::Cone   ? kConeStepMetres
+				                                                     : kFollowStepMetres;
 				if ((int)shape == shown && moved < step) {
 					continue;
 				}
@@ -486,6 +575,7 @@ private:
 	steamvr::FrameQueue *m_queue = nullptr;
 	steamvr::Paths *m_paths = nullptr;
 	vr::PropertyContainerHandle_t m_handle = vr::k_ulInvalidPropertyContainer;
+	std::atomic<bool> m_visible{false}; //!< setVisible
 	std::string m_mode;
 	CameraInfo m_info;
 	Placement m_placement;

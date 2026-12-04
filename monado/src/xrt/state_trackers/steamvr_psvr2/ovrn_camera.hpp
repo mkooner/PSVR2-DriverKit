@@ -54,6 +54,71 @@
 
 namespace ovrn {
 
+/*!
+ * One helper thread that runs a job while the caller does its own share (Camera::decode: one camera each). run() then
+ * wait(), from one thread at a time.
+ */
+class DecodeHelper
+{
+public:
+	DecodeHelper() : m_thread([this] { loop(); }) {}
+	~DecodeHelper()
+	{
+		{
+			std::lock_guard<std::mutex> l(m_mutex);
+			m_quit = true;
+		}
+		m_cv.notify_all();
+		m_thread.join();
+	}
+	DecodeHelper(const DecodeHelper &) = delete;
+	DecodeHelper &operator=(const DecodeHelper &) = delete;
+
+	void
+	run(std::function<void()> job)
+	{
+		{
+			std::lock_guard<std::mutex> l(m_mutex);
+			m_job = std::move(job);
+			m_done = false;
+		}
+		m_cv.notify_all();
+	}
+
+	void
+	wait()
+	{
+		std::unique_lock<std::mutex> l(m_mutex);
+		m_cv.wait(l, [this] { return m_done; });
+	}
+
+private:
+	void
+	loop()
+	{
+		std::unique_lock<std::mutex> l(m_mutex);
+		while (true) {
+			m_cv.wait(l, [this] { return m_quit || m_job; });
+			if (m_quit) {
+				return;
+			}
+			std::function<void()> job = std::move(m_job);
+			m_job = nullptr;
+			l.unlock();
+			job();
+			l.lock();
+			m_done = true;
+			m_cv.notify_all();
+		}
+	}
+
+	std::mutex m_mutex;
+	std::condition_variable m_cv;
+	std::function<void()> m_job;
+	bool m_done = true, m_quit = false;
+	std::thread m_thread;
+};
+
 class Camera final : public vr::IVRCameraComponent
 {
 public:
@@ -533,25 +598,34 @@ public:
 		 * brightened once (not per pixel), and its 16 pixels are picked with one byte shuffle where the CPU has
 		 * SSSE3 (else one by one).
 		 */
+		// The two cameras at once (the right one on a helper thread): half the time to SteamVR (2026-12-03: decode
+		// and hand-over 1.7-1.85 ms median of a picture's 17-18 ms age at hand-over).
+		m_decodeHelper.run([&] { decodeCamera(pair, nv12, 1); });
+		decodeCamera(pair, nv12, 0);
+		memset(nv12 + (size_t)m_w * m_h, 128, (size_t)m_w * m_h / 2);
+		m_decodeHelper.wait();
+	}
+
+	//! One camera's image of the pair into its half of the NV12 frame (decode).
+	void
+	decodeCamera(const uint8_t *pair, uint8_t *nv12, int cam) const
+	{
 		static const bool shuffle = has_ssse3();
 		const uint32_t h = m_info.height;
 		const uint32_t ow = m_info.width / m_scale; // one camera's width in the delivered frame
 		const size_t row_bytes = (kStride / 4) * 8;
 		const size_t image_bytes = (size_t)kStride * h / 2;
-		for (int cam = 0; cam < 2; cam++) {
-			const uint8_t *src = pair + cam * image_bytes;
-			for (uint32_t by = 0; by < h / 4; by++) {
-				uint8_t *out = nv12 + (size_t)(by * 4 / m_scale) * m_w + cam * ow;
+		const uint8_t *src = pair + cam * image_bytes;
+		for (uint32_t by = 0; by < h / 4; by++) {
+			uint8_t *out = nv12 + (size_t)(by * 4 / m_scale) * m_w + cam * ow;
 #if defined(__x86_64__) || defined(__i386__)
-				if (shuffle) {
-					decode_row_ssse3(src + by * row_bytes, out);
-					continue;
-				}
-#endif
-				decode_row_plain(src + by * row_bytes, out);
+			if (shuffle) {
+				decode_row_ssse3(src + by * row_bytes, out);
+				continue;
 			}
+#endif
+			decode_row_plain(src + by * row_bytes, out);
 		}
-		memset(nv12 + (size_t)m_w * m_h, 128, (size_t)m_w * m_h / 2);
 	}
 
 	/*!
@@ -904,6 +978,18 @@ public:
 		updateRate(on ? "Room View shown" : "Room View hidden");
 	}
 
+	//! A game (SteamVR's scene application) started or ended (RunFrame thread).
+	void
+	setGame(bool on)
+	{
+		if (on == m_game) {
+			return;
+		}
+		m_game = on;
+		m_gameHidden = false; // (the picture rate on a SteamVR that aborts only)
+		updateRate(on ? "a game started" : "the game ended");
+	}
+
 	/*!
 	 * The headset button went down, which toggles SteamVR's Room View (RunFrame thread). SteamVR sends
 	 * VREvent_RoomViewShown for scene apps only, "not for construct" (openvr_driver.h), so without a game the press is
@@ -1099,13 +1185,27 @@ private:
 	updateRate(const char *why)
 	{
 		Rate rate = Rate::None;
-		if (m_pauseUntilNs != 0) {
+		if (!m_protect) {
+			/*
+			 * A SteamVR that doesn't abort on a full transfer buffer (2.19.5 on) gets every picture while the camera
+			 * runs: when it shows them is SteamVR's alone. Gating them by our own reading of Room View's state put the
+			 * driver's guesses in SteamVR's way (2026-12-04).
+			 */
+			rate = Rate::Full;
+		} else if (m_pauseUntilNs != 0) {
 			rate = Rate::None;
 		} else if (m_wantFull || (m_construct == Construct::On && !m_gameHidden)) {
 			rate = m_roomSetupUntilNs != 0 ? Rate::Reduced : Rate::Full;
 		} else if (m_construct != Construct::Off) {
 			rate = Rate::Reduced;
 		}
+		/*
+		 * Room View 3D's shape follows SteamVR's own Room View state, nothing of ours: with a game, SteamVR's shown /
+		 * hidden events for it (m_wantFull, its last word kept: no event says it changes when a game starts or ends);
+		 * without one, its Room View setting, or the headset button's toggle, which SteamVR sends no event for
+		 * without a game (openvr_driver.h). Without a picture (an upload pause) nothing: black.
+		 */
+		m_roomMesh.setVisible(m_pauseUntilNs == 0 && (m_wantFull || (!m_game && m_construct == Construct::On)));
 		// Room setup too: its own uploads on top of every picture overflowed the buffer (kSetupRate).
 		if (rate != Rate::None || m_pauseUntilNs != 0 || m_roomSetupUntilNs != 0) {
 			m_draining = false;
@@ -1215,9 +1315,14 @@ private:
 		if (size < need) {
 			return;
 		}
+		const int64_t arrived = now_ns();
 		std::lock_guard<std::mutex> l(m_inMutex);
+		if (m_haveIn) {
+			m_inReplaced++; // the worker hadn't taken the previous pair yet
+		}
 		m_in.assign(pair, pair + need);
 		m_inExposureNs = exposure_ns;
+		m_inArrivedNs = arrived;
 		m_haveIn = true;
 		m_cv.notify_one();
 	}
@@ -1227,7 +1332,7 @@ private:
 	{
 		std::vector<uint8_t> pair;
 		while (true) {
-			int64_t exposure = 0;
+			int64_t exposure = 0, arrived = 0;
 			{
 				std::unique_lock<std::mutex> l(m_inMutex);
 				m_cv.wait(l, [&] { return m_haveIn || !m_running.load(); });
@@ -1236,10 +1341,13 @@ private:
 				}
 				pair.swap(m_in);
 				exposure = m_inExposureNs;
+				arrived = m_inArrivedNs;
 				m_haveIn = false;
 			}
 			if (deliveryCheck(exposure)) {
+				const int64_t picked = now_ns();
 				deliver(pair.data(), exposure);
+				noteAges(exposure, arrived, picked, now_ns());
 			}
 		}
 	}
@@ -1320,6 +1428,85 @@ private:
 		}
 	}
 
+	/*!
+	 * Picture ages (worker thread), logged every 10 s while pictures go to SteamVR: SteamVR places each picture with the
+	 * head pose at its exposure, which it gets by predicting back from the newest pose with its velocity
+	 * (vrcompositor calls IVRSystem::GetDeviceToAbsoluteTrackingPose(raw, -age), 2.19.6, 0x2c87ba). That guess is
+	 * off when the head speeds up or slows down, by more the older the picture (head tracking recordings of
+	 * 2026-12-02: picture-to-picture change p99 0.7-0.9 deg 45 ms back, 1.0-1.2 deg 60 ms back): the Room View
+	 * shake. Every stage the driver adds is measured here: exposure -> USB transfer done -> worker -> handed over.
+	 */
+	void
+	noteAges(int64_t exposure, int64_t arrived, int64_t picked, int64_t done)
+	{
+		m_ageArrive.push_back((arrived - exposure) / 1e6);
+		m_ageWait.push_back((picked - arrived) / 1e6);
+		m_ageWork.push_back((done - picked) / 1e6);
+		m_ageDone.push_back((done - exposure) / 1e6);
+		if (m_agesSinceNs == 0) {
+			m_agesSinceNs = done;
+		}
+		if (done - m_agesSinceNs < age_log_interval_ns) {
+			return;
+		}
+		auto pct = [](std::vector<double> v, double q) {
+			std::sort(v.begin(), v.end());
+			return v[std::min(v.size() - 1, (size_t)(q * (double)v.size()))];
+		};
+		int replaced = 0;
+		{
+			std::lock_guard<std::mutex> l(m_inMutex);
+			replaced = m_inReplaced;
+			m_inReplaced = 0;
+		}
+		char line[512];
+		snprintf(line, sizeof(line),
+		         "ovrn: camera pictures (%.0f s): %zu to SteamVR, %d replaced before the worker took them; age (ms) "
+		         "when the USB transfer finished median %.2f p99 %.2f, waiting for the worker %.2f / %.2f, decode and "
+		         "hand-over %.2f / %.2f, at hand-over %.2f / %.2f\n",
+		         (done - m_agesSinceNs) / 1e9, m_ageDone.size(), replaced, pct(m_ageArrive, 0.5),
+		         pct(m_ageArrive, 0.99), pct(m_ageWait, 0.5), pct(m_ageWait, 0.99), pct(m_ageWork, 0.5),
+		         pct(m_ageWork, 0.99), pct(m_ageDone, 0.5), pct(m_ageDone, 0.99));
+		log("%s", line);
+		{
+			std::lock_guard<std::mutex> l(m_inMutex);
+			m_lastAgeLine = line;
+			m_lastAgeAtHandoverMs = pct(m_ageDone, 0.5);
+		}
+		m_ageArrive.clear();
+		m_ageWait.clear();
+		m_ageWork.clear();
+		m_ageDone.clear();
+		m_agesSinceNs = done;
+	}
+
+	std::vector<double> m_ageArrive, m_ageWait, m_ageWork, m_ageDone; //!< (worker thread) noteAges
+	int64_t m_agesSinceNs = 0;
+	std::string m_lastAgeLine;            //!< (m_inMutex) tests
+	double m_lastAgeAtHandoverMs = NAN;   //!< (m_inMutex) tests
+
+public:
+	//! For tests: whether Room View 3D's shape is offered to SteamVR now.
+	bool
+	roomMeshVisible() const
+	{
+		return m_roomMesh.visible();
+	}
+	//! How often the picture ages are logged (tests shorten it).
+	int64_t age_log_interval_ns = 10000000000LL;
+	//! For tests: the last picture-age line and its median age at hand-over (ms).
+	std::string
+	lastAgeLine(double *age_ms = nullptr)
+	{
+		std::lock_guard<std::mutex> l(m_inMutex);
+		if (age_ms != nullptr) {
+			*age_ms = m_lastAgeAtHandoverMs;
+		}
+		return m_lastAgeLine;
+	}
+
+private:
+
 	Backend *const m_backend;
 	const CameraInfo m_info;
 	bool m_noImagesLogged = false; //!< (m_controlMutex)
@@ -1328,6 +1515,7 @@ private:
 	size_t m_frameBytes = 0;
 	uint8_t m_lut[256];
 	float m_gamma = 0.5f;
+	mutable DecodeHelper m_decodeHelper; //!< decode: the second camera
 
 	steamvr::FrameQueue *m_queue = nullptr;
 	steamvr::Paths *m_paths = nullptr;
@@ -1354,6 +1542,7 @@ private:
 	Construct m_construct = Construct::Unknown; //!< (RunFrame thread)
 	bool m_constructSeen = false;               //!< (RunFrame thread) constructRoomView was called
 	bool m_gameHidden = false;                  //!< (RunFrame thread) a game's Room View is hidden
+	bool m_game = false;                        //!< (RunFrame thread) a game is running (setGame)
 	bool m_wantFull = false;             //!< (RunFrame thread) Room View open, as far as known
 	int64_t m_roomSetupUntilNs = 0;      //!< (RunFrame thread) room setup running until then; 0 = not
 	int64_t m_pauseUntilNs = 0;          //!< (RunFrame thread) pauseUploads until then; 0 = not
@@ -1376,6 +1565,8 @@ private:
 	std::condition_variable m_cv;
 	std::vector<uint8_t> m_in;
 	int64_t m_inExposureNs = 0;
+	int64_t m_inArrivedNs = 0; //!< when onImage got the pair (USB thread)
+	int m_inReplaced = 0;       //!< pairs replaced before the worker took them (m_inMutex)
 	bool m_haveIn = false;
 
 	std::mutex m_frameMutex; //!< the published frame

@@ -68,7 +68,11 @@ extern "C" {
 #include "psvr2_interface.h"
 
 
-#define NUM_CAM_XFERS 1
+/*
+ * Camera transfers in flight. Two, so the headset can always send the next picture at once: with one, each was
+ * resubmitted only at the end of img_xfer_cb, after the recorder, hand tracking's copy and every consumer (2026-12-03).
+ */
+#define NUM_CAM_XFERS 2
 
 #define PSVR2_TRACE(p, ...) U_LOG_XDEV_IFL_T(&p->base, p->log_level, __VA_ARGS__)
 #define PSVR2_TRACE_HEX(p, data, data_size) U_LOG_XDEV_IFL_T_HEX(&p->base, p->log_level, data, data_size)
