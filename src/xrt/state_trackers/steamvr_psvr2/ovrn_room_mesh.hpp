@@ -65,7 +65,7 @@ enum class RoomMeshShape
 	Camera,     //!< over the camera's own picture: each vertex on a pixel's ray (the lens model), OpenVR axes
 	Follow,     //!< a sphere around each camera's position in SteamVR's raw tracking space
 	Cone,       //!< a closed cone around each camera, the one shape SteamVR 2.19.6 draws whole (see room_mesh_cone)
-	Empty,      //!< every vertex at one point: no triangle covers a pixel (Room View off, RoomMesh::setVisible)
+	Empty,      //!< every vertex at one point: no triangle covers a pixel (SteamVR not running Room View 3D)
 	RoomCone,   //!< the cone at room size (2.5 m), fixed in the room once placed (room_cone_scale)
 };
 
@@ -320,8 +320,8 @@ public:
 	}
 
 	/*!
-	 * Whether Room View is on (camera pictures go to SteamVR): the shape while on, an empty mesh while off (loop).
-	 * Camera::updateRate calls it whenever the picture rate is decided.
+	 * Whether camera pictures go to SteamVR: the shape is written while they do and SteamVR runs Room View 3D, the
+	 * empty mesh otherwise (loop). Camera::updateRate calls it whenever the picture rate is decided.
 	 */
 	void
 	setVisible(bool on)
@@ -489,26 +489,24 @@ private:
 				log("ovrn: room mesh: SteamVR %s Room View 3D (processingMode %d)\n", on ? "started" : "stopped",
 				    on ? 1 : 0);
 			}
-			if (!m_visible.load()) {
-				/*
-				 * Room View off (no camera pictures go to SteamVR): an empty mesh in place of the shape, whether SteamVR
-				 * runs Room View 3D right now or not, so the queue never holds a shape it could draw without pictures.
-				 * SteamVR went on drawing Room View 3D after Room View was switched off (22:51:36.9 -> 22:51:41.9) or
-				 * started it with Room View off and never stopped (22:36:01, 2026-12-03), and without pictures that was
-				 * black over its sky. Once per switch-off (and per SteamVR start or stop); the shape comes back when Room
-				 * View does.
-				 */
+			/*
+			 * The shape exactly while SteamVR runs Room View 3D (its processingMode: it does so only while it draws Room
+			 * View 3D, for Room View, for its view before the headset is tracked, or at the bounds; vrcompositor 2.19.6
+			 * 0x262ba8 -> 0x2c9140) and camera pictures go to SteamVR; the empty mesh otherwise, so a shape it could
+			 * draw after stopping (22:51:36.9 -> 22:51:41.9, 2026-12-03) never covers its sky. When to show the room is
+			 * SteamVR's alone: an empty mesh while it ran Room View 3D at the start of a direct-mode session, before
+			 * the headset was tracked (2026-12-04 01:29:57-01:30:03), left an empty room in place of its sky.
+			 */
+			if (!on || !m_visible.load()) {
 				if (shown != (int)RoomMeshShape::Empty && write(RoomMeshShape::Empty)) {
 					shown = (int)RoomMeshShape::Empty;
-					log("ovrn: room mesh: Room View off, the mesh emptied (SteamVR's sky stays uncovered)\n");
+					log("ovrn: room mesh: %s, the mesh emptied (SteamVR's sky stays uncovered)\n",
+					    !on ? "SteamVR isn't running Room View 3D" : "no camera pictures go to SteamVR");
 				}
 				continue;
 			}
-			if (!on) {
-				continue; // Room View on: the shape is written once SteamVR runs Room View 3D
-			}
 			if (shown == (int)RoomMeshShape::Empty) {
-				shown = -1; // Room View is back: the shape again
+				shown = -1; // SteamVR runs Room View 3D with pictures: the shape again
 			}
 			const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 			RoomMeshShape shape = RoomMeshShape::Sphere;
