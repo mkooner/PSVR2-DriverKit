@@ -770,12 +770,56 @@ log_joints(struct HandTracking *hgt, int hand, const Eigen::Array<float, 3, 21> 
 	detection_log("%s\n", line);
 }
 
+/*!
+ * Disputed joints (MERCURY_JOINT_DISPUTE, default on, 0: off): a joint whose two cameras' rays meet far from where
+ * tracking predicted it is one the cameras don't agree on (mostly a finger hidden behind the others from one camera:
+ * in the worst 10 % of frames of the 235359 replay the little finger's meeting point was 12-19 cm off, the middle
+ * finger's 3-5 cm, 2026-12-04), and fitting both cameras' readings of it swung the whole hand ("steady in some spots,
+ * then the whole hand shakes"). Its weight in both cameras fades toward 0.2 over ~150 ms while it stays disputed and
+ * comes back the same way: never switched per frame (per-frame weights made the drawn hand twitch: robust loss,
+ * MERCURY_FINGER_TRUST, a per-camera check, all 2026-12-04).
+ */
+static void
+update_disputes(struct HandTracking *hgt, int hand)
+{
+	static const bool on = [] {
+		const char *e = getenv("MERCURY_JOINT_DISPUTE");
+		return !(e != nullptr && strcmp(e, "0") == 0);
+	}();
+	float *w = hgt->dispute_w[hand];
+	const uint64_t now = hgt->current_frame_timestamp;
+	if (!on || !hgt->last_frame_hand_detected[hand] || hgt->dispute_ns[hand] == 0 || now <= hgt->dispute_ns[hand]) {
+		for (int i = 0; i < 21; i++) {
+			w[i] = 1.0f;
+		}
+		hgt->dispute_ns[hand] = on ? now : 0;
+		return;
+	}
+	const float dt = std::min(0.1f, (float)(now - hgt->dispute_ns[hand]) * 1e-9f);
+	hgt->dispute_ns[hand] = now;
+	const float a = 1.0f - std::exp(-dt / 0.15f);
+	for (int i = 0; i < 21; i++) {
+		const Meeting &m = hgt->stereo[hand][i];
+		float target = 1.0f;
+		if (m.valid) {
+			const Eigen::Vector3f pred = hgt->pose_predicted_keypoints[hand].matrix().col(i);
+			const float dev = (Eigen::Vector3f(m.p[0], m.p[1], m.p[2]) - pred).norm();
+			if (dev > 0.04f) {
+				const float x = (dev - 0.04f) / 0.04f;
+				target = std::max(0.2f, 1.0f / (1.0f + x * x));
+			}
+		}
+		w[i] += (target - w[i]) * a;
+	}
+}
+
 //! How much each camera's joints count this frame (hg_joint_trust.hpp).
 static void
 weigh_joints(struct HandTracking *hgt, int hand)
 {
 	one_frame_one_view(&views)[2] = hgt->keypoint_outputs[hand].views;
 	const bool both = views[0].active && views[1].active;
+	update_disputes(hgt, hand);
 	for (int v = 0; v < 2; v++) {
 		const bool mercury = hgt->from_mercury[hand][v];
 		float all = 1.0f;
@@ -790,6 +834,7 @@ weigh_joints(struct HandTracking *hgt, int hand)
 			vec2_5 &kp = views[v].keypoints_in_scaled_stereographic[i];
 			const Meeting &m = hgt->stereo[hand][i];
 			kp.confidence_xy *= all * (trust && both && !mercury && m.valid ? JointTrust::agreement(m.miss) : 1.0f);
+			kp.confidence_xy *= hgt->dispute_w[hand][i];
 		}
 	}
 }
