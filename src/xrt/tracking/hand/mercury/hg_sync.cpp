@@ -243,9 +243,8 @@ back_project(struct HandTracking *hgt,              //
 			}
 		}
 
-		// in 2D camera space... normalized?
-		// TODO these stay uninitialized if the point is already considered "invalid" - probable UB later
-		xrt_vec2 keypoints_global[21];
+		// in 2D camera space... normalized? Zeroed: a point already invalid isn't projected (and isn't boxed below).
+		xrt_vec2 keypoints_global[21] = {};
 
 		for (int i = 0; i < 21; i++) {
 			invalid[i] =
@@ -266,10 +265,21 @@ back_project(struct HandTracking *hgt,              //
 		if (num_outside != NULL) {
 			num_outside[view_idx] = std::count(std::begin(invalid), std::end(invalid), true);
 
-			xrt_vec2 min = keypoints_global[0];
-			xrt_vec2 max = keypoints_global[0];
+			/*
+			 * The box around the valid points only: an invalid one (behind the camera, never projected) used to go
+			 * in uninitialised (2026-12-04 audit); with too many invalid the region isn't found anyway.
+			 */
+			int first = 0;
+			while (first < 20 && invalid[first]) {
+				first++;
+			}
+			xrt_vec2 min = keypoints_global[first];
+			xrt_vec2 max = keypoints_global[first];
 
 			for (int i = 0; i < 21; i++) {
+				if (invalid[i]) {
+					continue;
+				}
 				xrt_vec2 &pt = keypoints_global[i];
 				min.x = fmin(pt.x, min.x);
 				min.y = fmin(pt.y, min.y);
@@ -813,6 +823,9 @@ check_tracks(struct HandTracking *hgt)
 			} else {
 				p.valid = false;
 				hgt->mp_filter[hand][view].reset();
+				// Not this hand's marks: out of this frame's fit too (until 2026-12-04 only MediaPipe's own state was
+				// cleared and the other object's 21 points were still fitted, pulling the hand toward it).
+				hgt->keypoint_outputs[hand].views[view].active = false;
 				if (t_hand_diag_on()) {
 					struct t_hand_diag_rec r = {};
 					r.kind = T_HAND_DIAG_EVENT;
@@ -1743,6 +1756,11 @@ HandTracking::cCallbackProcess(struct t_hand_tracking_sync *ht_sync,
 					    &tip);
 					r.a[0] = wrist.position.x, r.a[1] = wrist.position.y, r.a[2] = wrist.position.z;
 					r.b[0] = tip.position.x, r.b[1] = tip.position.y, r.b[2] = tip.position.z;
+					struct xrt_pose knuckle;
+					math_pose_transform(
+					    hp, &sets[hand]->values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_PROXIMAL].relation.pose,
+					    &knuckle);
+					r.c[0] = knuckle.position.x, r.c[1] = knuckle.position.y, r.c[2] = knuckle.position.z;
 					r.q[0] = wrist.orientation.x, r.q[1] = wrist.orientation.y;
 					r.q[2] = wrist.orientation.z, r.q[3] = wrist.orientation.w;
 				}

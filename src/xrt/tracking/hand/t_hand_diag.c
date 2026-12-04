@@ -173,13 +173,13 @@ header(FILE *f, const char *reason, int64_t trigger, uint64_t lost)
 	fprintf(f, "# capture: frame_ms = USB arrival, aux = the headset's exposure stamp (raw 32-bit us * 1000), flags 1 = "
 	           "taken (0 = dropped, worker busy)\n");
 	fprintf(f, "# frame (Mercury, before filters): flags 1 found, 2 view 0 marks, 4 view 1 marks; a = wrist, b = index "
-	           "tip in camera 0 (m); f0/f1 MediaPipe presence per view (-1 none), f2 reprojection error, f3 frame ms; "
+	           "tip, c = index knuckle in camera 0 (m); f0/f1 MediaPipe presence per view (-1 none), f2 reprojection error, f3 frame ms; "
 	           "code = Mercury's note (4 chars)\n");
 	fprintf(f, "# result (published, after filter and glide): flags 1 filter gate fired (previous pose returned), 2 "
-	           "older than the stored result, 4 held (hand lost); a = wrist, b = index tip in the room (m), q = wrist "
+	           "older than the stored result, 4 held (hand lost); a = wrist, b = index tip, c = index knuckle in the room (m), q = wrist "
 	           "orientation; f0 age ms at publication; aux = query time (ms, relative)\n");
 	fprintf(f, "# event: code 1 = MediaPipe view rejected (not on the track's hand)\n");
-	fprintf(f, "t_ms,kind,hand,view,flags,code,frame_ms,aux,ax,ay,az,bx,by,bz,qx,qy,qz,qw,f0,f1,f2,f3\n");
+	fprintf(f, "t_ms,kind,hand,view,flags,code,frame_ms,aux,ax,ay,az,bx,by,bz,cx,cy,cz,qx,qy,qz,qw,f0,f1,f2,f3\n");
 }
 
 static void
@@ -195,10 +195,12 @@ row(FILE *f, const struct t_hand_diag_rec *r, int64_t trigger)
 		snprintf(code, sizeof(code), "%d", r->code);
 	}
 	const double aux = r->kind == T_HAND_DIAG_RESULT ? (double)(r->aux_ns - trigger) / 1e6 : (double)r->aux_ns;
-	fprintf(f, "%.3f,%s,%d,%d,%u,%s,%.3f,%.3f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,%.3f\n",
+	fprintf(f,
+	        "%.3f,%s,%d,%d,%u,%s,%.3f,%.3f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.3f,%.3f,%.3f,"
+	        "%.3f\n",
 	        (double)(r->now_ns - trigger) / 1e6, kind_name(r->kind), r->hand, r->view, r->flags, code,
-	        (double)(r->frame_ns - trigger) / 1e6, aux, r->a[0], r->a[1], r->a[2], r->b[0], r->b[1], r->b[2], r->q[0],
-	        r->q[1], r->q[2], r->q[3], r->f[0], r->f[1], r->f[2], r->f[3]);
+	        (double)(r->frame_ns - trigger) / 1e6, aux, r->a[0], r->a[1], r->a[2], r->b[0], r->b[1], r->b[2], r->c[0],
+	        r->c[1], r->c[2], r->q[0], r->q[1], r->q[2], r->q[3], r->f[0], r->f[1], r->f[2], r->f[3]);
 }
 
 static void
