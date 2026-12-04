@@ -1111,6 +1111,8 @@ TEST_CASE("ovrn camera: undistortion table, fitted model vs the camera's own (OV
 			}
 			map += '\n';
 		}
+		printf("camera %u intrinsics: w %u h %u fx %.6f fy %.6f cx %.6f cy %.6f ftheta %.9g %.9g %.9g %.9g\n", id, w, h, fx,
+		       fy, cxt, cy, ft[0], ft[1], ft[2], ft[3]);
 		printf("camera %u: FTheta fit rms %.2f px; table %dx%d: both usable %d, ours lost where the camera sees %d, "
 		       "outside the camera %d; worst disagreement %.1f px\n%s",
 		       id, rms, N, N, both_in, ours_out_true_in, true_out, worst, map.c_str());

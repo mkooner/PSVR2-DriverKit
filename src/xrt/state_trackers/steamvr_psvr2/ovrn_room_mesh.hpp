@@ -396,6 +396,16 @@ private:
 				m_at[1] = at[1];
 				if (write(shape)) {
 					m_followSent++;
+					// With the Room View capture: how many meshes went out in the last second.
+					static const bool capture = getenv("OVRN_ROOM_VIEW_CAPTURE") != nullptr;
+					const auto tnow = std::chrono::steady_clock::now();
+					if (capture && tnow - m_rateSince >= std::chrono::seconds(1)) {
+						log("ovrn: room mesh: %llu meshes sent in the last %.1f s\n",
+						    (unsigned long long)(m_followSent - m_rateCount),
+						    std::chrono::duration<double>(tnow - m_rateSince).count());
+						m_rateSince = tnow;
+						m_rateCount = m_followSent;
+					}
 					if (shown != (int)shape) {
 						log("ovrn: room mesh: showing %s at %.1f m (camera 0 at %.2f %.2f %.2f)\n",
 						    room_mesh_shape_name(shape), m_distance, at[0].x, at[0].y, at[0].z);
@@ -426,6 +436,8 @@ private:
 	Placement m_placement;
 	Vec3 m_at[2] = {};
 	std::atomic<uint64_t> m_followSent{0};
+	std::chrono::steady_clock::time_point m_rateSince{};
+	uint64_t m_rateCount = 0;
 	float m_distance = 2.0f;
 	float m_lastDistance = 2.0f;
 	uint64_t m_id = 0;
