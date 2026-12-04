@@ -308,14 +308,14 @@ TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
 		CHECK(fake.get(FakeSteamVR::kQueue, "meshHeight", vr::k_unInt32PropertyTag, &h));
 		CHECK(w == RoomMesh::kW);
 		CHECK(h == RoomMesh::kH);
-		// Room View off at the start: the empty mesh at once, before SteamVR asks (processingMode 1).
+		// No pictures offered and SteamVR not running Room View 3D at the start: the empty mesh at once.
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
 		REQUIRE(fake.read(&last, &r));
 		CHECK(r.id == 1);
 		CHECK(r.left[0] == r.left[3 * 100]); // every vertex at one point
 		mesh.setVisible(true); // Room View on (Camera::updateRate)
 		std::this_thread::sleep_for(std::chrono::milliseconds(200));
-		CHECK_FALSE(fake.read(&last, &r)); // Room View on but SteamVR not asking yet: nothing new
+		CHECK_FALSE(fake.read(&last, &r)); // pictures offered but SteamVR not running Room View 3D: nothing new
 		fake.setProcessing(1);
 		bool got = false;
 		for (int i = 0; i < 30 && !got; i++) {
@@ -331,17 +331,21 @@ TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
 		// The same mesh isn't sent again; after a stop and a new start it is (a new id).
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
 		CHECK_FALSE(fake.read(&last, &r));
+		// SteamVR stops: the empty mesh at once, so no shape is left that it could draw over its sky.
 		fake.setProcessing(0);
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
-		mesh.setVisible(true); // Room View on (Camera::updateRate)
-	fake.setProcessing(1);
+		REQUIRE(fake.read(&last, &r));
+		CHECK(r.id == 3);
+		CHECK(r.left[0] == r.left[3 * 100]); // every vertex at one point
+		fake.setProcessing(1);
 		got = false;
 		for (int i = 0; i < 30 && !got; i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
 			got = fake.read(&last, &r);
 		}
 		CHECK(got);
-		CHECK(r.id == 3);
+		CHECK(r.id == 4);
+		CHECK(len(&r.left[0]) == Catch::Approx(2.0).margin(1e-4));
 	}
 	CHECK(fake.destroyed == 1); // the queue is taken away at stop
 	unsetenv("OVRN_ROOM_MESH");
@@ -573,7 +577,7 @@ TEST_CASE("room mesh: the cone survives SteamVR's 16-bit reading of its index bu
 	}
 }
 
-TEST_CASE("room mesh: with Room View off SteamVR gets an empty mesh (its sky stays uncovered), the shape when on")
+TEST_CASE("room mesh: with no camera pictures going to SteamVR it gets an empty mesh (its sky stays uncovered)")
 {
 	setenv("OVRN_ROOM_MESH", "cone", 1);
 	FakeSteamVR fake;
@@ -603,24 +607,25 @@ TEST_CASE("room mesh: with Room View off SteamVR gets an empty mesh (its sky sta
 		}
 		return !v.empty();
 	};
-	// Room View off from the start: the queue gets the empty mesh before SteamVR runs Room View 3D at all.
+	// No pictures from the start: the queue gets the empty mesh before SteamVR runs Room View 3D at all.
 	REQUIRE(wait_mesh());
 	CHECK(empty(r.left));
 	CHECK(empty(r.right));
-	// SteamVR starts Room View 3D by itself while Room View is off (2026-12-03 20:43:18, 22:36:01): still empty.
+	// SteamVR runs Room View 3D without pictures going (a SteamVR that aborts, Room View closed): still empty, as a
+	// shape would be black (2026-12-03 20:43:18, 22:36:01).
 	fake.setProcessing(1);
 	if (wait_mesh()) {
 		CHECK(empty(r.left));
 		CHECK(empty(r.right));
 	}
 	std::this_thread::sleep_for(std::chrono::milliseconds(150));
-	CHECK_FALSE(fake.read(&last, &r)); // once per switch-off
-	// Room View on: the cone.
+	CHECK_FALSE(fake.read(&last, &r)); // once
+	// Pictures go: the cone, as SteamVR runs Room View 3D.
 	mesh.setVisible(true);
 	REQUIRE(wait_mesh());
 	CHECK_FALSE(empty(r.left));
 	CHECK(std::fabs(r.left[1] - 1.6f) > 10.0f); // the cone's apex, 30 m below
-	// Off again while SteamVR goes on drawing: empty again.
+	// Pictures stop while SteamVR goes on: empty again.
 	mesh.setVisible(false);
 	REQUIRE(wait_mesh());
 	CHECK(empty(r.left));

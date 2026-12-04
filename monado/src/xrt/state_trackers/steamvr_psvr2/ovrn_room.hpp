@@ -338,6 +338,16 @@ std::string
 ovrd_room_square_universe(const char *id, float size);
 
 /*!
+ * The same square play area without walls (no collision_bounds, as SteamVR stores one): the default playspace until the saved one is
+ * recognised. SteamVR shows its camera when the user is outside the walls it has (camera/enableCameraForCollisionBounds),
+ * however Room View is set; the default square's walls, at the tracking origin wherever the user stands, kept SteamVR's
+ * camera up in place of its sky until a room was recognised (2026-12-04 01:44:11, head 1.76 m from the square's
+ * centre, no room found). Games still get the play area's size.
+ */
+std::string
+ovrd_room_square_universe_open(const char *id, float size);
+
+/*!
  * Whether two universes are the same playspace: the same keys and numbers within @p tolerance (walls, play area,
  * origins, yaw; -pi and pi are one yaw), "time" and "universeID" ignored. A playspace read back from SteamVR's paths
  * comes with float rounding and a universe id of its own, and must not count as a new one.

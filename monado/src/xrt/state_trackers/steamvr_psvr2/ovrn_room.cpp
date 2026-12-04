@@ -1221,6 +1221,24 @@ ovrd_room_square_universe(const char *id, float size)
 }
 
 std::string
+ovrd_room_square_universe_open(const char *id, float size)
+{
+	Json u = plain_universe(id, size);
+	if (!u) {
+		return {};
+	}
+	// No collision_bounds key at all, as SteamVR itself stores a play area without walls (its chaperone file, 2026-12-02).
+	cJSON_DeleteItemFromObjectCaseSensitive(u.get(), "collision_bounds");
+	char *printed = cJSON_PrintUnformatted(u.get());
+	if (printed == nullptr) {
+		return {};
+	}
+	std::string out(printed);
+	cJSON_free(printed);
+	return out;
+}
+
+std::string
 ovrd_room_chaperone_document(const std::string &universe_json)
 {
 	return std::string("{\"jsonid\":\"chaperone_info\",\"version\":5,\"time\":\"") + time_string() +
