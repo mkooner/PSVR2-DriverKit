@@ -61,7 +61,7 @@ struct ht_async_impl
 	// running is so we can stop the thread when Monado exits
 	struct os_thread_helper mainloop;
 
-	volatile bool hand_tracking_work_active;
+	bool hand_tracking_work_active; //!< read and written with __atomic (the producer's and the mainloop's threads)
 };
 
 
@@ -88,8 +88,12 @@ ht_async_mainloop(void *ptr)
 
 	while (os_thread_helper_is_running_locked(&hta->mainloop)) {
 
-		// No new frame, wait.
-		if (hta->frames[0] == NULL && hta->frames[1] == NULL) {
+		/*
+		 * No new pair, wait. The right frame is always kept last (ht_async_receive_right, then the signal under
+		 * this lock), so waiting for it means both are there: with the old "neither" check a wake-up between the
+		 * left and the right frame ran the tracker with no right frame (2026-12-04 audit).
+		 */
+		if (hta->frames[1] == NULL) {
 			os_thread_helper_wait_locked(&hta->mainloop);
 
 			/*
@@ -143,7 +147,7 @@ ht_async_mainloop(void *ptr)
 			    hta->working.timestamp);                    //
 		}
 
-		hta->hand_tracking_work_active = false;
+		__atomic_store_n(&hta->hand_tracking_work_active, false, __ATOMIC_RELEASE);
 
 		// Have to lock it again.
 		os_thread_helper_lock(&hta->mainloop);
@@ -167,7 +171,7 @@ ht_async_receive_left(struct xrt_frame_sink *sink, struct xrt_frame *frame)
 	struct ht_async_impl *hta = ht_async_impl(container_of(sink, struct t_hand_tracking_async, left));
 
 	// See comment in ht_async_receive_right.
-	if (hta->hand_tracking_work_active) {
+	if (__atomic_load_n(&hta->hand_tracking_work_active, __ATOMIC_ACQUIRE)) {
 		// Throw away this frame
 		return;
 	}
@@ -190,7 +194,7 @@ ht_async_receive_right(struct xrt_frame_sink *sink, struct xrt_frame *frame)
 	 * its frame or there's some other bug where left isn't pushed before
 	 * right.
 	 */
-	if (hta->hand_tracking_work_active || hta->frames[0] == NULL) {
+	if (__atomic_load_n(&hta->hand_tracking_work_active, __ATOMIC_ACQUIRE) || hta->frames[0] == NULL) {
 		return;
 	}
 
@@ -202,7 +206,7 @@ ht_async_receive_right(struct xrt_frame_sink *sink, struct xrt_frame *frame)
 	xrt_frame_reference(&hta->frames[1], frame);
 
 	// We have both frames, now work is active.
-	hta->hand_tracking_work_active = true;
+	__atomic_store_n(&hta->hand_tracking_work_active, true, __ATOMIC_RELEASE);
 
 	// Wake up the worker thread.
 	os_thread_helper_lock(&hta->mainloop);
