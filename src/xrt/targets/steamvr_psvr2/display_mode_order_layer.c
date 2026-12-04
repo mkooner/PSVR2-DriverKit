@@ -34,6 +34,7 @@
 struct inst
 {
 	void *key;
+	VkInstance handle;
 	PFN_vkGetInstanceProcAddr gipa;
 	PFN_vkDestroyInstance destroy;
 	PFN_vkGetDisplayModePropertiesKHR modes;
@@ -263,6 +264,7 @@ layer_CreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbac
 	struct inst *slot = find_inst(NULL);
 	if (slot != NULL) {
 		slot->key = key_of(*out);
+		slot->handle = *out;
 		slot->gipa = gipa;
 		slot->destroy = (PFN_vkDestroyInstance)gipa(*out, "vkDestroyInstance");
 		slot->modes = (PFN_vkGetDisplayModePropertiesKHR)gipa(*out, "vkGetDisplayModePropertiesKHR");
@@ -305,6 +307,14 @@ layer_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const Vk
 	PFN_vkGetInstanceProcAddr gipa = chain->u.pLayerInfo->pfnNextGetInstanceProcAddr;
 	PFN_vkGetDeviceProcAddr gdpa = chain->u.pLayerInfo->pfnNextGetDeviceProcAddr;
 	chain->u.pLayerInfo = chain->u.pLayerInfo->pNext;
+	// The loader's callback for dispatchable objects the layer makes itself (the capture's command buffer).
+	PFN_vkSetDeviceLoaderData set_data = NULL;
+	for (VkLayerDeviceCreateInfo *c = (VkLayerDeviceCreateInfo *)info->pNext; c != NULL;
+	     c = (VkLayerDeviceCreateInfo *)c->pNext) {
+		if (c->sType == VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO && c->function == VK_LOADER_DATA_CALLBACK) {
+			set_data = c->u.pfnSetDeviceLoaderData;
+		}
+	}
 	PFN_vkCreateDevice create = (PFN_vkCreateDevice)gipa(VK_NULL_HANDLE, "vkCreateDevice");
 	if (create == NULL) {
 		return VK_ERROR_INITIALIZATION_FAILED;
@@ -321,7 +331,19 @@ layer_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const Vk
 		slot->destroy = (PFN_vkDestroyDevice)gdpa(*out, "vkDestroyDevice");
 	}
 	pthread_mutex_unlock(&g_lock);
-	rvc_device_created(*out, gdpa); // Room View capture (measurement, trigger file only)
+	// Room View capture (measurement, trigger file only): the device's memory types for its read-back buffer.
+	VkPhysicalDeviceMemoryProperties mp;
+	memset(&mp, 0, sizeof(mp));
+	pthread_mutex_lock(&g_lock);
+	struct inst *in = find_inst(key_of(pd));
+	PFN_vkGetPhysicalDeviceMemoryProperties gmp =
+	    in != NULL ? (PFN_vkGetPhysicalDeviceMemoryProperties)in->gipa(in->handle, "vkGetPhysicalDeviceMemoryProperties")
+	               : NULL;
+	pthread_mutex_unlock(&g_lock);
+	if (gmp != NULL) {
+		gmp(pd, &mp);
+	}
+	rvc_device_created(*out, gdpa, set_data, &mp);
 	return VK_SUCCESS;
 }
 

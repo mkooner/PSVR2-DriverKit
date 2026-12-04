@@ -56,12 +56,33 @@ struct dev_fns
 	PFN_vkCmdPushDescriptorSetWithTemplateKHR CmdPushDescriptorSetWithTemplateKHR;
 	PFN_vkCmdPushConstants CmdPushConstants;
 	PFN_vkCmdUpdateBuffer CmdUpdateBuffer;
+	PFN_vkCmdCopyBuffer CmdCopyBuffer;
+	PFN_vkCmdPipelineBarrier CmdPipelineBarrier;
+	PFN_vkCmdPipelineBarrier2 CmdPipelineBarrier2;
 	PFN_vkCmdBindVertexBuffers CmdBindVertexBuffers;
 	PFN_vkCmdBindIndexBuffer CmdBindIndexBuffer;
 	PFN_vkCmdDraw CmdDraw;
 	PFN_vkCmdDrawIndexed CmdDrawIndexed;
 	PFN_vkQueueSubmit QueueSubmit;
 	PFN_vkQueueSubmit2 QueueSubmit2;
+	// The headset picture's read-back (vkQueuePresentKHR).
+	PFN_vkSetDeviceLoaderData set_data;
+	VkPhysicalDeviceMemoryProperties mp;
+	PFN_vkGetDeviceQueue GetDeviceQueue;
+	PFN_vkCreateSwapchainKHR CreateSwapchainKHR;
+	PFN_vkGetSwapchainImagesKHR GetSwapchainImagesKHR;
+	PFN_vkQueuePresentKHR QueuePresentKHR;
+	PFN_vkCreateCommandPool CreateCommandPool;
+	PFN_vkAllocateCommandBuffers AllocateCommandBuffers;
+	PFN_vkEndCommandBuffer EndCommandBuffer;
+	PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer;
+	PFN_vkCreateFence CreateFence;
+	PFN_vkWaitForFences WaitForFences;
+	PFN_vkResetFences ResetFences;
+	PFN_vkCreateSemaphore CreateSemaphore;
+	PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements;
+	PFN_vkAllocateMemory AllocateMemory;
+	PFN_vkResetCommandBuffer ResetCommandBuffer;
 };
 
 static struct dev_fns g_devs[RVC_MAX_DEV];
@@ -110,6 +131,8 @@ static struct table g_layouts;   // set layout -> bitmask of dynamic buffer bind
 static struct table g_sets;      // set -> layout (a)
 static struct table g_bind0;     // set -> buffer (a), offset (b), range (c) of binding 0
 static struct table g_bind4;     // set -> the same for binding 4
+static struct table g_meshbufs;  // vertex buffer of a capture draw -> uploads seen (a), uploads in the same command buffer
+                                 // as a later draw from it (b), uploads elsewhere (c), draws (d)
 
 static struct kv *
 tfind(struct table *t, uint64_t k)
@@ -165,6 +188,8 @@ struct draw
 	int indexed;
 	uint8_t pc[128];
 	uint32_t pc_size;
+	int has_block;           // the constant block as it was when the draw was recorded (preceding update)
+	uint8_t block[RVC_BLOCK];
 };
 struct upd
 {
@@ -187,11 +212,40 @@ struct cmd
 	uint32_t pc_size;
 	struct draw draws[RVC_MAX_DRAWS];
 	int ndraws;
-	struct upd upd[8];
+	struct upd upd[2];  // unused (kept small); the latest update per buffer is in last_upd
 	int nupd;
+	struct upd last_upd; // the latest vkCmdUpdateBuffer in this command buffer
+	uint64_t copies[16]; // destination buffers of vkCmdCopyBuffer / vkCmdUpdateBuffer in this command buffer
+	int ncopies;
+	char seq[64];         // order of events: C copy/update into any buffer, B barrier to vertex input, D capture draw
+	int nseq;
 };
 static struct cmd g_cmds[256];
 static int g_ncmds;
+// The latest vkCmdUpdateBuffer data per buffer and offset, from any command buffer (another pass's constants).
+static struct upd g_lastupd[64];
+static int g_nlastupd;
+
+static void
+remember_update(uint64_t b, int64_t off, uint32_t size, const void *data)
+{
+	if (size > RVC_BLOCK) {
+		return;
+	}
+	struct upd *u = NULL;
+	for (int i = 0; i < g_nlastupd; i++) {
+		if (g_lastupd[i].buffer == b && g_lastupd[i].offset == off) {
+			u = &g_lastupd[i];
+		}
+	}
+	if (u == NULL) {
+		u = g_nlastupd < 64 ? &g_lastupd[g_nlastupd++] : &g_lastupd[63];
+	}
+	u->buffer = b;
+	u->offset = off;
+	u->size = size;
+	memcpy(u->data, data, size);
+}
 
 static struct cmd *
 cmd_of(VkCommandBuffer cb)
@@ -336,7 +390,10 @@ dev_of(void *key)
 #define KEY(x) (*(void **)(x))
 
 void
-rvc_device_created(VkDevice device, PFN_vkGetDeviceProcAddr gdpa)
+rvc_device_created(VkDevice device,
+                   PFN_vkGetDeviceProcAddr gdpa,
+                   PFN_vkSetDeviceLoaderData set_data,
+                   const VkPhysicalDeviceMemoryProperties *mp)
 {
 	if (!rvc_active()) {
 		return;
@@ -368,13 +425,36 @@ rvc_device_created(VkDevice device, PFN_vkGetDeviceProcAddr gdpa)
 		GET(CmdPushDescriptorSetWithTemplateKHR);
 		GET(CmdPushConstants);
 		GET(CmdUpdateBuffer);
+		GET(CmdCopyBuffer);
+		GET(CmdPipelineBarrier);
+		GET(CmdPipelineBarrier2);
+		if (d->CmdPipelineBarrier2 == NULL) {
+			d->CmdPipelineBarrier2 = (PFN_vkCmdPipelineBarrier2)gdpa(device, "vkCmdPipelineBarrier2KHR");
+		}
 		GET(CmdBindVertexBuffers);
 		GET(CmdBindIndexBuffer);
 		GET(CmdDraw);
 		GET(CmdDrawIndexed);
 		GET(QueueSubmit);
 		GET(QueueSubmit2);
+		GET(GetDeviceQueue);
+		GET(CreateSwapchainKHR);
+		GET(GetSwapchainImagesKHR);
+		GET(QueuePresentKHR);
+		GET(CreateCommandPool);
+		GET(AllocateCommandBuffers);
+		GET(EndCommandBuffer);
+		GET(CmdCopyImageToBuffer);
+		GET(CreateFence);
+		GET(WaitForFences);
+		GET(ResetFences);
+		GET(CreateSemaphore);
+		GET(GetBufferMemoryRequirements);
+		GET(AllocateMemory);
+		GET(ResetCommandBuffer);
 #undef GET
+		d->set_data = set_data;
+		d->mp = *mp;
 		if (d->CreateDescriptorUpdateTemplate == NULL) {
 			d->CreateDescriptorUpdateTemplate =
 			    (PFN_vkCreateDescriptorUpdateTemplate)gdpa(device, "vkCreateDescriptorUpdateTemplateKHR");
@@ -871,21 +951,137 @@ h_CmdPushConstants(VkCommandBuffer cb,
 	d->CmdPushConstants(cb, layout, st, off, size, v);
 }
 
+static double g_last_detail_log;
+
+//! Twice a second: one upload into a mesh vertex buffer, with its size and offset (the vertex count it carries).
+static void
+note_upload(const char *how, uint64_t dst, int64_t off, int64_t size, uint64_t src)
+{
+	if (tfind(&g_meshbufs, dst) == NULL) {
+		return;
+	}
+	const double t = now_s();
+	if (t - g_last_detail_log < 0.5) {
+		return;
+	}
+	g_last_detail_log = t;
+	struct kv *b = tfind(&g_buffers, dst);
+	fprintf(g_out, "upload t=%.3f %s into vertex buffer %#llx (size %lld): offset %lld, %lld bytes (%lld vertices of 20 "
+	               "bytes), source %#llx\n",
+	        t, how, (unsigned long long)dst, (long long)(b != NULL ? b->c : -1), (long long)off, (long long)size,
+	        (long long)(size / 20), (unsigned long long)src);
+}
+
 static VKAPI_ATTR void VKAPI_CALL
 h_CmdUpdateBuffer(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, VkDeviceSize size, const void *data)
 {
 	struct dev_fns *d = dev_of(KEY(cb));
 	pthread_mutex_lock(&g_rvc);
 	struct cmd *c = cmd_of(cb);
-	if (c->nupd < 8 && size <= RVC_BLOCK) {
-		struct upd *u = &c->upd[c->nupd++];
-		u->buffer = (uint64_t)b;
-		u->offset = (int64_t)off;
-		u->size = (uint32_t)size;
-		memcpy(u->data, data, size);
+	if (c->ncopies < 16) {
+		c->copies[c->ncopies++] = (uint64_t)b;
+	}
+	if (tfind(&g_meshbufs, (uint64_t)b) != NULL && c->nseq < 63) {
+		c->seq[c->nseq++] = 'C';
+	}
+	note_upload("vkCmdUpdateBuffer", (uint64_t)b, (int64_t)off, (int64_t)size, 0);
+	remember_update((uint64_t)b, (int64_t)off, (uint32_t)size, data);
+	if (size <= RVC_BLOCK) {
+		c->last_upd.buffer = (uint64_t)b;
+		c->last_upd.offset = (int64_t)off;
+		c->last_upd.size = (uint32_t)size;
+		memcpy(c->last_upd.data, data, size);
+		c->nupd = 1;
 	}
 	pthread_mutex_unlock(&g_rvc);
 	d->CmdUpdateBuffer(cb, b, off, size, data);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+h_CmdCopyBuffer(VkCommandBuffer cb, VkBuffer src, VkBuffer dst, uint32_t n, const VkBufferCopy *r)
+{
+	struct dev_fns *d = dev_of(KEY(cb));
+	pthread_mutex_lock(&g_rvc);
+	struct cmd *c = cmd_of(cb);
+	if (c->ncopies < 16) {
+		c->copies[c->ncopies++] = (uint64_t)dst;
+	}
+	if (tfind(&g_meshbufs, (uint64_t)dst) != NULL && c->nseq < 63) {
+		c->seq[c->nseq++] = 'C';
+	}
+	for (uint32_t i = 0; i < n; i++) {
+		if (i > 0) {
+			g_last_detail_log = 0; // every region of the same copy
+		}
+		note_upload("vkCmdCopyBuffer", (uint64_t)dst, (int64_t)r[i].dstOffset, (int64_t)r[i].size, (uint64_t)src);
+	}
+	pthread_mutex_unlock(&g_rvc);
+	d->CmdCopyBuffer(cb, src, dst, n, r);
+}
+
+//! A barrier that orders transfer writes before vertex input reads (global, or on a capture draw's vertex buffer).
+static void
+note_barrier(VkCommandBuffer cb, VkPipelineStageFlags2 src, VkPipelineStageFlags2 dst, int covers_mesh)
+{
+	const VkPipelineStageFlags2 vin = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
+	                                  VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+	const VkPipelineStageFlags2 xfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT |
+	                                   VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+	if ((src & xfer) && (dst & vin) && covers_mesh) {
+		pthread_mutex_lock(&g_rvc);
+		struct cmd *c = cmd_of(cb);
+		if (c->nseq < 63) {
+			c->seq[c->nseq++] = 'B';
+		}
+		pthread_mutex_unlock(&g_rvc);
+	}
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+h_CmdPipelineBarrier(VkCommandBuffer cb,
+                     VkPipelineStageFlags src,
+                     VkPipelineStageFlags dst,
+                     VkDependencyFlags dep,
+                     uint32_t nm,
+                     const VkMemoryBarrier *m,
+                     uint32_t nb,
+                     const VkBufferMemoryBarrier *b,
+                     uint32_t ni,
+                     const VkImageMemoryBarrier *im)
+{
+	struct dev_fns *d = dev_of(KEY(cb));
+	int covers = nm > 0;
+	pthread_mutex_lock(&g_rvc);
+	for (uint32_t i = 0; i < nb && !covers; i++) {
+		covers = tfind(&g_meshbufs, (uint64_t)b[i].buffer) != NULL;
+	}
+	pthread_mutex_unlock(&g_rvc);
+	note_barrier(cb, src, dst, covers);
+	d->CmdPipelineBarrier(cb, src, dst, dep, nm, m, nb, b, ni, im);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+h_CmdPipelineBarrier2(VkCommandBuffer cb, const VkDependencyInfo *di)
+{
+	struct dev_fns *d = dev_of(KEY(cb));
+	VkPipelineStageFlags2 src = 0, dst = 0;
+	int covers = 0;
+	pthread_mutex_lock(&g_rvc);
+	for (uint32_t i = 0; i < di->memoryBarrierCount; i++) {
+		src |= di->pMemoryBarriers[i].srcStageMask;
+		dst |= di->pMemoryBarriers[i].dstStageMask;
+		covers = 1;
+	}
+	for (uint32_t i = 0; i < di->bufferMemoryBarrierCount; i++) {
+		if (tfind(&g_meshbufs, (uint64_t)di->pBufferMemoryBarriers[i].buffer) != NULL) {
+			src |= di->pBufferMemoryBarriers[i].srcStageMask;
+			dst |= di->pBufferMemoryBarriers[i].dstStageMask;
+			covers = 1;
+		}
+	}
+	pthread_mutex_unlock(&g_rvc);
+	note_barrier(cb, src, dst, covers);
+	d->CmdPipelineBarrier2(cb, di);
 }
 
 static VKAPI_ATTR void VKAPI_CALL
@@ -938,6 +1134,21 @@ record_draw(VkCommandBuffer cb, uint32_t count, uint32_t first, uint32_t vfirst,
 		dr->indexed = indexed;
 		dr->pc_size = c->pc_size;
 		memcpy(dr->pc, c->pc, sizeof(dr->pc));
+		struct kv *mb = tput(&g_meshbufs, c->vbuf);
+		if (mb != NULL) {
+			mb->d++;
+		}
+		if (c->nseq < 63) {
+			c->seq[c->nseq++] = 'D';
+		}
+		const struct upd *u = &c->last_upd;
+		if (c->nupd && u->buffer == dr->b0.buffer && u->offset <= dr->b0.offset &&
+		    dr->b0.offset + 388 <= u->offset + (int64_t)u->size) {
+			memcpy(dr->block, u->data + (dr->b0.offset - u->offset), 388);
+			dr->has_block = 1;
+		} else {
+			dr->has_block = 0;
+		}
 	}
 	pthread_mutex_unlock(&g_rvc);
 }
@@ -1005,12 +1216,22 @@ dump_binding(struct cmd *c, const char *what, const struct binding *b)
 		return;
 	}
 	for (int i = c->nupd - 1; i >= 0; i--) {
-		const struct upd *u = &c->upd[i];
+		const struct upd *u = &c->last_upd;
 		if (u->buffer == b->buffer && u->offset <= b->offset && b->offset + 388 <= u->offset + (int64_t)u->size) {
 			char t[96];
 			snprintf(t, sizeof(t), "%s (buffer %#llx +%lld, from vkCmdUpdateBuffer)", what,
 			         (unsigned long long)b->buffer, (long long)b->offset);
 			dump_block(t, u->data + (b->offset - u->offset));
+			return;
+		}
+	}
+	for (int i = 0; i < g_nlastupd; i++) {
+		const struct upd *u = &g_lastupd[i];
+		if (u->buffer == b->buffer && u->offset <= b->offset && b->offset + 388 <= u->offset + (int64_t)u->size) {
+			char t2[128];
+			snprintf(t2, sizeof(t2), "%s (buffer %#llx +%lld, latest vkCmdUpdateBuffer from another command buffer)",
+			         what, (unsigned long long)b->buffer, (long long)b->offset);
+			dump_block(t2, u->data + (b->offset - u->offset));
 			return;
 		}
 	}
@@ -1052,11 +1273,72 @@ dump_vertices(const struct draw *dr)
 }
 
 static void
+count_uploads(const VkCommandBuffer *cbs, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		for (int k = 0; k < g_ncmds; k++) {
+			struct cmd *c = &g_cmds[k];
+			if (c->cb != (uint64_t)(uintptr_t)cbs[i]) {
+				continue;
+			}
+			for (int j = 0; j < c->ncopies; j++) {
+				struct kv *mb = tfind(&g_meshbufs, c->copies[j]);
+				if (mb == NULL) {
+					continue;
+				}
+				mb->a++;
+				int drawn_here = 0;
+				for (int q = 0; q < c->ndraws; q++) {
+					drawn_here |= c->draws[q].vbuf == c->copies[j];
+				}
+				if (drawn_here) {
+					mb->b++;
+				} else {
+					mb->c++;
+				}
+			}
+		}
+	}
+}
+
+static double g_last_upload_log;
+static double g_last_seq_log;
+
+static void
 on_submit(const VkCommandBuffer *cbs, uint32_t n)
 {
 	pthread_mutex_lock(&g_rvc);
 	const double t = now_s();
-	if (t - g_last_log >= 1.0) {
+	count_uploads(cbs, n);
+	if (t - g_last_seq_log >= 1.0) {
+		for (uint32_t i = 0; i < n; i++) {
+			for (int k = 0; k < g_ncmds; k++) {
+				struct cmd *c = &g_cmds[k];
+				if (c->cb == (uint64_t)(uintptr_t)cbs[i] && memchr(c->seq, 'C', (size_t)c->nseq) != NULL) {
+					c->seq[c->nseq] = '\0';
+					fprintf(g_out, "sequence t=%.3f cb %#llx: %s (C upload into a mesh buffer, B barrier transfer->vertex "
+					               "input, D draw)\n",
+					        t, (unsigned long long)c->cb, c->seq);
+					g_last_seq_log = t;
+				}
+			}
+		}
+	}
+	if (t - g_last_upload_log >= 1.0) {
+		g_last_upload_log = t;
+		for (int i = 0; i < g_meshbufs.n; i++) {
+			struct kv *mb = &g_meshbufs.e[i];
+			fprintf(g_out, "uploads t=%.3f vertex buffer %#llx: %lld uploads (%lld in a command buffer that draws it, "
+			               "%lld elsewhere), %lld draws in the last second\n",
+			        t, (unsigned long long)mb->k, (long long)mb->a, (long long)mb->b, (long long)mb->c,
+			        (long long)mb->d);
+			mb->a = mb->b = mb->c = mb->d = 0;
+		}
+		fflush(g_out);
+	}
+	// Once a second, every submit of the next 30 ms (both eyes' passes, whatever command buffers they're in).
+	static double window_end = 0;
+	if (t - g_last_log >= 1.0 || t < window_end) {
 		int any = 0;
 		for (uint32_t i = 0; i < n; i++) {
 			struct cmd *c = NULL;
@@ -1068,11 +1350,18 @@ on_submit(const VkCommandBuffer *cbs, uint32_t n)
 			if (c == NULL || c->ndraws == 0) {
 				continue;
 			}
-			for (int k = 0; k < c->ndraws && k < 4; k++) {
+			for (int k = 0; k < c->ndraws && k < 16; k++) {
 				const struct draw *dr = &c->draws[k];
 				fprintf(g_out, "draw t=%.3f cb %#llx #%d: vs %s, ps %s\n", t, (unsigned long long)c->cb, k,
 				        dr->vs ? k_shaders[dr->vs - 1] : "-", dr->ps ? k_shaders[dr->ps - 1] : "-");
-				dump_binding(c, "binding 0 (vertex constants)", &dr->b0);
+				if (dr->has_block) {
+					char t2[128];
+					snprintf(t2, sizeof(t2), "binding 0 (vertex constants) (buffer %#llx +%lld, the update before this draw)",
+					         (unsigned long long)dr->b0.buffer, (long long)dr->b0.offset);
+					dump_block(t2, dr->block);
+				} else {
+					dump_binding(c, "binding 0 (vertex constants)", &dr->b0);
+				}
 				if (dr->b4.buffer != dr->b0.buffer || dr->b4.offset != dr->b0.offset) {
 					dump_binding(c, "binding 4 (pixel constants)", &dr->b4);
 				} else {
@@ -1084,7 +1373,10 @@ on_submit(const VkCommandBuffer *cbs, uint32_t n)
 			}
 		}
 		if (any) {
-			g_last_log = t;
+			if (t >= window_end) {
+				g_last_log = t;
+				window_end = t + 0.03;
+			}
 			fflush(g_out);
 		}
 	}
@@ -1114,6 +1406,258 @@ h_QueueSubmit2(VkQueue q, uint32_t n, const VkSubmitInfo2 *s, VkFence f)
 		on_submit(cbs, m);
 	}
 	return d->QueueSubmit2(q, n, s, f);
+}
+
+// --- the headset picture: one presented frame every 2 s, read back and saved (quarter size, PPM) ---------------
+
+struct swap
+{
+	uint64_t handle;
+	VkExtent2D extent;
+	VkFormat format;
+	uint32_t n;
+	VkImage images[8];
+};
+static struct swap g_swaps[8];
+static int g_nswaps;
+static struct table g_queues; // queue -> family index
+static double g_last_grab;
+static int g_grabs;
+
+static VKAPI_ATTR void VKAPI_CALL
+h_GetDeviceQueue(VkDevice device, uint32_t family, uint32_t index, VkQueue *q)
+{
+	struct dev_fns *d = dev_of(KEY(device));
+	d->GetDeviceQueue(device, family, index, q);
+	pthread_mutex_lock(&g_rvc);
+	struct kv *e = tput(&g_queues, (uint64_t)(uintptr_t)*q);
+	if (e != NULL) {
+		e->a = family;
+	}
+	pthread_mutex_unlock(&g_rvc);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+h_CreateSwapchainKHR(VkDevice device, const VkSwapchainCreateInfoKHR *ci, const VkAllocationCallbacks *a,
+                     VkSwapchainKHR *out)
+{
+	struct dev_fns *d = dev_of(KEY(device));
+	// Read-back needs the images as copy sources; asked for in addition (measurement only).
+	VkSwapchainCreateInfoKHR c = *ci;
+	c.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	VkResult r = d->CreateSwapchainKHR(device, &c, a, out);
+	int with_src = 1;
+	if (r != VK_SUCCESS) {
+		with_src = 0;
+		r = d->CreateSwapchainKHR(device, ci, a, out);
+	}
+	if (r == VK_SUCCESS) {
+		pthread_mutex_lock(&g_rvc);
+		if (g_nswaps < 8 && with_src) {
+			struct swap *w = &g_swaps[g_nswaps++];
+			memset(w, 0, sizeof(*w));
+			w->handle = (uint64_t)*out;
+			w->extent = ci->imageExtent;
+			w->format = ci->imageFormat;
+		}
+		fprintf(g_out, "# swapchain %#llx %ux%u format %d, %s\n", (unsigned long long)*out, ci->imageExtent.width,
+		        ci->imageExtent.height, (int)ci->imageFormat,
+		        with_src ? "readable (transfer source added)" : "not readable");
+		fflush(g_out);
+		pthread_mutex_unlock(&g_rvc);
+	}
+	return r;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+h_GetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR sc, uint32_t *n, VkImage *images)
+{
+	struct dev_fns *d = dev_of(KEY(device));
+	VkResult r = d->GetSwapchainImagesKHR(device, sc, n, images);
+	if ((r == VK_SUCCESS || r == VK_INCOMPLETE) && images != NULL) {
+		pthread_mutex_lock(&g_rvc);
+		for (int i = 0; i < g_nswaps; i++) {
+			if (g_swaps[i].handle == (uint64_t)sc) {
+				g_swaps[i].n = *n < 8 ? *n : 8;
+				memcpy(g_swaps[i].images, images, sizeof(VkImage) * g_swaps[i].n);
+			}
+		}
+		pthread_mutex_unlock(&g_rvc);
+	}
+	return r;
+}
+
+struct grab
+{
+	VkDevice device;
+	uint32_t family;
+	VkCommandPool pool;
+	VkCommandBuffer cb;
+	VkFence fence;
+	VkSemaphore done;
+	VkBuffer buf;
+	VkDeviceMemory mem;
+	void *ptr;
+	VkDeviceSize size;
+};
+static struct grab g_grab;
+
+static int
+grab_setup(struct dev_fns *d, uint32_t family, VkDeviceSize size)
+{
+	struct grab *g = &g_grab;
+	if (g->device == d->device && g->family == family && g->size >= size) {
+		return 1;
+	}
+	if (g->device != VK_NULL_HANDLE) {
+		return 0; // one device and queue family only (enough for a measurement)
+	}
+	g->device = d->device;
+	g->family = family;
+	VkCommandPoolCreateInfo pci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
+	                               VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, family};
+	if (d->CreateCommandPool(d->device, &pci, NULL, &g->pool) != VK_SUCCESS) {
+		return 0;
+	}
+	VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, g->pool,
+	                                   VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+	if (d->AllocateCommandBuffers(d->device, &cai, &g->cb) != VK_SUCCESS) {
+		return 0;
+	}
+	if (d->set_data != NULL) {
+		d->set_data(d->device, g->cb);
+	}
+	VkFenceCreateInfo fci = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, 0};
+	d->CreateFence(d->device, &fci, NULL, &g->fence);
+	VkSemaphoreCreateInfo sci = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, NULL, 0};
+	d->CreateSemaphore(d->device, &sci, NULL, &g->done);
+	VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, size, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+	                          VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
+	if (d->CreateBuffer(d->device, &bci, NULL, &g->buf) != VK_SUCCESS) {
+		return 0;
+	}
+	VkMemoryRequirements req;
+	d->GetBufferMemoryRequirements(d->device, g->buf, &req);
+	uint32_t type = UINT32_MAX;
+	for (uint32_t i = 0; i < d->mp.memoryTypeCount; i++) {
+		const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+		if ((req.memoryTypeBits & (1u << i)) && (d->mp.memoryTypes[i].propertyFlags & want) == want) {
+			type = i;
+			break;
+		}
+	}
+	if (type == UINT32_MAX) {
+		return 0;
+	}
+	VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, req.size, type};
+	if (d->AllocateMemory(d->device, &mai, NULL, &g->mem) != VK_SUCCESS) {
+		return 0;
+	}
+	d->BindBufferMemory(d->device, g->buf, g->mem, 0);
+	if (d->MapMemory(d->device, g->mem, 0, VK_WHOLE_SIZE, 0, &g->ptr) != VK_SUCCESS) {
+		return 0;
+	}
+	g->size = size;
+	return 1;
+}
+
+static void
+save_ppm(const struct swap *w, const uint8_t *px)
+{
+	char path[700];
+	snprintf(path, sizeof(path), "%s.frame%02d.ppm", g_path, g_grabs);
+	FILE *f = fopen(path, "wb");
+	if (f == NULL) {
+		return;
+	}
+	const uint32_t W = w->extent.width / 4, H = w->extent.height / 4;
+	fprintf(f, "P6\n%u %u\n255\n", W, H);
+	const int bgr = w->format == VK_FORMAT_B8G8R8A8_UNORM || w->format == VK_FORMAT_B8G8R8A8_SRGB;
+	for (uint32_t y = 0; y < H; y++) {
+		for (uint32_t x = 0; x < W; x++) {
+			const uint8_t *p = px + ((size_t)(y * 4) * w->extent.width + x * 4) * 4;
+			uint8_t rgb[3] = {bgr ? p[2] : p[0], p[1], bgr ? p[0] : p[2]};
+			fwrite(rgb, 1, 3, f);
+		}
+	}
+	fclose(f);
+	fprintf(g_out, "frame t=%.3f saved %s (%ux%u, quarter of %ux%u)\n", now_s(), path, W, H, w->extent.width,
+	        w->extent.height);
+	fflush(g_out);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+h_QueuePresentKHR(VkQueue q, const VkPresentInfoKHR *pi)
+{
+	struct dev_fns *d = dev_of(KEY(q));
+	pthread_mutex_lock(&g_rvc);
+	const double t = now_s();
+	struct swap *w = NULL;
+	uint32_t idx = 0;
+	if (t - g_last_grab >= 2.0 && g_grabs < 30 && pi->swapchainCount > 0) {
+		for (int i = 0; i < g_nswaps; i++) {
+			if (g_swaps[i].handle == (uint64_t)pi->pSwapchains[0] && g_swaps[i].n > 0 &&
+			    g_swaps[i].format != VK_FORMAT_UNDEFINED) {
+				w = &g_swaps[i];
+				idx = pi->pImageIndices[0];
+			}
+		}
+	}
+	struct kv *qe = tfind(&g_queues, (uint64_t)(uintptr_t)q);
+	const uint32_t family = qe != NULL ? (uint32_t)qe->a : 0;
+	const VkDeviceSize size = w != NULL ? (VkDeviceSize)w->extent.width * w->extent.height * 4 : 0;
+	if (w == NULL || idx >= w->n || !grab_setup(d, family, size)) {
+		pthread_mutex_unlock(&g_rvc);
+		return d->QueuePresentKHR(q, pi);
+	}
+	g_last_grab = t;
+	struct grab *g = &g_grab;
+	d->ResetCommandBuffer(g->cb, 0);
+	VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL,
+	                               VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, NULL};
+	d->BeginCommandBuffer(g->cb, &bi);
+	VkImageMemoryBarrier to = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_READ_BIT,
+	                           VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+	                           VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED,
+	                           w->images[idx], {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+	d->CmdPipelineBarrier(g->cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL,
+	                      1, &to);
+	VkBufferImageCopy region = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
+	                            {w->extent.width, w->extent.height, 1}};
+	d->CmdCopyImageToBuffer(g->cb, w->images[idx], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, g->buf, 1, &region);
+	VkImageMemoryBarrier back = to;
+	back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+	back.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+	back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+	back.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+	d->CmdPipelineBarrier(g->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0,
+	                      NULL, 1, &back);
+	d->EndCommandBuffer(g->cb);
+	VkPipelineStageFlags stages[8];
+	const uint32_t nwait = pi->waitSemaphoreCount < 8 ? pi->waitSemaphoreCount : 8;
+	for (uint32_t i = 0; i < nwait; i++) {
+		stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+	}
+	VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, nwait, pi->pWaitSemaphores, stages, 1, &g->cb, 1, &g->done};
+	d->ResetFences(d->device, 1, &g->fence);
+	VkResult r = d->QueueSubmit(q, 1, &si, g->fence);
+	if (r != VK_SUCCESS) {
+		pthread_mutex_unlock(&g_rvc);
+		return d->QueuePresentKHR(q, pi);
+	}
+	VkPresentInfoKHR p2 = *pi;
+	p2.waitSemaphoreCount = 1;
+	p2.pWaitSemaphores = &g->done;
+	const struct swap copy = *w;
+	pthread_mutex_unlock(&g_rvc);
+	r = d->QueuePresentKHR(q, &p2);
+	if (d->WaitForFences(d->device, 1, &g->fence, VK_TRUE, 200000000ULL) == VK_SUCCESS) {
+		pthread_mutex_lock(&g_rvc);
+		save_ppm(&copy, (const uint8_t *)g->ptr);
+		g_grabs++;
+		pthread_mutex_unlock(&g_rvc);
+	}
+	return r;
 }
 
 PFN_vkVoidFunction
@@ -1146,12 +1690,19 @@ rvc_device_proc(VkDevice device, const char *name)
 	HOOK(CmdPushDescriptorSetWithTemplateKHR)
 	HOOK(CmdPushConstants)
 	HOOK(CmdUpdateBuffer)
+	HOOK(CmdCopyBuffer)
+	HOOK(CmdPipelineBarrier)
+	HOOK(CmdPipelineBarrier2)
 	HOOK(CmdBindVertexBuffers)
 	HOOK(CmdBindIndexBuffer)
 	HOOK(CmdDraw)
 	HOOK(CmdDrawIndexed)
 	HOOK(QueueSubmit)
 	HOOK(QueueSubmit2)
+	HOOK(GetDeviceQueue)
+	HOOK(CreateSwapchainKHR)
+	HOOK(GetSwapchainImagesKHR)
+	HOOK(QueuePresentKHR)
 #undef HOOK
 	// The aliases (KHR and core names of the same functions).
 	if (strcmp(name, "vkCreateDescriptorUpdateTemplateKHR") == 0) {
@@ -1162,6 +1713,9 @@ rvc_device_proc(VkDevice device, const char *name)
 	}
 	if (strcmp(name, "vkBindBufferMemory2KHR") == 0) {
 		return (PFN_vkVoidFunction)h_BindBufferMemory2;
+	}
+	if (strcmp(name, "vkCmdPipelineBarrier2KHR") == 0) {
+		return (PFN_vkVoidFunction)h_CmdPipelineBarrier2;
 	}
 	if (strcmp(name, "vkQueueSubmit2KHR") == 0) {
 		return (PFN_vkVoidFunction)h_QueueSubmit2;
