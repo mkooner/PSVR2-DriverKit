@@ -58,9 +58,6 @@ public:
 		if (m_fingerFile != nullptr) {
 			std::fclose(m_fingerFile);
 		}
-		if (s_systemHolder == this) {
-			s_systemHolder = nullptr;
-		}
 	}
 
 	Hand
@@ -124,10 +121,8 @@ public:
 			releaseFormulaGestures();
 			ruleChanges(m_rules.reset(now_ns, "hand not tracked", m_ruleChanges, kRuleChanges), &sample_none());
 			setGestures(skel::Gestures{});
-			// A lost hand lets go of the gesture's system press (the headset button still works: sendSystem).
-			// The dashboard fist bridges a short loss of the hand.
-			m_systemOn = systemPress(m_hand == Hand::Left && m_dashPalm.update(now_ns, false, false));
-			sendSystem();
+			sendSystem(); // the headset button still works
+
 			return;
 		}
 		m_stat.tracked++;
@@ -217,76 +212,27 @@ public:
 			            &sample_none());
 		}
 		/*
-		 * The dashboard (the system button) from the left hand only, as SteamVR's own tracked hands: since 2026-12-04 the
-		 * open palm raised close to the eyes, facing them, held (ovrn_dash_fist.hpp PalmConfig). The full fist at eye
-		 * level it replaced took loose pinches at chest height in practice. Not the palm pinch: the right and left hands'
-		 * palm pinches are clicks, and inputs to bind.
+		 * No hand gesture opens the dashboard (user 2026-12-04: "just remove open dashboard gesture ... only using the
+		 * camera passthrough button works reliably"). The fist at eye level took loose pinches at chest height; the open
+		 * palm raised to the eyes was where the bottom cameras can't hold a hand (lost about every 0.4 s there, its 0.6 s
+		 * hold never completed). The headset button (sendSystem) is the system button.
 		 */
-		bool facing_head = false, eye_level = false, palm_pose = false;
-		double fist_up = 0, palm_dist = 0, palm_facing = -1; // the palm above the eyes, from them (m); facing cosine
+		bool facing_head = false; // for the log: how often the palm faces the head
 		TrackedPose head;
 		if (m_backend->headPose(now_ns, &head) && head.position_valid) {
 			using namespace skel::detail;
 			const Pose &palm = j.joint[0];
-			const V eye{(float)head.pose.position.x, (float)head.pose.position.y, (float)head.pose.position.z};
 			facing_head = skel::palm_faces(V{(float)palm.position.x, (float)palm.position.y, (float)palm.position.z},
 			                               Q{(float)palm.orientation.w, (float)palm.orientation.x,
 			                                 (float)palm.orientation.y, (float)palm.orientation.z},
-			                               eye);
-			fist_up = palm.position.y - eye.y;
-			const V ahead = rotate(Q{(float)head.pose.orientation.w, (float)head.pose.orientation.x,
-			                         (float)head.pose.orientation.y, (float)head.pose.orientation.z},
-			                       V{0, 0, -1});
-			eye_level = dash::atEyeLevel({palm.position.x, palm.position.y, palm.position.z}, {eye.x, eye.y, eye.z},
-			                             {ahead.x, ahead.y, ahead.z}, m_dashFist.config());
-			const V palm_p{(float)palm.position.x, (float)palm.position.y, (float)palm.position.z};
-			const V inner = rotate(Q{(float)palm.orientation.w, (float)palm.orientation.x, (float)palm.orientation.y,
-			                         (float)palm.orientation.z},
-			                       V{0, -1, 0});
-			palm_facing = dot(inner, unit(eye - palm_p));
-			palm_dist = std::sqrt((double)dot(eye - palm_p, eye - palm_p));
-			palm_pose = dash::inPalmPose({palm.position.x, palm.position.y, palm.position.z}, {eye.x, eye.y, eye.z},
-			                             {ahead.x, ahead.y, ahead.z}, palm_facing, m_palmConfig);
+			                               V{(float)head.pose.position.x, (float)head.pose.position.y,
+			                                 (float)head.pose.position.z});
 		}
-		bool fist = false;
-		if (mp_on) {
-			fist = sample.valid && sample.tips_valid && sample.confidence >= m_mp.config().min_confidence &&
-			       dash::fullFist(sample.tip_reach, m_dashFist.holding(), m_dashFist.config());
-		} else {
-			fist = g.grab >= 0.95f;
-		}
-		bool open_hand = false;
-		if (mp_on) {
-			open_hand = sample.valid && sample.tips_valid && sample.confidence >= m_mp.config().min_confidence &&
-			            dash::openHand(sample.tip_reach, m_dashPalm.holding(), m_palmConfig);
-		} else {
-			open_hand = g.grab <= 0.1f && g.pinch < 0.3f;
-		}
-		const bool dash_was = m_dashPalm.down();
-		const bool dash_down = m_hand == Hand::Left && m_dashPalm.update(now_ns, open_hand, palm_pose);
-		if (dash_down && !dash_was) {
-			log("ovrn: left open palm: dashboard; palm %.0f cm %s the eyes, %.0f cm from them, facing them at %.0f deg, "
-			    "reach %.2f %.2f %.2f %.2f, %.2f s\n",
-			    std::fabs(100.0 * fist_up), fist_up >= 0 ? "above" : "below", 100.0 * palm_dist,
-			    std::acos(std::clamp(palm_facing, -1.0, 1.0)) * 57.29578, sample.tip_reach[0], sample.tip_reach[1],
-			    sample.tip_reach[2], sample.tip_reach[3], m_dashPalm.heldNs(now_ns) / 1e9);
-		}
-		m_stat.palm_open += open_hand ? 1 : 0;
-		m_stat.palm_pose += palm_pose ? 1 : 0;
-		m_stat.palm_both += open_hand && palm_pose ? 1 : 0;
-		m_stat.fist_full += fist ? 1 : 0;
-		m_stat.eye_level += eye_level ? 1 : 0;
-		m_stat.fist_eye_level += fist && eye_level ? 1 : 0;
-		m_systemOn = systemPress(dash_down);
 		sendSystem();
 
 		m_stat.palm_facing += facing_head ? 1 : 0;
 		m_stat.max_pinch = std::max(m_stat.max_pinch, g.pinch);
 		m_stat.max_grab = std::max(m_stat.max_grab, g.grab);
-		if (m_systemOn && !m_stat.system_was) {
-			m_stat.system_clicks++;
-		}
-		m_stat.system_was = m_systemOn;
 
 		skel::Gestures out = g;
 		if (m_aimOn) {
@@ -341,38 +287,11 @@ public:
 		m_headButton = down;
 	}
 
-	/*!
-	 * One dashboard press for both hands: each hand has its own system button, and SteamVR toggles the dashboard on
-	 * each press, so both hands making the gesture together opened and closed it at once (2026-11-24 23:37 session:
-	 * opened, closed 0.17 s later; replay: both hands pressed at 12.5 s). A hand presses only while the other one
-	 * isn't; a press that started while the other hand held it stays ignored until that fist ends.
-	 */
-	bool
-	systemPress(bool gesture_down)
-	{
-		if (!gesture_down) {
-			m_systemIgnored = false;
-			if (s_systemHolder == this) {
-				s_systemHolder = nullptr;
-			}
-			return false;
-		}
-		if (s_systemHolder == this) {
-			return true;
-		}
-		if (s_systemHolder == nullptr && !m_systemIgnored) {
-			s_systemHolder = this;
-			return true;
-		}
-		m_systemIgnored = true;
-		return false;
-	}
-
-	//! The system button: the gesture's hold or the headset button (sent when it changes).
+	//! The system button: the headset button (sent when it changes); no hand gesture presses it (2026-12-04).
 	void
 	sendSystem()
 	{
-		const bool down = m_systemOn || m_headButton;
+		const bool down = m_headButton;
 		if (down != m_systemSent) {
 			m_systemSent = down;
 			vr::VRDriverInput()->UpdateBooleanComponent(m_system, down, 0.0);
@@ -615,12 +534,6 @@ private:
 			    m_hand == Hand::Left ? "left" : "right", 100.0 * m_stat.tracked / n, m_stat.trigger_clicks,
 			    100.0 * m_stat.trigger_on / n, m_stat.grip_clicks, 100.0 * m_stat.grip_on / n, m_stat.system_clicks,
 			    m_stat.max_pinch, m_stat.max_grab, 100.0 * m_stat.palm_facing / n);
-			if (m_hand == Hand::Left) {
-				log("ovrn: left hand dashboard gesture (10 s): open hand %.1f s, palm raised to the eyes %.1f s, both %.1f s; "
-				    "longest held %.2f s of the %.1f s needed\n",
-				    10.0 * m_stat.palm_open / n, 10.0 * m_stat.palm_pose / n, 10.0 * m_stat.palm_both / n,
-				    m_dashPalm.takeLongestNs() / 1e9, m_dashPalm.config().hold_ns / 1e9);
-			}
 			if (m_stat.mp_frames > 0) {
 				log("ovrn: %s hand MediaPipe gestures (10 s): valid %.0f%% of tracked; %u frames, rejected: "
 				    "%u invalid, %u old, %u low confidence, %u re-found; closest pinch %.2f (on < %.2f, off > "
@@ -1188,15 +1101,13 @@ private:
 	dash::LaserHand m_laser;    //!< which hand has the dashboard's laser (RunFrame thread)
 	uint32_t m_aimHolds = 0;   //!< times the laser was held for a pinch (10 s log)
 	skel::detail::V m_tipPos{0.0f, 0.0f, -0.08f};
-	bool m_triggerOn = false, m_gripOn = false, m_tracked = false, m_systemOn = false;
+	bool m_triggerOn = false, m_gripOn = false, m_tracked = false;
 	bool m_headButton = false, m_systemSent = false; //!< the headset button's share of the system button, last sent
 	struct GestureStats
 	{
 		int64_t since_ns = 0;
 		uint32_t frames = 0, tracked = 0, palm_facing = 0;
-		uint32_t fist_full = 0, eye_level = 0, fist_eye_level = 0; //!< frames, for the fist (the gesture rules)
-		uint32_t palm_open = 0, palm_pose = 0, palm_both = 0;      //!< frames, for the dashboard gesture (open palm)
-		uint32_t trigger_clicks = 0, grip_clicks = 0, system_clicks = 0, trigger_on = 0, grip_on = 0;
+			uint32_t trigger_clicks = 0, grip_clicks = 0, system_clicks = 0, trigger_on = 0, grip_on = 0;
 		//! Frames whose pinch the formula rule, the image detector, the gesture mapping decided.
 		uint32_t pinch_formula = 0, pinch_image = 0, pinch_mapping = 0;
 		uint32_t mp_frames = 0, mp_valid = 0; //!< frames with MediaPipe measurements, and how many valid
@@ -1269,12 +1180,7 @@ private:
 	const bool m_mpDebug; //!< OVRN_GESTURE_DEBUG
 	dash::Dashboard m_dashboard = dash::Dashboard::Unknown; //!< RunFrame thread
 	dash::Fist m_dashFist; //!< RunFrame thread: the fist's thresholds (the gesture rules use them)
-	dash::PalmConfig m_palmConfig; //!< the dashboard gesture's place and open hand
-	dash::Fist m_dashPalm{dash::FistConfig{1.25f, 1.45f, 0.25, 0.25, 40.0, 600'000'000, 250'000'000, 0.6f}}; //!< RunFrame thread: the dashboard gesture's hold (0.6 s)
 	std::string m_gestureProfile;        //!< RunFrame thread: the profile the gesture tuning is for
-	bool m_systemIgnored = false;         //!< this hand's gesture press started while the other hand held it
-	//! The hand whose gesture holds the dashboard press now (RunFrame thread; both hands run there).
-	static inline HandDevice *s_systemHolder = nullptr;
 };
 
 } // namespace ovrn

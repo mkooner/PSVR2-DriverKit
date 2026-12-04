@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  The bare hands' dashboard gesture: since 2026-12-04 the open left palm raised to the eyes, held (PalmConfig);
- *         before, a full fist at eye level (the hold logic, Fist, serves both). Plain logic, tested on its own.
+ * @brief  The full fist (fullFist, the gesture rules' fist check) and its hold logic. Was the bare hands' dashboard
+ *         gesture until 2026-12-04, when the hand gesture for the dashboard was removed (the headset button opens it).
  *
  * Asked for by the user (2026-11-29): a palm pinch opened the dashboard at once at any height, and an open palm did from
  * 20 cm below the eyes. A full fist has all four fingertips curled in (reach: tip to wrist / knuckle to wrist; straight
@@ -85,57 +85,6 @@ atEyeLevel(const Point &palm, const Point &eyes, const Point &ahead, const FistC
 	}
 	const double cosine = (dx * ahead.x + up * ahead.y + dz * ahead.z) / l;
 	return cosine >= std::cos(c.ahead_deg * 3.14159265358979 / 180.0);
-}
-
-/*!
- * The dashboard gesture since 2026-12-04 (user): the left hand open, raised close in front of the face, palm toward the
- * eyes, at or a little above eye level, held. The fist it replaced in practice took a loose pinch at chest height (the
- * logged opens: palm 14-18 cm below the eyes, finger reach 0.8-1.34 against the fist's 1.25 / 1.45), so random pinches
- * opened and closed the dashboard. An open hand needs every finger extended (straight fingers read 1.7-2.0, fists under
- * 1.2; a pinch curls the index), and the place and facing rule out a hand at work.
- */
-struct PalmConfig
-{
-	float open_begin = 1.5f;      //!< every finger's reach at least this to begin
-	float open_keep = 1.4f;       //!< and to go on
-	double above_eyes_min_m = 0.0; //!< the palm no lower than eye level
-	double above_eyes_max_m = 0.20; //!< nor higher than this above it
-	double max_distance_m = 0.35; //!< close in front of the face
-	double ahead_deg = 40.0;      //!< within this of where the head points
-	double facing_deg = 40.0;     //!< the palm's inner side within this of the direction to the eyes
-};
-
-//! All four fingers (index, middle, ring, little reach) extended; @p keep: looser, for one that is going on.
-inline bool
-openHand(const float reach[4], bool keep = false, const PalmConfig &c = {})
-{
-	for (int f = 0; f < 4; f++) {
-		if (!std::isfinite(reach[f]) || !(reach[f] >= (keep ? c.open_keep : c.open_begin))) {
-			return false;
-		}
-	}
-	return true;
-}
-
-/*!
- * Whether the palm is in the gesture's place: @p eyes the head's position, @p ahead where it points (unit), @p facing the
- * cosine between the palm's inner side and the direction from the palm to the eyes. Room frame, y up.
- */
-inline bool
-inPalmPose(const Point &palm, const Point &eyes, const Point &ahead, double facing, const PalmConfig &c = {})
-{
-	const double up = palm.y - eyes.y;
-	if (!(up >= c.above_eyes_min_m) || !(up <= c.above_eyes_max_m)) {
-		return false;
-	}
-	const double dx = palm.x - eyes.x, dz = palm.z - eyes.z;
-	const double l = std::sqrt(dx * dx + up * up + dz * dz);
-	if (!(l > 1e-3) || !(l <= c.max_distance_m)) {
-		return false;
-	}
-	const double cosine = (dx * ahead.x + up * ahead.y + dz * ahead.z) / l;
-	const double deg = 3.14159265358979 / 180.0;
-	return cosine >= std::cos(c.ahead_deg * deg) && facing >= std::cos(c.facing_deg * deg);
 }
 
 class Fist
