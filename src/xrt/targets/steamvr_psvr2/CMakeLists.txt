@@ -27,7 +27,7 @@ endif()
 # next to the driver, which registers it (ovrn_mode_order.hpp). Plain C, only libc and the Vulkan headers.
 find_path(OVRN_VULKAN_LAYER_INCLUDE vulkan/vk_layer.h)
 if(OVRN_VULKAN_LAYER_INCLUDE)
-	add_library(VkLayer_psvr2_display_mode_order MODULE display_mode_order_layer.c)
+	add_library(VkLayer_psvr2_display_mode_order MODULE display_mode_order_layer.c room_view_capture.c)
 	target_include_directories(VkLayer_psvr2_display_mode_order PRIVATE ${OVRN_VULKAN_LAYER_INCLUDE})
 	target_link_libraries(VkLayer_psvr2_display_mode_order PRIVATE m pthread)
 	set_target_properties(

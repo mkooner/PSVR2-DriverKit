@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -159,6 +160,33 @@ mode_order_setup(bool steamvr_display, double refresh_hz)
 	log("ovrn: display mode order layer: %s (%s); SteamVR's compositor keeps %.2f Hz%s\n",
 	    manifest_ok ? "registered" : "could not be registered", manifest.c_str(), refresh_hz,
 	    rate_ok ? "" : " (the rate could not be written: layer idle)");
+}
+
+/*!
+ * Measurement only: the Room View capture in the same layer (room_view_capture.c) logs what SteamVR's compositor feeds
+ * its camera shaders while its trigger file exists. OVRN_ROOM_VIEW_CAPTURE=<log path> (or 1: DriverKit's log folder)
+ * writes it; otherwise it's removed, so the capture stays off.
+ */
+inline void
+room_view_capture_setup()
+{
+	const std::string rate = mode_order_rate_path();
+	const std::string trigger = rate.substr(0, rate.rfind('/')) + "/room-view-capture";
+	const char *want = getenv("OVRN_ROOM_VIEW_CAPTURE");
+	if (want == nullptr || want[0] == '\0' || strcmp(want, "0") == 0) {
+		unlink(trigger.c_str());
+		return;
+	}
+	std::string out = want;
+	if (out == "1") {
+		const char *home = getenv("HOME");
+		char name[64];
+		snprintf(name, sizeof(name), "roomview-capture-%ld.log", (long)time(nullptr));
+		out = std::string(home != nullptr ? home : "/tmp") + "/.local/share/PSVR2-DriverKit/kit/logs/" + name;
+	}
+	const bool ok = mode_order_write(trigger, out + "\n");
+	log("ovrn: Room View capture (OVRN_ROOM_VIEW_CAPTURE, measurement): %s -> %s\n", ok ? "on" : "could not be set up",
+	    out.c_str());
 }
 
 } // namespace ovrn

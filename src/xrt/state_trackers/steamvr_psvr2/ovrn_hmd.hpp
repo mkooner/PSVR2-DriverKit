@@ -47,6 +47,28 @@ public:
 			log("%s\n", line.c_str());
 		}
 		checkFrameRate(now);
+		if (!at_shutdown) {
+			testRoomView(now);
+		}
+	}
+
+	/*!
+	 * Test switch for unattended measurements (OVRN_TEST_ROOM_VIEW_AFTER_S=<seconds>): turns SteamVR's Room View on
+	 * that long after the headset was added, as room setup does (put back at shutdown, setupRoomView). Off by default.
+	 */
+	void
+	testRoomView(int64_t now)
+	{
+		if (m_testRoomViewAt == 0) {
+			const char *s = getenv("OVRN_TEST_ROOM_VIEW_AFTER_S");
+			const double sec = s != nullptr ? atof(s) : 0.0;
+			m_testRoomViewAt = sec > 0.0 ? now + (int64_t)(sec * 1e9) : -1;
+		}
+		if (m_testRoomViewAt > 0 && now >= m_testRoomViewAt) {
+			m_testRoomViewAt = -1;
+			log("ovrn: test: SteamVR's Room View on (OVRN_TEST_ROOM_VIEW_AFTER_S)\n");
+			setupRoomView(true);
+		}
 	}
 
 	/*!
@@ -1055,6 +1077,7 @@ private:
 	bool m_wornSent = false;
 	PresenceLog m_presence; //!< wear sensor, head tracking and SteamVR's standby verdicts, logged every 30 s
 	int64_t m_rateCheckNs = 0;  //!< checkFrameRate: last check
+	int64_t m_testRoomViewAt = 0; //!< testRoomView: when (0 not read yet, -1 none or done)
 	float m_rateLogged = -1.0f; //!< checkFrameRate: SteamVR's frame rate last logged
 	bool m_wornSentOnce = false;
 	vr::VRInputComponentHandle_t m_eyeHandle = vr::k_ulInvalidInputComponentHandle;
