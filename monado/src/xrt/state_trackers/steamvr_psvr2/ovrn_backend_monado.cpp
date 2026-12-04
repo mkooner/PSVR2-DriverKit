@@ -1870,6 +1870,8 @@ private:
 		dm.gpu_sync = debug_get_bool_option_ovrn_direct_mode_gpu_sync();
 		dm.copy_mode = debug_get_bool_option_ovrn_direct_mode_copy();
 		dm.vsync_lead_ns = (int64_t)(debug_get_float_option_ovrn_direct_mode_vsync_lead_ms() * 1e6);
+		// Learned from SteamVR's arrivals unless set (a fixed value for tests).
+		dm.learn_lead = getenv("OVRN_DIRECT_MODE_VSYNC_LEAD_MS") == nullptr;
 		dm.hold = debug_get_bool_option_ovrn_direct_mode_hold();
 		dm.max_layers = std::max(1, (int)debug_get_num_option_ovrn_direct_mode_layers());
 		dm.capture_after_s = debug_get_float_option_ovrn_direct_mode_capture_s();
