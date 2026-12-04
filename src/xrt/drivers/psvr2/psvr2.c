@@ -764,7 +764,8 @@ img_xfer_cb(struct libusb_transfer *xfer)
 
 	struct psvr2_hmd *hmd = xfer->user_data;
 	if (xfer->actual_length > 0) {
-		const int64_t arrival_ns = os_monotonic_get_ns(); // for the recorder and hand tracking below
+		const int64_t arrival_ns = os_monotonic_get_ns(); // for the recorder
+		int64_t exposure_ns = 0;                          // the pair's exposure on the host clock (0: not known yet)
 		if (xfer->actual_length == USB_CAM_MODE10_XFER_SIZE) {
 			// A client of the bottom camera images (the SteamVR plugin's passthrough): exposure time on the host
 			// clock (VTS as below, plus the VTS -> host offset). First, before the recorder and hand tracking's copy:
@@ -777,23 +778,23 @@ img_xfer_cb(struct libusb_transfer *xfer)
 			const time_duration_ns hw2mono = hmd->hw2mono_vts;
 			const int64_t imu_us_now = hmd->last_imu_vts_ns / 1000;
 			os_mutex_unlock(&hmd->data_lock);
-			if (cb != NULL || pt != NULL) {
-				uint32_t vts32;
-				memcpy(&vts32, xfer->buffer + 8, sizeof(vts32));
-				vts32 = __le32_to_cpu(vts32);
-				int64_t us = (imu_us_now & ~(int64_t)0xffffffff) | (int64_t)vts32;
-				if (us - imu_us_now > ((int64_t)1 << 31)) {
-					us -= (int64_t)1 << 32;
-				} else if (imu_us_now - us > ((int64_t)1 << 31)) {
-					us += (int64_t)1 << 32;
-				}
-				const size_t size = (size_t)xfer->actual_length - 256;
-				if (cb != NULL) {
-					cb(user, xfer->buffer + 256, size, us * 1000 + hw2mono);
-				}
-				if (pt != NULL) {
-					psvr2_passthrough_push(pt, xfer->buffer + 256, size, us * 1000 + hw2mono);
-				}
+			uint32_t vts32;
+			memcpy(&vts32, xfer->buffer + 8, sizeof(vts32));
+			vts32 = __le32_to_cpu(vts32);
+			int64_t us = (imu_us_now & ~(int64_t)0xffffffff) | (int64_t)vts32;
+			if (us - imu_us_now > ((int64_t)1 << 31)) {
+				us -= (int64_t)1 << 32;
+			} else if (imu_us_now - us > ((int64_t)1 << 31)) {
+				us += (int64_t)1 << 32;
+			}
+			// Hand tracking takes it only once the IMU has set the clock offset (below).
+			exposure_ns = (hw2mono != 0 && imu_us_now != 0) ? us * 1000 + hw2mono : 0;
+			const size_t size = (size_t)xfer->actual_length - 256;
+			if (cb != NULL) {
+				cb(user, xfer->buffer + 256, size, us * 1000 + hw2mono);
+			}
+			if (pt != NULL) {
+				psvr2_passthrough_push(pt, xfer->buffer + 256, size, us * 1000 + hw2mono);
 			}
 		}
 
@@ -801,10 +802,19 @@ img_xfer_cb(struct libusb_transfer *xfer)
 		// 120/s (19:58 run), which the mode 10 only hook never saw.
 		psvr2_camera_recorder_push(hmd->camera_recorder, arrival_ns, xfer->buffer, (size_t)xfer->actual_length);
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
-		// Copies the mode 0x10 transfer for the hand tracking worker if it's free (ignores other sizes).
+		/*
+		 * Copies the mode 0x10 transfer for the hand tracking worker if it's free (ignores other sizes), stamped with
+		 * its exposure time as passthrough's are: the hand is placed with the head pose at that time. Until
+		 * 2026-12-04 the USB arrival time, a camera-to-USB delay later and with the USB delivery's jitter (p95 ~2 ms
+		 * against the exposure stamps in a replay). Arrival while the clock offset isn't known yet or is implausible.
+		 */
 		struct xrt_device *ht = hmd->hand_tracker;
 		if (ht != NULL) {
-			psvr2_hand_tracking_push_transfer(ht, xfer->buffer, (size_t)xfer->actual_length, arrival_ns);
+			const int64_t d = arrival_ns - exposure_ns;
+			const bool use_exposure = exposure_ns != 0 && d > -50 * (int64_t)U_TIME_1MS_IN_NS &&
+			                          d < 200 * (int64_t)U_TIME_1MS_IN_NS;
+			psvr2_hand_tracking_push_transfer(ht, xfer->buffer, (size_t)xfer->actual_length,
+			                                  use_exposure ? exposure_ns : arrival_ns);
 		}
 #endif
 		PSVR2_TRACE(hmd, "Camera frame - %d bytes", xfer->actual_length);
