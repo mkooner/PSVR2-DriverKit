@@ -77,14 +77,14 @@ SteamVR's own **Room View** works, in Room Setup or any time.
   SteamVR's internal camera frame queue has a reader (Room View in SteamVR 2.19 never sent StartVideoStream,
   2026-11-18), then goes back to its default mode 2 s after the last reader left. Log: "ovrn: passthrough wanted
   (...)" / "passthrough on" / "passthrough not wanted any more" / "passthrough off (N frames)".
-- **See-through, as on Sony's driver (2026-11-19):** the headset's function button shows the whole camera picture and
-  pressing it again goes back to the game. Sony's driver draws the camera itself (direct mode) and asks SteamVR to
-  pause the game and render less; here SteamVR draws it (it owns the display): for the session the driver sets
-  SteamVR's camera on with the opaque view (camera/enableCamera, roomViewStyle 4 "Opaque Pass-Through", roomView 1),
-  and puts your own camera settings back at shutdown (also after a crash, at the next start). While the view is shown
-  (SteamVR's VREvent_RoomViewShown / Hidden) it sets Prop_DriverRequestsApplicationPause_Bool and
-  Prop_DriverRequestsReducedRendering_Bool, as Sony's driver does. `OVRN_SEE_THROUGH=0` leaves the camera settings
-  alone. Checked offline: `tests/ovrn_driver_harness --see-through`.
+- **See-through (headset button):** the headset's function button toggles SteamVR's Room View (our compositor
+  binding, SteamVR's "Toggle Room View"), drawn by SteamVR in your own camera settings (SteamVR Settings, Camera; or
+  DriverKit's "Turn on PS VR2 features"). Since 2026-12-04 the driver changes none of SteamVR's camera or Room View
+  settings and doesn't pause the game while Room View shows: from 2026-11-19 it set the camera on, roomView 1 and the
+  opaque style for each session and paused the game, which took over how SteamVR shows its camera (games launching
+  inside Room View, Room View that wouldn't close in a game). What an older driver left in SteamVR's settings after a
+  crash is put back once at the next start. Room setup also uses your own Room View setting. Checked offline:
+  `tests/ovrn_driver_harness --see-through`.
 - **Camera placement for the picture (2026-11-19):** SteamVR is given the cameras' true directions and positions
   (`psvr2_bottom_cameras_in_head`, from the calibration block: camera 0 28.9 deg down 17.4 left, camera 1 29.3 down
   17.2 right, 78.9 mm apart; measured from motion 28.2 down 16.1 left). Before, it got the controller tracker's legacy
