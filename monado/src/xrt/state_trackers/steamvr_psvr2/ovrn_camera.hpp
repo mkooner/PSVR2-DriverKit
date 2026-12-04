@@ -29,12 +29,17 @@
 #include "ovrn_ring_log.hpp"
 #include "ovrn_backend.hpp"
 #include "ovrn_log.hpp"
+#include "ovrn_room_mesh.hpp"
 #include "ovrn_steamvr_internal.hpp"
 
 #include "openvr_driver.h"
 
 #define BCDEC_BC4BC5_PRECISE
 #include "bcdec.h"
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -136,6 +141,7 @@ public:
 		if (m_watcher.joinable()) {
 			m_watcher.join();
 		}
+		m_roomMesh.stop();
 		{
 			std::lock_guard<std::mutex> l(m_controlMutex);
 			if (m_shutDown) {
@@ -166,6 +172,10 @@ public:
 		p->SetBoolProperty(c, vr::Prop_HasCameraComponent_Bool, true);
 		p->SetBoolProperty(c, vr::Prop_AllowCameraToggle_Bool, true);
 		p->SetInt32Property(c, vr::Prop_NumCameras_Int32, 2);
+		// Room View 3D (SteamVR Settings > Camera): without this SteamVR offers only 2D and says "Room View 3D is not
+		// supported on this headset / system configuration" (its settings page: !m_bSupportsRoomViewDepthProjection).
+		// 3D projects the picture with the lens model and the cameras' placement, both set below.
+		p->SetBoolProperty(c, vr::Prop_SupportsRoomViewDepthProjection_Bool, true);
 		p->SetUint64Property(c, vr::Prop_FPGAVersion_Uint64, 0x104);
 		p->SetUint64Property(c, vr::Prop_FirmwareVersion_Uint64, 0x56456BA0);
 		p->SetUint64Property(c, vr::Prop_CameraFirmwareVersion_Uint64, 0x200040049);
@@ -204,6 +214,37 @@ public:
 			steamvr::set_path(m_paths, m_queueHandle, "/height", (int32_t)m_h);
 			steamvr::set_path(m_paths, m_queueHandle, "/format", (int32_t)vr::CVS_FORMAT_NV12);
 			m_watcher = std::thread(&Camera::watchLoop, this);
+			// Room View 3D's mesh (ovrn_room_mesh.hpp), on the same internal interfaces.
+			// The cameras' positions in SteamVR's raw tracking space (the head pose with the room's worldFromDriver).
+			m_roomMesh.start(m_queue, m_paths, m_info, [this](Vec3 out[2]) {
+				TrackedPose head;
+				if (!m_backend->headPose(now_ns(), &head) || !head.position_valid) {
+					return false;
+				}
+				const WorldTransform w = m_backend->worldFromDriver();
+				for (int c = 0; c < 2; c++) {
+					const Vec3 o = quat_rotate(head.pose.orientation, m_info.cam_in_head[c].position);
+					const Vec3 p{head.pose.position.x + o.x, head.pose.position.y + o.y, head.pose.position.z + o.z};
+					const Vec3 r = quat_rotate(w.rotation, p);
+					out[c] = Vec3{r.x + w.translation.x, r.y + w.translation.y, r.z + w.translation.z};
+				}
+				// With the Room View capture: once a second the poses it can be lined up with (monotonic seconds,
+				// the capture's clock).
+				static const bool capture = getenv("OVRN_ROOM_VIEW_CAPTURE") != nullptr;
+				const int64_t t = now_ns();
+				if (capture && t - m_poseLogNs >= 1000000000LL) {
+					m_poseLogNs = t;
+					const Pose &h = head.pose;
+					log("ovrn: room view poses t=%.3f head pos %.4f %.4f %.4f quat %.5f %.5f %.5f %.5f; worldFromDriver "
+					    "quat %.5f %.5f %.5f %.5f pos %.4f %.4f %.4f; camera 0 raw %.4f %.4f %.4f, camera 1 raw %.4f "
+					    "%.4f %.4f\n",
+					    t * 1e-9, h.position.x, h.position.y, h.position.z, h.orientation.x, h.orientation.y,
+					    h.orientation.z, h.orientation.w, w.rotation.x, w.rotation.y, w.rotation.z, w.rotation.w,
+					    w.translation.x, w.translation.y, w.translation.z, out[0].x, out[0].y, out[0].z, out[1].x,
+					    out[1].y, out[1].z);
+				}
+				return true;
+			});
 		} else {
 			m_queue = nullptr;
 			m_queueHandle = vr::k_ulInvalidPropertyContainer;
@@ -485,37 +526,249 @@ public:
 	void
 	decode(const uint8_t *pair, uint8_t *nv12) const
 	{
-		const uint32_t w = m_info.width, h = m_info.height;
-		const uint32_t ow = w / m_scale; // one camera's width in the delivered frame
-		const size_t row_bytes = (kStride / 4) * BCDEC_BC4_BLOCK_SIZE;
+		/*
+		 * Bit for bit what bcdec_bc4 (BCDEC_BC4BC5_PRECISE) followed by m_lut gives (tests_ovrn_camera compares the
+		 * two on random pictures; the palette table on every endpoint pair), at less than half its CPU time: bcdec's
+		 * palette arithmetic was 80% of it. Each block's 8 values come from a table of value - a0 by a1 - a0, are
+		 * brightened once (not per pixel), and its 16 pixels are picked with one byte shuffle where the CPU has
+		 * SSSE3 (else one by one).
+		 */
+		static const bool shuffle = has_ssse3();
+		const uint32_t h = m_info.height;
+		const uint32_t ow = m_info.width / m_scale; // one camera's width in the delivered frame
+		const size_t row_bytes = (kStride / 4) * 8;
 		const size_t image_bytes = (size_t)kStride * h / 2;
-		uint8_t block[16];
 		for (int cam = 0; cam < 2; cam++) {
 			const uint8_t *src = pair + cam * image_bytes;
 			for (uint32_t by = 0; by < h / 4; by++) {
-				for (uint32_t bx = 0; bx < w / 4; bx++) {
-					bcdec_bc4(src + by * row_bytes + bx * BCDEC_BC4_BLOCK_SIZE, block, 4, 0);
-					if (m_scale == 1) {
-						for (int y = 0; y < 4; y++) {
-							uint8_t *dst = nv12 + (size_t)(by * 4 + y) * m_w + cam * ow + bx * 4;
-							for (int x = 0; x < 4; x++) {
-								dst[x] = m_lut[block[y * 4 + x]];
-							}
-						}
-						continue;
-					}
-					for (int y = 0; y < 2; y++) {
-						uint8_t *dst = nv12 + (size_t)(by * 2 + y) * m_w + cam * ow + bx * 2;
-						for (int x = 0; x < 2; x++) {
-							const uint8_t *q = block + y * 8 + x * 2; // the 2x2 at (2x, 2y) of the 4x4 block
-							const unsigned sum = q[0] + q[1] + q[4] + q[5];
-							dst[x] = m_lut[(sum + 2) / 4];
-						}
-					}
+				uint8_t *out = nv12 + (size_t)(by * 4 / m_scale) * m_w + cam * ow;
+#if defined(__x86_64__) || defined(__i386__)
+				if (shuffle) {
+					decode_row_ssse3(src + by * row_bytes, out);
+					continue;
 				}
+#endif
+				decode_row_plain(src + by * row_bytes, out);
 			}
 		}
 		memset(nv12 + (size_t)m_w * m_h, 128, (size_t)m_w * m_h / 2);
+	}
+
+	/*!
+	 * A BC4 (unsigned) block's 8 values into @p pal[0..7], exactly as bcdec's BCDEC_BC4BC5_PRECISE: value k is
+	 * (wA * a0 + wB * a1 + 32768) >> 16 with wA + wB = 65536, so a0 + ((wB * (a1 - a0) + 32768) >> 16): a table by
+	 * a1 - a0 (8 KB), plus a0.
+	 */
+	static void
+	bc4_palette(uint64_t block, uint8_t pal[8])
+	{
+		const uint64_t w = bc4_palette_word(block);
+		memcpy(pal, &w, 8);
+	}
+
+	//! bc4_palette's 8 values as one word, value k in byte k (little-endian order).
+	static uint64_t
+	bc4_palette_word(uint64_t block)
+	{
+		struct Table
+		{
+			uint8_t v[2][511][8]; // [a0 > a1][a1 - a0 + 255]: value - a0 (mod 256); the 4-value mode's 6, 7 are fixed
+			Table()
+			{
+				static const int w6[6] = {9363, 18724, 28086, 37450, 46812, 56173};
+				static const int w4[4] = {13107, 26215, 39321, 52429};
+				for (int d = -255; d <= 255; d++) {
+					uint8_t *o6 = v[1][d + 255], *o4 = v[0][d + 255];
+					o6[0] = o4[0] = 0;
+					o6[1] = o4[1] = (uint8_t)d;
+					for (int k = 0; k < 6; k++) {
+						o6[2 + k] = (uint8_t)((w6[k] * d + 32768) >> 16);
+					}
+					for (int k = 0; k < 4; k++) {
+						o4[2 + k] = (uint8_t)((w4[k] * d + 32768) >> 16);
+					}
+					o4[6] = o4[7] = 0;
+				}
+			}
+		};
+		static const Table table;
+		const int a0 = (int)(block & 0xFF), a1 = (int)((block >> 8) & 0xFF);
+		const int six = a0 > a1;
+		const uint8_t *o = table.v[six][a1 - a0 + 255];
+		// pal[k] = o[k] + a0 (mod 256) for all 8 at once, in one 64-bit word without carries between the bytes.
+		uint64_t ov;
+		memcpy(&ov, o, 8);
+		const uint64_t av = 0x0101010101010101ull * (uint64_t)a0;
+		const uint64_t hi = 0x8080808080808080ull;
+		const uint64_t sum = ((ov & ~hi) + (av & ~hi)) ^ ((ov ^ av) & hi);
+		// The 4-value mode's last two are 0 and 255.
+		return six ? sum : (sum & 0x0000FFFFFFFFFFFFull) | 0xFF00000000000000ull;
+	}
+
+	//! The 8 values of @p w (one per byte) through m_lut.
+	inline uint64_t
+	brighten(uint64_t w) const
+	{
+		uint64_t r = 0;
+		for (int k = 0; k < 8; k++) {
+			r |= (uint64_t)m_lut[(w >> (8 * k)) & 0xFF] << (8 * k);
+		}
+		return r;
+	}
+
+	/*!
+	 * One row of blocks (one camera, 4 picture rows) into @p out (its first picture row in the delivered frame).
+	 * Per block: the 8 values (bc4_palette), brightened at full size (once per value), then the 16 pixels picked by
+	 * their 3-bit indices; at half size the 2x2 averages brightened.
+	 */
+	void
+	decode_row_plain(const uint8_t *row, uint8_t *out) const
+	{
+		for (uint32_t bx = 0; bx < m_info.width / 4; bx++) {
+			uint64_t block;
+			memcpy(&block, row + bx * 8, 8);
+			uint8_t pal[8];
+			bc4_palette(block, pal);
+			if (m_scale == 1) {
+				for (int k = 0; k < 8; k++) {
+					pal[k] = m_lut[pal[k]];
+				}
+			}
+			uint8_t px[16];
+			const uint64_t idx = block >> 16;
+			for (int i = 0; i < 16; i++) {
+				px[i] = pal[(idx >> (3 * i)) & 7];
+			}
+			store_block(px, out, bx);
+		}
+	}
+
+#if defined(__x86_64__) || defined(__i386__)
+	//! decode_row_plain with the 16 pixels picked by one byte shuffle (SSSE3).
+	__attribute__((target("ssse3"))) void
+	decode_row_ssse3(const uint8_t *row, uint8_t *out) const
+	{
+		const uint32_t *t = index_bytes();
+		for (uint32_t bx = 0; bx < m_info.width / 4; bx++) {
+			uint64_t block;
+			memcpy(&block, row + bx * 8, 8);
+			// The palette stays in a register (written as bytes and read back as one load it stalled the shuffle).
+			uint64_t pal = bc4_palette_word(block);
+			if (m_scale == 1) {
+				pal = brighten(pal);
+			}
+			const uint64_t idx = block >> 16;
+			const __m128i i = _mm_setr_epi32((int)t[idx & 4095], (int)t[(idx >> 12) & 4095],
+			                                 (int)t[(idx >> 24) & 4095], (int)t[(idx >> 36) & 4095]);
+			alignas(16) uint8_t px[16];
+			_mm_store_si128(reinterpret_cast<__m128i *>(px),
+			                _mm_shuffle_epi8(_mm_set_epi64x(0, (long long)pal), i));
+			store_block(px, out, bx);
+		}
+	}
+#endif
+
+	//! Block @p bx's 16 pixels @p px (row by row, brightened at full size) into the frame.
+	inline void
+	store_block(const uint8_t px[16], uint8_t *out, uint32_t bx) const
+	{
+		if (m_scale == 1) {
+			uint8_t *dst = out + bx * 4;
+			for (int y = 0; y < 4; y++) {
+				memcpy(dst + (size_t)y * m_w, px + 4 * y, 4);
+			}
+			return;
+		}
+		uint8_t avg[4];
+		bc4_average_2x2(px, avg);
+		uint8_t *dst = out + bx * 2;
+		dst[0] = m_lut[avg[0]];
+		dst[1] = m_lut[avg[1]];
+		dst[m_w] = m_lut[avg[2]];
+		dst[m_w + 1] = m_lut[avg[3]];
+	}
+
+	/*!
+	 * The 4x4 block's four 2x2 averages, (sum + 2) / 4, as (0, 0), (1, 0), (0, 1), (1, 1) of the half-size block.
+	 */
+	static void
+	bc4_average_2x2(const uint8_t px[16], uint8_t avg[4])
+	{
+#if defined(__x86_64__) || defined(__i386__)
+		// SSE2 (every x86-64 CPU): rows summed in pairs, then neighbouring columns.
+		const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(px));
+		const __m128i z = _mm_setzero_si128();
+		const __m128i r01 = _mm_unpacklo_epi8(v, z), r23 = _mm_unpackhi_epi8(v, z); // rows 0, 1 and 2, 3 (u16)
+		const __m128i c = _mm_unpacklo_epi64(_mm_add_epi16(r01, _mm_srli_si128(r01, 8)),
+		                                     _mm_add_epi16(r23, _mm_srli_si128(r23, 8)));
+		const __m128i sum = _mm_madd_epi16(c, _mm_set1_epi16(1));
+		const __m128i a = _mm_srli_epi32(_mm_add_epi32(sum, _mm_set1_epi32(2)), 2);
+		const __m128i b = _mm_packs_epi32(a, z);
+		const uint32_t w = (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(b, z));
+		memcpy(avg, &w, 4);
+#else
+		for (int y = 0; y < 2; y++) {
+			for (int x = 0; x < 2; x++) {
+				const uint8_t *q = px + y * 8 + x * 2;
+				avg[2 * y + x] = (uint8_t)((q[0] + q[1] + q[4] + q[5] + 2) / 4);
+			}
+		}
+#endif
+	}
+
+#if defined(__x86_64__) || defined(__i386__)
+	//! Four 3-bit indices (12 bits) as four index bytes.
+	static const uint32_t *
+	index_bytes()
+	{
+		static const struct T
+		{
+			uint32_t v[4096];
+			T()
+			{
+				for (uint32_t i = 0; i < 4096; i++) {
+					v[i] = (i & 7) | ((i >> 3 & 7) << 8) | ((i >> 6 & 7) << 16) | ((i >> 9 & 7) << 24);
+				}
+			}
+		} t;
+		return t.v;
+	}
+
+	static bool
+	has_ssse3()
+	{
+		return __builtin_cpu_supports("ssse3");
+	}
+#else
+	static bool
+	has_ssse3()
+	{
+		return false;
+	}
+#endif
+
+public:
+	/*!
+	 * @p mono_ns (our clock, CLOCK_MONOTONIC) as SteamVR's ticks: CLOCK_MONOTONIC_RAW nanoseconds. vrcompositor turns a
+	 * camera picture's /server_time_ticks into the time of the head pose it projects the picture with as
+	 * ticks - clock_gettime(CLOCK_MONOTONIC_RAW) (its tick functions, 0x2e7eb0 / 0x2e7f30, used at 0x2c8760). Sent as
+	 * CLOCK_MONOTONIC, which runs ahead of the raw clock by the time synchronisation's corrections (183.5 ms after 5 h
+	 * on the user's PC, growing with uptime), every picture was placed with a head pose extrapolated that far into the
+	 * future: measured +95 ms (p10 +30, p90 +147) against the draw in the Room View captures, the shaking when the head
+	 * turns. The offset between the clocks is read each time (it changes slowly).
+	 */
+	static int64_t
+	steamvr_ticks(int64_t mono_ns)
+	{
+		struct timespec a, raw, b;
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		clock_gettime(CLOCK_MONOTONIC_RAW, &raw);
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		const int64_t mono = ((int64_t)a.tv_sec * 1000000000LL + a.tv_nsec + (int64_t)b.tv_sec * 1000000000LL +
+		                      b.tv_nsec) /
+		                     2;
+		const int64_t r = (int64_t)raw.tv_sec * 1000000000LL + raw.tv_nsec;
+		return mono_ns - (mono - r);
 	}
 
 private:
@@ -1012,7 +1265,7 @@ private:
 			    buffer != nullptr) {
 				decode(pair, static_cast<uint8_t *>(buffer));
 				decoded = static_cast<const uint8_t *>(buffer);
-				steamvr::set_path(m_paths, block, "/server_time_ticks", (uint64_t)exposure_ns);
+				steamvr::set_path(m_paths, block, "/server_time_ticks", (uint64_t)steamvr_ticks(exposure_ns));
 				steamvr::set_path(m_paths, block, "/frame_sequence", (uint64_t)seq);
 				steamvr::set_path(m_paths, block, "/frame_size", (int32_t)m_frameBytes);
 				steamvr::set_path(m_paths, block, "/frame_time_monotonic", (double)(exposure_ns * 1e-9));
@@ -1053,7 +1306,7 @@ private:
 			m_frame.m_flFrameElapsedTime = (exposure_ns - m_startNs) * 1e-9;
 			m_frame.m_flFrameDeliveryRate = (float)rate;
 			m_frame.m_flFrameCaptureTime_ServerRelative = (exposure_ns - now_ns()) * 1e-9;
-			m_frame.m_nFrameCaptureTicks_ServerAbsolute = (uint64_t)exposure_ns;
+			m_frame.m_nFrameCaptureTicks_ServerAbsolute = (uint64_t)steamvr_ticks(exposure_ns);
 			m_frame.m_pImageData = (uint64_t)(uintptr_t)target;
 			m_haveFrame = true;
 			sink = m_sink;
@@ -1078,6 +1331,8 @@ private:
 
 	steamvr::FrameQueue *m_queue = nullptr;
 	steamvr::Paths *m_paths = nullptr;
+	RoomMesh m_roomMesh; //!< Room View 3D's mesh queue (ovrn_room_mesh.hpp)
+	int64_t m_poseLogNs = 0; //!< the capture's pose lines (placement callback)
 	vr::PropertyContainerHandle_t m_queueHandle = vr::k_ulInvalidPropertyContainer;
 
 	std::mutex m_controlMutex; //!< start / stop, from SteamVR's calls and the queue watcher

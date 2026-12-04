@@ -47,6 +47,58 @@ public:
 			log("%s\n", line.c_str());
 		}
 		checkFrameRate(now);
+		if (!at_shutdown) {
+			testRoomView(now);
+		}
+	}
+
+	/*!
+	 * Test switch for unattended measurements (OVRN_TEST_ROOM_VIEW_AFTER_S=<seconds>): that long after the headset was
+	 * added, SteamVR's Room View setting (the dashboard's view) is switched off if it's on, and 3 s later the headset
+	 * button is pressed for 150 ms through our compositor binding (SteamVR's "Toggle Room View", which opens Room View
+	 * 3D with its mesh; the setting doesn't). The setting is put back at shutdown. Off by default.
+	 */
+	void
+	testRoomView(int64_t now)
+	{
+		if (m_testRoomViewAt == 0) {
+			const char *s = getenv("OVRN_TEST_ROOM_VIEW_AFTER_S");
+			const double sec = s != nullptr ? atof(s) : 0.0;
+			m_testRoomViewAt = sec > 0.0 ? now + (int64_t)(sec * 1e9) : -1;
+		}
+		if (m_testRoomViewAt > 0 && now >= m_testRoomViewAt) {
+			m_testRoomViewAt = -1;
+			m_testPressAt = now + 3000000000LL;
+			vr::EVRSettingsError e = vr::VRSettingsError_None;
+			if (vr::VRSettings() != nullptr && vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, kRoomViewSetting, &e) &&
+			    e == vr::VRSettingsError_None) {
+				vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, false);
+				m_testRestoreSetting = true;
+			}
+			// Room View 3D, as SteamVR's Camera page writes it when Room View is turned on there (roomView 2; the
+			// see-through settings set 1 for the session and put the user's value back at shutdown).
+			if (vr::VRSettings() != nullptr) {
+				vr::VRSettings()->SetInt32(vr::k_pch_Camera_Section, vr::k_pch_Camera_RoomView_Int32, 2);
+			}
+			log("ovrn: test: SteamVR's Room View setting %s, camera/roomView 2 (3D); the headset button in 3 s "
+			    "(OVRN_TEST_ROOM_VIEW_AFTER_S)\n",
+			    m_testRestoreSetting ? "switched off" : "already off");
+		}
+		if (m_testPressAt > 0 && now >= m_testPressAt) {
+			m_testPressAt = -1;
+			m_testPressUntil = now + 150000000LL;
+			log("ovrn: test: headset button pressed (Toggle Room View)\n");
+		}
+	}
+
+	//! Puts back the Room View setting testRoomView switched off.
+	void
+	restoreTestRoomView()
+	{
+		if (m_testRestoreSetting && vr::VRSettings() != nullptr) {
+			m_testRestoreSetting = false;
+			vr::VRSettings()->SetBool(vr::k_pch_Camera_Section, kRoomViewSetting, true);
+		}
 	}
 
 	/*!
@@ -135,7 +187,9 @@ public:
 			m_camera->frame(now);
 		}
 		if (m_proximityHandle != vr::k_ulInvalidInputComponentHandle) {
-			const bool worn = m_backend->headWorn();
+			// OVRN_TEST_WORN=1: reported as worn (unattended measurements, so SteamVR leaves standby). Off by default.
+			static const bool test_worn = getenv("OVRN_TEST_WORN") != nullptr && strcmp(getenv("OVRN_TEST_WORN"), "1") == 0;
+			const bool worn = test_worn || m_backend->headWorn();
 			m_presence.worn(worn, now);
 			if (worn != m_wornSent || !m_wornSentOnce) {
 				m_wornSent = worn;
@@ -147,7 +201,7 @@ public:
 			return; // directButton
 		}
 		// While bare hands are in use the button belongs to them (the dashboard, see setButtonToHands).
-		const bool down = m_buttonToHands ? false : m_backend->headButton();
+		const bool down = now < m_testPressUntil || (m_buttonToHands ? false : m_backend->headButton());
 		if (down != m_buttonSent) {
 			m_buttonSent = down;
 			vr::VRDriverInput()->UpdateBooleanComponent(m_buttonHandle, down, 0.0);
@@ -247,6 +301,7 @@ public:
 			restoreSetting();
 		}
 		restoreSetupRoomView();
+		restoreTestRoomView();
 	}
 
 	/*!
@@ -1055,6 +1110,10 @@ private:
 	bool m_wornSent = false;
 	PresenceLog m_presence; //!< wear sensor, head tracking and SteamVR's standby verdicts, logged every 30 s
 	int64_t m_rateCheckNs = 0;  //!< checkFrameRate: last check
+	int64_t m_testRoomViewAt = 0; //!< testRoomView: when (0 not read yet, -1 none or done)
+	int64_t m_testPressAt = 0;     //!< testRoomView: when to press the button (0/-1 none)
+	int64_t m_testPressUntil = 0;  //!< testRoomView: the button held down until then
+	bool m_testRestoreSetting = false;
 	float m_rateLogged = -1.0f; //!< checkFrameRate: SteamVR's frame rate last logged
 	bool m_wornSentOnce = false;
 	vr::VRInputComponentHandle_t m_eyeHandle = vr::k_ulInvalidInputComponentHandle;
