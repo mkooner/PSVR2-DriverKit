@@ -1863,9 +1863,7 @@ private:
 		         "us, %d failed; SteamVR frame arrival (hand-over cut-off %.1f ms before display, the wake-up unless waiting): %d while waited for, "
 		         "spare median %.2f p10 %.2f p1 %.2f ms; %d after the cut-off (frame shown again), late by median "
 		         "%.2f max %.2f ms; %d before the hand-over thread woke; Present - declared vsync median %+.2f p90 "
-		         "%+.2f p99 %+.2f ms; vsync lead %.2f ms (%s, wanted %.2f, needed %.2f: wake-up %.2f before display, compose p99 %.2f, "
-		         "GPU ready p99 %.2f, copy p99 %.2f); %d displays skipped by Monado; pose delay from %d first images "
-		         "(%d of SteamVR's own), pipeline %+.2f ms, largest group %.0f%%\n",
+		         "%+.2f p99 %+.2f ms\n",
 		         secs, m_frames, m_frames / secs, m_frames ? (double)m_layerSum / m_frames : 0.0,
 		         pct(m_presentGapsMs, 0.5), pct(m_presentGapsMs, 0.99), pct(pred_ms, 0.5), pct(pred_ms, 0.01),
 		         pct(pred_ms, 0.99), m_sets.size(), m_submitted, m_waitFails, pct(m_errMm, 0.5),
@@ -1877,12 +1875,15 @@ private:
 		         pct(m_delayErrMs, 0.9), pct(m_copyUs, 0.5), pct(m_copyUs, 0.99), m_copyFails,
 		         handoff_wait ? handoff_margin_ns / 1e6 : m_leadLearner.wakeNs() / 1e6, (int)m_spareMs.size(), pct(m_spareMs, 0.5), pct(m_spareMs, 0.1),
 		         pct(m_spareMs, 0.01), (int)m_lateMs.size(), pct(m_lateMs, 0.5), pct(m_lateMs, 1.0), m_beforeWake,
-		         pct(m_afterVsyncMs, 0.5), pct(m_afterVsyncMs, 0.9), pct(m_afterVsyncMs, 0.99),
-		         m_leadNs.load() / 1e6, learn_lead ? "learned" : "fixed", m_leadLearner.wantNs() / 1e6,
-		         m_leadLearner.needNs() / 1e6,
-		         m_leadLearner.wakeNs() / 1e6, m_leadLearner.composeNs() / 1e6, m_leadLearner.readyNs() / 1e6,
-		         m_leadLearner.copyNs() / 1e6, m_monadoSkips, m_firstImages,
-		         m_labelOwn, m_delayLearner.pipelineNs() / 1e6, m_delayLearner.share() * 100.0);
+		         pct(m_afterVsyncMs, 0.5), pct(m_afterVsyncMs, 0.9), pct(m_afterVsyncMs, 0.99));
+		// A second line: the summary above is near the log's 1024-character line (ovrn_log.hpp), which cut these off.
+		ovrn::log("Direct mode timing (%.0f s): %d displays skipped by Monado; vsync lead %.2f ms (%s, wanted %.2f, "
+		         "needed %.2f: wake-up %.2f before display, compose p99 %.2f, GPU ready p99 %.2f, copy p99 %.2f); pose "
+		         "delay from %d first images (%d of SteamVR's own), pipeline %+.2f ms, largest group %.0f%%\n",
+		         secs, m_monadoSkips, m_leadNs.load() / 1e6, learn_lead ? "learned" : "fixed",
+		         m_leadLearner.wantNs() / 1e6, m_leadLearner.needNs() / 1e6, m_leadLearner.wakeNs() / 1e6,
+		         m_leadLearner.composeNs() / 1e6, m_leadLearner.readyNs() / 1e6, m_leadLearner.copyNs() / 1e6,
+		         m_firstImages, m_labelOwn, m_delayLearner.pipelineNs() / 1e6, m_delayLearner.share() * 100.0);
 		m_firstImages = 0;
 		m_labelOwn = 0;
 		m_monadoSkips = 0;
