@@ -202,12 +202,18 @@ private:
 };
 
 /*!
- * The vsync lead from when SteamVR's frames arrive: SteamVR starts a frame at the declared vsync and must hand it over
- * before the cut-off (handoff margin before display), so lead = margin + the late tail of Present - declared vsync
- * (99th percentile over the last ~4 s, frames SteamVR skipped a whole refresh left out) + 0.5 ms. The fixed 12 ms
- * (tuned at 90 Hz) left SteamVR 4 ms at every rate; with WWHD at 120 Hz its frames came after the cut-off by a median
- * of 0.8-1.9 ms in up to 158 frames per 10 s (2026-12-03). Kept between 12 ms (the value confirmed at 90 Hz) and margin
- * + one refresh, moved by at most 0.5 ms a second.
+ * The vsync lead from the two deadlines SteamVR's frame really has (the hand-over takes it at Monado's wake-up,
+ * without waiting, OvrnDirectMode::handoff_wait):
+ *  - its Present must come before the hand-over wakes: lead >= wake-up before display + compose time (Present -
+ *    declared vsync, 99th percentile, frames SteamVR started a refresh later left out);
+ *  - its GPU writes and our copy must be done when Monado's compositor starts, kCompositorAheadNs before display
+ *    (Monado's fake pacing for this display: present 4 ms before display + its compositing, at least 3 ms): lead >=
+ *    7 ms + GPU ready after the vsync (99th) + copy (99th).
+ * The lead used is wake-up + one refresh - 1 ms (as early as possible: a frame there before the previous refresh's
+ * wake-up would be taken a refresh early), at least 12 ms (the value confirmed at 90 Hz); up by 1 ms, down by 0.25 ms a
+ * second at most. The needs above are logged beside it. Recorded 2026-12-03 (WWHD, 120 Hz): the
+ * fixed 12 ms left frames late by a median 1.1 ms; waiting for them inside Monado's frame made Monado skip 3.8
+ * displays a second (it counts the wait as the client's work and wakes it ever earlier).
  */
 class OvrnLeadLearner
 {
@@ -216,47 +222,93 @@ public:
 	static constexpr int kMin = 100;
 	static constexpr int64_t kFloorNs = 12000000;
 	static constexpr int64_t kSpareNs = 500000;
-	static constexpr int64_t kStepNs = 500000;
+	//! Kept before the next refresh's wake-up (its spread: p90 0.1-1 ms after the median).
+	static constexpr int64_t kHeadroomNs = 1000000;
+	static constexpr int64_t kStepUpNs = 1000000;
+	static constexpr int64_t kStepDownNs = 250000;
+	static constexpr int64_t kCompositorAheadNs = 7000000;
 
+	//! Present - declared vsync.
 	void
-	add(int64_t after_vsync_ns, int64_t period_ns)
+	addCompose(int64_t ns, int64_t period_ns)
 	{
-		if (after_vsync_ns < 0 || after_vsync_ns >= period_ns) {
-			return; // a frame SteamVR started a refresh later (or before the vsync): not its compose time
+		if (ns >= 0 && ns < period_ns) {
+			push(m_compose, m_posC, ns);
 		}
-		if ((int)m_samples.size() < kMax) {
-			m_samples.push_back(after_vsync_ns);
-		} else {
-			m_samples[m_pos] = after_vsync_ns;
+	}
+	//! SteamVR's GPU writes done - declared vsync.
+	void
+	addReady(int64_t ns, int64_t period_ns)
+	{
+		if (ns >= 0 && ns < 2 * period_ns) {
+			push(m_ready, m_posR, ns);
 		}
-		m_pos = (m_pos + 1) % kMax;
+	}
+	//! Our copy into Monado's swapchain (GPU time).
+	void
+	addCopy(int64_t ns)
+	{
+		if (ns >= 0) {
+			push(m_copy, m_posK, ns);
+		}
+	}
+	//! Monado's display time - when it woke the hand-over.
+	void
+	addWake(int64_t ns)
+	{
+		if (ns > 0) {
+			push(m_wake, m_posW, ns);
+		}
 	}
 
 	//! The next lead from @p lead (call about once a second); @p lead itself until there are enough samples.
 	int64_t
-	update(int64_t lead, int64_t margin_ns, int64_t period_ns)
+	update(int64_t lead, int64_t period_ns)
 	{
-		if ((int)m_samples.size() < kMin) {
+		if ((int)m_compose.size() < kMin || (int)m_wake.size() < kMin / 4) {
 			return lead;
 		}
-		std::vector<int64_t> v = m_samples;
-		const size_t k = std::min(v.size() - 1, (size_t)(0.99 * (double)v.size()));
-		std::nth_element(v.begin(), v.begin() + k, v.end());
-		const int64_t want = std::max(kFloorNs, std::min(margin_ns + period_ns, margin_ns + v[k] + kSpareNs));
-		m_wantNs = want;
-		return lead + std::max(-kStepNs, std::min(kStepNs, want - lead));
+		m_wakeNs = pct(m_wake, 0.5);
+		m_composeNs = pct(m_compose, 0.99);
+		m_readyNs = (int)m_ready.size() >= kMin ? pct(m_ready, 0.99) : m_composeNs;
+		m_copyNs = (int)m_copy.size() >= kMin / 4 ? pct(m_copy, 0.99) : 0;
+		// As early as possible: just before the next refresh's wake-up. Earlier frames cost only a longer pose
+		// prediction (Monado re-warps the rotation); in a model of Monado's pacing fitted to the WWHD logs (90 and
+		// 120 Hz) the hitches fell to SteamVR's own gaps there, and rose steeply past it. The two needs are kept for
+		// the log: below them some frames are late whatever is done.
+		m_needNs = std::max(m_wakeNs + m_composeNs, kCompositorAheadNs + m_readyNs + m_copyNs) + kSpareNs;
+		m_wantNs = std::max(kFloorNs, m_wakeNs + period_ns - kHeadroomNs);
+		return lead + std::max(-kStepDownNs, std::min(kStepUpNs, m_wantNs - lead));
 	}
 
-	int64_t
-	wantNs() const
-	{
-		return m_wantNs;
-	}
+	int64_t wantNs() const { return m_wantNs; }
+	int64_t needNs() const { return m_needNs; }
+	int64_t wakeNs() const { return m_wakeNs; }
+	int64_t composeNs() const { return m_composeNs; }
+	int64_t readyNs() const { return m_readyNs; }
+	int64_t copyNs() const { return m_copyNs; }
 
 private:
-	std::vector<int64_t> m_samples;
-	int m_pos = 0;
-	int64_t m_wantNs = 0;
+	static void
+	push(std::vector<int64_t> &v, int &pos, int64_t x)
+	{
+		if ((int)v.size() < kMax) {
+			v.push_back(x);
+		} else {
+			v[pos] = x;
+		}
+		pos = (pos + 1) % kMax;
+	}
+	static int64_t
+	pct(std::vector<int64_t> v, double p)
+	{
+		const size_t k = std::min(v.size() - 1, (size_t)(p * (double)v.size()));
+		std::nth_element(v.begin(), v.begin() + k, v.end());
+		return v[k];
+	}
+	std::vector<int64_t> m_compose, m_ready, m_copy, m_wake;
+	int m_posC = 0, m_posR = 0, m_posK = 0, m_posW = 0;
+	int64_t m_wantNs = 0, m_needNs = 0, m_wakeNs = 0, m_composeNs = 0, m_readyNs = 0, m_copyNs = 0;
 };
 
 class OvrnDirectMode : public vr::IVRDriverDirectModeComponent
@@ -766,6 +818,7 @@ public:
 		const int64_t now = os_monotonic_get_ns();
 		p.valid = true;
 		p.presentNs = now;
+		p.vsyncNs = m_lastVsyncNs.load();
 		p.syncTexture = syncTexture;
 		p.layerCount = m_layers;
 		p.lastSubmitNs = m_lastSubmitNs;
@@ -904,6 +957,7 @@ private:
 		bool sync;    //!< GPU sync on
 		bool missing; //!< an image had no semaphore (yet)
 		int64_t presentNs;
+		int64_t vsyncNs; //!< the vsync declared last before the Present
 		vr::SharedTextureHandle_t syncTexture;
 		int64_t lastSubmitNs;
 		float predictS;
@@ -1115,13 +1169,22 @@ private:
 			if (test_handover_delay_ns > 0) {
 				os_nanosleep(test_handover_delay_ns); // tests: a slow hand-over must not move SteamVR's clock
 			}
-			// The newest presented frame; if none is waiting, wait for one until handoff_margin before display.
-			const int64_t deadline = display - handoff_margin_ns;
+			// The newest presented frame. Taken at Monado's wake-up as it is (handoff_wait off): a wait for SteamVR's
+			// next frame inside Monado's frame counts as this client's work in Monado's pacing (u_pacing_app: wake-up
+			// to delivery), which then wakes it earlier and skips displays (3.8 a second at 120 Hz, 2026-12-03). The
+			// vsync lead puts SteamVR's frames before the wake-up instead (OvrnLeadLearner).
+			const int64_t deadline = handoff_wait ? display - handoff_margin_ns : woke;
 			Pending p = {};
 			{
 				std::unique_lock<std::mutex> lock(m_mutex);
 				m_deadlineNs = deadline;
 				m_lastFrameMissed = false;
+				m_leadLearner.addWake(display - woke);
+				const int64_t per = period > 0 ? period : m_periodNs;
+				if (m_lastDisplayNs != 0 && display - m_lastDisplayNs > per * 3 / 2) {
+					m_monadoSkips += (int)((display - m_lastDisplayNs + per / 2) / per) - 1;
+				}
+				m_lastDisplayNs = display;
 				m_waitingForFrame = true;
 				const auto until = std::chrono::steady_clock::now() +
 				                   std::chrono::nanoseconds(std::max<int64_t>(0, deadline - os_monotonic_get_ns()));
@@ -1143,8 +1206,16 @@ private:
 			}
 			int sync_state = 0;
 			int64_t sync_wait_ns = 0;
+			const int64_t wait_start = os_monotonic_get_ns();
 			if (p.sync) {
 				waitForWrites(p, &sync_state, &sync_wait_ns);
+			}
+			if (p.vsyncNs != 0 && (sync_state == 0 || sync_state == 1)) {
+				// When SteamVR's GPU writes were done (a lower bound, the Present, if nothing was left to wait for).
+				const int64_t ready = sync_wait_ns > 0 ? wait_start + sync_wait_ns : p.presentNs;
+				const int64_t per = m_gridPeriodNs.load() > 0 ? m_gridPeriodNs.load() : m_periodNs;
+				std::lock_guard<std::mutex> lock(m_mutex);
+				m_leadLearner.addReady(ready - p.vsyncNs, per);
 			}
 			if (sync_state == 2 || sync_state == 4) {
 				// A write that didn't finish in time (or a failed wait) would be shown half drawn: the last frame is
@@ -1740,11 +1811,11 @@ private:
 		if (v != 0) {
 			m_afterVsyncMs.push_back((now - v) / 1e6);
 			const int64_t period = m_gridPeriodNs.load() > 0 ? m_gridPeriodNs.load() : m_periodNs;
-			m_leadLearner.add(now - v, period);
+			m_leadLearner.addCompose(now - v, period);
 			if (learn_lead && now - m_leadUpdateNs >= 1000000000LL) {
 				m_leadUpdateNs = now;
 				const int64_t lead = m_leadNs.load();
-				const int64_t next = m_leadLearner.update(lead, handoff_margin_ns, period);
+				const int64_t next = m_leadLearner.update(lead, period);
 				if (next != lead) {
 					// The declared vsync moves earlier by the change: the pose target stays on the same display time.
 					m_leadNs = next;
@@ -1789,10 +1860,11 @@ private:
 		         "us), %d timed out, %d without semaphore, %d errors; Present call median %.0f us, max %.0f us; %d "
 		         "frames replaced, %d Monado frames without one, %d shown again; labels found %d, unknown %d; pose target delay "
 		         "%.2f ms, shown - pose time median %+.2f (p10 %+.2f, p90 %+.2f) ms; GPU copy median %.0f us, p99 %.0f "
-		         "us, %d failed; SteamVR frame arrival (hand-over cut-off %.1f ms before display): %d while waited for, "
+		         "us, %d failed; SteamVR frame arrival (hand-over cut-off %.1f ms before display, the wake-up unless waiting): %d while waited for, "
 		         "spare median %.2f p10 %.2f p1 %.2f ms; %d after the cut-off (frame shown again), late by median "
 		         "%.2f max %.2f ms; %d before the hand-over thread woke; Present - declared vsync median %+.2f p90 "
-		         "%+.2f p99 %+.2f ms; vsync lead %.2f ms (%s, wanted %.2f); pose delay from %d first images "
+		         "%+.2f p99 %+.2f ms; vsync lead %.2f ms (%s, wanted %.2f, needed %.2f: wake-up %.2f before display, compose p99 %.2f, "
+		         "GPU ready p99 %.2f, copy p99 %.2f); %d displays skipped by Monado; pose delay from %d first images "
 		         "(%d of SteamVR's own), pipeline %+.2f ms, largest group %.0f%%\n",
 		         secs, m_frames, m_frames / secs, m_frames ? (double)m_layerSum / m_frames : 0.0,
 		         pct(m_presentGapsMs, 0.5), pct(m_presentGapsMs, 0.99), pct(pred_ms, 0.5), pct(pred_ms, 0.01),
@@ -1803,13 +1875,17 @@ private:
 		         m_syncStates[4], pct(m_presentCallUs, 0.5), pct(m_presentCallUs, 1.0), m_replaced, m_missed,
 		         m_repeated, m_labelFound, m_labelUnknown, m_delayNs.load() / 1e6, pct(m_delayErrMs, 0.5), pct(m_delayErrMs, 0.1),
 		         pct(m_delayErrMs, 0.9), pct(m_copyUs, 0.5), pct(m_copyUs, 0.99), m_copyFails,
-		         handoff_margin_ns / 1e6, (int)m_spareMs.size(), pct(m_spareMs, 0.5), pct(m_spareMs, 0.1),
+		         handoff_wait ? handoff_margin_ns / 1e6 : m_leadLearner.wakeNs() / 1e6, (int)m_spareMs.size(), pct(m_spareMs, 0.5), pct(m_spareMs, 0.1),
 		         pct(m_spareMs, 0.01), (int)m_lateMs.size(), pct(m_lateMs, 0.5), pct(m_lateMs, 1.0), m_beforeWake,
 		         pct(m_afterVsyncMs, 0.5), pct(m_afterVsyncMs, 0.9), pct(m_afterVsyncMs, 0.99),
-		         m_leadNs.load() / 1e6, learn_lead ? "learned" : "fixed", m_leadLearner.wantNs() / 1e6, m_firstImages,
+		         m_leadNs.load() / 1e6, learn_lead ? "learned" : "fixed", m_leadLearner.wantNs() / 1e6,
+		         m_leadLearner.needNs() / 1e6,
+		         m_leadLearner.wakeNs() / 1e6, m_leadLearner.composeNs() / 1e6, m_leadLearner.readyNs() / 1e6,
+		         m_leadLearner.copyNs() / 1e6, m_monadoSkips, m_firstImages,
 		         m_labelOwn, m_delayLearner.pipelineNs() / 1e6, m_delayLearner.share() * 100.0);
 		m_firstImages = 0;
 		m_labelOwn = 0;
+		m_monadoSkips = 0;
 		m_spareMs.clear();
 		m_lateMs.clear();
 		m_beforeWake = 0;
@@ -2138,6 +2214,7 @@ private:
 		}
 		if (ok) {
 			m_copyUs.push_back(gpu_ns / 1e3);
+			m_leadLearner.addCopy(gpu_ns);
 		}
 		return ok;
 	}
@@ -2158,6 +2235,8 @@ private:
 	OvrnDelayLearner m_delayLearner;          //!< (frame thread, m_mutex)
 	OvrnLeadLearner m_leadLearner;            //!< (m_mutex)
 	int64_t m_leadUpdateNs = 0;
+	int64_t m_lastDisplayNs = 0; //!< (frame thread) the last Monado display time
+	int m_monadoSkips = 0;       //!< displays Monado's pacing skipped (no frame of ours for them)
 	int64_t m_lastAppTarget = 0, m_lastOwnTarget = 0; //!< the last pose learned from, per source
 	int m_firstImages = 0, m_labelOwn = 0;
 	std::atomic<int64_t> m_gridAnchorNs{0}; //!< a recent Monado display time (its vblank grid)
@@ -2171,6 +2250,9 @@ public:
 	//! (OVRN_DIRECT_MODE_VSYNC_LEAD_MS keeps it fixed).
 	int64_t vsync_lead_ns = 12000000;
 	bool learn_lead = true;
+	//! Wait for SteamVR's frame after Monado's wake-up until handoff_margin_ns before display (until 2026-12-03; off:
+	//! taken at the wake-up, see frameLoop).
+	bool handoff_wait = false;
 	//! "Running start": how long before the declared vsync the pose and VsyncEvent are sent (ALVR: 2 ms).
 	int64_t running_start_ns = 2000000;
 	//! The hand-over thread waits for a new SteamVR frame until this long before Monado's display time.
