@@ -1119,3 +1119,17 @@ TEST_CASE("ovrn camera: undistortion table, fitted model vs the camera's own (OV
 		CHECK(rms < 5.0f);
 	}
 }
+
+TEST_CASE("ovrn camera: picture time stamps in SteamVR's clock (CLOCK_MONOTONIC_RAW ns)")
+{
+	// SteamVR reads /server_time_ticks against clock_gettime(CLOCK_MONOTONIC_RAW) (vrcompositor 0x2e7eb0): a stamp
+	// of "now" in our clock must come out as "now" in the raw clock.
+	struct timespec raw;
+	const int64_t mono = ovrn::now_ns();
+	clock_gettime(CLOCK_MONOTONIC_RAW, &raw);
+	const int64_t want = (int64_t)raw.tv_sec * 1000000000LL + raw.tv_nsec;
+	const int64_t got = ovrn::Camera::steamvr_ticks(mono);
+	CHECK(std::llabs(got - want) < 2000000); // within 2 ms (the calls in between)
+	// 30 ms ago in our clock is 30 ms ago in SteamVR's.
+	CHECK(std::llabs((ovrn::Camera::steamvr_ticks(mono - 30000000) - got) + 30000000) < 1000);
+}

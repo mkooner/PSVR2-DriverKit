@@ -555,6 +555,30 @@ public:
 		memset(nv12 + (size_t)m_w * m_h, 128, (size_t)m_w * m_h / 2);
 	}
 
+public:
+	/*!
+	 * @p mono_ns (our clock, CLOCK_MONOTONIC) as SteamVR's ticks: CLOCK_MONOTONIC_RAW nanoseconds. vrcompositor turns a
+	 * camera picture's /server_time_ticks into the time of the head pose it projects the picture with as
+	 * ticks - clock_gettime(CLOCK_MONOTONIC_RAW) (its tick functions, 0x2e7eb0 / 0x2e7f30, used at 0x2c8760). Sent as
+	 * CLOCK_MONOTONIC, which runs ahead of the raw clock by the time synchronisation's corrections (183.5 ms after 5 h
+	 * on the user's PC, growing with uptime), every picture was placed with a head pose extrapolated that far into the
+	 * future: measured +95 ms (p10 +30, p90 +147) against the draw in the Room View captures, the shaking when the head
+	 * turns. The offset between the clocks is read each time (it changes slowly).
+	 */
+	static int64_t
+	steamvr_ticks(int64_t mono_ns)
+	{
+		struct timespec a, raw, b;
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		clock_gettime(CLOCK_MONOTONIC_RAW, &raw);
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		const int64_t mono = ((int64_t)a.tv_sec * 1000000000LL + a.tv_nsec + (int64_t)b.tv_sec * 1000000000LL +
+		                      b.tv_nsec) /
+		                     2;
+		const int64_t r = (int64_t)raw.tv_sec * 1000000000LL + raw.tv_nsec;
+		return mono_ns - (mono - r);
+	}
+
 private:
 	/*!
 	 * The image centre SteamVR is given for camera @p cam: camera 1's mirrored (width - cx), as PSVR2Toolkit gives
@@ -1049,7 +1073,7 @@ private:
 			    buffer != nullptr) {
 				decode(pair, static_cast<uint8_t *>(buffer));
 				decoded = static_cast<const uint8_t *>(buffer);
-				steamvr::set_path(m_paths, block, "/server_time_ticks", (uint64_t)exposure_ns);
+				steamvr::set_path(m_paths, block, "/server_time_ticks", (uint64_t)steamvr_ticks(exposure_ns));
 				steamvr::set_path(m_paths, block, "/frame_sequence", (uint64_t)seq);
 				steamvr::set_path(m_paths, block, "/frame_size", (int32_t)m_frameBytes);
 				steamvr::set_path(m_paths, block, "/frame_time_monotonic", (double)(exposure_ns * 1e-9));
@@ -1090,7 +1114,7 @@ private:
 			m_frame.m_flFrameElapsedTime = (exposure_ns - m_startNs) * 1e-9;
 			m_frame.m_flFrameDeliveryRate = (float)rate;
 			m_frame.m_flFrameCaptureTime_ServerRelative = (exposure_ns - now_ns()) * 1e-9;
-			m_frame.m_nFrameCaptureTicks_ServerAbsolute = (uint64_t)exposure_ns;
+			m_frame.m_nFrameCaptureTicks_ServerAbsolute = (uint64_t)steamvr_ticks(exposure_ns);
 			m_frame.m_pImageData = (uint64_t)(uintptr_t)target;
 			m_haveFrame = true;
 			sink = m_sink;
