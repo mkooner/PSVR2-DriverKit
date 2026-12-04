@@ -1583,6 +1583,7 @@ callback_process_unsafe(HandTracking *hgt,
 			struct t_hand_gestures g = hgt->gestures_enabled ? hgt->gestures_pending[hand_idx] : t_hand_gestures{};
 			g.valid = g.valid && hgt->this_frame_hand_detected[hand_idx];
 			g.timestamp_ns = (int64_t)hgt->current_frame_timestamp;
+			g.fit_error = hgt->this_frame_hand_detected[hand_idx] ? hgt->diag_reprojection[hand_idx] : -1.0f;
 			hgt->gestures_out[hand_idx] = g;
 			hgt->gestures_pending[hand_idx] = {};
 		}

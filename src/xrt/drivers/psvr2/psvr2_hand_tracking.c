@@ -231,6 +231,7 @@ env_bool(const char *name, bool profile_value)
 
 //! MediaPipe profile: the palm's distance from the head is filtered with this share of the normal cutoff (0: as the rest).
 DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_ht_depth_filter, "PSVR2_HT_DEPTH_FILTER", 0.4f)
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_ht_fit_trust, "PSVR2_HT_FIT_TRUST", true)
 //! Show the hand evenly between the tracker's results, a little in the past (psvr2_hand_glide.h).
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_ht_glide, "PSVR2_HT_GLIDE", true)
 //! With it: this much (ms) further ahead than that, carrying the last movement on.
@@ -295,6 +296,7 @@ struct ht_oe
 struct ht_hand_filter
 {
 	int64_t last_ns; //!< timestamp of the last filtered result (0: no state)
+	float trust;     //!< how far the last result was followed (fit_trust), for diagnostics
 	struct ht_oe palm;
 	struct ht_oe joint[XRT_HAND_JOINT_COUNT];
 };
@@ -309,7 +311,8 @@ ht_oe_alpha(float cutoff, float dt)
 
 //! The speed's own filter has a fixed 1 Hz cutoff, as in the paper.
 static void
-ht_oe_step(struct ht_oe *f, const struct xrt_pose *in, float dt, float min_cutoff, float beta_pos, float beta_rot)
+ht_oe_step(struct ht_oe *f, const struct xrt_pose *in, float dt, float min_cutoff, float beta_pos, float beta_rot,
+           float trust)
 {
 	if (!f->init) {
 		f->init = true;
@@ -341,12 +344,13 @@ ht_oe_step(struct ht_oe *f, const struct xrt_pose *in, float dt, float min_cutof
 	const float a_speed = ht_oe_alpha(1.0f, dt);
 	const struct xrt_vec3 lin = m_vec3_mul_scalar(d, 1.0f / dt);
 	const struct xrt_vec3 ang = {turn.x * k, turn.y * k, turn.z * k};
-	f->vel_pos = m_vec3_add(f->vel_pos, m_vec3_mul_scalar(m_vec3_sub(lin, f->vel_pos), a_speed));
-	f->vel_rot = m_vec3_add(f->vel_rot, m_vec3_mul_scalar(m_vec3_sub(ang, f->vel_rot), a_speed));
+	// @p trust (0..1] scales every step: a doubtful result moves the hand, and the speed that opens the filter, less.
+	f->vel_pos = m_vec3_add(f->vel_pos, m_vec3_mul_scalar(m_vec3_sub(lin, f->vel_pos), a_speed * trust));
+	f->vel_rot = m_vec3_add(f->vel_rot, m_vec3_mul_scalar(m_vec3_sub(ang, f->vel_rot), a_speed * trust));
 	f->speed_pos = m_vec3_len(f->vel_pos);
 	const float speed_rot = m_vec3_len(f->vel_rot);
-	const float a_pos = ht_oe_alpha(min_cutoff + beta_pos * f->speed_pos, dt);
-	const float a_rot = ht_oe_alpha(min_cutoff + beta_rot * speed_rot, dt);
+	const float a_pos = ht_oe_alpha(min_cutoff + beta_pos * f->speed_pos, dt) * trust;
+	const float a_rot = ht_oe_alpha(min_cutoff + beta_rot * speed_rot, dt) * trust;
 	f->pos = m_vec3_add(f->pos, m_vec3_mul_scalar(d, a_pos));
 	struct xrt_quat out;
 	math_quat_slerp(&f->rot, &q, a_rot, &out);
@@ -1079,6 +1083,29 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 	const float beta_pos = h->prof.filter_beta_pos;
 	const float beta_rot = h->prof.filter_beta_rot;
 
+	/*
+	 * How far to follow this result, from how much the cameras disagree with one hand on it (Mercury's fit error).
+	 * 2026-12-04 14:08 headset session, still hands: before a drawn-wrist kick (> 1.5 mm) the frame's fit error had a
+	 * median of 0.11-0.12 and was above 0.12 half the time, against 0.024-0.036 and 3-13 % in calm moments (one
+	 * camera's landmarks jumped, the fit couldn't match both cameras, the hand kicked one or two results later).
+	 * Full trust to 0.06, then 0.06 / error (0.5 at 0.12), at least 0.3. Only when the error is for this very frame.
+	 * Faded out with the hand's speed (none from 0.8 m/s): the fit error rises in fast moves too, and without the fade
+	 * the lag in moves over 30 cm/s grew (worst 10 %: +3-15 mm); with it, on the 2026-12-04 sessions' raw results,
+	 * the still hand's kicks over 1 mm fell 28-56 % (left 60 -> 43, right 49 -> 26 at 14:08) with that lag unchanged
+	 * (+0.2 mm, one case +2.9). PSVR2_HT_FIT_TRUST=0: off.
+	 */
+	float trust = 1.0f;
+	if (debug_get_bool_option_psvr2_ht_fit_trust() && h->sync != NULL && f->palm.init) {
+		struct t_hand_gestures g;
+		memset(&g, 0, sizeof(g));
+		if (t_hand_tracking_sync_mercury_get_gestures(h->sync, hand, &g) && g.timestamp_ns == ts &&
+		    g.fit_error > 0.06f) {
+			const float doubt = 1.0f - fmaxf(0.3f, 0.06f / g.fit_error);
+			trust = 1.0f - doubt * fmaxf(0.0f, 1.0f - f->palm.speed_pos / 0.8f);
+		}
+	}
+	f->trust = trust;
+
 	// Every joint in the room, then relative to the raw palm.
 	struct xrt_pose world[XRT_HAND_JOINT_COUNT];
 	for (int j = 0; j < XRT_HAND_JOINT_COUNT; j++) {
@@ -1089,19 +1116,19 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 
 	const bool palm_fresh = !f->palm.init;
 	const struct xrt_vec3 palm_was = f->palm.pos;
-	ht_oe_step(&f->palm, &world[XRT_HAND_JOINT_PALM], dt, min_cutoff, beta_pos, beta_rot);
+	ht_oe_step(&f->palm, &world[XRT_HAND_JOINT_PALM], dt, min_cutoff, beta_pos, beta_rot, trust);
 	const float depth = debug_get_float_option_psvr2_ht_depth_filter();
 	if (h->prof.mediapipe_fit && depth > 0.0f && !palm_fresh) {
 		// The distance from the head with a lower cutoff; sideways as ht_oe_step left it.
 		const float cutoff = min_cutoff + beta_pos * f->palm.speed_pos;
 		f->palm.pos = psvr2_ht_step_split(palm_was, world[XRT_HAND_JOINT_PALM].position, head,
-		                                  ht_oe_alpha(cutoff, dt), ht_oe_alpha(cutoff * depth, dt));
+		                                  ht_oe_alpha(cutoff, dt) * trust, ht_oe_alpha(cutoff * depth, dt) * trust);
 	}
 	const struct xrt_pose palm = {f->palm.rot, f->palm.pos};
 	for (int j = 0; j < XRT_HAND_JOINT_COUNT; j++) {
 		struct xrt_pose rel;
 		math_pose_transform(&palm_inv, &world[j], &rel);
-		ht_oe_step(&f->joint[j], &rel, dt, 2.0f * min_cutoff, beta_pos, beta_rot);
+		ht_oe_step(&f->joint[j], &rel, dt, 2.0f * min_cutoff, beta_pos, beta_rot, trust);
 		set->values.hand_joint_set_default[j].relation.pose.position = f->joint[j].pos;
 		set->values.hand_joint_set_default[j].relation.pose.orientation = f->joint[j].rot;
 	}
@@ -1376,6 +1403,7 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		r.q[0] = wrist.orientation.x, r.q[1] = wrist.orientation.y, r.q[2] = wrist.orientation.z;
 		r.q[3] = wrist.orientation.w;
 		r.f[0] = (float)((double)(os_monotonic_get_ns() - *out_timestamp_ns) / 1e6);
+		r.f[1] = h->prof.filter ? h->filter[hand].trust : 1.0f; // how far the filter followed this result
 		t_hand_diag_put(&r);
 	}
 	diag_shown(h, hand, at_timestamp_ns, *out_timestamp_ns, false, out_value);

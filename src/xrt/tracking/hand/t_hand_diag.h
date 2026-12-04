@@ -81,7 +81,7 @@ struct t_hand_diag_rec
 	float b[3];       //!< index tip, same frame as a
 	float c[3];       //!< index knuckle (proximal), same frame: wrist-to-knuckle is a rigid length
 	float q[4];       //!< RESULT: wrist orientation in the room (x, y, z, w)
-	float f[4];       //!< FRAME: presence view 0, view 1, reprojection error, frame ms; RESULT: age ms
+	float f[4];       //!< FRAME: presence view 0, view 1, reprojection error, frame ms; RESULT: age ms, how far the filter followed it (fit trust)
 };
 
 //! Whether diagnostics are on (PSVR2_HT_DIAG=1); read once. Costs a load after that.
