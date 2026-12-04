@@ -486,8 +486,8 @@ private:
 	}
 
 	/*!
-	 * Playspace mode: hand SteamVR the playspace (the saved one placed by m_raw_from_saved, else the default square)
-	 * as a new chaperone document.
+	 * Playspace mode: hand SteamVR the playspace (the saved one placed by m_raw_from_saved, else the default square's
+	 * play area without walls, ovrd_room_square_universe_open) as a new chaperone document.
 	 */
 	void
 	publish_playspace(const char *why)
@@ -495,10 +495,10 @@ private:
 		const std::string id = std::to_string(m_room_universe);
 		const std::string u = m_have_playspace
 		                          ? ovrd_room_universe_placed(m_saved_universe, m_raw_from_saved, id.c_str())
-		                          : ovrd_room_square_universe(id.c_str(), m_session_size);
+		                          : ovrd_room_square_universe_open(id.c_str(), m_session_size); // no walls until recognised
 		const bool handed = hand_over(u);
 		log_playspace(why, u,
-		              handed ? (m_have_playspace ? "the saved playspace, handed to SteamVR" : "the default square, handed to SteamVR")
+		              handed ? (m_have_playspace ? "the saved playspace, handed to SteamVR" : "the default play area (no walls until the room is recognised), handed to SteamVR")
 		                     : "NOT handed to SteamVR (too many changes, see above)");
 	}
 
