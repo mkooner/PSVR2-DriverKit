@@ -224,6 +224,21 @@ public:
 					const Vec3 r = quat_rotate(w.rotation, p);
 					out[c] = Vec3{r.x + w.translation.x, r.y + w.translation.y, r.z + w.translation.z};
 				}
+				// With the Room View capture: once a second the poses it can be lined up with (monotonic seconds,
+				// the capture's clock).
+				static const bool capture = getenv("OVRN_ROOM_VIEW_CAPTURE") != nullptr;
+				const int64_t t = now_ns();
+				if (capture && t - m_poseLogNs >= 1000000000LL) {
+					m_poseLogNs = t;
+					const Pose &h = head.pose;
+					log("ovrn: room view poses t=%.3f head pos %.4f %.4f %.4f quat %.5f %.5f %.5f %.5f; worldFromDriver "
+					    "quat %.5f %.5f %.5f %.5f pos %.4f %.4f %.4f; camera 0 raw %.4f %.4f %.4f, camera 1 raw %.4f "
+					    "%.4f %.4f\n",
+					    t * 1e-9, h.position.x, h.position.y, h.position.z, h.orientation.x, h.orientation.y,
+					    h.orientation.z, h.orientation.w, w.rotation.x, w.rotation.y, w.rotation.z, w.rotation.w,
+					    w.translation.x, w.translation.y, w.translation.z, out[0].x, out[0].y, out[0].z, out[1].x,
+					    out[1].y, out[1].z);
+				}
 				return true;
 			});
 		} else {
@@ -1101,6 +1116,7 @@ private:
 	steamvr::FrameQueue *m_queue = nullptr;
 	steamvr::Paths *m_paths = nullptr;
 	RoomMesh m_roomMesh; //!< Room View 3D's mesh queue (ovrn_room_mesh.hpp)
+	int64_t m_poseLogNs = 0; //!< the capture's pose lines (placement callback)
 	vr::PropertyContainerHandle_t m_queueHandle = vr::k_ulInvalidPropertyContainer;
 
 	std::mutex m_controlMutex; //!< start / stop, from SteamVR's calls and the queue watcher

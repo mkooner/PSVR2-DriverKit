@@ -70,6 +70,7 @@ public:
 		const char *mode_order = getenv("OVRN_MODE_ORDER");
 		if (strcmp(m_backend->name(), "sim") != 0 && !(mode_order != nullptr && strcmp(mode_order, "0") == 0)) {
 			mode_order_setup(m_backend->directMode() == nullptr, m_backend->display().refresh_hz);
+			room_view_capture_setup();
 		}
 		// After the backend: in driver direct mode there's no camera for SteamVR (ovrn_hmd.hpp setupCamera).
 		applySeeThroughSettings(m_backend->directMode() != nullptr && !Hmd::directCameraPage(m_backend.get()) &&

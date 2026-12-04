@@ -19,6 +19,8 @@
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
 
+#include "room_view_capture.h"
+
 #include <math.h>
 #include <stddef.h>
 #include <pthread.h>
@@ -319,6 +321,7 @@ layer_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const Vk
 		slot->destroy = (PFN_vkDestroyDevice)gdpa(*out, "vkDestroyDevice");
 	}
 	pthread_mutex_unlock(&g_lock);
+	rvc_device_created(*out, gdpa); // Room View capture (measurement, trigger file only)
 	return VK_SUCCESS;
 }
 
@@ -335,6 +338,7 @@ layer_DestroyDevice(VkDevice device, const VkAllocationCallbacks *alloc)
 		memset(d, 0, sizeof(*d));
 	}
 	pthread_mutex_unlock(&g_lock);
+	rvc_device_destroyed(device);
 	if (destroy != NULL) {
 		destroy(device, alloc);
 	}
@@ -354,6 +358,10 @@ layer_GetDeviceProcAddr(VkDevice device, const char *name)
 	}
 	if (strcmp(name, "vkDestroyDevice") == 0) {
 		return (PFN_vkVoidFunction)layer_DestroyDevice;
+	}
+	const PFN_vkVoidFunction capture = rvc_device_proc(device, name);
+	if (capture != NULL) {
+		return capture;
 	}
 	if (device == VK_NULL_HANDLE) {
 		return NULL;
