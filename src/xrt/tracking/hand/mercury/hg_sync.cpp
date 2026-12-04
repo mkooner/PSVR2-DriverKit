@@ -1635,6 +1635,23 @@ callback_process_unsafe(HandTracking *hgt,
 			g.valid = g.valid && hgt->this_frame_hand_detected[hand_idx];
 			g.timestamp_ns = (int64_t)hgt->current_frame_timestamp;
 			g.fit_error = hgt->this_frame_hand_detected[hand_idx] ? hgt->diag_reprojection[hand_idx] : -1.0f;
+			if (t_hand_diag_on() && hgt->this_frame_hand_detected[hand_idx] && (g.tips_valid || g.tips_fit_valid)) {
+				// Thumb-to-fingertip distances, MediaPipe's and the 3D hand's (t_hand_diag.h PINCH).
+				struct t_hand_diag_rec r = {};
+				r.kind = T_HAND_DIAG_PINCH;
+				r.hand = (int8_t)hand_idx;
+				r.view = -1;
+				r.frame_ns = (int64_t)hgt->current_frame_timestamp;
+				r.flags = (uint8_t)((g.tips_valid ? 1 : 0) | (g.tips_fit_valid ? 2 : 0));
+				for (int f = 0; f < 4; f++) {
+					r.f[f] = g.tip_distance[f];
+					r.q[f] = g.tip_spread[f];
+				}
+				r.a[0] = g.tip_fit[0], r.a[1] = g.tip_fit[1], r.a[2] = g.tip_fit[2], r.b[0] = g.tip_fit[3];
+				r.b[1] = g.fit_palm_m;
+				r.b[2] = (float)g.tips_cameras;
+				t_hand_diag_put(&r);
+			}
 			hgt->gestures_out[hand_idx] = g;
 			hgt->gestures_pending[hand_idx] = {};
 		}

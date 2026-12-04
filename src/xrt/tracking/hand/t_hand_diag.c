@@ -126,6 +126,7 @@ kind_name(uint8_t k)
 	case T_HAND_DIAG_EVENT: return "event";
 	case T_HAND_DIAG_SHOWN: return "shown";
 	case T_HAND_DIAG_MARKS: return "marks";
+	case T_HAND_DIAG_PINCH: return "pinch";
 	default: return "?";
 	}
 }
