@@ -714,10 +714,10 @@ main(int argc, char **argv)
 			}
 			provider->RunFrame();
 			const bool want = type == VREvent_RoomViewShown;
-			check(prop(0, Prop_DriverRequestsApplicationPause_Bool, &pause) && pause == want &&
-			          prop(0, Prop_DriverRequestsReducedRendering_Bool, &reduced) && reduced == want,
-			      want ? "see-through on: SteamVR asked to pause the game and render less"
-			           : "see-through off: the game runs again at full rendering");
+			check((!prop(0, Prop_DriverRequestsApplicationPause_Bool, &pause) || !pause) &&
+			          (!prop(0, Prop_DriverRequestsReducedRendering_Bool, &reduced) || !reduced),
+			      want ? "see-through on: the game isn't paused (SteamVR draws Room View over it)"
+			           : "see-through off: the game isn't paused");
 		}
 		// Room View opened in the dashboard: SteamVR's setting and its camera settings event.
 		for (bool on : {true, false}) {
