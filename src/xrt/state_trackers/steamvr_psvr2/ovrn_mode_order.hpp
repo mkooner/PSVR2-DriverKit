@@ -116,6 +116,14 @@ mode_order_write(const std::string &path, const std::string &text)
 	return rename(tmp.c_str(), path.c_str()) == 0;
 }
 
+//! Whether the layer's manifest is in place this session (mode_order_setup), so it loads into SteamVR's compositor.
+inline bool &
+mode_order_layer_registered()
+{
+	static bool registered = false;
+	return registered;
+}
+
 /*!
  * @p steamvr_display: SteamVR drives the display (not driver direct mode). Writes the layer's manifest (when the
  * library is there; rewritten only when it changed) and the rate SteamVR should keep, or removes the rate in direct
@@ -142,12 +150,14 @@ mode_order_setup(bool steamvr_display, double refresh_hz)
 	         "        \"api_version\": \"1.4.0\",\n"
 	         "        \"implementation_version\": \"1\",\n"
 	         "        \"description\": \"PSVR2-DriverKit: keeps the PS VR2's refresh rate in SteamVR's compositor "
-	         "(only active in vrcompositor)\",\n"
+	         "and fills in its Facet renderer's event queries for direct mode (only active in vrcompositor)\",\n"
 	         "        \"disable_environment\": { \"PSVR2_MODE_ORDER_DISABLE\": \"1\" }\n"
 	         "    }\n"
 	         "}\n",
 	         lib.c_str());
 	const bool manifest_ok = mode_order_read(manifest) == json || mode_order_write(manifest, json);
+	const char *off = getenv("PSVR2_MODE_ORDER_DISABLE");
+	mode_order_layer_registered() = manifest_ok && !(off != nullptr && off[0] != '\0' && strcmp(off, "0") != 0);
 	if (!steamvr_display) {
 		unlink(rate.c_str());
 		log("ovrn: display mode order layer: %s; idle (direct mode: Monado drives the display)\n",

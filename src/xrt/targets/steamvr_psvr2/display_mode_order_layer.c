@@ -14,12 +14,16 @@
  * Active only inside vrcompositor and only while the driver has written the wanted rate (SteamVR drives the display,
  * not direct mode): <runtime dir>/psvr2-driverkit/steamvr-refresh-hz. Everywhere else every call passes through.
  * The driver installs the manifest (ovrn_mode_order.hpp). PSVR2_MODE_ORDER_DISABLE=1 turns the layer off.
+ *
+ * It also fills in SteamVR's Facet renderer's two missing event queries in vrcompositor (facet_event_query.c), so
+ * SteamVR's own Room View runs in driver direct mode.
  */
 
 #include <vulkan/vulkan.h>
 #include <vulkan/vk_layer.h>
 
 #include "room_view_capture.h"
+#include "facet_event_query.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -256,6 +260,7 @@ layer_CreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbac
 	if (create == NULL) {
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
+	fq_install(); // vrcompositor only, once: before any renderer draws
 	const VkResult r = create(info, alloc, out);
 	if (r != VK_SUCCESS) {
 		return r;
@@ -344,6 +349,7 @@ layer_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const Vk
 		gmp(pd, &mp);
 	}
 	rvc_device_created(*out, gdpa, set_data, &mp);
+	fq_device_created(*out, gdpa);
 	return VK_SUCCESS;
 }
 
@@ -361,6 +367,7 @@ layer_DestroyDevice(VkDevice device, const VkAllocationCallbacks *alloc)
 	}
 	pthread_mutex_unlock(&g_lock);
 	rvc_device_destroyed(device);
+	fq_device_destroyed(device);
 	if (destroy != NULL) {
 		destroy(device, alloc);
 	}
@@ -381,18 +388,17 @@ layer_GetDeviceProcAddr(VkDevice device, const char *name)
 	if (strcmp(name, "vkDestroyDevice") == 0) {
 		return (PFN_vkVoidFunction)layer_DestroyDevice;
 	}
-	const PFN_vkVoidFunction capture = rvc_device_proc(device, name);
-	if (capture != NULL) {
-		return capture;
+	PFN_vkVoidFunction inner = rvc_device_proc(device, name);
+	if (inner == NULL && device != VK_NULL_HANDLE) {
+		pthread_mutex_lock(&g_lock);
+		struct dev *d = find_dev(key_of(device));
+		PFN_vkGetDeviceProcAddr next = d != NULL ? d->gdpa : NULL;
+		pthread_mutex_unlock(&g_lock);
+		inner = next != NULL ? next(device, name) : NULL;
 	}
-	if (device == VK_NULL_HANDLE) {
-		return NULL;
-	}
-	pthread_mutex_lock(&g_lock);
-	struct dev *d = find_dev(key_of(device));
-	PFN_vkGetDeviceProcAddr next = d != NULL ? d->gdpa : NULL;
-	pthread_mutex_unlock(&g_lock);
-	return next != NULL ? next(device, name) : NULL;
+	// Facet's event queries (queue submits, only once patched), in front of the capture's and the next layer's.
+	const PFN_vkVoidFunction facet = fq_device_proc(device, name, inner);
+	return facet != NULL ? facet : inner;
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
