@@ -207,11 +207,11 @@ inline const char *const kDefaultConfig = R"json({
      {
       "feature": "thumb_middle",
       "op": "<=",
-      "on": 0.4,
-      "off": 0.45
+      "on": 0.48,
+      "off": 0.53
      }
     ],
-    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to middle tip <= 0.4 palm widths, off above 0.45; the 15:01 headset session's held pinches read 0.29-0.37, fists in the 235359 recording 0.38-0.71, relaxed hands about 0.8-1.5"
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to middle tip <= 0.48 palm widths, off above 0.53. Raised from 0.40 / 0.45 after the 15:23 session (middle pinches read 0.40-0.46 there, 0.29-0.37 at 15:01; fists 0.38-0.71 in 235359, none fired in 15:23's 10 fists)"
    },
    "ring_pinch": {
     "enabled": true,
@@ -225,10 +225,10 @@ inline const char *const kDefaultConfig = R"json({
       "feature": "thumb_ring",
       "op": "<=",
       "on": 0.45,
-      "off": 0.5
+      "off": 0.6
      }
     ],
-    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to ring tip <= 0.45 palm widths, off above 0.5; the 15:01 headset session's held pinches read 0.26-0.42, fists in the 235359 recording 0.64-1.06, relaxed hands about 0.8-1.5"
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to ring tip <= 0.45 palm widths, off above 0.6. Off widened from 0.50 / 0.47 after the 15:23 session: releases hovered just above it and clicked twice (left: 8 of 17 presses under 120 ms); ring/little in fists 0.64-1.27"
    },
    "little_pinch": {
     "enabled": true,
@@ -242,10 +242,10 @@ inline const char *const kDefaultConfig = R"json({
       "feature": "thumb_little",
       "op": "<=",
       "on": 0.42,
-      "off": 0.47
+      "off": 0.6
      }
     ],
-    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to little tip <= 0.42 palm widths, off above 0.47; the 15:01 headset session's held pinches read 0.10-0.37, fists in the 235359 recording 0.73-1.27, relaxed hands about 0.8-1.5"
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to little tip <= 0.42 palm widths, off above 0.6. Off widened from 0.50 / 0.47 after the 15:23 session: releases hovered just above it and clicked twice (left: 8 of 17 presses under 120 ms); ring/little in fists 0.64-1.27"
    },
    "two_finger_grip": {
     "enabled": false,
@@ -458,11 +458,11 @@ inline const char *const kDefaultConfig = R"json({
      {
       "feature": "thumb_middle",
       "op": "<=",
-      "on": 0.4,
-      "off": 0.45
+      "on": 0.48,
+      "off": 0.53
      }
     ],
-    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to middle tip <= 0.4 palm widths, off above 0.45; the 15:01 headset session's held pinches read 0.29-0.37, fists in the 235359 recording 0.38-0.71, relaxed hands about 0.8-1.5"
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to middle tip <= 0.48 palm widths, off above 0.53. Raised from 0.40 / 0.45 after the 15:23 session (middle pinches read 0.40-0.46 there, 0.29-0.37 at 15:01; fists 0.38-0.71 in 235359, none fired in 15:23's 10 fists)"
    },
    "ring_pinch": {
     "enabled": true,
@@ -476,10 +476,10 @@ inline const char *const kDefaultConfig = R"json({
       "feature": "thumb_ring",
       "op": "<=",
       "on": 0.45,
-      "off": 0.5
+      "off": 0.6
      }
     ],
-    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to ring tip <= 0.45 palm widths, off above 0.5; the 15:01 headset session's held pinches read 0.26-0.42, fists in the 235359 recording 0.64-1.06, relaxed hands about 0.8-1.5"
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to ring tip <= 0.45 palm widths, off above 0.6. Off widened from 0.50 / 0.47 after the 15:23 session: releases hovered just above it and clicked twice (left: 8 of 17 presses under 120 ms); ring/little in fists 0.64-1.27"
    },
    "little_pinch": {
     "enabled": true,
@@ -493,10 +493,10 @@ inline const char *const kDefaultConfig = R"json({
       "feature": "thumb_little",
       "op": "<=",
       "on": 0.42,
-      "off": 0.47
+      "off": 0.6
      }
     ],
-    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to little tip <= 0.42 palm widths, off above 0.47; the 15:01 headset session's held pinches read 0.10-0.37, fists in the 235359 recording 0.73-1.27, relaxed hands about 0.8-1.5"
+    "status": "on since 2026-12-04 (user: any finger pinch acts as the trigger, same as the index): thumb tip to little tip <= 0.42 palm widths, off above 0.6. Off widened from 0.50 / 0.47 after the 15:23 session: releases hovered just above it and clicked twice (left: 8 of 17 presses under 120 ms); ring/little in fists 0.64-1.27"
    },
    "two_finger_grip": {
     "enabled": false,
