@@ -38,6 +38,9 @@
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
 #include "ovrn_microgestures.hpp"
+#ifdef OVRN_HAND_DIAG
+#include "t_hand_diag.h"
+#endif
 
 #include <cstdlib>
 #include <string>
@@ -201,6 +204,7 @@ public:
 			updateTouchPinch(sample);
 			sample.rule_block_pinch = sample.rule_block_pinch || (m_fingers.claimsThumb() && !m_mp.state().pinch);
 			logGestureEvents(m_mp.update(sample, now_ns), now_ns, &sample);
+			diagRules(sample);
 			updateFormulaGestures(j, now_ns, sample);
 			m_stat.mp_frames++;
 			m_stat.mp_valid += m_mp.state().valid ? 1 : 0;
@@ -777,6 +781,38 @@ private:
 		}
 		sample.rule_pinch = m_touchWas;
 	}
+	//! Diagnostics (PSVR2_HT_DIAG, t_hand_diag.h RULES): what the pinch decisions saw this gesture frame.
+	void
+	diagRules(const gest::Sample &sample)
+	{
+#ifdef OVRN_HAND_DIAG
+		if (!t_hand_diag_on() || sample.timestamp_ns == m_diagRulesNs) {
+			return;
+		}
+		m_diagRulesNs = sample.timestamp_ns;
+		namespace r = gest::rules;
+		struct t_hand_diag_rec d = {};
+		d.kind = T_HAND_DIAG_RULES;
+		d.hand = m_hand == Hand::Left ? 0 : 1;
+		d.view = -1;
+		d.frame_ns = sample.timestamp_ns;
+		d.code = m_rules.activeIndex();
+		for (int f = 0; f < 4; f++) {
+			d.f[f] = m_rules.smoothed()[r::geo::F_THUMB_INDEX + f];
+			d.q[f] = sample.features_valid ? sample.features[r::geo::F_THUMB_INDEX + f] : -1.0f;
+		}
+		d.a[0] = sample.confidence;
+		d.a[1] = (float)m_fingers.pinching();
+		d.a[2] = m_mp.pinchValue();
+		d.flags = (uint8_t)((sample.rule_pinch ? 1 : 0) | (sample.rule_block_pinch ? 2 : 0) |
+		                    (m_fingers.claimsThumb() ? 4 : 0) | (sample.rule_fist ? 8 : 0) |
+		                    (m_mp.state().pinch ? 16 : 0) | (sample.features_valid ? 32 : 0));
+		t_hand_diag_put(&d);
+#else
+		(void)sample;
+#endif
+	}
+	int64_t m_diagRulesNs = 0;
 	bool m_touchWas = false;
 	int64_t m_fingerFrameNs = 0, m_fingerLogNs = 0;
 	std::FILE *m_fingerFile = nullptr;
