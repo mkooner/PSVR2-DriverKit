@@ -1055,3 +1055,15 @@ TEST_CASE("ovrd_room playspace: a real commit handed back is drawn where SteamVR
 	// 5. Handed back and read again, the same playspace: not boxed a second time.
 	CHECK(ovrd_room_universe_boxed(b) == b);
 }
+
+TEST_CASE("room: the default play area without walls until the room is recognised (SteamVR's sky, not its bounds camera)")
+{
+	const std::string open = ovrd_room_square_universe_open("5022", 2.0f);
+	REQUIRE_FALSE(open.empty());
+	ovrd_room_universe_info info;
+	REQUIRE(ovrd_room_check_universe(open, &info));
+	CHECK(open.find("\"play_area\":[2,2]") != std::string::npos); // games still get the size
+	CHECK(open.find("collision_bounds") == std::string::npos);            // no walls, as SteamVR stores it
+	CHECK(open.find("\"standing\"") != std::string::npos);
+	CHECK(ovrd_room_square_universe("5022", 2.0f).find("collision_bounds") != std::string::npos); // the walled one stays
+}
