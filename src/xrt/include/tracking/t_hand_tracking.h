@@ -177,6 +177,11 @@ struct t_hand_gestures
 	bool custom_valid;                     //!< false: the custom mapping below isn't meaningful
 	enum t_hand_custom_gesture custom;     //!< the custom mapping's gesture (over its last frames)
 	float custom_scores[T_HAND_CUSTOM_COUNT]; //!< its probability per gesture, 0..1
+	/*!
+	 * The 3D fit's reprojection error on this frame (how much the cameras' landmarks disagree with one hand), < 0 when
+	 * the hand wasn't fitted. Set whether or not the gestures are on (valid only covers the fields above).
+	 */
+	float fit_error;
 };
 
 /*!
