@@ -1278,3 +1278,24 @@ TEST_CASE("ovrn camera: picture ages are measured per stage and logged (exposure
 	CHECK(age < 40.0); // 30 ms before arrival + the decode (a few ms)
 	c->StopVideoStream();
 }
+
+TEST_CASE("ovrn camera: Room View 3D's shape follows Room View shown, also hidden in a game (pictures going on)")
+{
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	CHECK_FALSE(cam.roomMeshVisible());
+	cam.constructRoomView(true, false); // the dashboard's Room View off, no game
+	CHECK_FALSE(cam.roomMeshVisible());
+	cam.constructRoomView(true, true); // on
+	CHECK(cam.roomMeshVisible());
+	// A game: the dashboard toggles Room View, SteamVR sends hidden / shown (2026-12-03 23:54:55-23:55:08).
+	cam.setRoomViewShown(false);
+	CHECK_FALSE(cam.roomMeshVisible()); // hidden: the shape withdrawn, though pictures go on at 15 a second
+	cam.setRoomViewShown(true);
+	CHECK(cam.roomMeshVisible());
+	cam.setRoomViewShown(false);
+	CHECK_FALSE(cam.roomMeshVisible());
+	// The headset button opens it again.
+	cam.roomViewButton();
+	CHECK(cam.roomMeshVisible());
+}
