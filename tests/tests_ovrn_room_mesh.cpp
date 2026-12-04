@@ -529,6 +529,9 @@ TEST_CASE("room mesh: the cone survives SteamVR's 16-bit reading of its index bu
 	for (const auto &t : tris) {
 		const ovrn::Vec3 a = at(t[0]), p = at(t[1]), b = at(t[2]);
 		CHECK(p.y == Catch::Approx(c.y - 30.0).margin(1e-3));
+		if (a.y < c.y || b.y < c.y) {
+			continue; // a vertex of a row at the apex: no area, nothing drawn
+		}
 		CHECK(a.y == Catch::Approx(c.y + 52.0).margin(1e-3));
 		CHECK(b.y == Catch::Approx(c.y + 52.0).margin(1e-3));
 		const double ux = a.x - p.x, uy = a.y - p.y, uz = a.z - p.z, vx = b.x - p.x, vy = b.y - p.y, vz = b.z - p.z;
@@ -550,16 +553,19 @@ TEST_CASE("room mesh: the cone survives SteamVR's 16-bit reading of its index bu
 	printf("cone: %d drawn triangles, nearest plane %.1f m from the camera\n", real, nearest);
 	CHECK(real > 60);
 	CHECK(nearest > 10.0);
-	// The fans close the cone: every ring segment (c, c+1) for c = 0..62 is drawn at least once.
-	std::vector<int> seg(w - 1, 0);
+	// The fans close the cone, each ring segment (c, c+1), c = 1..62, drawn exactly once: with every row on the ring
+	// each was drawn 46-48 times over, and SteamVR's frames came late (wait-for-present switched off, 2026-12-03).
+	std::map<std::pair<int, int>, int> seg;
 	for (const auto &t : tris) {
-		const int ca = t[0] % w, cb = t[2] % w;
-		if (cb == ca + 1) {
-			seg[ca]++;
+		const ovrn::Vec3 a = at(t[0]), b = at(t[2]);
+		if (a.y < c.y || b.y < c.y || t[0] == t[2]) {
+			continue;
 		}
+		seg[{t[0], t[2]}]++;
 	}
-	for (int k = 0; k < w - 1; k++) {
-		CHECK(seg[k] > 0);
+	CHECK(seg.size() == (size_t)(w - 2));
+	for (int k = 1; k < w - 1; k++) {
+		CHECK(seg[{k, k + 1}] == 1);
 	}
 }
 
@@ -649,15 +655,18 @@ TEST_CASE("room mesh: the room-size cone: drawn whole by SteamVR, facing the cam
 	CHECK(dist(-28) < 4.0);
 	CHECK(dist(-60) < 4.0);
 	CHECK(dist(55) > 0.0); // still covered near the ring's 60 degrees
-	// Coverage: every ring segment drawn.
-	std::vector<int> seg(w - 1, 0);
+	// Coverage: every ring segment drawn exactly once (no overdraw).
+	std::map<std::pair<int, int>, int> seg;
 	for (const auto &t : tris) {
-		if (t[2] % w == t[0] % w + 1) {
-			seg[t[0] % w]++;
+		const ovrn::Vec3 a = at(t[0]), b = at(t[2]);
+		if (a.y < c.y || b.y < c.y || t[0] == t[2]) {
+			continue;
 		}
+		seg[{t[0], t[2]}]++;
 	}
-	for (int s = 0; s < w - 1; s++) {
-		CHECK(seg[s] > 0);
+	CHECK(seg.size() == (size_t)(w - 2));
+	for (int k = 1; k < w - 1; k++) {
+		CHECK(seg[{k, k + 1}] == 1);
 	}
 }
 

@@ -186,8 +186,9 @@ room_mesh_camera_grid(const CameraInfo &info, int cam, int w, int h, float dista
  * reads every second index as 0 and only the first half: per cell (r, c), i = r * W + c, of the first half of the cells,
  * the triangles (i, 0, i+1) and (i, 0, i+W+1), all fanning from vertex 0. Any other mesh comes out half drawn: the
  * black lower half with the saw-tooth edge in the headset frames. A SteamVR bug; this is the shape that survives it:
- * vertex 0 an apex far below the camera and every other vertex on one ring far above and around (column c at
- * 360 * c / (W-1) degrees, so the first and last close the ring), so every drawn fan is the same closed cone, more
+ * vertex 0 an apex far below the camera and the first row's other vertices on one ring far above and around (column
+ * c at 360 * (c-1) / (W-2) degrees, the first and last close the ring; the other rows at the apex, so each wedge is
+ * drawn once), so every drawn fan is the same closed cone, more
  * than 10 m from the camera everywhere (a far projection, as the 15 m test sphere that looked right). Ring order:
  * longitude decreasing, so each drawn triangle faces the camera the way the fans SteamVR drew from our sphere's top
  * pole did (normal check); the other order was culled whole (all-black headset frames, capture B15).
@@ -201,13 +202,21 @@ room_mesh_cone(const Vec3 &c, int w, int h, float *out, double scale = 1.0)
 	for (int r = 0; r < h; r++) {
 		for (int col = 0; col < w; col++) {
 			float *v = out + 3 * (size_t)(r * w + col);
-			if (r == 0 && col == 0) {
+			/*
+			 * Only the first row is the ring (columns 1..W-1, the first and last at the same longitude: 62 wedges);
+			 * vertex 0 and every other row are the apex, so the triangles they make have no area. With every row on the
+			 * ring, SteamVR's fans drew each wedge 46-48 times over (depth test off): every pixel of Room View 3D shaded
+			 * ~47 times a frame, its frames came late and SteamVR switched off wait-for-present for the session ("possible
+			 * display bug", 10 of 10 times Room View 3D was first drawn whole, 2026-12-03): jitter everywhere, the
+			 * dashboard too. Now each wedge is drawn once.
+			 */
+			if (r > 0 || col == 0) {
 				v[0] = (float)c.x;
 				v[1] = (float)(c.y - apex_down);
 				v[2] = (float)c.z;
 				continue;
 			}
-			const double lon = pi - 2.0 * pi * (double)col / (double)(w - 1);
+			const double lon = pi - 2.0 * pi * (double)(col - 1) / (double)(w - 2);
 			v[0] = (float)(c.x + ring_r * std::sin(lon));
 			v[1] = (float)(c.y + ring_up);
 			v[2] = (float)(c.z - ring_r * std::cos(lon));
