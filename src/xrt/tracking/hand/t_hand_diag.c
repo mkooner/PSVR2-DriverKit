@@ -228,7 +228,8 @@ watch(struct writer *w, const struct t_hand_diag_rec *r)
 		return;
 	}
 	const int h = r->hand;
-	if (r->kind == T_HAND_DIAG_RESULT && (r->flags & T_HAND_DIAG_RESULT_HELD) == 0) {
+	// A held hand or an older result ignored carries no new pose (the latter none at all): not a step.
+	if (r->kind == T_HAND_DIAG_RESULT && (r->flags & (T_HAND_DIAG_RESULT_HELD | T_HAND_DIAG_RESULT_OLDER)) == 0) {
 		if (w->have_result[h]) {
 			const struct t_hand_diag_rec *p = &w->last_result[h];
 			const int64_t dt = r->frame_ns - p->frame_ns;
