@@ -186,7 +186,7 @@ main(int argc, char **argv)
 	CHECK(vkCreateGraphicsPipelines(d, VK_NULL_HANDLE, 1, &gpi, NULL, &pipe));
 
 	// Constants: a mapped ring buffer, the block at offset 512 (vertex) and 1024 (pixel), dynamic offsets.
-	VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 4096, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+	VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, NULL, 0, 4096, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 	                          VK_SHARING_MODE_EXCLUSIVE, 0, NULL};
 	VkBuffer ub, vbuf;
 	CHECK(vkCreateBuffer(d, &bci, NULL, &ub));
@@ -259,6 +259,28 @@ main(int argc, char **argv)
 	vkCmdBindVertexBuffers(cb, 0, 1, &vbuf, &zero);
 	vkCmdDraw(cb, 3, 1, 0, 0);
 	vkCmdEndRenderPass(cb);
+	// As SteamVR does: the constants rewritten with vkCmdUpdateBuffer before each draw (non-dynamic offset 0).
+	static float upd[2][100];
+	for (int k = 0; k < 2; k++) {
+		for (int i = 0; i < 100; i++) {
+			upd[k][i] = (k == 0 ? 3000.0f : 4000.0f) + i;
+		}
+	}
+	for (int k = 0; k < 2; k++) {
+		vkCmdUpdateBuffer(cb, ub, 2048, 400, upd[k]);
+		VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT,
+		                      VK_ACCESS_UNIFORM_READ_BIT};
+		vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, 0, 1, &mb, 0,
+		                     NULL, 0, NULL);
+		VkRenderPassBeginInfo rb2 = rbi;
+		vkCmdBeginRenderPass(cb, &rb2, VK_SUBPASS_CONTENTS_INLINE);
+		vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+		const uint32_t dyn2[2] = {2048, 2048};
+		vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &ds, 2, dyn2);
+		vkCmdBindVertexBuffers(cb, 0, 1, &vbuf, &zero);
+		vkCmdDraw(cb, 3, 1, 0, 0);
+		vkCmdEndRenderPass(cb);
+	}
 	CHECK(vkEndCommandBuffer(cb));
 	VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cb, 0, NULL};
 	CHECK(vkQueueSubmit(q, 1, &si, VK_NULL_HANDLE));
