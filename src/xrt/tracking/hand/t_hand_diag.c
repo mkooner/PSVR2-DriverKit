@@ -88,6 +88,8 @@ struct writer
 	struct t_hand_diag_rec last_result[2];
 	bool found[2];
 	int found_run[2], lost_run[2];
+	struct t_hand_diag_rec shown[2][2]; //!< the last two SHOWN records per hand
+	int shown_n[2];
 	// The window being collected (0: none).
 	int64_t trigger_ns;
 	char reason[48];
@@ -123,6 +125,7 @@ kind_name(uint8_t k)
 	case T_HAND_DIAG_RESULT: return "result";
 	case T_HAND_DIAG_EVENT: return "event";
 	case T_HAND_DIAG_SHOWN: return "shown";
+	case T_HAND_DIAG_MARKS: return "marks";
 	default: return "?";
 	}
 }
@@ -180,6 +183,8 @@ header(FILE *f, const char *reason, int64_t trigger, uint64_t lost)
 	           "older than the stored result, 4 held (hand lost); a = wrist, b = index tip, c = index knuckle in the room (m), q = wrist "
 	           "orientation; f0 age ms at publication; aux = query time (ms, relative)\n");
 	fprintf(f, "# event: code 1 = MediaPipe view rejected (not on the track's hand)\n");
+	fprintf(f, "# marks: MediaPipe's raw landmarks in camera <view> as unit directions: a wrist, b index tip, c index "
+	           "knuckle, qx/qy/qz little-finger knuckle; f0 presence, f1 1 = view in the fit\n");
 	fprintf(f, "# shown: the pose a query returned (what SteamVR draws), every 11 ms per hand at most; fields as result, "
 	           "frame_ms = the result shown, aux = query time\n");
 	fprintf(f, "t_ms,kind,hand,view,flags,code,frame_ms,aux,ax,ay,az,bx,by,bz,cx,cy,cz,qx,qy,qz,qw,f0,f1,f2,f3\n");
@@ -249,6 +254,29 @@ watch(struct writer *w, const struct t_hand_diag_rec *r)
 		}
 		w->last_result[h] = *r;
 		w->have_result[h] = true;
+	} else if (r->kind == T_HAND_DIAG_SHOWN && (r->flags & T_HAND_DIAG_RESULT_HELD) == 0) {
+		// A kink in what's drawn (a detour A -> B -> C over 3 mm or 4 deg longer than A -> C): a twitch the user sees.
+		if (w->shown_n[h] >= 2 && r->now_ns - w->shown[h][0].now_ns < 40 * 1000000LL) {
+			const struct t_hand_diag_rec *a = &w->shown[h][0], *b = &w->shown[h][1];
+			float detour = 0.0f;
+			for (int k = 0; k < 2; k++) {
+				const float *pa = k == 0 ? a->a : a->b, *pb = k == 0 ? b->a : b->b, *pc = k == 0 ? r->a : r->b;
+				const float ab = sqrtf((pb[0] - pa[0]) * (pb[0] - pa[0]) + (pb[1] - pa[1]) * (pb[1] - pa[1]) +
+				                       (pb[2] - pa[2]) * (pb[2] - pa[2]));
+				const float bc = sqrtf((pc[0] - pb[0]) * (pc[0] - pb[0]) + (pc[1] - pb[1]) * (pc[1] - pb[1]) +
+				                       (pc[2] - pb[2]) * (pc[2] - pb[2]));
+				const float ac = sqrtf((pc[0] - pa[0]) * (pc[0] - pa[0]) + (pc[1] - pa[1]) * (pc[1] - pa[1]) +
+				                       (pc[2] - pa[2]) * (pc[2] - pa[2]));
+				detour = fmaxf(detour, ab + bc - ac);
+			}
+			const float rot = turn_deg(a->q, b->q) + turn_deg(b->q, r->q) - turn_deg(a->q, r->q);
+			if (detour > 0.003f || rot > 4.0f) {
+				trigger(w, r->now_ns, "twitch", h);
+			}
+		}
+		w->shown[h][0] = w->shown[h][1];
+		w->shown[h][1] = *r;
+		w->shown_n[h] = w->shown_n[h] < 2 ? w->shown_n[h] + 1 : 2;
 	} else if (r->kind == T_HAND_DIAG_FRAME) {
 		const bool found = (r->flags & T_HAND_DIAG_FRAME_FOUND) != 0;
 		if (found) {

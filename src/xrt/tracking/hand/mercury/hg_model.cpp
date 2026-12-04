@@ -20,6 +20,7 @@
 #include "hg_image_math.inl"
 #include "hg_numerics_checker.hpp"
 #include "hg_custom_gesture_weights.h"
+#include "t_hand_diag.h"
 
 
 #include <filesystem>
@@ -1405,6 +1406,24 @@ mediapipe_remember(HandTracking *hgt)
 	for (int hand = 0; hand < 2; hand++) {
 		for (int view = 0; view < 2; view++) {
 			const HandTracking::mp_view_output &o = hgt->mp_outputs[hand][view];
+			if (o.valid && t_hand_diag_on()) {
+				// MediaPipe's raw landmarks in this camera, as directions (t_hand_diag.h MARKS).
+				struct t_hand_diag_rec r = {};
+				r.kind = T_HAND_DIAG_MARKS;
+				r.hand = (int8_t)hand;
+				r.view = (int8_t)view;
+				r.frame_ns = (int64_t)hgt->current_frame_timestamp;
+				const int idx[4] = {0, 8, 5, 17};
+				float *dst[4] = {r.a, r.b, r.c, r.q};
+				for (int k = 0; k < 4; k++) {
+					const Eigen::Vector3f d = mediapipe_crop_direction(o.rot, o.radius, o.landmarks[idx[k] * 3],
+					                                                   o.landmarks[idx[k] * 3 + 1]);
+					dst[k][0] = d.x(), dst[k][1] = d.y(), dst[k][2] = d.z();
+				}
+				r.f[0] = o.presence;
+				r.f[1] = hgt->keypoint_outputs[hand].views[view].active ? 1.0f : 0.0f;
+				t_hand_diag_put(&r);
+			}
 			HandTracking::mp_previous &p = hgt->mp_prev[hand][view];
 			p.valid = o.valid && o.presence >= hgt->tuneable_values.mediapipe_presence;
 			if (!p.valid) {
