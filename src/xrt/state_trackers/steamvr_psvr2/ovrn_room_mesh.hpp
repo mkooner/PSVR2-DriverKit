@@ -26,7 +26,8 @@
  * cameras: a sphere around each camera's position in raw space, rebuilt as the head moves; stage 2 replaces it with
  * the room's geometry, which stays put in that space.
  *
- * OVRN_ROOM_MESH: cone (default: see room_mesh_cone), follow (a sphere around each camera in raw space, 2 m: drawn only
+ * OVRN_ROOM_MESH: room (default: the cone at room size, fixed in the room, room_cone_scale), cone (the far cone, 11 m,
+ * following the cameras: see room_mesh_cone), follow (a sphere around each camera in raw space, 2 m: drawn only
  * half by SteamVR 2.19.6, test only), camera (a grid
  * over each camera's picture, read in raw space: test only), probe ( 15 s each, from when Room View 3D starts: sphere, sphere with the other
  * winding, a grid in front of the camera in OpenVR camera axes, the same in OpenCV camera axes), sphere, sphere-flip,
@@ -65,6 +66,7 @@ enum class RoomMeshShape
 	Follow,     //!< a sphere around each camera's position in SteamVR's raw tracking space
 	Cone,       //!< a closed cone around each camera, the one shape SteamVR 2.19.6 draws whole (see room_mesh_cone)
 	Empty,      //!< every vertex at one point: no triangle covers a pixel (Room View off, RoomMesh::setVisible)
+	RoomCone,   //!< the cone at room size (2.5 m), fixed in the room once placed (room_cone_scale)
 };
 
 inline const char *
@@ -72,6 +74,7 @@ room_mesh_shape_name(RoomMeshShape s)
 {
 	switch (s) {
 	case RoomMeshShape::Empty: return "empty (Room View off)";
+	case RoomMeshShape::RoomCone: return "room-size cone around each camera (2.5 m, fixed in the room)";
 	case RoomMeshShape::Sphere: return "sphere";
 	case RoomMeshShape::SphereFlip: return "sphere, other winding";
 	case RoomMeshShape::OpenVR: return "grid in front, OpenVR camera axes (-Z forward, +Y up)";
@@ -190,10 +193,11 @@ room_mesh_camera_grid(const CameraInfo &info, int cam, int w, int h, float dista
  * pole did (normal check); the other order was culled whole (all-black headset frames, capture B15).
  */
 inline void
-room_mesh_cone(const Vec3 &c, int w, int h, float *out)
+room_mesh_cone(const Vec3 &c, int w, int h, float *out, double scale = 1.0)
 {
 	const double pi = 3.14159265358979323846;
-	const double apex_down = 30.0, ring_up = 52.0, ring_r = 30.0; // ring 60 degrees above the camera's horizon
+	// Ring 60 degrees above the camera's horizon; at scale 1 the cone is 11 m out at the camera's height.
+	const double apex_down = 30.0 * scale, ring_up = 52.0 * scale, ring_r = 30.0 * scale;
 	for (int r = 0; r < h; r++) {
 		for (int col = 0; col < w; col++) {
 			float *v = out + 3 * (size_t)(r * w + col);
@@ -209,6 +213,24 @@ room_mesh_cone(const Vec3 &c, int w, int h, float *out)
 			v[2] = (float)(c.z - ring_r * std::cos(lon));
 		}
 	}
+}
+
+/*!
+ * The room-size cone (RoomMeshShape::RoomCone): room_mesh_cone scaled to kRoomConeMetres out at the camera's height,
+ * the same directions covered (up to 60 degrees above the horizon). SteamVR projects each camera picture onto it and
+ * corrects for the head's movement as if the room were at that distance: the far cone (11-50 m) left everything
+ * nearer swimming as the head moved (head positions of 2026-12-02: objects at 1.5 m off by a p90 0.64-0.69 deg over a
+ * picture's 45 ms). From a camera 1.6 m up: walls 2.5 m (cone) / 2-3 m (a room), the floor 28 degrees down 2.4 / 3.4 m,
+ * 60 degrees down 3.1 / 1.85 m (the far cone: 11, ~23, ~30 m). A cone because only cones survive SteamVR's index
+ * reading (room_mesh_cone); one with its tip on the floor would either leave the view above ~2 degrees uncovered or
+ * pass 0.9 m from the cameras.
+ */
+inline constexpr double kRoomConeMetres = 2.5;
+
+inline double
+room_cone_scale()
+{
+	return kRoomConeMetres / (30.0 * 30.0 / 82.0); // room_mesh_cone at scale 1: 30 * 30 / (30 + 52) m out
 }
 
 /*!
@@ -239,7 +261,7 @@ public:
 		m_info = info;
 		m_placement = std::move(placement);
 		const char *mode = getenv("OVRN_ROOM_MESH");
-		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "cone";
+		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "room";
 		if (m_mode == "off") {
 			log("ovrn: room mesh for Room View 3D: off (OVRN_ROOM_MESH=off): Room View 3D stays black\n");
 			return false;
@@ -302,7 +324,9 @@ public:
 	static bool
 	shapeAt(const std::string &mode, double seconds, RoomMeshShape *out)
 	{
-		if (mode == "cone") {
+		if (mode == "room") {
+			*out = RoomMeshShape::RoomCone;
+		} else if (mode == "cone") {
 			*out = RoomMeshShape::Cone;
 		} else if (mode == "follow") {
 			*out = RoomMeshShape::Follow;
@@ -335,6 +359,8 @@ public:
 	static constexpr double kFollowStepMetres = 0.005;
 	//! Cone: a new mesh once a camera moved this far (10 m away: 5 cm is 0.3 degrees at most).
 	static constexpr double kConeStepMetres = 0.05;
+	//! Room cone: placed again once a camera is this far from where it was placed (one jump instead of one per 5 cm).
+	static constexpr double kRoomReplaceMetres = 1.5;
 	//! Tests: how many follow meshes were sent.
 	uint64_t
 	followSent() const
@@ -387,6 +413,9 @@ private:
 		} else if (draw == RoomMeshShape::Cone) {
 			room_mesh_cone(m_at[0], kW, kH, f);
 			room_mesh_cone(m_at[1], kW, kH, f + per);
+		} else if (draw == RoomMeshShape::RoomCone) {
+			room_mesh_cone(m_at[0], kW, kH, f, room_cone_scale());
+			room_mesh_cone(m_at[1], kW, kH, f + per, room_cone_scale());
 		} else if (draw == RoomMeshShape::Follow) {
 			for (int c = 0; c < 2; c++) {
 				float *g = f + (size_t)c * per;
@@ -468,7 +497,7 @@ private:
 			if (!shapeAt(m_mode, s, &shape)) {
 				shapeAt("sphere", 0, &shape);
 			}
-			if (shape == RoomMeshShape::Follow || shape == RoomMeshShape::Cone) {
+			if (shape == RoomMeshShape::Follow || shape == RoomMeshShape::Cone || shape == RoomMeshShape::RoomCone) {
 				Vec3 at[2];
 				if (!m_placement || !m_placement(at)) {
 					continue; // not tracked: the last mesh stays
@@ -480,7 +509,12 @@ private:
 					                                  (at[c].z - m_at[c].z) * (at[c].z - m_at[c].z)));
 				}
 				// The cone is far away: a new one only once a camera moved 5 cm (rare uploads); the sphere every 5 mm.
-				const double step = shape == RoomMeshShape::Cone ? kConeStepMetres : kFollowStepMetres;
+				// The room cone stays where it was placed (in the room: head movement is then corrected against it; a
+				// cone that followed the head jumped the picture at each move), until a camera is kRoomReplaceMetres
+				// away. The far cone and the test sphere follow.
+				const double step = shape == RoomMeshShape::RoomCone ? kRoomReplaceMetres
+				                    : shape == RoomMeshShape::Cone   ? kConeStepMetres
+				                                                     : kFollowStepMetres;
 				if ((int)shape == shown && moved < step) {
 					continue;
 				}
