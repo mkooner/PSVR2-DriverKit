@@ -1299,3 +1299,19 @@ TEST_CASE("ovrn camera: Room View 3D's shape follows Room View shown, also hidde
 	cam.roomViewButton();
 	CHECK(cam.roomMeshVisible());
 }
+
+TEST_CASE("ovrn camera: a game starts as itself, not inside Room View 3D (the dashboard's setting left on)")
+{
+	FakeBackend backend;
+	ovrn::Camera cam(&backend, info());
+	cam.constructRoomView(true, true); // Room View on in the dashboard, no game
+	CHECK(cam.roomMeshVisible());
+	cam.setGame(true); // a game starts (2026-12-03 23:59:39: it came up inside the room)
+	CHECK_FALSE(cam.roomMeshVisible());
+	cam.setRoomViewShown(true); // opened for the game
+	CHECK(cam.roomMeshVisible());
+	cam.setRoomViewShown(false);
+	CHECK_FALSE(cam.roomMeshVisible());
+	cam.setGame(false); // the game ends: the dashboard's setting counts again
+	CHECK(cam.roomMeshVisible());
+}

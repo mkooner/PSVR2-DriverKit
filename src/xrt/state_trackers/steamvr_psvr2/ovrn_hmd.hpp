@@ -408,6 +408,9 @@ public:
 	{
 		const bool was = m_scene;
 		m_scene = on;
+		if (m_camera) {
+			m_camera->setGame(on);
+		}
 		if (m_direct != nullptr) {
 			m_direct->room.setScene(on);
 		}
