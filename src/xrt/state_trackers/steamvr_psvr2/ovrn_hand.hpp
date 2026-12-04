@@ -178,6 +178,8 @@ public:
 			 */
 			m_rules.setFist(m_dashboard != dash::Dashboard::Closed,
 			                !sample.tips_valid || dash::fullFist(sample.tip_reach, false, m_dashFist.config()));
+			// In games too, a pinch that's on ends for a full fist only (index-and-middle pinches turned into grips).
+			m_rules.setPinchKeeps(true);
 			// Games keep the pinch they have here too.
 			m_rules.setTouch(m_dashboard != dash::Dashboard::Closed,
 			                 sample.tips_valid && sample.tips_fit_valid ? sample.tip_fit[0] : NAN);

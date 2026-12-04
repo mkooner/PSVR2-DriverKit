@@ -236,6 +236,18 @@ public:
 	}
 
 	/*!
+	 * Whether a grip that isn't a full fist (setFist's @p full) may end a pinch that's on, everywhere, not only where
+	 * setFist's @p needed asks: a thumb-to-index-and-middle pinch curls the other fingers, and the right hand's fist rule
+	 * (by the little finger) took over 2 of 10 of them in the 2026-12-04 16:30 session, the thumb still at the index
+	 * (0.24-0.31 palm widths). A pinch still doesn't take over a loose grip in games (a held thing would drop).
+	 */
+	void
+	setPinchKeeps(bool keeps)
+	{
+		m_pinchKeeps = keeps;
+	}
+
+	/*!
 	 * Whether the hand fitted in 3D may begin a pinch, and its thumb to index distance (palm widths; not finite: not
 	 * measured). Before update().
 	 */
@@ -501,7 +513,7 @@ private:
 		if (m_fistNeeded && g.output == Output::Pinch && a.output == Output::Grip && !m_wasFull) {
 			return true;
 		}
-		if (m_fistNeeded && g.output == Output::Grip && a.output == Output::Pinch && !m_fullNow) {
+		if ((m_fistNeeded || m_pinchKeeps) && g.output == Output::Grip && a.output == Output::Pinch && !m_fullNow) {
 			return false;
 		}
 		return g.priority > a.priority;
@@ -532,6 +544,7 @@ private:
 	int64_t m_lastValid = 0;
 	int64_t m_lastT = 0;
 	bool m_fistNeeded = false, m_fullNow = false;
+	bool m_pinchKeeps = false; //!< a loose grip doesn't end a pinch that's on (setPinchKeeps)
 	bool m_wasFull = false; //!< the active grip has been a full fist
 	bool m_touchAllowed = false;
 	bool m_touch = false;  //!< the active pinch was begun by the 3D hand and hasn't reached its own "on"

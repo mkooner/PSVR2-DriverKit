@@ -745,6 +745,30 @@ TEST_CASE("gesture rules: a fist that isn't a full one neither blocks nor ends a
 		run(bent_pinch, true, true);
 		CHECK(grip());
 	}
+	SECTION("in a game, with setPinchKeeps: a pinch that's on isn't ended by a loose fist, only by a full one")
+	{
+		e.setPinchKeeps(true);
+		run(pinch, false, false);
+		CHECK(pinching());
+		run(bent_pinch, false, false); // index-and-middle pinch: the fist's finger curls, the thumb stays on the index
+		CHECK(pinching());
+		run(bent_pinch, false, true); // a full fist
+		CHECK(grip());
+	}
+	SECTION("in a game, with setPinchKeeps: a loose grip that's on still isn't taken by a pinch (a held thing stays)")
+	{
+		e.setPinchKeeps(true);
+		run(bent, false, false);
+		CHECK(grip());
+		run(bent_pinch, false, false);
+		CHECK(grip());
+	}
+	SECTION("in a game, without setPinchKeeps: the fist ends a pinch, as before")
+	{
+		run(pinch, false, false);
+		run(bent_pinch, false, false);
+		CHECK(grip());
+	}
 	SECTION("dashboard: opening from a full fist isn't a pinch until the fist has ended")
 	{
 		run(bent, true, true);
