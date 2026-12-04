@@ -64,12 +64,14 @@ enum class RoomMeshShape
 	Camera,     //!< over the camera's own picture: each vertex on a pixel's ray (the lens model), OpenVR axes
 	Follow,     //!< a sphere around each camera's position in SteamVR's raw tracking space
 	Cone,       //!< a closed cone around each camera, the one shape SteamVR 2.19.6 draws whole (see room_mesh_cone)
+	Empty,      //!< every vertex at one point: no triangle covers a pixel (Room View off, RoomMesh::setVisible)
 };
 
 inline const char *
 room_mesh_shape_name(RoomMeshShape s)
 {
 	switch (s) {
+	case RoomMeshShape::Empty: return "empty (Room View off)";
 	case RoomMeshShape::Sphere: return "sphere";
 	case RoomMeshShape::SphereFlip: return "sphere, other winding";
 	case RoomMeshShape::OpenVR: return "grid in front, OpenVR camera axes (-Z forward, +Y up)";
@@ -286,6 +288,16 @@ public:
 		m_handle = vr::k_ulInvalidPropertyContainer;
 	}
 
+	/*!
+	 * Whether Room View is on (camera pictures go to SteamVR): the shape while on, an empty mesh while off (loop).
+	 * Camera::updateRate calls it whenever the picture rate is decided.
+	 */
+	void
+	setVisible(bool on)
+	{
+		m_visible = on;
+	}
+
 	//! For tests: the shape shown @p seconds after Room View 3D started, in mode @p mode.
 	static bool
 	shapeAt(const std::string &mode, double seconds, RoomMeshShape *out)
@@ -363,7 +375,16 @@ private:
 			distance = shape == RoomMeshShape::Sphere ? kFarMetres : m_distance;
 			draw = RoomMeshShape::Sphere;
 		}
-		if (draw == RoomMeshShape::Cone) {
+		if (draw == RoomMeshShape::Empty) {
+			// Every vertex at the camera: all triangles have no area, nothing is drawn whatever SteamVR does with it.
+			for (int c = 0; c < 2; c++) {
+				for (int i = 0; i < kW * kH; i++) {
+					f[(size_t)c * per + 3 * i + 0] = (float)m_at[c].x;
+					f[(size_t)c * per + 3 * i + 1] = (float)m_at[c].y;
+					f[(size_t)c * per + 3 * i + 2] = (float)m_at[c].z;
+				}
+			}
+		} else if (draw == RoomMeshShape::Cone) {
 			room_mesh_cone(m_at[0], kW, kH, f);
 			room_mesh_cone(m_at[1], kW, kH, f + per);
 		} else if (draw == RoomMeshShape::Follow) {
@@ -426,6 +447,22 @@ private:
 			if (!on) {
 				continue;
 			}
+			if (!m_visible.load()) {
+				/*
+				 * Room View off (no camera pictures go to SteamVR): an empty mesh in place of the shape. SteamVR went on
+				 * drawing Room View 3D after Room View was switched off (22:51:36.9 -> 22:51:41.9) or started it with
+				 * Room View off and never stopped (22:36:01, 2026-12-03), and without pictures that was black over its
+				 * sky. Once per switch-off; the shape comes back when Room View does.
+				 */
+				if (shown != (int)RoomMeshShape::Empty && write(RoomMeshShape::Empty)) {
+					shown = (int)RoomMeshShape::Empty;
+					log("ovrn: room mesh: Room View off, the mesh emptied (SteamVR's sky stays uncovered)\n");
+				}
+				continue;
+			}
+			if (shown == (int)RoomMeshShape::Empty) {
+				shown = -1; // Room View is back: the shape again
+			}
 			const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 			RoomMeshShape shape = RoomMeshShape::Sphere;
 			if (!shapeAt(m_mode, s, &shape)) {
@@ -486,6 +523,7 @@ private:
 	steamvr::FrameQueue *m_queue = nullptr;
 	steamvr::Paths *m_paths = nullptr;
 	vr::PropertyContainerHandle_t m_handle = vr::k_ulInvalidPropertyContainer;
+	std::atomic<bool> m_visible{false}; //!< setVisible
 	std::string m_mode;
 	CameraInfo m_info;
 	Placement m_placement;

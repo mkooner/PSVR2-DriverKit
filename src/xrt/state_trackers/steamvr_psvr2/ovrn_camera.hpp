@@ -1180,6 +1180,8 @@ private:
 		} else if (m_construct != Construct::Off) {
 			rate = Rate::Reduced;
 		}
+		// Room View 3D's shape only while Room View is on: before the drain below, whose pictures nobody should see.
+		m_roomMesh.setVisible(rate != Rate::None);
 		// Room setup too: its own uploads on top of every picture overflowed the buffer (kSetupRate).
 		if (rate != Rate::None || m_pauseUntilNs != 0 || m_roomSetupUntilNs != 0) {
 			m_draining = false;

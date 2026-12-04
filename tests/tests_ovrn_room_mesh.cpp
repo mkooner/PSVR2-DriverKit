@@ -311,7 +311,8 @@ TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
 		// Nothing until SteamVR asks (processingMode 1).
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
 		CHECK_FALSE(fake.read(&last, &r));
-		fake.setProcessing(1);
+		mesh.setVisible(true); // Room View on (Camera::updateRate)
+	fake.setProcessing(1);
 		bool got = false;
 		for (int i = 0; i < 30 && !got; i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -328,7 +329,8 @@ TEST_CASE("room mesh: the queue as SteamVR's compositor reads it")
 		CHECK_FALSE(fake.read(&last, &r));
 		fake.setProcessing(0);
 		std::this_thread::sleep_for(std::chrono::milliseconds(300));
-		fake.setProcessing(1);
+		mesh.setVisible(true); // Room View on (Camera::updateRate)
+	fake.setProcessing(1);
 		got = false;
 		for (int i = 0; i < 30 && !got; i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -410,6 +412,7 @@ TEST_CASE("room mesh: follow keeps a sphere on each camera in raw tracking space
 		out[1] = at[1];
 		return tracked;
 	}));
+	mesh.setVisible(true); // Room View on (Camera::updateRate)
 	fake.setProcessing(1);
 	auto wait_mesh = [&]() {
 		for (int i = 0; i < 40; i++) {
@@ -558,4 +561,54 @@ TEST_CASE("room mesh: the cone survives SteamVR's 16-bit reading of its index bu
 	for (int k = 0; k < w - 1; k++) {
 		CHECK(seg[k] > 0);
 	}
+}
+
+TEST_CASE("room mesh: with Room View off SteamVR gets an empty mesh (its sky stays uncovered), the shape when on")
+{
+	setenv("OVRN_ROOM_MESH", "cone", 1);
+	FakeSteamVR fake;
+	ovrn::Vec3 at[2] = {{0.1, 1.6, 0.2}, {0.18, 1.6, 0.2}};
+	uint64_t last = 0;
+	FakeSteamVR::Read r;
+	RoomMesh mesh;
+	REQUIRE(mesh.start(&fake, &fake, testInfo(), [&](ovrn::Vec3 out[2]) {
+		out[0] = at[0];
+		out[1] = at[1];
+		return true;
+	}));
+	auto wait_mesh = [&]() {
+		for (int i = 0; i < 40; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+			if (fake.read(&last, &r)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	auto empty = [](const std::vector<float> &v) {
+		for (size_t i = 3; i < v.size(); i++) {
+			if (v[i] != v[i % 3]) {
+				return false;
+			}
+		}
+		return !v.empty();
+	};
+	// SteamVR starts Room View 3D by itself while Room View is off (2026-12-03 20:43:18, 22:36:01).
+	fake.setProcessing(1);
+	REQUIRE(wait_mesh());
+	CHECK(empty(r.left));
+	CHECK(empty(r.right));
+	std::this_thread::sleep_for(std::chrono::milliseconds(150));
+	CHECK_FALSE(fake.read(&last, &r)); // once per switch-off
+	// Room View on: the cone.
+	mesh.setVisible(true);
+	REQUIRE(wait_mesh());
+	CHECK_FALSE(empty(r.left));
+	CHECK(std::fabs(r.left[1] - 1.6f) > 10.0f); // the cone's apex, 30 m below
+	// Off again while SteamVR goes on drawing: empty again.
+	mesh.setVisible(false);
+	REQUIRE(wait_mesh());
+	CHECK(empty(r.left));
+	CHECK(empty(r.right));
+	mesh.stop();
 }
