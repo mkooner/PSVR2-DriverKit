@@ -779,7 +779,14 @@ private:
 		in.fit = sample.tips_valid && sample.tips_fit_valid ? sample.tip_fit[0] : NAN;
 		in.camera = m_rules.smoothed()[r::geo::F_THUMB_INDEX];
 		in.confidence = sample.confidence;
-		const bool was = m_touchWas, led = m_dashboard != dash::Dashboard::Closed;
+		/*
+		 * The 3D-led pinch goes by the index finger (its 3D distance, and a veto when the cameras see the thumb far from the
+		 * index tip): it cancelled every middle, ring and little pinch in the dashboard within a frame or two (2026-12-04
+		 * 17:41 session: 4 of 8 left ones; the left index-and-middle pinch, the index hidden behind the fingers, was read
+		 * as a middle pinch and cancelled too, so Room View couldn't be toggled). While one of those rules is on, the
+		 * dashboard follows the rules as games do.
+		 */
+		const bool was = m_touchWas, led = m_dashboard != dash::Dashboard::Closed && !m_rules.activeFingerPinch();
 		m_touchWas = m_touchPinch.update(in, led);
 		if (led && m_touchWas) {
 			sample.rule_fist = false; // a pinch bends the finger the fist goes by
