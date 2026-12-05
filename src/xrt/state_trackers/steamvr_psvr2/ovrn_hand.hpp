@@ -204,7 +204,14 @@ public:
 			// The middle, ring and little finger pinches; while one has the thumb, the index finger's doesn't begin.
 			updateFingers(j, sample, now_ns);
 			updateTouchPinch(sample);
-			sample.rule_block_pinch = sample.rule_block_pinch || (m_fingers.claimsThumb() && !m_mp.state().pinch);
+			/*
+			 * The finger detector having the thumb blocks the index finger's pinch only. Since the middle, ring and little
+			 * pinches are the trigger too (2026-12-04), its claim blocked exactly those (16:40 session: 640 left and 859
+			 * right blocked frames, all with the detector claiming; offline on it, clicks in clear pinches left 10 -> 15
+			 * of 24, right 19 -> 28 of 35 with the claim kept for the index pinch).
+			 */
+			sample.rule_block_pinch = sample.rule_block_pinch ||
+			                          (thumbClaimed() && !m_mp.state().pinch);
 			logGestureEvents(m_mp.update(sample, now_ns), now_ns, &sample);
 			diagRules(sample);
 			updateFormulaGestures(j, now_ns, sample);
@@ -768,7 +775,7 @@ private:
 		for (int f = 0; f < 4; f++) {
 			in.reach += m_rules.smoothed()[r::geo::F_INDEX_REACH + f] / 4.0f;
 		}
-		in.other_finger = m_fingers.claimsThumb();
+		in.other_finger = thumbClaimed();
 		in.fit = sample.tips_valid && sample.tips_fit_valid ? sample.tip_fit[0] : NAN;
 		in.camera = m_rules.smoothed()[r::geo::F_THUMB_INDEX];
 		in.confidence = sample.confidence;
@@ -783,6 +790,13 @@ private:
 		}
 		sample.rule_pinch = m_touchWas;
 	}
+	//! Another finger has the thumb, against the index finger's pinch: not while a middle, ring or little pinch rule is on.
+	bool
+	thumbClaimed() const
+	{
+		return m_fingers.claimsThumb() && !m_rules.activeFingerPinch();
+	}
+
 	//! Diagnostics (PSVR2_HT_DIAG, t_hand_diag.h RULES): what the pinch decisions saw this gesture frame.
 	void
 	diagRules(const gest::Sample &sample)

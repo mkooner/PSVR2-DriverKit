@@ -1438,3 +1438,31 @@ TEST_CASE("finger pinches: middle, ring and little pinches are the trigger; pass
 		CHECK_FALSE(e.activeOutput(rl::Output::Pinch));
 	}
 }
+
+TEST_CASE("activeFingerPinch: true for the middle, ring and little pinch rules, false for the index pinch and others")
+{
+	std::string err;
+	const rl::Config c = rl::parse(rl::kDefaultConfig, &err);
+	REQUIRE(c.valid);
+	rl::Engine e(c.hands[1], c.smooth_frames, 100'000'000);
+	float open[kFeatureCount];
+	REQUIRE(jointFeatures(open_hand(), open));
+	open[F_THUMB_INDEX] = 1.0f, open[F_THUMB_MIDDLE] = 1.1f, open[F_THUMB_RING] = 1.2f, open[F_THUMB_LITTLE] = 1.3f;
+	int64_t t = feedRules(e, open, 1000, 10);
+	CHECK_FALSE(e.activeFingerPinch());
+	float p[kFeatureCount];
+	std::copy(open, open + kFeatureCount, p);
+	p[F_THUMB_INDEX] = 0.2f;
+	t = feedRules(e, p, t, 8);
+	CHECK(e.activeOutput(rl::Output::Pinch));
+	CHECK_FALSE(e.activeFingerPinch());
+	t = feedRules(e, open, t, 10);
+	for (int f : {F_THUMB_MIDDLE, F_THUMB_RING, F_THUMB_LITTLE}) {
+		std::copy(open, open + kFeatureCount, p);
+		p[f] = 0.2f;
+		t = feedRules(e, p, t, 8);
+		CHECK(e.activeFingerPinch());
+		t = feedRules(e, open, t, 10);
+		CHECK_FALSE(e.activeFingerPinch());
+	}
+}

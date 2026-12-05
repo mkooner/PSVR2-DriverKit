@@ -447,6 +447,22 @@ public:
 		return a >= 0 && m_hand.gestures[a].output == o;
 	}
 
+	//! Whether the active gesture is a middle, ring or little finger pinch (a pinch rule on that finger's distance).
+	bool
+	activeFingerPinch() const
+	{
+		const int a = activeIndex();
+		if (a < 0 || m_hand.gestures[a].output != Output::Pinch) {
+			return false;
+		}
+		for (const Term &t : m_hand.gestures[a].terms) {
+			if (t.feature == geo::F_THUMB_MIDDLE || t.feature == geo::F_THUMB_RING || t.feature == geo::F_THUMB_LITTLE) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	const HandConfig &
 	hand() const
 	{
