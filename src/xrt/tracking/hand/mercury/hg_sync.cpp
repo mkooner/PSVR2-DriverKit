@@ -857,6 +857,34 @@ update_off_picture(struct HandTracking *hgt, int hand, float a)
 	}
 }
 
+/*!
+ * MERCURY_VIEW_ANGLE_TRUST (default on, 0: off): with both cameras on the hand, a camera that sees it far off to its
+ * side counts less for the finger joints (not the wrist and knuckles): weight 1 to 30 degrees off its axis, falling
+ * smoothly to 0.35 at 55. From the predicted hand's place, so it moves with the hand, never per frame. 2026-12-04, 4
+ * recordings: the left hand's index as read by the right camera (its far one, ~48 degrees out) was off from the
+ * fitted hand 2-3x more than the right hand's in its far camera, and jumped more; averaged in, it pulled the left
+ * index. A mitigation: the cause (most likely the thumb hiding the index from that side) stays. Replays of 4
+ * recordings: the fitted index follows the near camera closer in all 8 hands (left worst 10% 2.00 -> 1.42 deg at
+ * 18:30), left index jerk down 19-29% in 3 of 4, drawn twitches 22 -> 12 in all; worse: 233422's left hand (0 -> 6
+ * twitches), left fit error up in 2 of 4.
+ */
+static float
+view_angle_weight(struct HandTracking *hgt, int hand, int view)
+{
+	Eigen::Vector3f w = hgt->pose_predicted_keypoints[hand].matrix().col(0);
+	if (view == 1) {
+		w = map_quat(hgt->left_in_right.orientation) * w + map_vec3(hgt->left_in_right.position);
+	}
+	const float n = w.norm();
+	if (!(n > 1e-3f) || !(-w.z() > 0.0f)) {
+		return 1.0f;
+	}
+	const float off = acosf(fminf(1.0f, -w.z() / n)) * (180.0f / (float)M_PI);
+	const float t = fminf(1.0f, fmaxf(0.0f, (off - 30.0f) / 25.0f));
+	const float smooth = t * t * (3.0f - 2.0f * t);
+	return 1.0f - 0.65f * smooth;
+}
+
 //! How much each camera's joints count this frame (hg_joint_trust.hpp).
 static void
 weigh_joints(struct HandTracking *hgt, int hand)
@@ -871,6 +899,17 @@ weigh_joints(struct HandTracking *hgt, int hand)
 		                   going ? 1.0f - std::exp(-std::min(0.1f, (float)(now - last) * 1e-9f) / 0.15f) : -1.0f);
 	}
 	update_disputes(hgt, hand);
+	static const bool angle_trust = [] {
+		const char *e = getenv("MERCURY_VIEW_ANGLE_TRUST");
+		return !(e != nullptr && strcmp(e, "0") == 0);
+	}();
+	float angle_w[2] = {1.0f, 1.0f};
+	if (angle_trust && both && hgt->last_frame_hand_detected[hand]) {
+		angle_w[0] = view_angle_weight(hgt, hand, 0);
+		angle_w[1] = view_angle_weight(hgt, hand, 1);
+		const float top = fmaxf(angle_w[0], angle_w[1]); // the nearer camera keeps full weight
+		angle_w[0] /= top, angle_w[1] /= top;
+	}
 	for (int v = 0; v < 2; v++) {
 		const bool mercury = hgt->from_mercury[hand][v];
 		float all = 1.0f;
@@ -886,6 +925,9 @@ weigh_joints(struct HandTracking *hgt, int hand)
 			const Meeting &m = hgt->stereo[hand][i];
 			kp.confidence_xy *= all * (trust && both && !mercury && m.valid ? JointTrust::agreement(m.miss) : 1.0f);
 			kp.confidence_xy *= hgt->dispute_w[hand][i] * hgt->off_picture_w[hand][v][i];
+			// Finger joints only: thumb 2-4, each finger's middle and end joints and tip (not wrist or knuckles).
+			const bool finger = i >= 2 && i % 4 != 1;
+			kp.confidence_xy *= finger ? angle_w[v] : 1.0f;
 		}
 	}
 }
