@@ -195,6 +195,14 @@ public:
 			 * image detector if installed, else the gesture mapping) covers the frame.
 			 */
 			sample.rule_pinch = m_rules.activeOutput(gest::rules::Output::Pinch);
+			/*
+			 * In the dashboard only the index pinch clicks: a middle, ring or little pinch there clicked wherever the laser
+			 * pointed, and SteamVR closes its dashboard on a click off its panels (2026-12-04 22:25: closed twice, each
+			 * right after a finger pinch of the laser hand). In games every finger pinch is the trigger.
+			 */
+			if (m_dashboard != dash::Dashboard::Closed && m_rules.activeFingerPinch()) {
+				sample.rule_pinch = false;
+			}
 			sample.rule_pinch_decides = m_rules.decides(gest::rules::Output::Pinch) &&
 			                            ((sample.valid && sample.features_valid) || sample.rule_pinch);
 			m_stat.pinch_formula += sample.rule_pinch_decides ? 1 : 0;
@@ -781,12 +789,10 @@ private:
 		in.confidence = sample.confidence;
 		/*
 		 * The 3D-led pinch goes by the index finger (its 3D distance, and a veto when the cameras see the thumb far from the
-		 * index tip): it cancelled every middle, ring and little pinch in the dashboard within a frame or two (2026-12-04
-		 * 17:41 session: 4 of 8 left ones; the left index-and-middle pinch, the index hidden behind the fingers, was read
-		 * as a middle pinch and cancelled too, so Room View couldn't be toggled). While one of those rules is on, the
-		 * dashboard follows the rules as games do.
+		 * index tip). Middle, ring and little pinches don't click in the dashboard (see where rule_pinch is set), so it
+		 * decides the dashboard's pinch as before.
 		 */
-		const bool was = m_touchWas, led = m_dashboard != dash::Dashboard::Closed && !m_rules.activeFingerPinch();
+		const bool was = m_touchWas, led = m_dashboard != dash::Dashboard::Closed;
 		m_touchWas = m_touchPinch.update(in, led);
 		if (led && m_touchWas) {
 			sample.rule_fist = false; // a pinch bends the finger the fist goes by

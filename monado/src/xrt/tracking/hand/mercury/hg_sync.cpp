@@ -1650,6 +1650,10 @@ callback_process_unsafe(HandTracking *hgt,
 				r.a[0] = g.tip_fit[0], r.a[1] = g.tip_fit[1], r.a[2] = g.tip_fit[2], r.b[0] = g.tip_fit[3];
 				r.b[1] = g.fit_palm_m;
 				r.b[2] = (float)g.tips_cameras;
+				// Finger curl (reach: tip to wrist / knuckle to wrist; curled in ~1, straight 1.7-2): index, middle,
+				// ring in c, little in code (x1000).
+				r.c[0] = g.tip_reach[0], r.c[1] = g.tip_reach[1], r.c[2] = g.tip_reach[2];
+				r.code = (int32_t)lroundf(g.tip_reach[3] * 1000.0f);
 				t_hand_diag_put(&r);
 			}
 			hgt->gestures_out[hand_idx] = g;
