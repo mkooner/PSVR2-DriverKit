@@ -45,6 +45,8 @@ DEBUG_GET_ONCE_BOOL_OPTION(mercury_both_views, "MERCURY_DETECTION_BOTH_VIEWS", f
 //! Drop a track MediaPipe sees no hand at (hg_track_check.hpp); 0: as before.
 //! Joints the cameras disagree on, and cameras MediaPipe doubts, count less in the 3D fit (hg_joint_trust.hpp).
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_finger_trust, "MERCURY_FINGER_TRUST", false)
+DEBUG_GET_ONCE_BOOL_OPTION(mercury_palm_in_view, "MERCURY_PALM_IN_VIEW", true)
+DEBUG_GET_ONCE_BOOL_OPTION(mercury_off_picture, "MERCURY_OFF_PICTURE", true)
 //! The hand size from many good frames (hg_hand_size_learn.hpp) instead of the first ones.
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_size_learn, "MERCURY_SIZE_LEARN", false)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_track_check, "MERCURY_TRACK_CHECK", true)
@@ -264,6 +266,8 @@ back_project(struct HandTracking *hgt,              //
 
 		if (num_outside != NULL) {
 			num_outside[view_idx] = std::count(std::begin(invalid), std::end(invalid), true);
+			hgt->palm_outside[hand_idx][view_idx] =
+			    (int)invalid[0] + (int)invalid[5] + (int)invalid[9] + (int)invalid[13] + (int)invalid[17];
 
 			/*
 			 * The box around the valid points only: an invalid one (behind the camera, never projected) used to go
@@ -639,7 +643,17 @@ predict_new_regions_of_interest(struct HandTracking *hgt)
 			auto &masks_view = masks.views[view_idx];
 			auto &masks_device = masks_view.devices[hand_idx];
 
-			if (num_outside[view_idx] < hgt->tuneable_values.max_num_outside_view) {
+			/*
+			 * A view stays while the palm (wrist, four knuckles) is in its picture, however many fingers stick out.
+			 * Counting any 6 of 21 joints dropped a hand raised close to the face (2026-12-04 headset session: all
+			 * five left-hand losses, palm near the picture's middle and MediaPipe 0.99 sure, the fingertips above the
+			 * picture's top in both cameras), so the dashboard gesture's place was never tracked.
+			 * MERCURY_PALM_IN_VIEW=0: the old count only.
+			 */
+			static const bool palm_rule = debug_get_bool_option_mercury_palm_in_view();
+			const bool keep = num_outside[view_idx] < hgt->tuneable_values.max_num_outside_view ||
+			                  (palm_rule && hgt->palm_outside[hand_idx][view_idx] == 0);
+			if (keep) {
 				hroi.provenance = ROIProvenance::POSE_PREDICTION;
 				hroi.found = true;
 
@@ -813,12 +827,49 @@ update_disputes(struct HandTracking *hgt, int hand)
 	}
 }
 
+/*!
+ * Joints MediaPipe places outside a camera's picture are its guesses: a hand raised close to the face has its
+ * fingertips above the picture's top (2026-12-04), and kept in the fit as measurements they would pull the hand. Their
+ * weight in that camera fades to 0.15 over ~150 ms and comes back the same way (never switched per frame).
+ * MERCURY_OFF_PICTURE=0: off.
+ */
+static void
+update_off_picture(struct HandTracking *hgt, int hand, float a)
+{
+	static const bool on = debug_get_bool_option_mercury_off_picture();
+	for (int v = 0; v < 2; v++) {
+		float *w = hgt->off_picture_w[hand][v];
+		const HandTracking::mp_previous &p = hgt->mp_prev[hand][v];
+		const bool fresh = on && p.valid && p.timestamp == hgt->current_frame_timestamp;
+		for (int i = 0; i < 21; i++) {
+			float target = 1.0f;
+			if (fresh) {
+				xrt_vec2 px = {};
+				const Eigen::Vector3f d = p.dirs.col(i).matrix();
+				if (d.z() >= 0 || !t_camera_models_flip_and_project(&hgt->views[v].hgdist, d.x(), d.y(), d.z(), &px.x,
+				                                                    &px.y) ||
+				    check_outside_view(hgt, hgt->views[v].camera_info, px)) {
+					target = 0.15f;
+				}
+			}
+			w[i] = a < 0 ? 1.0f : w[i] + (target - w[i]) * a;
+		}
+	}
+}
+
 //! How much each camera's joints count this frame (hg_joint_trust.hpp).
 static void
 weigh_joints(struct HandTracking *hgt, int hand)
 {
 	one_frame_one_view(&views)[2] = hgt->keypoint_outputs[hand].views;
 	const bool both = views[0].active && views[1].active;
+	{
+		// The fade step, from the same clock as the disputes' (before update_disputes moves it on).
+		const uint64_t now = hgt->current_frame_timestamp, last = hgt->dispute_ns[hand];
+		const bool going = hgt->last_frame_hand_detected[hand] && last != 0 && now > last;
+		update_off_picture(hgt, hand,
+		                   going ? 1.0f - std::exp(-std::min(0.1f, (float)(now - last) * 1e-9f) / 0.15f) : -1.0f);
+	}
 	update_disputes(hgt, hand);
 	for (int v = 0; v < 2; v++) {
 		const bool mercury = hgt->from_mercury[hand][v];
@@ -834,7 +885,7 @@ weigh_joints(struct HandTracking *hgt, int hand)
 			vec2_5 &kp = views[v].keypoints_in_scaled_stereographic[i];
 			const Meeting &m = hgt->stereo[hand][i];
 			kp.confidence_xy *= all * (trust && both && !mercury && m.valid ? JointTrust::agreement(m.miss) : 1.0f);
-			kp.confidence_xy *= hgt->dispute_w[hand][i];
+			kp.confidence_xy *= hgt->dispute_w[hand][i] * hgt->off_picture_w[hand][v][i];
 		}
 	}
 }
@@ -1584,6 +1635,23 @@ callback_process_unsafe(HandTracking *hgt,
 			g.valid = g.valid && hgt->this_frame_hand_detected[hand_idx];
 			g.timestamp_ns = (int64_t)hgt->current_frame_timestamp;
 			g.fit_error = hgt->this_frame_hand_detected[hand_idx] ? hgt->diag_reprojection[hand_idx] : -1.0f;
+			if (t_hand_diag_on() && hgt->this_frame_hand_detected[hand_idx] && (g.tips_valid || g.tips_fit_valid)) {
+				// Thumb-to-fingertip distances, MediaPipe's and the 3D hand's (t_hand_diag.h PINCH).
+				struct t_hand_diag_rec r = {};
+				r.kind = T_HAND_DIAG_PINCH;
+				r.hand = (int8_t)hand_idx;
+				r.view = -1;
+				r.frame_ns = (int64_t)hgt->current_frame_timestamp;
+				r.flags = (uint8_t)((g.tips_valid ? 1 : 0) | (g.tips_fit_valid ? 2 : 0));
+				for (int f = 0; f < 4; f++) {
+					r.f[f] = g.tip_distance[f];
+					r.q[f] = g.tip_spread[f];
+				}
+				r.a[0] = g.tip_fit[0], r.a[1] = g.tip_fit[1], r.a[2] = g.tip_fit[2], r.b[0] = g.tip_fit[3];
+				r.b[1] = g.fit_palm_m;
+				r.b[2] = (float)g.tips_cameras;
+				t_hand_diag_put(&r);
+			}
 			hgt->gestures_out[hand_idx] = g;
 			hgt->gestures_pending[hand_idx] = {};
 		}

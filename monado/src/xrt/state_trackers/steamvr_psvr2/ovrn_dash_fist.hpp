@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  The bare hands' dashboard gesture: a full fist at eye level, held. Plain logic, tested on its own.
+ * @brief  The full fist (fullFist, the gesture rules' fist check) and its hold logic. Was the bare hands' dashboard
+ *         gesture until 2026-12-04, when the hand gesture for the dashboard was removed (the headset button opens it).
  *
  * Asked for by the user (2026-11-29): a palm pinch opened the dashboard at once at any height, and an open palm did from
  * 20 cm below the eyes. A full fist has all four fingertips curled in (reach: tip to wrist / knuckle to wrist; straight

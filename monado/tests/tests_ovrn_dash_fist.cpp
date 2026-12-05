@@ -244,3 +244,4 @@ TEST_CASE("dash fist: the fingers' reach from the landmarks")
 	lm.p[geo::RING_MCP] = {0, 0, 0};
 	CHECK_FALSE(geo::fingerReaches(lm, r));
 }
+
