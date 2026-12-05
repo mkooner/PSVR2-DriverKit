@@ -176,10 +176,8 @@ public:
 			 * With the dashboard open a fist comes before the pinch only as a full one. In games as ever: there a loose
 			 * grip holds things, and a pinch would drop them.
 			 */
-			// In the dashboard no fist counts as full (see below: there a fist never blocks or ends a pinch).
 			m_rules.setFist(m_dashboard != dash::Dashboard::Closed,
-			                m_dashboard == dash::Dashboard::Closed &&
-			                    (!sample.tips_valid || dash::fullFist(sample.tip_reach, false, m_dashFist.config())));
+			                !sample.tips_valid || dash::fullFist(sample.tip_reach, false, m_dashFist.config()));
 			// In games too, a pinch that's on ends for a full fist only (index-and-middle pinches turned into grips).
 			m_rules.setPinchKeeps(true);
 			// Games keep the pinch they have here too.
@@ -190,15 +188,6 @@ public:
 			            &sample);
 			sample.rule_fist_decides = m_rules.decides(gest::rules::Output::Grip);
 			sample.rule_fist = m_rules.activeOutput(gest::rules::Output::Grip);
-			/*
-			 * In the dashboard a fist neither blocks nor ends a pinch, and isn't the grip: the left fist rule goes by the
-			 * index finger's curl, which a pinch bends too; 2026-12-04 23:48 the left grip was on 13-63% of each 10 s in the
-			 * dashboard while the user pinched, and a fist took over a left pinch the 3D hand had touching. Clicking is
-			 * what the dashboard needs; in games the fist is the grip as before.
-			 */
-			if (m_dashboard != dash::Dashboard::Closed) {
-				sample.rule_fist = false;
-			}
 			sample.rule_block_pinch = m_rules.activeOutput(gest::rules::Output::BlockPinch);
 			/*
 			 * The formula pinch (thumb tip to index tip) decides whenever this frame has the joint measurements, or
