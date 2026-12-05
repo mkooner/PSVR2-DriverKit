@@ -37,6 +37,10 @@ target_link_libraries(
 
 # Driver direct mode waits on SteamVR's per-texture timeline semaphores with a small Vulkan device.
 target_link_libraries(st_ovrn PRIVATE Vulkan::Vulkan)
+if(TARGET hand_diag)
+	target_link_libraries(st_ovrn PRIVATE hand_diag)
+	target_compile_definitions(st_ovrn PRIVATE OVRN_HAND_DIAG=1)
+endif()
 
 # Disconnecting the Sense controllers through BlueZ when SteamVR closes (system D-Bus).
 if(XRT_HAVE_DBUS)

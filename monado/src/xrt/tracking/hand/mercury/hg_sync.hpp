@@ -407,6 +407,10 @@ public:
 	Meeting stereo[2][21];
 	//! Per [hand][joint]: the disputed-joint weight (weigh_joints), 1 = full; and the frame it was last updated for.
 	float dispute_w[2][21] = {};
+	//! Per hand and view, how many of the palm's joints (wrist, four knuckles) the prediction puts outside the picture.
+	int palm_outside[2][2] = {};
+	//! Per hand, view and joint: its weight while MediaPipe places it outside the picture (a guess), faded (hg_sync.cpp).
+	float off_picture_w[2][2][21] = {};
 	uint64_t dispute_ns[2] = {0, 0};
 	//! The size of the camera's own picture the frames carry; 0: they don't.
 	int fine_width = 0, fine_height = 0;

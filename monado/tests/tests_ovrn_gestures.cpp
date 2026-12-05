@@ -745,6 +745,30 @@ TEST_CASE("gesture rules: a fist that isn't a full one neither blocks nor ends a
 		run(bent_pinch, true, true);
 		CHECK(grip());
 	}
+	SECTION("in a game, with setPinchKeeps: a pinch that's on isn't ended by a loose fist, only by a full one")
+	{
+		e.setPinchKeeps(true);
+		run(pinch, false, false);
+		CHECK(pinching());
+		run(bent_pinch, false, false); // index-and-middle pinch: the fist's finger curls, the thumb stays on the index
+		CHECK(pinching());
+		run(bent_pinch, false, true); // a full fist
+		CHECK(grip());
+	}
+	SECTION("in a game, with setPinchKeeps: a loose grip that's on still isn't taken by a pinch (a held thing stays)")
+	{
+		e.setPinchKeeps(true);
+		run(bent, false, false);
+		CHECK(grip());
+		run(bent_pinch, false, false);
+		CHECK(grip());
+	}
+	SECTION("in a game, without setPinchKeeps: the fist ends a pinch, as before")
+	{
+		run(pinch, false, false);
+		run(bent_pinch, false, false);
+		CHECK(grip());
+	}
 	SECTION("dashboard: opening from a full fist isn't a pinch until the fist has ended")
 	{
 		run(bent, true, true);
@@ -1365,4 +1389,80 @@ TEST_CASE("Gesture rules: the wider pinch gap changes only where a pinch ends")
 	rules::pinchTerm(&wide, 1)->off = 0.8f;
 	rules::widenPinch(&wide);
 	CHECK(rules::pinchTerm(&wide, 1)->off == 0.8f);
+}
+
+TEST_CASE("finger pinches: middle, ring and little pinches are the trigger; passing between fingers never lets go")
+{
+	std::string err;
+	const rl::Config c = rl::parse(rl::kDefaultConfig, &err);
+	REQUIRE(c.valid);
+	for (int hand = 0; hand < 2; hand++) {
+		rl::Engine e(c.hands[hand], c.smooth_frames, 100'000'000);
+		float open[kFeatureCount];
+		REQUIRE(jointFeatures(open_hand(), open));
+		open[F_THUMB_INDEX] = 1.0f, open[F_THUMB_MIDDLE] = 1.1f, open[F_THUMB_RING] = 1.2f, open[F_THUMB_LITTLE] = 1.3f;
+		int64_t t = feedRules(e, open, 1000, 10);
+		CHECK_FALSE(e.activeOutput(rl::Output::Pinch));
+		// each finger alone presses the trigger
+		for (int f : {F_THUMB_MIDDLE, F_THUMB_RING, F_THUMB_LITTLE}) {
+			float p[kFeatureCount];
+			std::copy(open, open + kFeatureCount, p);
+			p[f] = 0.25f;
+			t = feedRules(e, p, t, 8);
+			CHECK(e.activeOutput(rl::Output::Pinch));
+			t = feedRules(e, open, t, 10);
+			CHECK_FALSE(e.activeOutput(rl::Output::Pinch));
+		}
+		// a little pinch rolling over to the middle finger (both close for a moment): the trigger stays down
+		float little[kFeatureCount], both[kFeatureCount], middle[kFeatureCount];
+		std::copy(open, open + kFeatureCount, little);
+		little[F_THUMB_LITTLE] = 0.25f;
+		std::copy(little, little + kFeatureCount, both);
+		both[F_THUMB_MIDDLE] = 0.3f;
+		std::copy(open, open + kFeatureCount, middle);
+		middle[F_THUMB_MIDDLE] = 0.3f;
+		rl::Change ch[8];
+		bool dropped = false;
+		for (int i = 0; i < 40; i++, t += 16) {
+			const float *f = i < 10 ? little : i < 20 ? both : middle;
+			e.update(f, true, 0.9f, t * 1'000'000LL, ch, 8);
+			dropped = dropped || (i >= 8 && !e.activeOutput(rl::Output::Pinch));
+		}
+		CHECK_FALSE(dropped);
+		// fists stay clear: ring and little far, the middle above its limit
+		float fist[kFeatureCount];
+		std::copy(open, open + kFeatureCount, fist);
+		fist[F_THUMB_MIDDLE] = 0.57f, fist[F_THUMB_RING] = 0.82f, fist[F_THUMB_LITTLE] = 0.97f;
+		t = feedRules(e, open, t, 10);
+		t = feedRules(e, fist, t, 20);
+		CHECK_FALSE(e.activeOutput(rl::Output::Pinch));
+	}
+}
+
+TEST_CASE("activeFingerPinch: true for the middle, ring and little pinch rules, false for the index pinch and others")
+{
+	std::string err;
+	const rl::Config c = rl::parse(rl::kDefaultConfig, &err);
+	REQUIRE(c.valid);
+	rl::Engine e(c.hands[1], c.smooth_frames, 100'000'000);
+	float open[kFeatureCount];
+	REQUIRE(jointFeatures(open_hand(), open));
+	open[F_THUMB_INDEX] = 1.0f, open[F_THUMB_MIDDLE] = 1.1f, open[F_THUMB_RING] = 1.2f, open[F_THUMB_LITTLE] = 1.3f;
+	int64_t t = feedRules(e, open, 1000, 10);
+	CHECK_FALSE(e.activeFingerPinch());
+	float p[kFeatureCount];
+	std::copy(open, open + kFeatureCount, p);
+	p[F_THUMB_INDEX] = 0.2f;
+	t = feedRules(e, p, t, 8);
+	CHECK(e.activeOutput(rl::Output::Pinch));
+	CHECK_FALSE(e.activeFingerPinch());
+	t = feedRules(e, open, t, 10);
+	for (int f : {F_THUMB_MIDDLE, F_THUMB_RING, F_THUMB_LITTLE}) {
+		std::copy(open, open + kFeatureCount, p);
+		p[f] = 0.2f;
+		t = feedRules(e, p, t, 8);
+		CHECK(e.activeFingerPinch());
+		t = feedRules(e, open, t, 10);
+		CHECK_FALSE(e.activeFingerPinch());
+	}
 }

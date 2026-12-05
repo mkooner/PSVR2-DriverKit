@@ -236,6 +236,18 @@ public:
 	}
 
 	/*!
+	 * Whether a grip that isn't a full fist (setFist's @p full) may end a pinch that's on, everywhere, not only where
+	 * setFist's @p needed asks: a thumb-to-index-and-middle pinch curls the other fingers, and the right hand's fist rule
+	 * (by the little finger) took over 2 of 10 of them in the 2026-12-04 16:30 session, the thumb still at the index
+	 * (0.24-0.31 palm widths). A pinch still doesn't take over a loose grip in games (a held thing would drop).
+	 */
+	void
+	setPinchKeeps(bool keeps)
+	{
+		m_pinchKeeps = keeps;
+	}
+
+	/*!
 	 * Whether the hand fitted in 3D may begin a pinch, and its thumb to index distance (palm widths; not finite: not
 	 * measured). Before update().
 	 */
@@ -358,6 +370,29 @@ public:
 				break;
 			}
 		}
+		/*
+		 * A gesture let go this frame and a candidate has held long enough (it waited for the active one): it takes
+		 * over in the same frame. A candidate listed before the one that let go was passed over this frame, so the
+		 * output dropped for one frame: a pinch rolling from one finger's rule to another clicked twice (2026-12-04,
+		 * with the middle, ring and little pinches on).
+		 */
+		if (active < 0) {
+			int best = -1;
+			for (size_t gi = 0; gi < m_hand.gestures.size(); gi++) {
+				const int i = (int)gi;
+				if (m_phase[i] == Phase::Candidate && t_ns - m_since[i] >= m_hand.gestures[gi].activate_ns &&
+				    (best < 0 || m_hand.gestures[gi].priority > m_hand.gestures[best].priority)) {
+					best = i;
+				}
+			}
+			if (best >= 0) {
+				note(best, Phase::Active, "held long enough (took over)");
+				if (m_hand.gestures[best].output == Output::Pinch) {
+					m_touch = false;
+					m_opened = false;
+				}
+			}
+		}
 		return n;
 	}
 
@@ -410,6 +445,22 @@ public:
 	{
 		const int a = activeIndex();
 		return a >= 0 && m_hand.gestures[a].output == o;
+	}
+
+	//! Whether the active gesture is a middle, ring or little finger pinch (a pinch rule on that finger's distance).
+	bool
+	activeFingerPinch() const
+	{
+		const int a = activeIndex();
+		if (a < 0 || m_hand.gestures[a].output != Output::Pinch) {
+			return false;
+		}
+		for (const Term &t : m_hand.gestures[a].terms) {
+			if (t.feature == geo::F_THUMB_MIDDLE || t.feature == geo::F_THUMB_RING || t.feature == geo::F_THUMB_LITTLE) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	const HandConfig &
@@ -478,7 +529,7 @@ private:
 		if (m_fistNeeded && g.output == Output::Pinch && a.output == Output::Grip && !m_wasFull) {
 			return true;
 		}
-		if (m_fistNeeded && g.output == Output::Grip && a.output == Output::Pinch && !m_fullNow) {
+		if ((m_fistNeeded || m_pinchKeeps) && g.output == Output::Grip && a.output == Output::Pinch && !m_fullNow) {
 			return false;
 		}
 		return g.priority > a.priority;
@@ -509,6 +560,7 @@ private:
 	int64_t m_lastValid = 0;
 	int64_t m_lastT = 0;
 	bool m_fistNeeded = false, m_fullNow = false;
+	bool m_pinchKeeps = false; //!< a loose grip doesn't end a pinch that's on (setPinchKeeps)
 	bool m_wasFull = false; //!< the active grip has been a full fist
 	bool m_touchAllowed = false;
 	bool m_touch = false;  //!< the active pinch was begun by the 3D hand and hasn't reached its own "on"
