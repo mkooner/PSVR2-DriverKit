@@ -30,7 +30,9 @@
  * - PINCH (tracker, per tracked hand and frame): thumb tip to the index, middle, ring and little fingertips divided by
  *   the palm width: f[0..3] MediaPipe's (mean over its cameras), q[0..3] how far its cameras' readings are apart,
  *   a[0..2] + b[0] the 3D hand's, b[1] its palm width (m), b[2] how many cameras MediaPipe's came from; flags 1 =
- *   MediaPipe's valid, 2 = the 3D hand's valid. Tells a pinch MediaPipe misses from one the 3D hand doesn't close.
+ *   MediaPipe's valid, 2 = the 3D hand's valid; c[0..2] MediaPipe's index, middle and ring reach (tip to wrist /
+ *   knuckle to wrist), code the little finger's x1000. Tells a pinch MediaPipe misses from one the 3D hand doesn't
+ *   close, and a fist from a pinch.
  * - RULES (SteamVR driver, per hand and gesture frame): what its pinch decisions saw: f[0..3] the rules' smoothed
  *   thumb-to-index/middle/ring/little features, q[0..3] this frame's raw ones, a[0] confidence, a[1] the finger
  *   detector's pinching finger (-1 none), a[2] trigger value; code = the active rule's index (-1 none); flags 1 rule
