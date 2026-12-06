@@ -109,10 +109,12 @@ DEBUG_GET_ONCE_NUM_OPTION(pssense_fusion_max_error_cm, "PSSENSE_FUSION_MAX_ERROR
  */
 DEBUG_GET_ONCE_BOOL_OPTION(pssense_imu_rest, "PSSENSE_IMU_REST", true)
 /*!
- * Level the 3DoF fusion during play when its up drifted more than 12 deg (pssense_tilt_guard.h), only after the first
- * rest levelled it. On the user's own IMU recordings (2026-11-19, re-fused with the driver's code) it switched on 0
- * times and the output was identical; it's for controllers whose up drifts far (2026-12-06 logs: learned up 35-62 deg
- * against the normal 20-27). Logs each time it acts. 0 disables.
+ * Level the 3DoF fusion during play when its up has stayed more than 12 deg from gravity for 8 s (two 4 s averages,
+ * pssense_tilt_guard.h), only after the first rest levelled it; for controllers whose up drifts far (2026-12-06 logs:
+ * learned up 35-62 deg against the normal 20-27). psvr2-test/ctreplay/imu_refuse on the user's IMU recordings
+ * (2026-11-19): 0 switch-ons without drift and with 1-2 deg/s of extra gyro bias (the fusion keeps up within 3-6 deg
+ * there); an up error knocked in at 8 s: 15 and 25 deg left to the fusion (level in 3-17 s), 40 deg switched it on once
+ * (level 11.7 -> 9.0 s). Logs each time it acts. 0 disables.
  */
 DEBUG_GET_ONCE_BOOL_OPTION(pssense_tilt_guard, "PSSENSE_TILT_GUARD", true)
 /*!
