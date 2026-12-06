@@ -43,7 +43,7 @@
 
 #include "pssense_clock.h"
 #include "pssense_imu_rest.h"
-#include "pssense_tilt_guard.h"
+#include "pssense_optical_tilt.h"
 #include "pssense_interface.h"
 #include "pssense_led_model.h"
 #include "pssense_pose_check.h"
@@ -109,14 +109,11 @@ DEBUG_GET_ONCE_NUM_OPTION(pssense_fusion_max_error_cm, "PSSENSE_FUSION_MAX_ERROR
  */
 DEBUG_GET_ONCE_BOOL_OPTION(pssense_imu_rest, "PSSENSE_IMU_REST", true)
 /*!
- * Level the 3DoF fusion during play when its up has stayed more than 12 deg from gravity for 8 s (two 4 s averages,
- * pssense_tilt_guard.h), only after the first rest levelled it; for controllers whose up drifts far (2026-12-06 logs:
- * learned up 35-62 deg against the normal 20-27). psvr2-test/ctreplay/imu_refuse on the user's IMU recordings
- * (2026-11-19): 0 switch-ons without drift and with 1-2 deg/s of extra gyro bias (the fusion keeps up within 3-6 deg
- * there); an up error knocked in at 8 s: 15 and 25 deg left to the fusion (level in 3-17 s), 40 deg switched it on once
- * (level 11.7 -> 9.0 s). Logs each time it acts. 0 disables.
+ * Keep the 3DoF fusion's tilt in line with the optical poses while the controller is tracked (pssense_optical_tilt.h):
+ * the fusion otherwise corrects its tilt only while the controller is still, and in play it drifted 13-47 deg and the
+ * tracker's up check then rejected correct poses. 0 disables.
  */
-DEBUG_GET_ONCE_BOOL_OPTION(pssense_tilt_guard, "PSSENSE_TILT_GUARD", true)
+DEBUG_GET_ONCE_BOOL_OPTION(pssense_optical_tilt, "PSSENSE_OPTICAL_TILT", true)
 /*!
  * Record each controller's IMU to <this>-L.csv / <this>-R.csv (rows: host_ns, imu_ns, gyro xyz rad/s, accel xyz m/s2,
  * IMU orientation xyzw), to test bridging optical gaps with the accelerometer offline. Off when unset.
@@ -347,9 +344,10 @@ struct pssense_device
 		struct m_imu_3dof fusion;
 		//! Rest detection for the gyro bias and initial leveling.
 		struct pssense_imu_rest rest;
-		//! Levels the fusion during play once its up drifted far (pssense_tilt_guard.h); log only when it acts.
-		struct pssense_tilt_guard tilt_guard;
-		int64_t tilt_guard_on_ns;
+		//! Keeps the fusion's tilt in line with the optical poses (pssense_optical_tilt.h).
+		struct pssense_optical_tilt optical_tilt;
+		//! When its stats were last logged (host time).
+		timepoint_ns optical_tilt_said_ns;
 		//! Says when the shown rotation is wrong (log only).
 		struct pssense_pose_check pose_check;
 		//! Acts on it: shows the cameras' rotation, starts the fusion over.
@@ -926,6 +924,16 @@ pssense_read_packet_data(struct pssense_device *pssense, uint8_t *buffer, size_t
 	return ret;
 }
 
+//! The device frame (the tracker's) from the IMU frame: q_device = q_imu * this, see pssense_get_imu_orientation.
+static struct xrt_quat
+pssense_imu_ref_correction(void)
+{
+	struct xrt_quat corr;
+	math_quat_from_angle_vector(DEG_TO_RAD(debug_get_float_option_pssense_imu_ref_correction_deg()),
+	                            &(struct xrt_vec3){1, 0, 0}, &corr);
+	return corr;
+}
+
 static void
 pssense_update_fusion(struct pssense_device *pssense)
 {
@@ -949,9 +957,14 @@ pssense_update_fusion(struct pssense_device *pssense)
 	if (debug_get_bool_option_pssense_imu_rest()) {
 		bool was_leveled = pssense->tracking.rest.leveled;
 		bool had_bias = pssense->tracking.rest.bias_valid;
-		if (pssense_imu_rest_push(&pssense->tracking.rest, &pssense->tracking.fusion,
-		                          (int64_t)pssense->timing.latest_imu_time_ns, &gyro, &accel) &&
-		    (!had_bias || !was_leveled)) {
+		const bool rested = pssense_imu_rest_push(&pssense->tracking.rest, &pssense->tracking.fusion,
+		                                          (int64_t)pssense->timing.latest_imu_time_ns, &gyro, &accel);
+		if (rested) {
+			// A rest whose gravity the fusion agrees with confirms its up (pssense_optical_tilt_up_known).
+			pssense_optical_tilt_rest(&pssense->tracking.optical_tilt, (int64_t)os_monotonic_get_ns(),
+			                          pssense->tracking.rest.last_rest_accel, &pssense->tracking.fusion.rot);
+		}
+		if (rested && (!had_bias || !was_leveled)) {
 			const struct xrt_vec3 *b = &pssense->tracking.rest.bias;
 			PSSENSE_WARN(pssense, "At rest: gyro bias %.3f %.3f %.3f deg/s%s", RAD_TO_DEG(b->x),
 			             RAD_TO_DEG(b->y), RAD_TO_DEG(b->z), was_leveled ? "" : ", orientation leveled");
@@ -962,21 +975,6 @@ pssense_update_fusion(struct pssense_device *pssense)
 	}
 
 	m_imu_3dof_update(&pssense->tracking.fusion, pssense->timing.latest_imu_time_ns, &accel, &gyro);
-	if (debug_get_bool_option_pssense_tilt_guard() && pssense->tracking.rest.leveled) {
-		struct pssense_tilt_guard *tg = &pssense->tracking.tilt_guard;
-		const bool was = tg->active;
-		const struct xrt_vec3 gyro_unbiased_tg = m_vec3_sub(gyro, pssense->tracking.fusion.gyro_bias.value);
-		const int64_t ts = (int64_t)pssense->timing.latest_imu_time_ns;
-		if (pssense_tilt_guard_push(tg, ts, &accel, &gyro_unbiased_tg, &pssense->tracking.fusion.rot)) {
-			pssense->tracking.tilt_guard_on_ns = ts;
-			PSSENSE_WARN(pssense, "Tilt guard on: the IMU's up is %.1f deg from gravity (over %.0f), leveling it "
-			             "(#%u this session)",
-			             tg->error_deg, PSSENSE_TILT_ON_DEG, tg->engaged);
-		} else if (was && !tg->active) {
-			PSSENSE_WARN(pssense, "Tilt guard off: level again (%.1f deg) after %.1f s", tg->error_deg,
-			             (double)(ts - pssense->tracking.tilt_guard_on_ns) / 1e9);
-		}
-	}
 	pssense_pose_check_push_accel(&pssense->tracking.pose_check, (int64_t)pssense->timing.latest_imu_time_ns,
 	                              &pssense->tracking.fusion.rot, &accel);
 	pssense->tracking.pose.orientation = pssense->tracking.fusion.rot;
@@ -2606,10 +2604,43 @@ pssense_is_led_synced(struct t_constellation_tracker_device *device)
 	return atomic_load(&pssense->led_synced);
 }
 
+/*!
+ * An accepted optical pose: turn the fusion's tilt toward it (pssense_optical_tilt.h), with the fusion's orientation
+ * at the pose's time. Logs the differences every 30 s. Called with the thread lock held.
+ */
+static void
+pssense_optical_tilt_fix_locked(struct pssense_device *pssense, timepoint_ns ts, const struct xrt_quat *optical)
+{
+	struct pssense_optical_tilt *t = &pssense->tracking.optical_tilt;
+	timepoint_ns imu_ts;
+	if (!pssense_host_ts_to_imu(pssense, ts, &imu_ts)) {
+		return;
+	}
+	struct xrt_space_relation rel = {0};
+	m_relation_history_get(pssense->tracking.imu_relation_history, imu_ts, &rel);
+	if ((rel.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) == 0) {
+		return;
+	}
+	struct xrt_quat corr = pssense_imu_ref_correction(), q_dev_fusion;
+	math_quat_rotate(&rel.pose.orientation, &corr, &q_dev_fusion);
+	pssense_optical_tilt_correct(t, (int64_t)ts, optical, &q_dev_fusion, &pssense->tracking.fusion.rot);
+
+	if (ts - pssense->tracking.optical_tilt_said_ns >= 30 * (timepoint_ns)U_TIME_1S_IN_NS && t->corrections > 0) {
+		PSSENSE_INFO(pssense,
+		             "Optical tilt (30 s): %u poses, the fusion's tilt vs the optical one mean %.1f deg, largest %.1f deg",
+		             t->corrections, t->err_sum_deg / t->corrections, t->err_max_deg);
+		pssense->tracking.optical_tilt_said_ns = ts;
+		t->corrections = 0;
+		t->err_sum_deg = 0;
+		t->err_max_deg = 0;
+	}
+}
+
 static bool
 pssense_get_imu_orientation(struct t_constellation_tracker_device *device,
                             int64_t timestamp_ns,
-                            struct xrt_quat *out_orientation)
+                            struct xrt_quat *out_orientation,
+                            bool *out_up_known)
 {
 	struct pssense_device *pssense = from_constellation_device(device);
 	bool ok = false;
@@ -2627,10 +2658,9 @@ pssense_get_imu_orientation(struct t_constellation_tracker_device *device,
 		 */
 		if ((rel.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) != 0) {
 			// Into the LED model's IMU frame, see PSSENSE_IMU_REF_CORRECTION_DEG_DEFAULT.
-			struct xrt_quat corr;
-			math_quat_from_angle_vector(DEG_TO_RAD(debug_get_float_option_pssense_imu_ref_correction_deg()),
-			                            &(struct xrt_vec3){1, 0, 0}, &corr);
+			struct xrt_quat corr = pssense_imu_ref_correction();
 			math_quat_rotate(&rel.pose.orientation, &corr, out_orientation);
+			*out_up_known = pssense_optical_tilt_up_known(&pssense->tracking.optical_tilt, timestamp_ns);
 			ok = true;
 		}
 	}
@@ -2663,6 +2693,10 @@ pssense_push_constellation_tracker_sample(struct t_constellation_tracker_device 
 			if (sync_locked) {
 				pssense_learn_alignment_locked(pssense, sample->timestamp_ns,
 				                               &sample->world_pose.orientation);
+				if (debug_get_bool_option_pssense_optical_tilt()) {
+					pssense_optical_tilt_fix_locked(pssense, sample->timestamp_ns,
+					                                &sample->world_pose.orientation);
+				}
 			}
 		}
 		os_thread_helper_unlock(&pssense->controller_thread);
