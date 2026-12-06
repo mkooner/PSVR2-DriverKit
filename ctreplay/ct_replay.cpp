@@ -29,6 +29,11 @@
 #include "t_constellation_tracker.h"
 #include "t_constellation_tracker_dataset.hpp"
 #include "pssense/pssense_led_model.h"
+#include "math/m_imu_3dof.h"
+extern "C" {
+#include "pssense/pssense_imu_rest.h"
+#include "pssense/pssense_optical_tilt.h"
+}
 
 #include <algorithm>
 #include <cmath>
@@ -131,13 +136,72 @@ struct ReplayDevice
 	t_constellation_device_id_t id;
 	std::mutex lock; // the tracker's camera threads report concurrently in --realtime
 	std::vector<Fix> fixes;
+
+	/*
+	 * --live-fusion: the driver's own fusion run here from the IMU rows as the frames are fed (m_imu_3dof,
+	 * pssense_imu_rest.h), corrected by the tracker's accepted poses (pssense_optical_tilt.h) and with its up-known
+	 * flag, instead of the recorded orientation: closes the loop between the IMU up checks and the correction.
+	 */
+	bool live = false;
+	std::mutex flock;
+	m_imu_3dof fusion{};
+	pssense_imu_rest rest{};
+	pssense_optical_tilt ot{};
+	std::vector<std::pair<int64_t, xrt_quat>> hist;
+	size_t next_row = 0;
+	int64_t last_fix_t = 0;
+	std::vector<double> fix_up_err; // the fusion's up vs each accepted pose's, before correcting
+	long queries = 0, queries_up_known = 0;
 };
+
+//! --live-fusion: run the device's fusion over the IMU rows up to @p t.
+static void
+live_advance(ReplayDevice *d, int64_t t)
+{
+	std::lock_guard<std::mutex> g(d->flock);
+	const auto &rows = *d->imu;
+	while (d->next_row < rows.size() && rows[d->next_row].t <= t) {
+		const ImuRow &r = rows[d->next_row++];
+		xrt_vec3 gy = {(float)r.g[0], (float)r.g[1], (float)r.g[2]};
+		xrt_vec3 ac = {(float)r.a[0], (float)r.a[1], (float)r.a[2]};
+		if (pssense_imu_rest_push(&d->rest, &d->fusion, r.t, &gy, &ac))
+			pssense_optical_tilt_rest(&d->ot, r.t, d->rest.last_rest_accel, &d->fusion.rot);
+		m_imu_3dof_update(&d->fusion, (uint64_t)r.t, &ac, &gy);
+		d->hist.push_back({r.t, d->fusion.rot});
+	}
+}
+
+//! --live-fusion: the fusion's orientation at @p t (locked by the caller).
+static bool
+live_at(ReplayDevice *d, int64_t t, xrt_quat *out)
+{
+	const auto &h = d->hist;
+	if (h.empty() || t < h.front().first)
+		return false;
+	auto it = std::lower_bound(h.begin(), h.end(), t, [](const std::pair<int64_t, xrt_quat> &p, int64_t tt) {
+		return p.first < tt;
+	});
+	if (it == h.end()) {
+		*out = h.back().second;
+		return true;
+	}
+	if (it == h.begin()) {
+		*out = it->second;
+		return true;
+	}
+	auto prev = it - 1;
+	float f = (float)(t - prev->first) / (float)std::max<int64_t>(1, it->first - prev->first);
+	math_quat_slerp(&prev->second, &it->second, std::clamp(f, 0.0f, 1.0f), out);
+	return true;
+}
 
 /*!
  * --synced-from-live: the recordings don't store the live LED sync state, so a device counts as synced while the live
  * tracker matched any of its LEDs in the last second (g_live_seen_ns, filled as frames are fed).
  */
 static bool g_synced_from_live = false;
+//! --live-fusion (see ReplayDevice::live).
+static bool g_live_fusion = false;
 static std::atomic<int64_t> g_live_seen_ns[XRT_CONSTELLATION_MAX_DEVICES];
 static std::atomic<int64_t> g_feed_ns{0};
 
@@ -157,12 +221,43 @@ device_push_sample(t_constellation_tracker_device *dev, t_constellation_tracker_
 		std::lock_guard<std::mutex> g(d->lock);
 		d->fixes.push_back({sample->timestamp_ns, sample->camera_index, sample->world_pose});
 	}
+	if (d->live && sample->has_world_pose) {
+		// As pssense_push_constellation_tracker_sample: only a newer timestamp, the fusion at the pose's time.
+		std::lock_guard<std::mutex> g(d->flock);
+		xrt_quat q;
+		if (sample->timestamp_ns > d->last_fix_t && live_at(d, sample->timestamp_ns, &q)) {
+			d->last_fix_t = sample->timestamp_ns;
+			xrt_quat inv;
+			math_quat_invert(&sample->world_pose.orientation, &inv);
+			xrt_vec3 up = {0, 1, 0}, uo, uf;
+			math_quat_rotate_vec3(&inv, &up, &uo);
+			xrt_quat qi;
+			math_quat_invert(&q, &qi);
+			math_quat_rotate_vec3(&qi, &up, &uf);
+			d->fix_up_err.push_back(acos(std::clamp((double)(uo.x * uf.x + uo.y * uf.y + uo.z * uf.z), -1.0, 1.0)) *
+			                        180 / M_PI);
+			if (getenv("OPTICAL_TILT_OFF") == nullptr)
+				pssense_optical_tilt_correct(&d->ot, sample->timestamp_ns, &sample->world_pose.orientation, &q,
+				                             &d->fusion.rot);
+		}
+	}
 }
 
 bool
-device_imu_orientation(t_constellation_tracker_device *dev, int64_t t, xrt_quat *out)
+device_imu_orientation(t_constellation_tracker_device *dev, int64_t t, xrt_quat *out, bool *up_known)
 {
 	auto *d = (ReplayDevice *)dev;
+	*up_known = true;
+	if (d->live) {
+		// PSSENSE_IMU_REF_CORRECTION_DEG is 0: the fusion's orientation is the device frame's.
+		std::lock_guard<std::mutex> g(d->flock);
+		if (!live_at(d, t, out))
+			return false;
+		*up_known = getenv("UP_KNOWN_ALWAYS") != nullptr || pssense_optical_tilt_up_known(&d->ot, t);
+		d->queries++;
+		d->queries_up_known += *up_known ? 1 : 0;
+		return true;
+	}
 	const auto &v = *d->imu;
 	if (v.empty() || t < v.front().t || t > v.back().t + 50000000)
 		return false;
@@ -270,6 +365,8 @@ main(int argc, char **argv)
 			bg_map = t_blob_background_create();
 			bg_only = true;
 		}
+		else if (!strcmp(argv[i], "--live-fusion"))
+			g_live_fusion = true;
 		else if (!strcmp(argv[i], "--realtime"))
 			realtime = true;
 		else if (!strcmp(argv[i], "--gate-imu-lag"))
@@ -439,7 +536,7 @@ main(int argc, char **argv)
 					if (st.device_id != 0 || !st.found_pose.has_value() || !s.Txr_world_cam.has_value())
 						continue;
 					xrt_quat q_imu;
-					if (!device_imu_orientation(&tmp.base, s.timestamp_ns, &q_imu))
+					bool uk_; if (!device_imu_orientation(&tmp.base, s.timestamp_ns, &q_imu, &uk_))
 						continue;
 					xrt_pose Tcv_world_cam;
 					math_pose_convert_from_opencv(&*s.Txr_world_cam, &Tcv_world_cam);
@@ -522,6 +619,10 @@ main(int argc, char **argv)
 		d->imu = &imu[std::min<int>(d->index, 1)];
 		d->base.push_constellation_tracker_sample = device_push_sample;
 		d->base.get_imu_orientation = device_imu_orientation;
+		if (g_live_fusion) {
+			d->live = true;
+			m_imu_3dof_init(&d->fusion, M_IMU_3DOF_USE_GRAVITY_DUR_20MS);
+		}
 		if (g_synced_from_live)
 			d->base.is_led_synced = device_led_synced;
 		t_constellation_tracker_device_params dp = {};
@@ -620,6 +721,9 @@ main(int argc, char **argv)
 		}
 		bg_live_leds += std::count(live_led.begin(), live_led.end(), true);
 		g_feed_ns = s.timestamp_ns;
+		for (auto *d : devs)
+			if (d->live)
+				live_advance(d, s.timestamp_ns + 2 * U_TIME_1MS_IN_NS);
 		for (const auto &b : std::vector<t_blob>(s.blobs, s.blobs + s.blob_count))
 			if (b.matched_device_id >= 0 && b.matched_device_id < XRT_CONSTELLATION_MAX_DEVICES)
 				g_live_seen_ns[b.matched_device_id] = s.timestamp_ns;
@@ -722,7 +826,7 @@ main(int argc, char **argv)
 		std::vector<double> angs, pitches;
 		for (auto &f : devs[di]->fixes) {
 			xrt_quat q_imu;
-			if (!device_imu_orientation(&devs[di]->base, f.t, &q_imu))
+			bool uk_; if (!device_imu_orientation(&devs[di]->base, f.t, &q_imu, &uk_))
 				continue;
 			xrt_vec3 up = {0, 1, 0}, a, b;
 			xrt_quat inv;
@@ -795,6 +899,102 @@ main(int argc, char **argv)
 				printf("device %zu: IMU mount from gravity at rest (%zu fixes): best Rx %+.2f deg (median %.1f deg off); "
 				       "at -50.27: %.1f, at -79.77: %.1f, at +50.27: %.1f, at +79.77: %.1f\n",
 				       di, pairs.size(), best, best_e, err(-50.27), err(-79.77), err(50.27), err(79.77));
+				/*
+				 * The other explanation: the tracking world tilted against gravity, the IMU frame being the LED frame.
+				 * Then gravity's up in the tracking world (optical orientation * accel up) is one fixed direction at
+				 * every rest. Its spread, next to how varied the rests' orientations were (if they all look the same,
+				 * the two explanations can't be told apart).
+				 */
+				{
+					std::vector<xrt_vec3> cs, ups;
+					size_t k = 0;
+					for (auto &f : devs[di]->fixes) {
+						auto it = std::lower_bound(rows.begin(), rows.end(), f.t,
+						                           [](const ImuRow &r, int64_t tt) { return r.t < tt; });
+						if (it == rows.end())
+							continue;
+						const double an = sqrt(it->a[0] * it->a[0] + it->a[1] * it->a[1] + it->a[2] * it->a[2]);
+						const double gn = sqrt(it->g[0] * it->g[0] + it->g[1] * it->g[1] + it->g[2] * it->g[2]);
+						if (fabs(an - 9.81) > 0.4 || gn > 0.05)
+							continue;
+						xrt_vec3 a = {(float)(it->a[0] / an), (float)(it->a[1] / an), (float)(it->a[2] / an)}, c;
+						math_quat_rotate_vec3(&f.pose.orientation, &a, &c);
+						cs.push_back(c);
+						ups.push_back(pairs[k++].second);
+					}
+					auto spread = [](const std::vector<xrt_vec3> &v, xrt_vec3 &mean) {
+						mean = {0, 0, 0};
+						for (auto &x : v)
+							mean.x += x.x, mean.y += x.y, mean.z += x.z;
+						math_vec3_normalize(&mean);
+						std::vector<double> e;
+						for (auto &x : v)
+							e.push_back(acos(std::clamp((double)(x.x * mean.x + x.y * mean.y + x.z * mean.z), -1.0, 1.0)) *
+							            180 / M_PI);
+						std::sort(e.begin(), e.end());
+						return std::make_pair(e[e.size() / 2], e[e.size() * 9 / 10]);
+					};
+					xrt_vec3 cm, um;
+					auto sc = spread(cs, cm);
+					auto su = spread(ups, um);
+					printf("device %zu: world-tilt explanation: gravity's up in the tracking world %.1f deg from its +Y, "
+					       "spread median %.1f p90 %.1f deg (body-mount fit above: median %.1f); rests' orientation "
+					       "variety (up in the LED frame) median %.1f p90 %.1f deg\n",
+					       di, acos(std::clamp((double)cm.y, -1.0, 1.0)) * 180 / M_PI, sc.first, sc.second, best_e,
+					       su.first, su.second);
+				}
+				/*
+				 * The deciding test, from the moving fixes: y = optical * fusion^-1. With the IMU frame the LED frame,
+				 * y is one fixed rotation (plus the fusion's slow drift) however the controller turns; with a mounting
+				 * angle M it swings by up to 2*M as the controller turns. Over 5 s windows: y's spread against how far
+				 * the controller turned in that window.
+				 */
+				{
+					std::vector<double> yspread, turned;
+					const auto &fx = devs[di]->fixes;
+					size_t w0 = 0;
+					while (w0 < fx.size()) {
+						size_t w1 = w0;
+						while (w1 < fx.size() && fx[w1].t - fx[w0].t < 5000000000LL)
+							w1++;
+						std::vector<xrt_quat> ys, os;
+						for (size_t m = w0; m < w1; m++) {
+							auto it = std::lower_bound(rows.begin(), rows.end(), fx[m].t,
+							                           [](const ImuRow &r, int64_t tt) { return r.t < tt; });
+							if (it == rows.end())
+								continue;
+							xrt_quat qi, y;
+							math_quat_invert(&it->q, &qi);
+							math_quat_rotate(&fx[m].pose.orientation, &qi, &y);
+							ys.push_back(y);
+							os.push_back(fx[m].pose.orientation);
+						}
+						if (ys.size() >= 60) {
+							auto qang = [](const xrt_quat &a, const xrt_quat &b) {
+								double d = fabs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+								return 2 * acos(std::min(1.0, d)) * 180 / M_PI;
+							};
+							// spread: median angle to the window's middle sample; turned: largest angle from it.
+							const xrt_quat ym = ys[ys.size() / 2], om = os[os.size() / 2];
+							std::vector<double> e;
+							double tmax = 0;
+							for (size_t m = 0; m < ys.size(); m++) {
+								e.push_back(qang(ys[m], ym));
+								tmax = std::max(tmax, qang(os[m], om));
+							}
+							std::sort(e.begin(), e.end());
+							yspread.push_back(e[e.size() / 2]);
+							turned.push_back(tmax);
+						}
+						w0 = w1;
+					}
+					if (!yspread.empty()) {
+						printf("device %zu: optical*fusion^-1 over %zu windows of 5 s:", di, yspread.size());
+						for (size_t m = 0; m < yspread.size(); m++)
+							printf(" [turned %.0f, y spread %.1f]", turned[m], yspread[m]);
+						printf("\n");
+					}
+				}
 			}
 		}
 		if (!angs.empty()) {
@@ -902,6 +1102,19 @@ main(int argc, char **argv)
 		       "s): %d <0.3 s, %d 0.3-1 s, %d >1 s; %d jumps (max %.2f m)\n",
 		       di, (first - frame_times.front()) / 1e9, 100.0 * fixed / std::max<size_t>(1, in_span), gaps,
 		       gap_time, 100.0 * gap_time / std::max(1e-9, span), span, g01, g03, g1, jumps, max_jump);
+		if (devs[di]->live) {
+			auto *d = devs[di];
+			std::lock_guard<std::mutex> g(d->flock);
+			std::vector<double> e = d->fix_up_err;
+			std::sort(e.begin(), e.end());
+			size_t over = std::count_if(e.begin(), e.end(), [](double x) { return x > 35.0; });
+			if (!e.empty())
+				printf("device %zu live fusion: fusion up vs accepted pose up median %.1f p90 %.1f max %.1f deg (%zu "
+				       "poses, %zu over 35); up known in %.0f%% of the tracker's queries; rests %u, levelled %s\n",
+				       di, e[e.size() / 2], e[e.size() * 9 / 10], e.back(), e.size(), over,
+				       100.0 * d->queries_up_known / std::max<long>(1, d->queries), d->rest.rest_windows,
+				       d->rest.leveled ? "yes" : "no");
+		}
 	}
 	// The tracker's threads may still be running: leave without destructors (the dataset is still referenced).
 	fflush(stdout);
