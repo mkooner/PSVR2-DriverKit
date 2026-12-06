@@ -573,8 +573,41 @@ struct TrackerDiag
 		std::atomic<uint64_t> rejected_up{0};   //!< Rejected: up direction disagrees with the IMU.
 		std::atomic<uint64_t> rejected_gyro{0}; //!< Rejected: rotation disagrees with the gyro.
 		std::atomic<uint64_t> accepted{0};      //!< Poses accepted ("Found pose for device").
+		std::atomic<uint64_t> multi_camera{0};  //!< ... of them solved from several cameras together.
 	} dev[kDevices];
 	std::atomic<int64_t> last_report_ns{0};
+};
+
+/*!
+ * One camera's view of one exposure, for the multi-camera solve (ConstellationTracker::multiCameraDeposit): its blobs
+ * after its own fast pass, which devices it found, and the devices' predicted poses.
+ */
+struct MultiCameraEntry
+{
+	Camera *camera{nullptr};
+	t_blobwatch *source{nullptr};
+	//! The observation's id, which the blobwatch uses to find its frame when labels are carried over.
+	uint64_t id{};
+	uint64_t sequence_id{};
+	uint32_t mosaic_index{};
+	uint32_t camera_index{};
+	xrt_pose Txr_world_cam{};
+	std::vector<t_blob> blobs;
+	struct DeviceInfo
+	{
+		t_constellation_device_id_t id;
+		bool found;
+		std::optional<xrt_pose> Txr_world_device_prior;
+	};
+	std::vector<DeviceInfo> devices;
+};
+
+//! The cameras' entries for one exposure time.
+struct MultiCameraSlot
+{
+	int64_t timestamp_ns{};
+	size_t expected{};
+	std::vector<MultiCameraEntry> entries;
 };
 
 struct ConstellationTracker : public ConstellationTrackerBase
@@ -608,6 +641,11 @@ public: // Fields
 
 	std::unique_ptr<DataRecorder> data_recorder{};
 
+	//! The multi-camera solve's pending exposures (multiCameraDeposit), newest last.
+	std::mutex multi_camera_lock;
+	std::vector<MultiCameraSlot> multi_camera_slots;
+	std::vector<std::pair<uint32_t, int64_t>> multi_camera_solved; //!< (mosaic, exposure) recently solved
+
 	mutable os::Mutex rig_calibration_lock{};
 	os_thread_helper rig_calibration_thread{};
 	bool running_calibration{false};
@@ -630,6 +668,23 @@ public: // Fields
 #endif
 
 public: // Methods
+	/*!
+	 * After a camera's fast pass: add its view of this exposure, and once every camera of the mosaic has, solve the
+	 * devices none of them found from all their LEDs together (multiCameraSolve). Called with device_lock held.
+	 */
+	void
+	multiCameraDeposit(Camera *camera, const CameraSample &sample);
+
+	void
+	multiCameraSolve(MultiCameraSlot &slot);
+
+	/*!
+	 * The IMU checks of an accepted pose (up and rotation, see Camera::pushPose), true if it passes. Updates the
+	 * rotation check's reference when it does.
+	 */
+	bool
+	passesImuChecks(Device *device, int64_t timestamp_ns, const xrt_quat &Txr_world_device_orientation);
+
 	static ConstellationTracker *
 	Get(xrt_frame_node *node)
 	{

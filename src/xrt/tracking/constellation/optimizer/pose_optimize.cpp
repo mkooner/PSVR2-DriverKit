@@ -214,9 +214,98 @@ setupProblem(Eigen::Vector<double, kPoseStateSize> &solver_params,
 	out_problem = std::move(problem);
 }
 
+//! One observation of @ref optimizePoseMultiCamera: the device pose in the world, seen by one fixed camera.
+struct MultiCameraCostFunctor
+{
+	const camera_model &params;
+	Eigen::Quaterniond Q_cam_world;
+	Eigen::Vector3d T_cam_world;
+	Eigen::Vector2f blob_position;
+	Eigen::Vector3f T_model_led;
+
+	template <typename T>
+	bool
+	operator()(const T *const parameters, T *residuals) const
+	{
+		const auto pose = Pose<T>(Eigen::Map<const Eigen::Vector<T, kPoseStateSize>>(parameters));
+		const Eigen::Quaternion<T> q_cw = this->Q_cam_world.cast<T>();
+		const Eigen::Quaternion<T> Q_cam_model = q_cw * pose.rotation;
+		const Eigen::Vector3<T> T_cam_model = q_cw * pose.translation + this->T_cam_world.cast<T>();
+		const Eigen::Vector2<T> blob = this->blob_position.cast<T>();
+		const Eigen::Vector3<T> led = this->T_model_led.cast<T>();
+		Eigen::Map<Eigen::Vector2<T>> residual(residuals);
+		computeLedResidual(this->params, T_cam_model, Q_cam_model, blob, led, residual);
+		return true;
+	}
+};
+
 }; // namespace
 
 namespace xrt::tracking::constellation::optimizer {
+
+bool
+optimizePoseMultiCamera(u_logging_level log_level,
+                        const std::vector<MultiCameraObservation> &observations,
+                        xrt_pose init_Tcv_world_device,
+                        xrt_pose &out_Tcv_world_device,
+                        std::vector<float> &out_residuals_px)
+{
+	if (observations.size() < 4) {
+		return false;
+	}
+	Eigen::Vector<double, kPoseStateSize> solver_params;
+	Pose<double>(init_Tcv_world_device).pack(solver_params);
+
+	ceres::Problem::Options problem_options;
+	problem_options.cost_function_ownership = ceres::TAKE_OWNERSHIP;
+	problem_options.loss_function_ownership = ceres::TAKE_OWNERSHIP;
+	problem_options.manifold_ownership = ceres::DO_NOT_TAKE_OWNERSHIP;
+	ceres::Problem problem(problem_options);
+	PoseManifold pose_manifold;
+	problem.AddParameterBlock(solver_params.data(), kPoseStateSize, &pose_manifold);
+
+	std::vector<MultiCameraCostFunctor *> functors;
+	functors.reserve(observations.size());
+	for (const auto &o : observations) {
+		auto *f = new MultiCameraCostFunctor{
+		    *o.model,
+		    Eigen::Quaterniond(o.Tcv_cam_world.orientation.w, o.Tcv_cam_world.orientation.x,
+		                       o.Tcv_cam_world.orientation.y, o.Tcv_cam_world.orientation.z)
+		        .normalized(),
+		    Eigen::Vector3d(o.Tcv_cam_world.position.x, o.Tcv_cam_world.position.y, o.Tcv_cam_world.position.z),
+		    o.point2d,
+		    o.led3d,
+		};
+		functors.push_back(f);
+		auto *cost = new ceres::AutoDiffCostFunction<MultiCameraCostFunctor, kNumLedResiduals, kPoseStateSize>(f);
+		// 2 px: the matches come from a prediction, one can be a neighbouring LED.
+		problem.AddResidualBlock(cost, new ceres::HuberLoss(2.0), solver_params.data());
+	}
+
+	ceres::Solver::Options options{};
+	options.max_num_iterations = 50;
+	options.linear_solver_type = ceres::DENSE_QR;
+	options.trust_region_strategy_type = ceres::LEVENBERG_MARQUARDT;
+	options.num_threads = 1;
+	options.logging_type = ceres::SILENT;
+	options.minimizer_progress_to_stdout = false;
+
+	ceres::Solver::Summary summary;
+	ceres::Solve(options, &problem, &summary);
+	if (!solver_params.allFinite() || !summary.IsSolutionUsable()) {
+		U_LOG_IFL_D(log_level, "Multi-camera optimization failed: %s", summary.message.c_str());
+		return false;
+	}
+	out_Tcv_world_device = Pose<double>(solver_params).toXrtPose();
+
+	out_residuals_px.clear();
+	for (const auto *f : functors) {
+		double r[kNumLedResiduals];
+		(*f)(solver_params.data(), r);
+		out_residuals_px.push_back((float)std::sqrt(r[0] * r[0] + r[1] * r[1]));
+	}
+	return true;
+}
 
 bool
 optimizePose(u_logging_level log_level,

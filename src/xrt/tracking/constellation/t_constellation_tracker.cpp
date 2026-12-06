@@ -42,6 +42,13 @@ DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_gravity_gate_deg, "T_CONSTELLA
 // See the gyro gate in Camera::pushPose; 0 turns it off.
 DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_gyro_gate_deg, "T_CONSTELLATION_GYRO_GATE_DEG", 15.0f)
 /*!
+ * Solve a device that no camera found on its own from the LEDs all cameras saw at that exposure together
+ * (ConstellationTracker::multiCameraSolve). Every single-camera path needs 4 of the device's LEDs in one camera; a
+ * user's Pavlov session (2026-12-06 21:25, two-handed rifle grip) had the left controller lost for 5-30 s at a time
+ * with 2-3.6 of its LEDs on each of 2-4 cameras, 7-11 in all.
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_multi_camera, "T_CONSTELLATION_MULTI_CAMERA", true)
+/*!
  * After a solve, how long the slow search leaves a device to the fast one (ms). Was 150: replaying the 19:34 PS VR2
  * run (psvr2-test/ctreplay), 50 cut the time in optical gaps from 45/53% to 35/33% (left/right controller), 0 to
  * 33/30%, with no position jumps or gravity gate failures; 50 costs about the same CPU as 150, 0 about 30% more.
@@ -168,11 +175,12 @@ diag_maybe_report(ConstellationTracker *tracker)
 		const uint64_t up = d.rejected_up.exchange(0, std::memory_order_relaxed);
 		const uint64_t gyro = d.rejected_gyro.exchange(0, std::memory_order_relaxed);
 		const uint64_t accepted = d.accepted.exchange(0, std::memory_order_relaxed);
+		const uint64_t multi = d.multi_camera.exchange(0, std::memory_order_relaxed);
 		CT_INFO(tracker,
 		        "Tracker report device %d: searches %" PRIu64 " found %" PRIu64 ", fast path %" PRIu64
 		        ", refinement failed %" PRIu64 ", rejected by IMU up %" PRIu64 " / gyro %" PRIu64
-		        ", accepted %" PRIu64,
-		        i, searches, found, fast, refine, up, gyro, accepted);
+		        ", accepted %" PRIu64 " (multi-camera %" PRIu64 ")",
+		        i, searches, found, fast, refine, up, gyro, accepted, multi);
 	}
 }
 
@@ -1651,6 +1659,10 @@ Camera::processSampleFast(CameraSample &sample)
 		need_slow_search = true;
 	}
 
+	if (debug_get_bool_option_constellation_tracker_multi_camera()) {
+		tracker->multiCameraDeposit(this, sample);
+	}
+
 	this->debugScribbleSample(sample, true);
 
 	// Only save samples on the fast processing thread, since the slow processing thread is *triggered* by the fast
@@ -1833,82 +1845,13 @@ Camera::pushPose(CameraSample &camera_sample,
 	 * and 50. The IMU up is independent of the optical solution, so reject such a pose before it reaches the fusion
 	 * and the next frame's prior. Replayed on that run with a 35 deg gate: > 10cm consecutive jumps 53.6% -> 0.3%.
 	 */
-	xrt_quat q_imu;
-	bool up_known = false;
-	if (Txr_world_device.has_value() && device->device->get_imu_orientation != NULL &&
-	    device->device->get_imu_orientation(device->device, camera_sample.timestamp_ns, &q_imu, &up_known)) {
-		const xrt_quat &q_opt = Txr_world_device.value().orientation;
-
-		if (tracker->gravity_gate_deg > 0.0f && up_known) {
-			xrt_vec3 world_up = XRT_VEC3_UNIT_Y, optical_up, imu_up;
-			xrt_quat q_inv;
-			math_quat_invert(&q_opt, &q_inv);
-			math_quat_rotate_vec3(&q_inv, &world_up, &optical_up);
-			imu_up = device->imuUpInDevice(q_imu);
-			float angle_deg = RAD_TO_DEG(acosf(CLAMP(m_vec3_dot(optical_up, imu_up), -1.0f, 1.0f)));
-			if (angle_deg > tracker->gravity_gate_deg) {
-				diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::rejected_up);
-				CT_DEBUG(tracker,
-				         "Rejecting pose for device %d: up direction %.1f deg from its IMU (gate %.1f deg)",
-				         device->id, angle_deg, tracker->gravity_gate_deg);
-				device_state.found_pose.reset();
-				device_state.solve_type = CONSTELLATION_SOLVE_NO_BLOBS_AFTER_RANSAC;
-				return;
-			}
-		}
-
-		/*
-		 * Gyro gate: a flip about the vertical axis keeps the up direction, so compare the rotation since the last
-		 * accepted pose with the IMU's over the same time (body frame, so the IMU's arbitrary yaw cancels). On the
-		 * 01:05 run, consecutive accepted solves agreed with the IMU to a median 0.4-0.6 deg (p95 < 2.5), the flips
-		 * the gravity gate misses were off by a ring step (60-72 deg); replayed, a 15 deg gate left 0 flips. Over
-		 * more than 0.25s the reference is too old to compare. After 5 rejections in a row the new pose becomes the
-		 * reference, so a reference that was itself a missed flip can't lock the device out (never needed in the
-		 * replay).
-		 */
-		if (tracker->gyro_gate_deg > 0.0f) {
-			std::lock_guard<std::mutex> guard(device->gyro_gate_lock);
-			bool reject = false;
-			if (device->gyro_ref_valid && camera_sample.timestamp_ns > device->gyro_ref_ts &&
-			    camera_sample.timestamp_ns - device->gyro_ref_ts < 250 * U_TIME_1MS_IN_NS) {
-				xrt_quat inv_ref, d_opt, d_imu, d_imu_inv, err;
-				math_quat_invert(&device->gyro_ref_optical, &inv_ref);
-				math_quat_rotate(&inv_ref, &q_opt, &d_opt);
-				math_quat_invert(&device->gyro_ref_imu, &inv_ref);
-				math_quat_rotate(&inv_ref, &q_imu, &d_imu);
-				math_quat_invert(&d_imu, &d_imu_inv);
-				math_quat_rotate(&d_imu_inv, &d_opt, &err);
-				float err_deg = RAD_TO_DEG(2.0f * acosf(CLAMP(fabsf(err.w), 0.0f, 1.0f)));
-				if (err_deg > tracker->gyro_gate_deg) {
-					if (++device->gyro_rejects_in_a_row < 5) {
-						reject = true;
-						diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::rejected_gyro);
-						CT_DEBUG(tracker,
-						         "Rejecting pose for device %d: rotated %.1f deg differently from its "
-						         "IMU since the last accepted pose (gate %.1f deg)",
-						         device->id, err_deg, tracker->gyro_gate_deg);
-					} else {
-						CT_DEBUG(tracker,
-						         "Device %d: %u poses in a row disagree with the gyro reference, taking "
-						         "the new one as the reference",
-						         device->id, device->gyro_rejects_in_a_row);
-					}
-				}
-			}
-			if (reject) {
-				device_state.found_pose.reset();
-				device_state.solve_type = CONSTELLATION_SOLVE_NO_BLOBS_AFTER_RANSAC;
-				return;
-			}
-			device->gyro_rejects_in_a_row = 0;
-			device->gyro_ref_valid = true;
-			device->gyro_ref_ts = camera_sample.timestamp_ns;
-			device->gyro_ref_optical = q_opt;
-			device->gyro_ref_imu = q_imu;
-		}
+	if (Txr_world_device.has_value() &&
+	    !tracker->passesImuChecks(device, camera_sample.timestamp_ns, Txr_world_device.value().orientation)) {
+		device_state.found_pose.reset();
+		device_state.solve_type = CONSTELLATION_SOLVE_NO_BLOBS_AFTER_RANSAC;
+		return;
 	}
 
-	// Compute the metrics
 	t_constellation_tracker_sample_metrics metrics = {
 	    .matched_blob_count = score.matched_blobs,
 	    .visible_led_count = score.visible_leds,
@@ -2014,6 +1957,472 @@ CameraMosaic::getTrackingOriginPose(timepoint_ns when_ns)
 	}
 
 	return std::optional<xrt_pose>(XRT_POSE_IDENTITY);
+}
+
+bool
+ConstellationTracker::passesImuChecks(Device *device, int64_t timestamp_ns, const xrt_quat &Txr_world_device_orientation)
+{
+	xrt_quat q_imu;
+	bool up_known = false;
+	if (device->device->get_imu_orientation != NULL &&
+	    device->device->get_imu_orientation(device->device, timestamp_ns, &q_imu, &up_known)) {
+		const xrt_quat &q_opt = Txr_world_device_orientation;
+
+		if (this->gravity_gate_deg > 0.0f && up_known) {
+			xrt_vec3 world_up = XRT_VEC3_UNIT_Y, optical_up, imu_up;
+			xrt_quat q_inv;
+			math_quat_invert(&q_opt, &q_inv);
+			math_quat_rotate_vec3(&q_inv, &world_up, &optical_up);
+			imu_up = device->imuUpInDevice(q_imu);
+			float angle_deg = RAD_TO_DEG(acosf(CLAMP(m_vec3_dot(optical_up, imu_up), -1.0f, 1.0f)));
+			if (angle_deg > this->gravity_gate_deg) {
+				diag_dev_inc(this, device->id, &TrackerDiag::Dev::rejected_up);
+				CT_DEBUG(this,
+				         "Rejecting pose for device %d: up direction %.1f deg from its IMU (gate %.1f deg)",
+				         device->id, angle_deg, this->gravity_gate_deg);
+				return false;
+			}
+		}
+
+		/*
+		 * Gyro gate: a flip about the vertical axis keeps the up direction, so compare the rotation since the last
+		 * accepted pose with the IMU's over the same time (body frame, so the IMU's arbitrary yaw cancels). On the
+		 * 01:05 run, consecutive accepted solves agreed with the IMU to a median 0.4-0.6 deg (p95 < 2.5), the flips
+		 * the gravity gate misses were off by a ring step (60-72 deg); replayed, a 15 deg gate left 0 flips. Over
+		 * more than 0.25s the reference is too old to compare. After 5 rejections in a row the new pose becomes the
+		 * reference, so a reference that was itself a missed flip can't lock the device out (never needed in the
+		 * replay).
+		 */
+		if (this->gyro_gate_deg > 0.0f) {
+			std::lock_guard<std::mutex> guard(device->gyro_gate_lock);
+			bool reject = false;
+			if (device->gyro_ref_valid && timestamp_ns > device->gyro_ref_ts &&
+			    timestamp_ns - device->gyro_ref_ts < 250 * U_TIME_1MS_IN_NS) {
+				xrt_quat inv_ref, d_opt, d_imu, d_imu_inv, err;
+				math_quat_invert(&device->gyro_ref_optical, &inv_ref);
+				math_quat_rotate(&inv_ref, &q_opt, &d_opt);
+				math_quat_invert(&device->gyro_ref_imu, &inv_ref);
+				math_quat_rotate(&inv_ref, &q_imu, &d_imu);
+				math_quat_invert(&d_imu, &d_imu_inv);
+				math_quat_rotate(&d_imu_inv, &d_opt, &err);
+				float err_deg = RAD_TO_DEG(2.0f * acosf(CLAMP(fabsf(err.w), 0.0f, 1.0f)));
+				if (err_deg > this->gyro_gate_deg) {
+					if (++device->gyro_rejects_in_a_row < 5) {
+						reject = true;
+						diag_dev_inc(this, device->id, &TrackerDiag::Dev::rejected_gyro);
+						CT_DEBUG(this,
+						         "Rejecting pose for device %d: rotated %.1f deg differently from its "
+						         "IMU since the last accepted pose (gate %.1f deg)",
+						         device->id, err_deg, this->gyro_gate_deg);
+					} else {
+						CT_DEBUG(this,
+						         "Device %d: %u poses in a row disagree with the gyro reference, taking "
+						         "the new one as the reference",
+						         device->id, device->gyro_rejects_in_a_row);
+					}
+				}
+			}
+			if (reject) {
+				return false;
+			}
+			device->gyro_rejects_in_a_row = 0;
+			device->gyro_ref_valid = true;
+			device->gyro_ref_ts = timestamp_ns;
+			device->gyro_ref_optical = q_opt;
+			device->gyro_ref_imu = q_imu;
+		}
+	}
+
+	// Compute the metrics
+	return true;
+}
+
+/*
+ *
+ * Multi-camera solve
+ *
+ */
+
+namespace {
+
+/*
+ * The multi-camera solve's acceptance (px). Matches over kMultiCameraOutlierPx after the second solve are dropped;
+ * what's left must fit to kMultiCameraMaxRmsPx RMS (the single-camera "good" match is 1.4-1.7 px RMS, the cameras'
+ * relative poses add their own error here) with none over kMultiCameraMaxResidualPx.
+ */
+constexpr float kMultiCameraOutlierPx = 3.0f;
+constexpr float kMultiCameraMaxResidualPx = 5.0f;
+constexpr float kMultiCameraMaxRmsPx = 2.0f;
+/*
+ * An exposure is solved once every camera of the mosaic has added its view, or, when one hasn't (a busy camera thread
+ * drops frames: in the 2026-11-19 21:18 replay 284 exposures had only 1-3 of 4 cameras, mostly 3), with the cameras
+ * that did once an exposure this much newer has arrived (two frames at 60 Hz).
+ */
+constexpr int64_t kMultiCameraWaitNs = 33 * U_TIME_1MS_IN_NS;
+//! Exposures already solved, per tracker: a late camera's view of one of them is dropped.
+constexpr size_t kMultiCameraSolvedHistory = 16;
+
+struct MultiCameraMatch
+{
+	int blob;
+	int led;
+	float dist;
+};
+
+/*!
+ * The device's LEDs visible from one camera at @p Tcv_cam_device, each paired with the nearest free blob (not
+ * another device's) within max(@p tol_min, @p tol_scale x the LED's size), one blob per LED and one LED per blob.
+ */
+void
+multi_camera_match(Camera *camera,
+                   std::vector<t_blob> &blobs,
+                   Device *device,
+                   const xrt_pose &Tcv_cam_device,
+                   float tol_scale,
+                   float tol_min,
+                   std::vector<MultiCameraMatch> &out)
+{
+	out.clear();
+	pose_metrics_blob_match_info info;
+	pose_metrics_match_pose_to_blobs(&Tcv_cam_device, blobs.data(), (int)blobs.size(), &device->params.led_model,
+	                                 device->id, &camera->model, &info);
+	std::vector<MultiCameraMatch> all;
+	for (int l = 0; l < info.num_visible_leds; l++) {
+		const auto &v = info.visible_leds[l];
+		const float r = (float)v.led_radius_px_undistorted;
+		const float tol = fmaxf(tol_min, tol_scale * r);
+		for (size_t b = 0; b < blobs.size(); b++) {
+			const t_blob &blob = blobs[b];
+			if (blob.matched_device_id != XRT_CONSTELLATION_INVALID_DEVICE_ID && blob.matched_device_id != device->id) {
+				continue;
+			}
+			// A blob much larger than the LED is something else (as find_best_matching_led).
+			if (blob.size.x > r * 4 || blob.size.y > r * 4) {
+				continue;
+			}
+			const float dx = blob.center_undistorted.x - v.pos_px_undistorted.x;
+			const float dy = blob.center_undistorted.y - v.pos_px_undistorted.y;
+			const float d = sqrtf(dx * dx + dy * dy);
+			if (d <= tol) {
+				all.push_back({(int)b, (int)(v.led - device->params.led_model.leds), d});
+			}
+		}
+	}
+	std::sort(all.begin(), all.end(), [](const MultiCameraMatch &a, const MultiCameraMatch &b) { return a.dist < b.dist; });
+	std::vector<bool> blob_used(blobs.size(), false);
+	std::vector<bool> led_used(device->params.led_model.led_count, false);
+	for (const auto &m : all) {
+		if (blob_used[m.blob] || led_used[m.led]) {
+			continue;
+		}
+		blob_used[m.blob] = true;
+		led_used[m.led] = true;
+		out.push_back(m);
+	}
+}
+
+} // namespace
+
+void
+ConstellationTracker::multiCameraDeposit(Camera *camera, const CameraSample &sample)
+{
+	if (!sample.Txr_world_cam.has_value()) {
+		return;
+	}
+	std::shared_ptr<CameraMosaic> mosaic = camera->mosaic.lock();
+	if (!mosaic || mosaic->cameras.size() < 2) {
+		return;
+	}
+
+	MultiCameraEntry e;
+	e.camera = camera;
+	e.source = sample.source;
+	e.id = sample.id;
+	e.sequence_id = sample.sequence_id;
+	e.mosaic_index = sample.mosaic_index;
+	e.camera_index = sample.camera_index;
+	e.Txr_world_cam = sample.Txr_world_cam.value();
+	e.blobs.assign(sample.blobs, sample.blobs + sample.blob_count);
+	for (uint32_t i = 0; i < sample.device_count; i++) {
+		const DeviceState &ds = sample.device_states[i];
+		e.devices.push_back({ds.device_id, ds.found_pose.has_value(), ds.Txr_world_device_prior});
+	}
+
+	std::vector<MultiCameraSlot> ready;
+	{
+		std::lock_guard<std::mutex> g(this->multi_camera_lock);
+		auto &slots = this->multi_camera_slots;
+		auto &solved = this->multi_camera_solved;
+		const auto same = [&](const MultiCameraSlot &s) {
+			return s.timestamp_ns == sample.timestamp_ns && s.entries.front().mosaic_index == sample.mosaic_index;
+		};
+		const bool already = std::find(solved.begin(), solved.end(),
+		                               std::make_pair(sample.mosaic_index, sample.timestamp_ns)) != solved.end();
+		if (!already) {
+			auto it = std::find_if(slots.begin(), slots.end(), same);
+			if (it == slots.end()) {
+				slots.push_back({sample.timestamp_ns, mosaic->cameras.size(), {}});
+				it = slots.end() - 1;
+			}
+			it->entries.push_back(std::move(e));
+		}
+		// Complete exposures, and older ones whose missing cameras won't come any more.
+		for (auto it = slots.begin(); it != slots.end();) {
+			const bool complete = it->entries.size() >= it->expected;
+			const bool waited = it->timestamp_ns < sample.timestamp_ns - kMultiCameraWaitNs;
+			if (complete || waited) {
+				if (it->entries.size() >= 2) {
+					solved.push_back({it->entries.front().mosaic_index, it->timestamp_ns});
+					if (solved.size() > kMultiCameraSolvedHistory) {
+						solved.erase(solved.begin());
+					}
+					ready.push_back(std::move(*it));
+				}
+				it = slots.erase(it);
+			} else {
+				++it;
+			}
+		}
+	}
+	for (auto &slot : ready) {
+		this->multiCameraSolve(slot);
+	}
+}
+
+void
+ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
+{
+	const int64_t ts = slot.timestamp_ns;
+	const size_t ncam = slot.entries.size();
+
+	// Each camera's pose, world -> camera, OpenCV axes.
+	std::vector<xrt_pose> Tcv_cam_world(ncam);
+	for (size_t c = 0; c < ncam; c++) {
+		xrt_pose Tcv_world_cam;
+		math_pose_convert_from_opencv(&slot.entries[c].Txr_world_cam, &Tcv_world_cam);
+		math_pose_invert(&Tcv_world_cam, &Tcv_cam_world[c]);
+	}
+
+	for (std::unique_ptr<Device> &device_ptr : this->devices) {
+		Device *device = device_ptr.get();
+		if (!device->enabled.load()) {
+			continue;
+		}
+		// Only devices no camera found, with a prediction.
+		bool found = false;
+		std::optional<xrt_pose> prior;
+		for (const auto &e : slot.entries) {
+			for (const auto &d : e.devices) {
+				if (d.id != device->id) {
+					continue;
+				}
+				found |= d.found;
+				if (!prior.has_value() && d.Txr_world_device_prior.has_value()) {
+					prior = d.Txr_world_device_prior;
+				}
+			}
+		}
+		if (found) {
+			continue;
+		}
+		if (!prior.has_value()) {
+			CT_DEBUG(this, "Multi-camera: device %d not found and without a prediction at %" PRId64, device->id, ts);
+			continue;
+		}
+
+		xrt_pose Tcv_world_device;
+		math_pose_convert_from_opencv(&prior.value(), &Tcv_world_device);
+		const xrt_pose Tcv_world_device_prior = Tcv_world_device;
+
+		/*
+		 * Match from the prediction (loose: it can be a few pixels off), solve from all cameras, match again from
+		 * the solved pose (tight, as the single-camera matching), solve again; then drop what still doesn't fit and
+		 * solve once more.
+		 */
+		std::vector<std::vector<MultiCameraMatch>> matches(ncam);
+		std::vector<optimizer::MultiCameraObservation> obs;
+		std::vector<std::pair<size_t, size_t>> obs_src; // camera, index into its matches
+		std::vector<float> residuals;
+		bool ok = false;
+		size_t cams_used = 0;
+		for (int pass = 0; pass < 3; pass++) {
+			obs.clear();
+			obs_src.clear();
+			cams_used = 0;
+			for (size_t c = 0; c < ncam; c++) {
+				xrt_pose Tcv_cam_device;
+				math_pose_transform(&Tcv_cam_world[c], &Tcv_world_device, &Tcv_cam_device);
+				if (pass == 0) {
+					multi_camera_match(slot.entries[c].camera, slot.entries[c].blobs, device, Tcv_cam_device,
+					                   2.0f, 8.0f, matches[c]);
+				} else if (pass == 1) {
+					multi_camera_match(slot.entries[c].camera, slot.entries[c].blobs, device, Tcv_cam_device,
+					                   1.5f, 4.0f, matches[c]);
+				}
+				for (size_t m = 0; m < matches[c].size(); m++) {
+					const t_blob &b = slot.entries[c].blobs[matches[c][m].blob];
+					const t_constellation_tracker_led &led = device->params.led_model.leds[matches[c][m].led];
+					obs.push_back({&slot.entries[c].camera->model,
+					               Tcv_cam_world[c],
+					               {b.center_undistorted.x, b.center_undistorted.y},
+					               {led.position.x, led.position.y, led.position.z}});
+					obs_src.push_back({c, m});
+				}
+				cams_used += matches[c].empty() ? 0 : 1;
+			}
+			if (obs.size() < 4 || cams_used < 2) {
+				CT_DEBUG(this, "Multi-camera: device %d pass %d: %zu LEDs on %zu cameras, too few", device->id, pass,
+				         obs.size(), cams_used);
+				ok = false;
+				break;
+			}
+			xrt_pose solved;
+			if (!optimizer::optimizePoseMultiCamera(this->log_level, obs, Tcv_world_device, solved, residuals)) {
+				ok = false;
+				break;
+			}
+			Tcv_world_device = solved;
+			ok = true;
+			if (pass == 1) {
+				// Drop the matches that don't fit the solved pose before the last solve.
+				std::vector<std::vector<MultiCameraMatch>> kept(ncam);
+				for (size_t i = 0; i < obs.size(); i++) {
+					if (residuals[i] <= kMultiCameraOutlierPx) {
+						kept[obs_src[i].first].push_back(matches[obs_src[i].first][obs_src[i].second]);
+					}
+				}
+				matches = std::move(kept);
+			}
+		}
+		if (!ok) {
+			continue;
+		}
+		float sq = 0.0f, worst = 0.0f;
+		for (float r : residuals) {
+			sq += r * r;
+			worst = fmaxf(worst, r);
+		}
+		const float rms = sqrtf(sq / (float)residuals.size());
+		// Within the prior snap's limits of the prediction (good snaps stayed within 2 cm / 6.7 deg, p90).
+		xrt_vec3 d = Tcv_world_device.position;
+		math_vec3_subtract(&Tcv_world_device_prior.position, &d);
+		xrt_quat inv, dq;
+		math_quat_invert(&Tcv_world_device_prior.orientation, &inv);
+		math_quat_rotate(&inv, &Tcv_world_device.orientation, &dq);
+		const float rot_deg = RAD_TO_DEG(2.0f * acosf(fminf(1.0f, fabsf(dq.w))));
+		if (worst > kMultiCameraMaxResidualPx || rms > kMultiCameraMaxRmsPx ||
+		    m_vec3_len(d) > debug_get_float_option_constellation_tracker_prior_snap_max_m() ||
+		    rot_deg > debug_get_float_option_constellation_tracker_prior_snap_max_deg()) {
+			CT_DEBUG(this,
+			         "Multi-camera solve for device %d at %" PRId64 " turned down: %zu LEDs on %zu cameras, rms %.2f "
+			         "px, worst %.2f px, %.3f m %.1f deg from the prediction",
+			         device->id, ts, obs.size(), cams_used, rms, worst, m_vec3_len(d), rot_deg);
+			continue;
+		}
+
+		xrt_pose Txr_world_device;
+		math_pose_convert_from_opencv(&Tcv_world_device, &Txr_world_device);
+		if (!this->passesImuChecks(device, ts, Txr_world_device.orientation)) {
+			continue;
+		}
+
+		// Accepted: each camera's matched LEDs to the fusion (it combines a keyframe's cameras), once to the device.
+		size_t primary = 0;
+		for (size_t c = 0; c < ncam; c++) {
+			if (matches[c].size() > matches[primary].size()) {
+				primary = c;
+			}
+		}
+		t_constellation_tracker_sample out = {};
+		out.timestamp_ns = ts;
+		out.sequence_id = slot.entries[primary].sequence_id;
+		out.has_world_pose = true;
+		out.world_pose = Txr_world_device;
+		out.mosaic_index = slot.entries[primary].mosaic_index;
+		out.camera_index = slot.entries[primary].camera_index;
+		float brightness = 0.0f;
+		uint32_t nbright = 0;
+		xrt_pose Tcv_cam_device_primary = XRT_POSE_IDENTITY;
+		for (size_t c = 0; c < ncam; c++) {
+			if (matches[c].empty()) {
+				continue;
+			}
+			MultiCameraEntry &e = slot.entries[c];
+			auto cs = std::make_unique<CameraSample>();
+			cs->source = e.source;
+			cs->id = e.id;
+			cs->sequence_id = e.sequence_id;
+			cs->timestamp_ns = ts;
+			cs->blob_count = (uint32_t)std::min<size_t>(e.blobs.size(), XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME);
+			std::copy(e.blobs.begin(), e.blobs.begin() + cs->blob_count, cs->blobs);
+			for (uint32_t b = 0; b < cs->blob_count; b++) {
+				if (cs->blobs[b].matched_device_id == device->id) {
+					cs->blobs[b].matched_device_id = XRT_CONSTELLATION_INVALID_DEVICE_ID;
+					cs->blobs[b].matched_device_led_id = XRT_CONSTELLATION_INVALID_LED_ID;
+				}
+			}
+			float cam_bright = 0.0f;
+			for (const auto &m : matches[c]) {
+				if ((uint32_t)m.blob >= cs->blob_count) {
+					continue;
+				}
+				t_blob &b = cs->blobs[m.blob];
+				const t_constellation_tracker_led &led = device->params.led_model.leds[m.led];
+				b.matched_device_id = device->id;
+				b.matched_device_led_id = led.id;
+				cam_bright += b.brightness;
+				brightness += b.brightness;
+				nbright++;
+				if (led.id >= 0 && (size_t)led.id < ARRAY_SIZE(out.leds)) {
+					out.leds[led.id].observed = true;
+					out.leds[led.id].brightness = b.brightness;
+					out.leds[led.id].greysum = b.greysum;
+				}
+			}
+			cs->Txr_world_cam = e.Txr_world_cam;
+			cs->mosaic_index = e.mosaic_index;
+			cs->camera_index = e.camera_index;
+			xrt_pose Tcv_cam_device;
+			math_pose_transform(&Tcv_cam_world[c], &Tcv_world_device, &Tcv_cam_device);
+			if (c == primary) {
+				Tcv_cam_device_primary = Tcv_cam_device;
+			}
+			DeviceState &ds = cs->putDeviceState(device->id);
+			ds.Txr_world_device_prior = prior;
+			ds.found_pose = FoundDevicePose{
+			    .Tcv_cam_device = Tcv_cam_device,
+			    .average_blob_brightness = cam_bright / (float)matches[c].size(),
+			};
+			ds.solve_type = CONSTELLATION_SOLVE_TYPE_MULTI_CAMERA;
+			device->sensor_fusion->pushCameraSample(this, *cs);
+			// Carry the labels to this camera's next frame, as an accepted single-camera pose does.
+			auto tbo = cs->toBlobObservation();
+			t_blobwatch_mark_blob_device(e.source, &tbo, device->id);
+		}
+		out.average_brightness = nbright > 0 ? brightness / (float)nbright : 0.0f;
+		out.metrics = {
+		    .matched_blob_count = (uint32_t)obs.size(),
+		    .visible_led_count = (uint32_t)obs.size(),
+		    .reprojection_error = rms,
+		};
+		t_constellation_tracker_device_push_sample(device->device, &out);
+
+		{
+			std::unique_lock<os::Mutex> lock(device->data_lock);
+			device->locked_data.last_known_pose = DeviceLastPose(Txr_world_device, Tcv_cam_device_primary, ts);
+		}
+		pose_metrics score = {};
+		score.matched_blobs = (uint32_t)obs.size();
+		score.visible_leds = (uint32_t)obs.size();
+		score.reprojection_error = sq;
+		loss_note_accepted(this, device, slot.entries[primary].camera_index, score, true, ts);
+		diag_dev_inc(this, device->id, &TrackerDiag::Dev::accepted);
+		diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera);
+		CT_DEBUG(this,
+		         "Multi-camera solve for device %d at %" PRId64 ": %zu LEDs on %zu cameras, rms %.2f px, %.3f m %.1f "
+		         "deg from the prediction",
+		         device->id, ts, obs.size(), cams_used, rms, m_vec3_len(d), rot_deg);
+	}
 }
 
 /*

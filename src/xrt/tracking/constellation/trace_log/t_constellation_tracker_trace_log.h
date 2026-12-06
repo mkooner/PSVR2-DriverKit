@@ -115,6 +115,9 @@ enum t_constellation_tracker_trace_log_solve_type
 	CONSTELLATION_SOLVE_TYPE_NO_SOLVE_DELAYED_DEEP,
 	//! No solve. All slow recovery strategies failed.
 	CONSTELLATION_SOLVE_TYPE_NO_SOLVE,
+
+	//! Solved from the LEDs several cameras saw at the same time, none with enough on its own.
+	CONSTELLATION_SOLVE_TYPE_MULTI_CAMERA,
 };
 
 struct t_constellation_tracker_trace_log_matched_device
