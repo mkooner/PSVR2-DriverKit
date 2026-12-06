@@ -202,6 +202,9 @@ live_at(ReplayDevice *d, int64_t t, xrt_quat *out)
 static bool g_synced_from_live = false;
 //! --live-fusion (see ReplayDevice::live).
 static bool g_live_fusion = false;
+//! CT_CAP_LEDS: blobs hidden and camera frames capped.
+static long g_cap_hidden = 0, g_cap_frames = 0;
+static int64_t g_cap_t0 = 0;
 static std::atomic<int64_t> g_live_seen_ns[XRT_CONSTELLATION_MAX_DEVICES];
 static std::atomic<int64_t> g_feed_ns{0};
 
@@ -701,6 +704,41 @@ main(int argc, char **argv)
 			}
 		}
 		label_lock.unlock();
+		/*
+		 * CT_CAP_LEDS=N: hide a controller's LEDs as a two-handed grip does (a user's Pavlov session, 2026-12-06: 2-3
+		 * of the left controller's LEDs on each of 2-4 cameras): in windows of CT_CAP_ON_S seconds (default 1.5),
+		 * every CT_CAP_ON_S + CT_CAP_OFF_S (default 1.5) from 3 s in, each camera keeps only N of that controller's
+		 * blobs (by the live tracker's labels). CT_CAP_DEVICE: which device (default 0), -1 both.
+		 */
+		if (getenv("CT_CAP_LEDS") != nullptr) {
+			if (g_cap_t0 == 0)
+				g_cap_t0 = s.timestamp_ns;
+			const int64_t cap_t0 = g_cap_t0;
+			const int capn = atoi(getenv("CT_CAP_LEDS"));
+			const int capdev = getenv("CT_CAP_DEVICE") ? atoi(getenv("CT_CAP_DEVICE")) : 0;
+			const double on = getenv("CT_CAP_ON_S") ? atof(getenv("CT_CAP_ON_S")) : 1.5;
+			const double off = getenv("CT_CAP_OFF_S") ? atof(getenv("CT_CAP_OFF_S")) : 1.5;
+			const double t = (s.timestamp_ns - cap_t0) / 1e9 - 3.0;
+			if (t >= 0 && fmod(t, on + off) < on) {
+				int kept[XRT_CONSTELLATION_MAX_DEVICES] = {};
+				size_t w = 0;
+				for (size_t i = 0; i < blobs.size(); i++) {
+					const int ld = s.blobs[i].matched_device_id;
+					if (ld >= 0 && ld < XRT_CONSTELLATION_MAX_DEVICES && (capdev < 0 || ld == capdev)) {
+						if (kept[ld]++ >= capn) {
+							g_cap_hidden++;
+							continue;
+						}
+					}
+					blobs[w] = blobs[i];
+					live_led[w] = live_led[i];
+					w++;
+				}
+				blobs.resize(w);
+				live_led.resize(w);
+				g_cap_frames++;
+			}
+		}
 		bg_blobs_in += blobs.size();
 		if (bg_map != nullptr && s.Txr_world_cam.has_value()) {
 			std::vector<uint8_t> is_bg(blobs.size() + 1);
@@ -1116,6 +1154,9 @@ main(int argc, char **argv)
 				       d->rest.leveled ? "yes" : "no");
 		}
 	}
+	if (g_cap_frames > 0)
+		printf("CT_CAP_LEDS: %ld blobs hidden in %ld camera frames, t0 %lld\n", g_cap_hidden, g_cap_frames,
+		       (long long)g_cap_t0);
 	// The tracker's threads may still be running: leave without destructors (the dataset is still referenced).
 	fflush(stdout);
 	_exit(0);
