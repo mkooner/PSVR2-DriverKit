@@ -87,32 +87,6 @@ DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_prior_snap_max_m, "T_CONSTELLA
 DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_prior_snap_max_deg, "T_CONSTELLATION_PRIOR_SNAP_MAX_DEG", 15.0f)
 //! Blob recovery: reject a solve further than the snap limits from the prior (when there is one).
 DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_blob_recovery_prior_gate, "T_CONSTELLATION_BLOB_RECOVERY_PRIOR_GATE", true)
-/*!
- * Learn each device IMU's tilt error from accepted poses and use it in the IMU up checks (gain per accepted pose, 0
- * off). The PS VR2 controllers' IMU-only up drifted 12 -> 73 deg from the optical one in vigorous play (00:06 run) and
- * the 35 deg gate then rejected every correct pose: the right controller froze for ~35 s with its LEDs in view.
- * Replayed with 0.05: that window 4% -> 82% of frames with a fix, time without a fix 31/41% -> 17/18% (00:06) and
- * 25/21% -> 17/11% (23:22), unchanged on calmer runs, no single-frame spikes.
- *
- * A mitigation. The controllers' gyro bias is now removed at rest (pssense_imu_rest.h); the rest of the error is a
- * ~30 deg pitch between the PS VR2 camera rig and gravity (controller gravity vs the tracker's up in every recording,
- * headset SLAM level to 0.5 deg), which was the tracker's camera mount error, fixed at the source on 2026-11-19
- * (PSVR2_CAM_ALIGN; PSSENSE_IMU_REF_CORRECTION_DEG back to 0), and the right controller's gyro cross-axis error
- * (~2.3% X-Z), still open. Remove once that is fixed too.
- */
-DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_imu_up_learn, "T_CONSTELLATION_IMU_UP_LEARN", 0.05f)
-/*!
- * How far the learned IMU up may move from where it settled (deg; 0: no anchor). It learns from every pose the IMU
- * gates passed, all within their 35 deg window, with nothing pulling it back: on one user's controllers (2026-12-06)
- * it walked 35-62 deg off (normally 20-27, the IMU's mounting), and past the window the gates then rejected the
- * correct poses, so the controller stayed lost with its LEDs in view. After it has settled
- * (CONSTELLATION_IMU_UP_SETTLE updates) it stays within this of the anchor, which itself follows slowly (a real slow
- * change still gets through). 20: the gates reject correct poses only past ~35 deg, and on the user's own recordings
- * the learned up moved at most 11 deg after settling (normal settling; at a 10 deg limit one replay changed, at 20
- * both are identical). Logged whenever an update is held.
- */
-DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_imu_up_anchor_deg, "T_CONSTELLATION_IMU_UP_ANCHOR_DEG", 20.0f)
-DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_imu_up_settle, "CONSTELLATION_IMU_UP_SETTLE", 300)
 //! Largest prior image error the snap searches (undistorted px).
 DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_prior_snap_radius_px, "T_CONSTELLATION_PRIOR_SNAP_RADIUS_PX", 60.0f)
 //! Run the prior-seeded shallow correspondence search in the fast path when the prior itself didn't match.
@@ -1385,9 +1359,11 @@ Camera::processSampleSlow(CameraSample &sample)
 			xrt_vec3 imu_up_in_device, up_in_camera = {0, 1, 0};
 			bool have_imu_up = false;
 			xrt_quat q_imu;
+			bool up_known = false;
 			if (tracker->gravity_gate_deg > 0.0f && Txr_world_cam.has_value() &&
 			    device->device->get_imu_orientation != NULL &&
-			    device->device->get_imu_orientation(device->device, sample.timestamp_ns, &q_imu)) {
+			    device->device->get_imu_orientation(device->device, sample.timestamp_ns, &q_imu, &up_known) &&
+			    up_known) {
 				xrt_pose Tcv_world_cam;
 				math_pose_convert_from_opencv(&Txr_world_cam.value(), &Tcv_world_cam);
 				get_pose_gravity_vector(Tcv_world_cam, up_in_camera);
@@ -1643,8 +1619,10 @@ Camera::processSampleFast(CameraSample &sample)
 					flags = (correspondence_search_flags)(flags | CS_FLAG_MATCH_GRAVITY);
 				}
 				xrt_quat q_imu;
+				bool up_known = false;
 				if (tracker->gravity_gate_deg > 0.0f && device->device->get_imu_orientation != NULL &&
-				    device->device->get_imu_orientation(device->device, sample.timestamp_ns, &q_imu)) {
+				    device->device->get_imu_orientation(device->device, sample.timestamp_ns, &q_imu, &up_known) &&
+				    up_known) {
 					get_pose_gravity_vector(Tcv_world_cam_v, up_in_camera);
 					imu_up_in_device = device->imuUpInDevice(q_imu);
 					have_imu_up = true;
@@ -1856,11 +1834,12 @@ Camera::pushPose(CameraSample &camera_sample,
 	 * and the next frame's prior. Replayed on that run with a 35 deg gate: > 10cm consecutive jumps 53.6% -> 0.3%.
 	 */
 	xrt_quat q_imu;
+	bool up_known = false;
 	if (Txr_world_device.has_value() && device->device->get_imu_orientation != NULL &&
-	    device->device->get_imu_orientation(device->device, camera_sample.timestamp_ns, &q_imu)) {
+	    device->device->get_imu_orientation(device->device, camera_sample.timestamp_ns, &q_imu, &up_known)) {
 		const xrt_quat &q_opt = Txr_world_device.value().orientation;
 
-		if (tracker->gravity_gate_deg > 0.0f) {
+		if (tracker->gravity_gate_deg > 0.0f && up_known) {
 			xrt_vec3 world_up = XRT_VEC3_UNIT_Y, optical_up, imu_up;
 			xrt_quat q_inv;
 			math_quat_invert(&q_opt, &q_inv);
@@ -1927,8 +1906,6 @@ Camera::pushPose(CameraSample &camera_sample,
 			device->gyro_ref_optical = q_opt;
 			device->gyro_ref_imu = q_imu;
 		}
-		// Passed the IMU checks: let it pull the learned IMU up toward the optical one.
-		device->learnImuUp(q_imu, q_opt);
 	}
 
 	// Compute the metrics
@@ -2055,96 +2032,21 @@ DeviceLastPose::DeviceLastPose(xrt_pose Txr_world_device, xrt_pose Tcv_cam_devic
  *
  */
 
+/*
+ * The device's up (gravity's) in its own frame, from its IMU orientation. The IMU checks compare it with each
+ * candidate's up. It used to be a learned up (T_CONSTELLATION_IMU_UP_LEARN, a mitigation) that absorbed the IMU's
+ * tilt drift; the drift is now corrected in the device's own fusion from the accepted optical poses
+ * (pssense_optical_tilt.h), so the IMU's up is gravity's.
+ */
 xrt_vec3
 Device::imuUpInDevice(const xrt_quat &q_imu)
 {
-	xrt_vec3 up = XRT_VEC3_UNIT_Y;
-	if (debug_get_float_option_constellation_tracker_imu_up_learn() > 0.0f) {
-		std::lock_guard<std::mutex> g(this->imu_up_lock);
-		up = this->imu_world_up;
-	}
+	const xrt_vec3 up = XRT_VEC3_UNIT_Y;
 	xrt_quat inv;
 	math_quat_invert(&q_imu, &inv);
 	xrt_vec3 out;
 	math_quat_rotate_vec3(&inv, &up, &out);
 	return out;
-}
-
-void
-Device::learnImuUp(const xrt_quat &q_imu, const xrt_quat &q_optical)
-{
-	const float gain = debug_get_float_option_constellation_tracker_imu_up_learn();
-	if (gain <= 0.0f) {
-		return;
-	}
-	// The optical up (world +Y) in the device frame, then into the IMU's world frame.
-	xrt_quat inv;
-	math_quat_invert(&q_optical, &inv);
-	xrt_vec3 world_up = XRT_VEC3_UNIT_Y, up_dev, up_imu_world;
-	math_quat_rotate_vec3(&inv, &world_up, &up_dev);
-	math_quat_rotate_vec3(&q_imu, &up_dev, &up_imu_world);
-	std::lock_guard<std::mutex> g(this->imu_up_lock);
-	xrt_vec3 u = this->imu_world_up;
-	u.x += gain * (up_imu_world.x - u.x);
-	u.y += gain * (up_imu_world.y - u.y);
-	u.z += gain * (up_imu_world.z - u.z);
-	math_vec3_normalize(&u);
-
-	// Anchor (see T_CONSTELLATION_IMU_UP_ANCHOR_DEG): after settling, it stays within the limit of where it settled.
-	const float anchor_deg = debug_get_float_option_constellation_tracker_imu_up_anchor_deg();
-	const uint32_t settle = (uint32_t)debug_get_num_option_constellation_tracker_imu_up_settle();
-	if (anchor_deg > 0.0f) {
-		if (this->imu_up_updates < settle) {
-			this->imu_up_updates++;
-			this->imu_up_settled = u;
-		} else {
-			const xrt_vec3 a = this->imu_up_settled;
-			const float cosv = CLAMP(m_vec3_dot(u, a), -1.0f, 1.0f);
-			const float dev = acosf(cosv);
-			const float lim = DEG_TO_RAD(anchor_deg);
-			bool held = false;
-			if (dev > lim) {
-				// Back onto the limit, on the great circle from the anchor toward u.
-				xrt_vec3 perp = m_vec3_sub(u, m_vec3_mul_scalar(a, cosv));
-				const float pl = m_vec3_len(perp);
-				if (pl > 1e-6f) {
-					perp = m_vec3_mul_scalar(perp, 1.0f / pl);
-					u = m_vec3_add(m_vec3_mul_scalar(a, cosf(lim)), m_vec3_mul_scalar(perp, sinf(lim)));
-					math_vec3_normalize(&u);
-					held = true;
-				}
-			}
-			// The anchor follows slowly (~1/500 of each update), so a real slow change still gets through.
-			xrt_vec3 na = m_vec3_add(a, m_vec3_mul_scalar(m_vec3_sub(u, a), 0.002f));
-			math_vec3_normalize(&na);
-			this->imu_up_settled = na;
-			this->imu_up_holds += held ? 1 : 0;
-			const timepoint_ns now_h = os_monotonic_get_ns();
-			if (held != this->imu_up_held || (held && now_h - this->imu_up_held_said_ns >= 10 * (timepoint_ns)U_TIME_1S_IN_NS)) {
-				CT_WARN(this->tracker,
-				        "Device %d: learned IMU up %s (it wanted %.0f deg from where it settled, limit %.0f; %u updates held)",
-				        this->id, held ? "held at its anchor" : "back within its anchor", RAD_TO_DEG(dev), anchor_deg,
-				        this->imu_up_holds);
-				this->imu_up_held_said_ns = now_h;
-				this->imu_up_holds = 0;
-			}
-			this->imu_up_held = held;
-		}
-	}
-	this->imu_world_up = u;
-
-	// Say when it's far from gravity's (log only): either the IMU has drifted or wrong poses taught it.
-	const float off_deg = RAD_TO_DEG(acosf(CLAMP(u.y, -1.0f, 1.0f)));
-	const bool off = this->imu_up_said_off ? off_deg > 20.0f : off_deg > 25.0f;
-	if (off || this->imu_up_said_off) {
-		const timepoint_ns now = os_monotonic_get_ns();
-		if (now - this->imu_up_said_ns >= (off && this->imu_up_said_off ? 10 : 1) * (timepoint_ns)U_TIME_1S_IN_NS) {
-			this->imu_up_said_off = off;
-			this->imu_up_said_ns = now;
-			CT_WARN(this->tracker, "Device %d: learned IMU up is %.0f deg from the IMU's own up%s", this->id, off_deg,
-			        off ? "" : " (near again)");
-		}
-	}
 }
 
 Device::Device(ConstellationTracker *tracker,
