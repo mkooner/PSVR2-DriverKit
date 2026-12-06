@@ -1662,6 +1662,8 @@ impl Launcher {
 #[derive(Default)]
 struct DepsState {
     running: bool,
+    /// What's running, shown beside the spinner ("Installing dependencies...").
+    busy: String,
     lines: Vec<String>,
     /// Ok(what was done) or Err(why)
     result: Option<Result<String, String>>,
@@ -2716,59 +2718,47 @@ impl Launcher {
             self.message = format!("pkexec isn't installed: run this in a terminal instead: bash {}", args.join(" "));
             return;
         }
-        *self.deps.lock().unwrap() = DepsState { running: true, ..Default::default() };
-        let state = self.deps.clone();
-        thread::spawn(move || {
-            use std::io::BufRead;
-            let child = Command::new("pkexec")
-                .arg("bash")
-                .args(&args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn();
-            let mut child = match child {
-                Ok(c) => c,
-                Err(e) => {
-                    let mut st = state.lock().unwrap();
-                    st.running = false;
-                    st.result = Some(Err(format!("couldn't run pkexec: {e}")));
-                    return;
-                }
-            };
-            let stderr = child.stderr.take();
-            let st2 = state.clone();
-            let err_thread = thread::spawn(move || {
-                if let Some(e) = stderr {
-                    for line in std::io::BufReader::new(e).lines().map_while(Result::ok) {
-                        st2.lock().unwrap().lines.push(line);
-                    }
-                }
-            });
-            if let Some(out) = child.stdout.take() {
-                for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
-                    let mut st = state.lock().unwrap();
-                    st.lines.push(line);
-                    let n = st.lines.len();
-                    if n > 400 {
-                        st.lines.drain(0..n - 400);
-                    }
-                }
-            }
-            let _ = err_thread.join();
-            let code = child.wait().ok().and_then(|s| s.code());
-            let mut st = state.lock().unwrap();
-            st.running = false;
-            st.result = Some(match code {
-                Some(0) => Ok(if st.lines.iter().any(|l| l.contains("everything is installed")) {
-                    "Everything needed is already installed.".to_string()
-                } else {
-                    "Dependencies installed.".to_string()
-                }),
-                // pkexec: 126 = the password dialog was dismissed, 127 = not authorized
-                Some(126) | Some(127) => Err("Not installed: the password wasn't given.".to_string()),
-                _ => Err(st.lines.iter().rev().find(|l| l.starts_with("ERROR")).cloned().unwrap_or_else(|| "Installing the dependencies failed: see the output.".into())),
-            });
+        let mut cmd = vec!["bash".to_string()];
+        cmd.extend(args);
+        run_as_root(self.deps.clone(), "Installing dependencies...", cmd, |st, code| match code {
+            Some(0) => Ok(if st.lines.iter().any(|l| l.contains("everything is installed")) {
+                "Everything needed is already installed.".to_string()
+            } else {
+                "Dependencies installed.".to_string()
+            }),
+            // pkexec: 126 = the password dialog was dismissed, 127 = not authorized
+            Some(126) | Some(127) => Err("Not installed: the password wasn't given.".to_string()),
+            _ => Err(st.lines.iter().rev().find(|l| l.starts_with("ERROR")).cloned().unwrap_or_else(|| "Installing the dependencies failed: see the output.".into())),
+        });
+    }
+
+    /// Set XR Hardware Rules: our copy of the xr-hardware udev rules (built into this app) as
+    /// /etc/udev/rules.d/70-xrhardware.rules, always, then udev reloads its rules and applies them to the devices already
+    /// connected. Install dependencies skips the rules when the file is already the same, and then didn't reload either:
+    /// a user's controllers (2026-12-06) stayed unusable with "[ok] udev rules" until the rules were installed again.
+    fn start_set_udev_rules(&mut self) {
+        let rules = config_dir().join("udev").join("70-xrhardware.rules");
+        if let Err(e) = fs::create_dir_all(config_dir().join("udev")).and_then(|_| fs::write(&rules, UDEV_RULES)) {
+            self.message = format!("Can't write {}: {e}", rules.display());
+            return;
+        }
+        let script = format!(
+            "set -e; mkdir -p /etc/udev/rules.d; install -m 644 '{}' /etc/udev/rules.d/70-xrhardware.rules; \
+             echo 'udev rules installed: /etc/udev/rules.d/70-xrhardware.rules'; udevadm control --reload-rules; \
+             udevadm trigger; echo 'udev reloaded and applied: turn the controllers off and on if they were on'",
+            rules.display()
+        );
+        if Command::new("pkexec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
+            self.message = format!(
+                "pkexec isn't installed: run this in a terminal instead: sudo install -m 644 {} /etc/udev/rules.d/70-xrhardware.rules && sudo udevadm control --reload-rules && sudo udevadm trigger",
+                rules.display()
+            );
+            return;
+        }
+        run_as_root(self.deps.clone(), "Setting the XR hardware rules...", vec!["sh".into(), "-c".into(), script], |st, code| match code {
+            Some(0) => Ok("XR hardware rules set: turn the controllers off and on if they were on.".to_string()),
+            Some(126) | Some(127) => Err("Not set: the password wasn't given.".to_string()),
+            _ => Err(st.lines.last().cloned().unwrap_or_else(|| "Setting the XR hardware rules failed: see the output.".into())),
         });
     }
 
@@ -2883,6 +2873,13 @@ impl Launcher {
                     self.start_install_deps();
                 }
                 if ui
+                    .add_enabled(!running && !deps_running, egui::Button::new("Set XR Hardware Rules"))
+                    .on_hover_text("Installs our udev rules for the PS VR2 and the Sense controllers (/etc/udev/rules.d/70-xrhardware.rules) again, then reloads udev and applies them to the devices already connected. For controllers that connect but aren't found. Asks for your password.")
+                    .clicked()
+                {
+                    self.start_set_udev_rules();
+                }
+                if ui
                     .add_enabled(!running && !steamvr && !deps_running, theme::primary("Compile Driver"))
                     .on_disabled_hover_text(if steamvr { "Close SteamVR first: it has the driver loaded." } else { "Compiling..." })
                     .clicked()
@@ -2921,7 +2918,7 @@ impl Launcher {
                 if d.running {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Installing dependencies...");
+                        ui.label(d.busy.as_str());
                     });
                 }
                 if let Some(r) = &d.result {
@@ -3227,6 +3224,60 @@ impl Launcher {
 /// The compile script (psvr2-test/build-driver.sh), built into the app: DriverKit can compile and update everything
 /// on its own (e.g. as an AppImage), without a copy of the kit.
 const BUILD_SCRIPT: &str = include_str!("../../build-driver.sh");
+
+/// Runs @p cmd as root through pkexec (which asks for the password in a desktop dialog) on a thread, its output into
+/// @p state; @p finish turns the exit code into the result line.
+fn run_as_root(
+    state: Arc<Mutex<DepsState>>,
+    busy: &str,
+    cmd: Vec<String>,
+    finish: fn(&DepsState, Option<i32>) -> Result<String, String>,
+) {
+    *state.lock().unwrap() = DepsState { running: true, busy: busy.to_string(), ..Default::default() };
+    thread::spawn(move || {
+        use std::io::BufRead;
+        let child = Command::new("pkexec")
+            .args(&cmd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                let mut st = state.lock().unwrap();
+                st.running = false;
+                st.result = Some(Err(format!("couldn't run pkexec: {e}")));
+                return;
+            }
+        };
+        let stderr = child.stderr.take();
+        let st2 = state.clone();
+        let err_thread = thread::spawn(move || {
+            if let Some(e) = stderr {
+                for line in std::io::BufReader::new(e).lines().map_while(Result::ok) {
+                    st2.lock().unwrap().lines.push(line);
+                }
+            }
+        });
+        if let Some(out) = child.stdout.take() {
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let mut st = state.lock().unwrap();
+                st.lines.push(line);
+                let n = st.lines.len();
+                if n > 400 {
+                    st.lines.drain(0..n - 400);
+                }
+            }
+        }
+        let _ = err_thread.join();
+        let code = child.wait().ok().and_then(|s| s.code());
+        let mut st = state.lock().unwrap();
+        st.running = false;
+        let r = finish(&st, code);
+        st.result = Some(r);
+    });
+}
 
 /// The dependency installer (psvr2-test/install-deps.sh), built into the app like the compile script.
 const DEPS_SCRIPT: &str = include_str!("../../install-deps.sh");
