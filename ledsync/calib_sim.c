@@ -30,7 +30,9 @@
  * pictures), recalibrations, held centre error, and Bluetooth follow moves (made, undone).
  *
  * SIM_OUTAGE_FOR=<s> (with SIM_TRACKER=1): once both hold, the left controller holds 5 s more, then leaves every
- * camera's view for that long and comes back (its link stays up). Reported: how long after it is back in view until it
+ * camera's view for that long and comes back (its link stays up).
+ * SIM_OUTAGE_EARLY=1: it leaves the moment its own hold starts instead (before the tracker found it, the window
+ * not yet confirmed). Reported: how long after it is back in view until it
  * is tracked again (holding, its LEDs in the pictures for 15 frames running), and how many recalibrations that took.
  */
 #include "os/os_time.h"
@@ -260,6 +262,10 @@ main(int argc, char **argv)
 			exposure_start += FRAME_NS;
 			int64_t proc = exposure_start + PROC_DELAY_NS;
 			if (outage_for > 0) {
+				if (out_start < 0 && getenv("SIM_OUTAGE_EARLY") != NULL && c[0].hold_at_ns >= 0) {
+					// SIM_OUTAGE_EARLY: right as the left controller starts holding, before the tracker found it.
+					out_start = proc;
+				}
 				if (out_start < 0 && c[0].hold_at_ns >= 0 && c[1].hold_at_ns >= 0) {
 					out_start = proc + 5LL * 1000000000LL;
 				}
@@ -590,6 +596,8 @@ main(int argc, char **argv)
 			worst_both = fmax(worst_both, both);
 			for (int i = 0; i < 2; i++) {
 				double e = fabs(c[i].hold_centre_err_us);
+				if (getenv("SIM_PER_RUN"))
+					printf("run %d ctrl %d: held centre error %.0fus, holding at %.1fs\n", run, i, e, c[i].hold_at_ns / 1e9);
 				sum_err += e;
 				worst_err = fmax(worst_err, e);
 			}
