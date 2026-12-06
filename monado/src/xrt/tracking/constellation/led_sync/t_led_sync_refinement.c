@@ -441,10 +441,13 @@ handle_timing_event_locked(struct t_led_sync_refinement *refinement,
 	        ? STABLE_NOT_SEEN_TIMEOUT_NS
 	        : refinement->options.time_to_resync_ns;
 	// The count calibration doesn't need the controller to be seen, it restarts itself.
+	// Nor does a count hold with a confirmed window: its lost recovery keeps the timing while the controller is out of
+	// view and finds it again when it's back (pssense_count_calibration.h count_hold_apply).
 	bool trigger_resync =
 	    refinement->frames_since_last_visually_seen > (resync_time_ns / refinement->exposure_interval_ns) &&
 	    refinement->phase > T_LED_SYNC_PHASE_FIND_INITIAL_OFFSET &&
-	    refinement->phase != T_LED_SYNC_PHASE_COUNT_CALIBRATE;
+	    refinement->phase != T_LED_SYNC_PHASE_COUNT_CALIBRATE &&
+	    !(refinement->phase == T_LED_SYNC_PHASE_COUNT_HOLD && refinement->count_calib.hold_seen_since_calib);
 	// If we're past the initial find and we haven't seen the controller in some amount of
 	// time, start searching for an offset again.
 	if (trigger_resync) {

@@ -1182,9 +1182,15 @@ count_hold_apply(struct t_led_sync_refinement *refinement,
 	cc->hold_last_apply_ns = now_ns;
 	cc->hold_sub = 0;
 
-	bool lost = cc->hold_seen_since_calib
-	                ? (cc->hold_unseen_probes > 0 && now_ns - cc->hold_unseen_since_ns >= COUNT_HOLD_UNSEEN_KEEP_NS)
-	                : cc->hold_unseen_probes >= COUNT_HOLD_UNSEEN_PROBES;
+	/*
+	 * A confirmed window isn't given up for being unseen any more (it was after COUNT_HOLD_UNSEEN_KEEP_NS): the lost
+	 * recovery (count_hold_rec_*) checks the whole frame every 1-8 s while it's unseen, moves the centre if the LEDs
+	 * show elsewhere and keeps it while they show nowhere, and re-tests the centre every third step, so a controller
+	 * back in view is tracked within frames. Calibrating again instead cost seconds after every long absence
+	 * (calib_sim SIM_OUTAGE_FOR 17/30/60 s: back after 4.8/4.3/3.6 s mean, 8.5 s worst; samuel's logs: 2-48 s per
+	 * calibration, 171 s in one session).
+	 */
+	bool lost = !cc->hold_seen_since_calib && cc->hold_unseen_probes >= COUNT_HOLD_UNSEEN_PROBES;
 	if (lost) {
 		// This controller's own LEDs gone at the centre for too long: find the window again.
 		LOG_INFO(refinement, "Count hold lost the LEDs for %u probes (%.0fs, window %s), calibrating again",
@@ -1468,7 +1474,11 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
  */
 #define COUNT_HOLD_REC_AFTER_NS (U_TIME_1MS_IN_NS * 500)
 #define COUNT_HOLD_REC_BACKOFF_NS (U_TIME_1S_IN_NS * 1)
-#define COUNT_HOLD_REC_BACKOFF_MAX_NS (U_TIME_1S_IN_NS * 8)
+/*
+ * 2 (was 8): with a confirmed window kept while unseen, a controller back in view waits for the next search; at 8 s
+ * calib_sim SIM_OUTAGE_FOR 120 s took 5.3 s mean to track again (old code, recalibrating at 15 s: 3.6), at 2 s 2.8.
+ */
+#define COUNT_HOLD_REC_BACKOFF_MAX_NS (U_TIME_1S_IN_NS * 2)
 //! Under half the window, so a window narrowed by dim or half covered LEDs isn't stepped over.
 #define COUNT_HOLD_REC_STEP_FRAC 0.45
 //! Steps between fresh LEDs-off counts (the background can change during a search).
