@@ -13,6 +13,9 @@
 
 #pragma once
 
+#include <vector>
+#include <Eigen/Core>
+
 #include "xrt/xrt_defines.h"
 
 #include "tracking/t_constellation.h"
@@ -66,5 +69,36 @@ optimizePose(u_logging_level log_level,
              t_constellation_tracker_led_model *leds_model,
              t_constellation_device_id_t device_id,
              xrt_pose &out_pose);
+
+/*!
+ * One LED seen by one camera, for @ref optimizePoseMultiCamera.
+ */
+struct MultiCameraObservation
+{
+	const camera_model *model;
+	//! The camera's pose (OpenCV axes): world -> camera.
+	xrt_pose Tcv_cam_world;
+	//! The blob's centre (undistorted pixels, as the single camera optimization uses).
+	Eigen::Vector2f point2d;
+	//! The LED's position in the device (LED model) frame.
+	Eigen::Vector3f led3d;
+};
+
+/*!
+ * One device pose from LEDs seen by several cameras at the same time: minimises the reprojection error over every
+ * observation, each camera at its own fixed pose, with a Huber loss so one wrong match can't pull the pose.
+ *
+ * @param init_Tcv_world_device  Initial pose (OpenCV axes), e.g. the device's prediction.
+ * @param[out] out_Tcv_world_device  The optimized pose.
+ * @param[out] out_residuals_px  Each observation's reprojection error at the optimized pose (pixels).
+ *
+ * @return true if the optimization produced a usable pose (at least 4 observations).
+ */
+bool
+optimizePoseMultiCamera(u_logging_level log_level,
+                        const std::vector<MultiCameraObservation> &observations,
+                        xrt_pose init_Tcv_world_device,
+                        xrt_pose &out_Tcv_world_device,
+                        std::vector<float> &out_residuals_px);
 
 }; // namespace xrt::tracking::constellation::optimizer

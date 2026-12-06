@@ -101,6 +101,7 @@ solve_type_str(enum t_constellation_tracker_trace_log_solve_type type)
 	case CONSTELLATION_SOLVE_TYPE_NO_SOLVE_FAST_SOLVED_RECENTLY: return "no-solve-fast-solved-recently";
 	case CONSTELLATION_SOLVE_TYPE_NO_SOLVE_DELAYED_DEEP: return "no-solve-delayed-deep";
 	case CONSTELLATION_SOLVE_TYPE_NO_SOLVE: return "no-solve";
+	case CONSTELLATION_SOLVE_TYPE_MULTI_CAMERA: return "multi-camera";
 	}
 
 	return "unknown";
