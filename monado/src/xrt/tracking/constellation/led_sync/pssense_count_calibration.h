@@ -164,6 +164,39 @@ static _Atomic(struct t_led_sync_refinement *) count_calib_owner = NULL;
  * drifted out.
  */
 static _Atomic(struct t_led_sync_refinement *) count_probe_wanted = NULL;
+/*!
+ * A calibration waiting for the token, and when it last asked (it asks every frame while it waits, so a stale entry from
+ * a calibration that was reset expires). A lost recovery search yields to it between steps and doesn't start a new
+ * search while it waits: the search is for a controller nobody sees, the calibration for one that is about to be
+ * tracked. Without this a search held the token for its whole run (up to the whole frame): calib_sim with searches on
+ * unconfirmed windows, start-up hidden 20% of the time took 10.3 s mean instead of 5.9.
+ */
+static _Atomic(struct t_led_sync_refinement *) count_calib_waiting = NULL;
+static _Atomic(int64_t) count_calib_waiting_ns = 0;
+#define COUNT_CALIB_WAITING_FRESH_NS (U_TIME_1MS_IN_NS * 100)
+
+static void
+count_calib_wait_ask(struct t_led_sync_refinement *refinement)
+{
+	atomic_store(&count_calib_waiting, refinement);
+	atomic_store(&count_calib_waiting_ns, (int64_t)os_monotonic_get_ns());
+}
+
+static void
+count_calib_wait_done(struct t_led_sync_refinement *refinement)
+{
+	struct t_led_sync_refinement *self = refinement;
+	atomic_compare_exchange_strong(&count_calib_waiting, &self, NULL);
+}
+
+//! Another controller's calibration is waiting for the token right now.
+static bool
+count_calib_other_waiting(struct t_led_sync_refinement *refinement)
+{
+	struct t_led_sync_refinement *w = atomic_load(&count_calib_waiting);
+	return w != NULL && w != refinement &&
+	       (int64_t)os_monotonic_get_ns() - atomic_load(&count_calib_waiting_ns) < COUNT_CALIB_WAITING_FRESH_NS;
+}
 
 
 static bool
@@ -523,8 +556,10 @@ handle_count_calibrate(struct t_led_sync_refinement *refinement)
 
 	if (cc->paused) {
 		if (!count_calib_take_token(refinement)) {
+			count_calib_wait_ask(refinement);
 			return;
 		}
+		count_calib_wait_done(refinement);
 		cc->paused = false;
 		// Measure this step again, the other controller's probe ran in between.
 		count_calib_set_offset(refinement, cc->offset_ns);
@@ -540,9 +575,14 @@ handle_count_calibrate(struct t_led_sync_refinement *refinement)
 	}
 
 	if (cc->state == COUNT_CALIB_WAIT_TOKEN) {
-		if (os_monotonic_get_ns() < cc->retry_after_ns || !count_calib_take_token(refinement)) {
+		if (os_monotonic_get_ns() < cc->retry_after_ns) {
 			return;
 		}
+		if (!count_calib_take_token(refinement)) {
+			count_calib_wait_ask(refinement);
+			return;
+		}
+		count_calib_wait_done(refinement);
 		if (cc->started_ns == 0) {
 			cc->started_ns = os_monotonic_get_ns();
 		}
@@ -896,29 +936,25 @@ handle_count_calibrate(struct t_led_sync_refinement *refinement)
 #ifndef COUNT_HOLD_FAST_DETECT
 #define COUNT_HOLD_FAST_DETECT (60e-6)
 #endif
-/*!
- * Probes in a row with this controller's LEDs not seen at the centre before calibrating again (unconfirmed window).
- * The nudge probe measures the LEDs the tracker matched, so until the tracker has found the controller once every
- * probe reads "not in view", right window or not. At 3 (~3 s at the 1 s unseen interval) a controller the tracker
- * was slow to find was calibrated again and again (6-8 s each, LEDs mostly at wrong offsets): a user's cluttered
- * room (2026-11-21, 50-150 background blobs) took 5 calibrations and 60 s, all finding the same window.
- * calib_sim SIM_ACQUIRE_S (tracker needs 1-20 s on average, 120 starts each), 3 -> 8: start 4.9/11.5/21.0/40.9 s ->
- * 4.9/9.4/16.7/32.4 s, worst 15/56/96/204 s -> 9/30/86/156 s, most calibrations 2/6/11/22 -> 1/2/5/9; the same or
- * better with wandering or flickering background blobs except one worst case (81 vs 58 s). A wrong window is held
- * ~8 s instead of ~3 s before it's calibrated again.
+/*
+ * Unseen windows. A holding controller the tracker doesn't see is never calibrated again for being unseen; the lost
+ * recovery (count_hold_rec_*) searches for its LEDs by blob count, keeps the window while they show nowhere and moves
+ * it when they show elsewhere. History:
+ *  - Unconfirmed windows (the tracker hasn't found the controller since the calibration) were calibrated again after
+ *    COUNT_HOLD_UNSEEN_PROBES (3, later 8) probes, because the nudge probe reads the tracker's brightness, which is 0
+ *    before the tracker finds it, right window or not. A cluttered room (2026-11-21, 50-150 background blobs) took 5
+ *    calibrations and 60 s, all finding the same window; and a controller that left the view right after calibrating
+ *    was calibrated again while out of view (samuel's 2026-12-06 logs: 4-8 a session, "window never confirmed").
+ *    calib_sim, the recovery instead: SIM_ACQUIRE_S 5/10/20 s tracked after 7.9/14.8/29.8 s mean (8 probes:
+ *    7.9/14.3/30.2), worst 21/70/106 s (28/91/150), calibrations max 1 (2/6/10); SIM_OUTAGE_EARLY 20/40 s back after
+ *    0.2/0.3 s (4.4/3.5 s, one recalibration each).
+ *  - Confirmed windows were kept COUNT_HOLD_UNSEEN_KEEP_NS (20 s) and then the 15 s not-seen resync calibrated them
+ *    again. On hardware (11:50) calibrating after ~5 s threw away good windows: both controllers left the view for ~17 s,
+ *    the windows found afterwards were within 550-650us of the held ones, and the recalibrations, with the controllers
+ *    out of view or half visible, looped (calibrate, lose, calibrate) so tracking only fully returned ~15 s after they
+ *    were back. calib_sim SIM_OUTAGE_FOR 17/30/60/120 s: back after 4.8/4.3/3.6/3.6 s with the 20 s rule,
+ *    0.15/0.15/0.36/2.9 s with the recovery alone.
  */
-#ifndef COUNT_HOLD_UNSEEN_PROBES
-#define COUNT_HOLD_UNSEEN_PROBES 8
-#endif
-/*!
- * Once the hold has seen the controller since its calibration, how long it keeps the timing while the controller is
- * unseen. Unseen almost always means out of view: the timing can only walk out of the window by drift, which at the
- * <= 30ppm measured takes >= 40s to cross the 1280us loss point. Calibrating again after 3 probes (~5s) instead
- * threw away a good window: on hardware (11:50) both controllers left every camera's view for ~17s, the windows found
- * afterwards were within 550-650us of the held ones, and the recalibrations, with the controllers out of view or half
- * visible, looped (calibrate, lose, calibrate) so tracking only fully returned ~15s after they were back in view.
- */
-#define COUNT_HOLD_UNSEEN_KEEP_NS (U_TIME_1S_IN_NS * 20)
 
 /*!
  * Bluetooth clock follow. The driver holds its host -> controller LED clock mapping fixed (only trimmed by the drift
@@ -1182,24 +1218,7 @@ count_hold_apply(struct t_led_sync_refinement *refinement,
 	cc->hold_last_apply_ns = now_ns;
 	cc->hold_sub = 0;
 
-	/*
-	 * A confirmed window isn't given up for being unseen any more (it was after COUNT_HOLD_UNSEEN_KEEP_NS): the lost
-	 * recovery (count_hold_rec_*) checks the whole frame every 1-8 s while it's unseen, moves the centre if the LEDs
-	 * show elsewhere and keeps it while they show nowhere, and re-tests the centre every third step, so a controller
-	 * back in view is tracked within frames. Calibrating again instead cost seconds after every long absence
-	 * (calib_sim SIM_OUTAGE_FOR 17/30/60 s: back after 4.8/4.3/3.6 s mean, 8.5 s worst; samuel's logs: 2-48 s per
-	 * calibration, 171 s in one session).
-	 */
-	bool lost = !cc->hold_seen_since_calib && cc->hold_unseen_probes >= COUNT_HOLD_UNSEEN_PROBES;
-	if (lost) {
-		// This controller's own LEDs gone at the centre for too long: find the window again.
-		LOG_INFO(refinement, "Count hold lost the LEDs for %u probes (%.0fs, window %s), calibrating again",
-		         cc->hold_unseen_probes, (double)(now_ns - cc->hold_unseen_since_ns) / U_TIME_1S_IN_NS,
-		         cc->hold_seen_since_calib ? "confirmed" : "never confirmed");
-		set_phase_locked(refinement, T_LED_SYNC_PHASE_FIND_INITIAL_OFFSET);
-		cc->quick = true;
-		return;
-	}
+	// Unseen, the window stays: see "Unseen windows" above, the lost recovery takes it from here.
 	count_calib_set_offset(refinement, cc->hold_centre_ns);
 }
 
@@ -1468,7 +1487,7 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
  * held centre in between: a hidden controller comes back with its LEDs at the timing it holds most of the time (the
  * search costs one that was only hidden ~0.1 s per loss in calib_sim), and the slips in the 2026-11-27 log were
  * ~0.5-1.5 ms, within the first. Nothing at any offset: out of view or covered, the held centre stays (calibrating then threw away a good window:
- * the 11:50 run in COUNT_HOLD_UNSEEN_KEEP_NS). Searches repeat while it stays unseen, COUNT_HOLD_REC_BACKOFF_NS apart,
+ * the 11:50 run in "Unseen windows"). Searches repeat while it stays unseen, COUNT_HOLD_REC_BACKOFF_NS apart,
  * doubling up to COUNT_HOLD_REC_BACKOFF_MAX_NS. The re-tested centre finds a controller back in view within ~3 steps
  * instead of after the search. A slip is a one-off move, so it's not counted in the drift estimate.
  */
@@ -1479,6 +1498,13 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
  * calib_sim SIM_OUTAGE_FOR 120 s took 5.3 s mean to track again (old code, recalibrating at 15 s: 3.6), at 2 s 2.8.
  */
 #define COUNT_HOLD_REC_BACKOFF_MAX_NS (U_TIME_1S_IN_NS * 2)
+/*!
+ * After a search found the LEDs at the held timing. calib_sim SIM_ACQUIRE_S 5/10 s (the tracker slow to find a controller
+ * in view) with searches on unconfirmed windows: at the 2 s backoff tracked after 8.6/16.7 s mean (searching every 2 s
+ * moved the LEDs off the timing the tracker needed), at 8 s 7.9/14.8 s (pushed code, calibrating again after 8 unseen
+ * probes: 7.9/14.3 s).
+ */
+#define COUNT_HOLD_REC_PROVEN_WAIT_NS (U_TIME_1S_IN_NS * 8)
 //! Under half the window, so a window narrowed by dim or half covered LEDs isn't stepped over.
 #define COUNT_HOLD_REC_STEP_FRAC 0.45
 //! Steps between fresh LEDs-off counts (the background can change during a search).
@@ -1586,8 +1612,10 @@ count_hold_rec_maybe_start(struct t_led_sync_refinement *refinement, timepoint_n
 		count_hold_rec_withdraw(refinement);
 		return false;
 	}
-	// An unconfirmed window has its own rule (COUNT_HOLD_UNSEEN_PROBES), the tracker may not have found it yet.
-	if (!cc->hold_seen_since_calib || cc->hold_sub != 0 || now_ns < cc->rec_next_ns || cc->hold_window_ns <= 0) {
+	// An unconfirmed window (the tracker hasn't found the controller since the calibration) is searched the same way:
+	// the search counts blobs, so it doesn't need the tracker.
+	if (cc->hold_sub != 0 || now_ns < cc->rec_next_ns || cc->hold_window_ns <= 0 ||
+	    count_calib_other_waiting(refinement)) {
 		count_hold_rec_withdraw(refinement);
 		return false;
 	}
@@ -1642,7 +1670,7 @@ count_hold_rec_found(struct t_led_sync_refinement *refinement, timepoint_ns now_
 		         "LEDs visible at the held timing (%s, %u tests, %.1fs): the controller was hidden, timing kept", how,
 		         cc->rec_tests, took_s);
 		cc->rec_result = "LEDs visible at the held timing";
-		// Proven right just now: the tracker only needs time (count_hold_rec_end doubles this to the maximum).
+		// Proven right just now: the tracker only needs time (count_hold_rec_found waits COUNT_HOLD_REC_PROVEN_WAIT_NS).
 		cc->rec_backoff_ns = COUNT_HOLD_REC_BACKOFF_MAX_NS;
 	} else {
 		cc->rec_result = "timing slipped, centre moved";
@@ -1688,6 +1716,11 @@ count_hold_rec_found(struct t_led_sync_refinement *refinement, timepoint_ns now_
 		cc->hold_last_probe_ns = now_ns;
 	}
 	count_hold_rec_end(refinement, now_ns);
+	if (k == 0) {
+		// In view at the held timing, the tracker just hasn't matched it yet: searching again only takes the LEDs off
+		// the timing it needs. A search that finds nothing keeps the short backoff, so out of view returns stay fast.
+		cc->rec_next_ns = now_ns + COUNT_HOLD_REC_PROVEN_WAIT_NS;
+	}
 }
 
 static void
@@ -1737,7 +1770,7 @@ handle_count_hold_recover(struct t_led_sync_refinement *refinement)
 	const timepoint_ns now_ns = os_monotonic_get_ns();
 
 	if (cc->rec_paused) {
-		if (!count_calib_take_token(refinement)) {
+		if (count_calib_other_waiting(refinement) || !count_calib_take_token(refinement)) {
 			return;
 		}
 		cc->rec_paused = false;
@@ -1750,7 +1783,7 @@ handle_count_hold_recover(struct t_led_sync_refinement *refinement)
 		return;
 	}
 	struct t_led_sync_refinement *wanted = atomic_load(&count_probe_wanted);
-	if (wanted != NULL && wanted != refinement && cc->frames == 0) {
+	if (((wanted != NULL && wanted != refinement) || count_calib_other_waiting(refinement)) && cc->frames == 0) {
 		count_calib_release_token(refinement);
 		cc->rec_paused = true;
 		return;
