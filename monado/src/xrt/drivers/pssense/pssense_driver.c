@@ -43,6 +43,7 @@
 
 #include "pssense_clock.h"
 #include "pssense_imu_rest.h"
+#include "pssense_tilt_guard.h"
 #include "pssense_interface.h"
 #include "pssense_led_model.h"
 #include "pssense_pose_check.h"
@@ -107,6 +108,13 @@ DEBUG_GET_ONCE_NUM_OPTION(pssense_fusion_max_error_cm, "PSSENSE_FUSION_MAX_ERROR
  * 13 deg (left) a minute without it, 6 deg with it; the worst right-controller error 65 -> 44 deg.
  */
 DEBUG_GET_ONCE_BOOL_OPTION(pssense_imu_rest, "PSSENSE_IMU_REST", true)
+/*!
+ * Level the 3DoF fusion during play when its up drifted more than 12 deg (pssense_tilt_guard.h), only after the first
+ * rest levelled it. On the user's own IMU recordings (2026-11-19, re-fused with the driver's code) it switched on 0
+ * times and the output was identical; it's for controllers whose up drifts far (2026-12-06 logs: learned up 35-62 deg
+ * against the normal 20-27). Logs each time it acts. 0 disables.
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(pssense_tilt_guard, "PSSENSE_TILT_GUARD", true)
 /*!
  * Record each controller's IMU to <this>-L.csv / <this>-R.csv (rows: host_ns, imu_ns, gyro xyz rad/s, accel xyz m/s2,
  * IMU orientation xyzw), to test bridging optical gaps with the accelerometer offline. Off when unset.
@@ -337,6 +345,9 @@ struct pssense_device
 		struct m_imu_3dof fusion;
 		//! Rest detection for the gyro bias and initial leveling.
 		struct pssense_imu_rest rest;
+		//! Levels the fusion during play once its up drifted far (pssense_tilt_guard.h); log only when it acts.
+		struct pssense_tilt_guard tilt_guard;
+		int64_t tilt_guard_on_ns;
 		//! Says when the shown rotation is wrong (log only).
 		struct pssense_pose_check pose_check;
 		//! Acts on it: shows the cameras' rotation, starts the fusion over.
@@ -949,6 +960,21 @@ pssense_update_fusion(struct pssense_device *pssense)
 	}
 
 	m_imu_3dof_update(&pssense->tracking.fusion, pssense->timing.latest_imu_time_ns, &accel, &gyro);
+	if (debug_get_bool_option_pssense_tilt_guard() && pssense->tracking.rest.leveled) {
+		struct pssense_tilt_guard *tg = &pssense->tracking.tilt_guard;
+		const bool was = tg->active;
+		const struct xrt_vec3 gyro_unbiased_tg = m_vec3_sub(gyro, pssense->tracking.fusion.gyro_bias.value);
+		const int64_t ts = (int64_t)pssense->timing.latest_imu_time_ns;
+		if (pssense_tilt_guard_push(tg, ts, &accel, &gyro_unbiased_tg, &pssense->tracking.fusion.rot)) {
+			pssense->tracking.tilt_guard_on_ns = ts;
+			PSSENSE_WARN(pssense, "Tilt guard on: the IMU's up is %.1f deg from gravity (over %.0f), leveling it "
+			             "(#%u this session)",
+			             tg->error_deg, PSSENSE_TILT_ON_DEG, tg->engaged);
+		} else if (was && !tg->active) {
+			PSSENSE_WARN(pssense, "Tilt guard off: level again (%.1f deg) after %.1f s", tg->error_deg,
+			             (double)(ts - pssense->tracking.tilt_guard_on_ns) / 1e9);
+		}
+	}
 	pssense_pose_check_push_accel(&pssense->tracking.pose_check, (int64_t)pssense->timing.latest_imu_time_ns,
 	                              &pssense->tracking.fusion.rot, &accel);
 	pssense->tracking.pose.orientation = pssense->tracking.fusion.rot;
