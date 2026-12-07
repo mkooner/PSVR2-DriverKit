@@ -574,6 +574,7 @@ struct TrackerDiag
 		std::atomic<uint64_t> rejected_gyro{0}; //!< Rejected: rotation disagrees with the gyro.
 		std::atomic<uint64_t> accepted{0};      //!< Poses accepted ("Found pose for device").
 		std::atomic<uint64_t> multi_camera{0};  //!< ... of them solved from several cameras together.
+		std::atomic<uint64_t> multi_camera_search{0}; //!< ... of those found by the search, not the prediction.
 	} dev[kDevices];
 	std::atomic<int64_t> last_report_ns{0};
 };
@@ -598,6 +599,8 @@ struct MultiCameraEntry
 		t_constellation_device_id_t id;
 		bool found;
 		std::optional<xrt_pose> Txr_world_device_prior;
+		//! The pose this camera found it at (world -> device, OpenCV axes).
+		std::optional<xrt_pose> Tcv_world_device_found;
 	};
 	std::vector<DeviceInfo> devices;
 };

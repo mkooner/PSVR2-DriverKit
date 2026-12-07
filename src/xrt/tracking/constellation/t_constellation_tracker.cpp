@@ -18,6 +18,7 @@
 #include "math/m_vec3.h"
 
 #include "constellation/correspondence_search.h"
+#include "constellation/lambdatwist/lambdatwist_p3p.h"
 
 #include "t_constellation_tracker_internal.hpp"
 #include "t_constellation_tracker_dataset.hpp"
@@ -27,6 +28,7 @@
 #endif
 
 #include <atomic>
+#include <unordered_set>
 #include <algorithm>
 #include <vector>
 #include <limits>
@@ -176,11 +178,12 @@ diag_maybe_report(ConstellationTracker *tracker)
 		const uint64_t gyro = d.rejected_gyro.exchange(0, std::memory_order_relaxed);
 		const uint64_t accepted = d.accepted.exchange(0, std::memory_order_relaxed);
 		const uint64_t multi = d.multi_camera.exchange(0, std::memory_order_relaxed);
+		const uint64_t multi_search = d.multi_camera_search.exchange(0, std::memory_order_relaxed);
 		CT_INFO(tracker,
 		        "Tracker report device %d: searches %" PRIu64 " found %" PRIu64 ", fast path %" PRIu64
 		        ", refinement failed %" PRIu64 ", rejected by IMU up %" PRIu64 " / gyro %" PRIu64
-		        ", accepted %" PRIu64 " (multi-camera %" PRIu64 ")",
-		        i, searches, found, fast, refine, up, gyro, accepted, multi);
+		        ", accepted %" PRIu64 " (multi-camera %" PRIu64 ", %" PRIu64 " of them searched)",
+		        i, searches, found, fast, refine, up, gyro, accepted, multi, multi_search);
 	}
 }
 
@@ -2121,6 +2124,435 @@ multi_camera_match(Camera *camera,
 	}
 }
 
+/*
+ * The multi-camera search (multi_camera_search), for a device the prediction can't place: replaying the 2026-11-19
+ * 21:18 run with each camera left 3 of the right controller's LEDs, the prediction had drifted a median 1.7 m (p90
+ * 7 m) from the controller when it matched none of its LEDs (1018 of 1306 failed solves); once one exposure was missed
+ * the solve from the prediction never caught up. The search instead takes 3 free blobs near each other in one camera,
+ * solves the pose for every LED triplet that could be them (P3P, as the single-camera search does with a 4th LED to
+ * check), and keeps the poses whose other LEDs land on blobs of the other cameras.
+ */
+//! Cameras with more free blobs than this aren't used as the anchor (the search grows with the blobs' cube).
+constexpr size_t kMultiCameraSearchMaxBlobs = 12;
+/*
+ * Each anchor blob is tried with pairs of its nearest free blobs, and each LED with pairs of its nearest LEDs (the
+ * LEDs a camera sees together are neighbours on the ring). Replayed, 3 and 4 tracked as many frames in the emulated
+ * grip as 4 and 5 (8 cases, -4 to +32 frames each) for about a third of the P3P solves: the 21:18 run's slowest
+ * frames were 13 ms with 4 and 5, 4 ms with 3 and 4 (4.3 ms before the search).
+ */
+constexpr int kMultiCameraSearchBlobNeighbours = 3;
+constexpr int kMultiCameraSearchLedNeighbours = 4;
+/*
+ * A pose from the search needs this many matched LEDs, this many of them in other cameras than the anchor: the anchor's
+ * 3 fit any P3P solution exactly, so only the others check it. 5 LEDs are a weaker fit than 6 or more, see
+ * kMultiCameraSearchMaxTurnFewDeg.
+ */
+constexpr int kMultiCameraSearchMinLeds = 5;
+constexpr int kMultiCameraSearchMinOtherLeds = 2;
+//! Two of the search's poses closer than this are the same pose; a different one with as many LEDs makes it ambiguous.
+constexpr float kMultiCameraSearchSamePoseM = 0.03f;
+constexpr float kMultiCameraSearchSamePoseDeg = 10.0f;
+//! How many of the search's best distinct candidates are refined (see ConstellationTracker::multiCameraSolve).
+constexpr size_t kMultiCameraSearchRefine = 4;
+/*
+ * A pose from the search must turn no more than this from the prediction's orientation, when there is one. The
+ * prediction's position runs away while the device is lost (median 1.7 m in the 21:18 replay) but its orientation,
+ * from the gyro, stayed a median 10 deg (p90 28) from the true one. The left and right controllers' LEDs are mirror
+ * images, so one's model can fit the other's free LEDs (the 21:18 replay: the left controller put 33 cm away onto the
+ * right one); that fit's orientation has nothing to do with the device's own.
+ */
+constexpr float kMultiCameraSearchMaxTurnDeg = 45.0f;
+/*
+ * ... and with only kMultiCameraSearchMinLeds LEDs, no more than this: in the 21:18 replay 5-LED poses 22-35 deg from
+ * the prediction were 23-35 deg off the true orientation (4 of 4), the right 5-LED ones were within 16 deg of it,
+ * and poses with 6 or more LEDs were right up to 32 deg from it.
+ */
+constexpr float kMultiCameraSearchMaxTurnFewDeg = 20.0f;
+/*
+ * The search's cost, from the prediction's orientation (the search runs only with one): in the 21:18 replay one
+ * exposure took up to 77,000 P3P solves (17 LEDs, 7-12 free blobs per camera), 20-40 ms. An LED can only be one of the
+ * anchor's blobs if it faces that blob's ray at a pose within kMultiCameraSearchMaxTurnDeg of the prediction: its
+ * normal within 90 deg (the P3P facing check) + that of the ray at the prediction's orientation. And a P3P candidate
+ * further than kMultiCameraSearchMaxTurnDeg + kMultiCameraSearchTurnSlackDeg from it isn't checked further: 3 close
+ * LEDs give a rough orientation, which the refinement corrects.
+ */
+constexpr float kMultiCameraSearchTurnSlackDeg = 30.0f;
+/*
+ * The search stops at a candidate this strong (as the single-camera search stops at a strong match): with many of the
+ * device's own LEDs free every triplet of them gives a good candidate, and the slowest searches in the 21:18 replay
+ * were those, 10-20 ms. No wrong pose there matched 8 LEDs or more.
+ */
+constexpr int kMultiCameraSearchStrongLeds = 10;
+constexpr int kMultiCameraSearchStrongOtherLeds = 4;
+
+struct MultiCameraHypothesis
+{
+	xrt_pose Tcv_world_device;
+	int leds;
+	int other_leds;
+	float sq;
+};
+
+bool
+multi_camera_same_pose(const xrt_pose &a, const xrt_pose &b)
+{
+	xrt_vec3 d = a.position;
+	math_vec3_subtract(&b.position, &d);
+	const float dot = fabsf(a.orientation.x * b.orientation.x + a.orientation.y * b.orientation.y +
+	                        a.orientation.z * b.orientation.z + a.orientation.w * b.orientation.w);
+	return m_vec3_len(d) < kMultiCameraSearchSamePoseM &&
+	       RAD_TO_DEG(2.0f * acosf(fminf(1.0f, dot))) < kMultiCameraSearchSamePoseDeg;
+}
+
+/*!
+ * Searches @p device's pose (world -> device, OpenCV axes) in one exposure's cameras without a prediction: @p out gets
+ * the distinct candidate poses, most matched LEDs first. With @p imu_up_in_device, candidates whose up disagrees with
+ * the IMU's by more than @p up_tol_rad are skipped (as in the single-camera search). The prediction
+ * @p Tcv_world_device_prior is used only for its orientation, see kMultiCameraSearchMaxTurnDeg.
+ */
+bool
+multi_camera_search(std::vector<MultiCameraEntry> &entries,
+                    const std::vector<xrt_pose> &Tcv_cam_world,
+                    Device *device,
+                    const xrt_pose &Tcv_world_device_prior,
+                    const xrt_vec3 *imu_up_in_device,
+                    float up_tol_rad,
+                    std::vector<MultiCameraHypothesis> &out,
+                    uint32_t &out_candidates,
+                    const char *&out_why)
+{
+	out_why = "";
+	out.clear();
+	const size_t ncam = entries.size();
+	const t_constellation_search_model *model = device->search_model;
+	out_candidates = 0;
+	if (model == nullptr) {
+		out_why = "no search model";
+		return false;
+	}
+
+	// Free blobs per camera: not another device's.
+	std::vector<std::vector<int>> free_blobs(ncam);
+	size_t cams_with_blobs = 0;
+	for (size_t c = 0; c < ncam; c++) {
+		for (size_t b = 0; b < entries[c].blobs.size(); b++) {
+			const t_blob &blob = entries[c].blobs[b];
+			if (blob.matched_device_id == XRT_CONSTELLATION_INVALID_DEVICE_ID || blob.matched_device_id == device->id) {
+				free_blobs[c].push_back((int)b);
+			}
+		}
+		cams_with_blobs += free_blobs[c].empty() ? 0 : 1;
+	}
+	if (cams_with_blobs < 2) {
+		out_why = "free blobs on fewer than 2 cameras";
+		return false;
+	}
+
+	std::vector<xrt_pose> Tcv_world_cam(ncam);
+	std::vector<xrt_vec3> up_in_camera(ncam);
+	for (size_t c = 0; c < ncam; c++) {
+		math_pose_invert(&Tcv_cam_world[c], &Tcv_world_cam[c]);
+		get_pose_gravity_vector(Tcv_world_cam[c], up_in_camera[c]);
+	}
+	const float up_cos = cosf(up_tol_rad);
+
+	std::vector<MultiCameraHypothesis> found; // one per distinct pose
+	std::vector<MultiCameraMatch> m;
+
+	/*
+	 * The pre-check of a candidate against the other cameras (see below): per camera, anchor camera -> camera, the
+	 * free blobs' normalized positions, and the tolerance's bounds.
+	 */
+	struct PreCam
+	{
+		size_t c;
+		xrt_matrix_3x3 M;
+		xrt_vec3 t;
+		float min_f, max_f;
+		std::vector<xrt_vec2> blobs;
+	};
+	const t_constellation_tracker_led_model &leds = device->params.led_model;
+	std::vector<xrt_vec3> led_cam(leds.led_count), normal_cam(leds.led_count);
+
+	const float facing_cos = cosf(DEG_TO_RAD(90.0f + kMultiCameraSearchMaxTurnDeg));
+	const double turn_cos =
+	    cos(DEG_TO_RAD((double)(kMultiCameraSearchMaxTurnDeg + kMultiCameraSearchTurnSlackDeg)));
+
+	bool strong = false;
+	for (size_t a = 0; a < ncam && !strong; a++) {
+		const std::vector<int> &fa = free_blobs[a];
+		if (fa.size() < 3 || fa.size() > kMultiCameraSearchMaxBlobs) {
+			continue;
+		}
+		// The prediction's orientation in this camera (device -> camera), and which LED can be which blob.
+		xrt_quat q_prior_a;
+		math_quat_rotate(&Tcv_cam_world[a].orientation, &Tcv_world_device_prior.orientation, &q_prior_a);
+		xrt_matrix_3x3 R0;
+		math_matrix_3x3_from_quat(&q_prior_a, &R0);
+		std::vector<std::vector<bool>> can_be(entries[a].blobs.size(), std::vector<bool>(leds.led_count, false));
+		for (int b : fa) {
+			const t_blob &blob = entries[a].blobs[b];
+			xrt_vec3 ray = {blob.center_homogenized.x, blob.center_homogenized.y, blob.center_homogenized.z};
+			math_vec3_normalize(&ray);
+			for (uint32_t li = 0; li < leds.led_count; li++) {
+				xrt_vec3 n;
+				math_matrix_3x3_transform_vec3(&R0, &leds.leds[li].normal, &n);
+				can_be[b][li] = -m_vec3_dot(n, ray) >= facing_cos;
+			}
+		}
+		/*
+		 * Correspondence triplets already solved: the same 3 blob <-> LED pairs come up once per blob as the anchor
+		 * when each of them has the others among its nearest (about 3 in 10 of all solves in the 21:18 replay).
+		 */
+		std::unordered_set<uint64_t> tried;
+		tried.reserve(4096);
+		std::vector<PreCam> pre;
+		for (size_t c = 0; c < ncam; c++) {
+			if (c == a || free_blobs[c].empty()) {
+				continue;
+			}
+			PreCam pc;
+			pc.c = c;
+			xrt_matrix_3x3 r_cw, r_wa;
+			math_matrix_3x3_from_quat(&Tcv_cam_world[c].orientation, &r_cw);
+			math_matrix_3x3_from_quat(&Tcv_world_cam[a].orientation, &r_wa);
+			math_matrix_3x3_multiply(&r_cw, &r_wa, &pc.M);
+			math_matrix_3x3_transform_vec3(&r_cw, &Tcv_world_cam[a].position, &pc.t);
+			math_vec3_accum(&Tcv_cam_world[c].position, &pc.t);
+			const t_camera_model_params &pin = entries[c].camera->model.calib_pinhole;
+			pc.min_f = fminf(pin.fx, pin.fy);
+			pc.max_f = fmaxf(pin.fx, pin.fy);
+			for (int b : free_blobs[c]) {
+				const t_blob &blob = entries[c].blobs[b];
+				pc.blobs.push_back({blob.center_homogenized.x / blob.center_homogenized.z,
+				                    blob.center_homogenized.y / blob.center_homogenized.z});
+			}
+			pre.push_back(std::move(pc));
+		}
+		for (size_t i = 0; i < fa.size() && !strong; i++) {
+			const t_blob &bi = entries[a].blobs[fa[i]];
+			// Its nearest free blobs.
+			std::vector<std::pair<float, int>> near;
+			for (size_t j = 0; j < fa.size(); j++) {
+				if (j == i) {
+					continue;
+				}
+				const t_blob &bj = entries[a].blobs[fa[j]];
+				const float dx = bj.center_undistorted.x - bi.center_undistorted.x;
+				const float dy = bj.center_undistorted.y - bi.center_undistorted.y;
+				near.push_back({dx * dx + dy * dy, fa[j]});
+			}
+			std::sort(near.begin(), near.end());
+			const int nn = std::min<int>((int)near.size(), kMultiCameraSearchBlobNeighbours);
+			for (int j = 0; j < nn && !strong; j++) {
+				for (int k = j + 1; k < nn && !strong; k++) {
+					const t_blob &bj = entries[a].blobs[near[j].second];
+					const t_blob &bk = entries[a].blobs[near[k].second];
+					const double y[3][3] = {
+					    {bi.center_homogenized.x, bi.center_homogenized.y, bi.center_homogenized.z},
+					    {bj.center_homogenized.x, bj.center_homogenized.y, bj.center_homogenized.z},
+					    {bk.center_homogenized.x, bk.center_homogenized.y, bk.center_homogenized.z},
+					};
+					for (int l = 0; l < model->num_points && !strong; l++) {
+						const t_constellation_search_led_candidate *cand = model->points[l];
+						const int ln = std::min<int>(cand->num_neighbours, kMultiCameraSearchLedNeighbours);
+						for (int p = 0; p < ln && !strong; p++) {
+							for (int q = 0; q < ln && !strong; q++) {
+								if (p == q) {
+									continue;
+								}
+								const t_constellation_tracker_led *L[3] = {cand->led, cand->neighbours[p],
+								                                           cand->neighbours[q]};
+								if (!can_be[fa[i]][L[0] - leds.leds] || !can_be[near[j].second][L[1] - leds.leds] ||
+								    !can_be[near[k].second][L[2] - leds.leds]) {
+									continue;
+								}
+								uint64_t pair_keys[3] = {
+								    ((uint64_t)fa[i] << 8) | (uint64_t)(L[0] - leds.leds),
+								    ((uint64_t)near[j].second << 8) | (uint64_t)(L[1] - leds.leds),
+								    ((uint64_t)near[k].second << 8) | (uint64_t)(L[2] - leds.leds),
+								};
+								std::sort(pair_keys, pair_keys + 3);
+								if (!tried.insert(pair_keys[0] << 42 | pair_keys[1] << 21 | pair_keys[2]).second) {
+									continue;
+								}
+								double x[3][3];
+								for (int t = 0; t < 3; t++) {
+									x[t][0] = L[t]->position.x;
+									x[t][1] = L[t]->position.y;
+									x[t][2] = L[t]->position.z;
+								}
+								double Rs[4][9], Ts[4][3];
+								const int valid = lambdatwist_p3p(y[0], y[1], y[2], x[0], x[1], x[2], Rs, Ts);
+								for (int v = 0; v < valid; v++) {
+									const double *R = Rs[v];
+									const double *T = Ts[v];
+									if (T[2] < CLOSEST_ACCEPTABLE_POSE_M || T[2] > FARTHEST_ACCEPTABLE_POSE_M) {
+										continue;
+									}
+									// All three LEDs facing the camera.
+									bool facing = true;
+									for (int t = 0; t < 3 && facing; t++) {
+										const xrt_vec3 &P = L[t]->position;
+										const xrt_vec3 &N = L[t]->normal;
+										const double cx = R[0] * P.x + R[1] * P.y + R[2] * P.z + T[0];
+										const double cy = R[3] * P.x + R[4] * P.y + R[5] * P.z + T[1];
+										const double cz = R[6] * P.x + R[7] * P.y + R[8] * P.z + T[2];
+										const double nx = R[0] * N.x + R[1] * N.y + R[2] * N.z;
+										const double ny = R[3] * N.x + R[4] * N.y + R[5] * N.z;
+										const double nz = R[6] * N.x + R[7] * N.y + R[8] * N.z;
+										facing = cz > 0.0 && cx * nx + cy * ny + cz * nz <= 0.0;
+									}
+									if (!facing) {
+										continue;
+									}
+									if (imu_up_in_device != nullptr) {
+										// The IMU's up in the camera (R maps device to camera) against the camera's up.
+										const xrt_vec3 &u = *imu_up_in_device;
+										const double ux = R[0] * u.x + R[1] * u.y + R[2] * u.z;
+										const double uy = R[3] * u.x + R[4] * u.y + R[5] * u.z;
+										const double uz = R[6] * u.x + R[7] * u.y + R[8] * u.z;
+										const xrt_vec3 &g = up_in_camera[a];
+										if (ux * g.x + uy * g.y + uz * g.z < up_cos) {
+											continue;
+										}
+									}
+									// Near enough the prediction's orientation: trace(R0^T R) = 1 + 2 cos(angle).
+									double tr = 0.0;
+									for (int t = 0; t < 9; t++) {
+										tr += (double)R0.v[t] * R[t];
+									}
+									if ((tr - 1.0) * 0.5 < turn_cos) {
+										continue;
+									}
+									/*
+									 * Pre-check: the LEDs facing each other camera that land near one of
+									 * its free blobs. Looser than multi_camera_match in every respect
+									 * (no frame bounds, no self-occlusion, the larger tolerance of the
+									 * two focal lengths, LEDs not paired one to one), so it never drops
+									 * a candidate the full check would keep; it costs a fraction of it
+									 * (in the 21:18 replay the full check of 700-6000 candidates in one
+									 * exposure took 20-40 ms).
+									 */
+									for (uint32_t li = 0; li < leds.led_count; li++) {
+										const xrt_vec3 &P = leds.leds[li].position;
+										const xrt_vec3 &N = leds.leds[li].normal;
+										led_cam[li] = {(float)(R[0] * P.x + R[1] * P.y + R[2] * P.z + T[0]),
+										               (float)(R[3] * P.x + R[4] * P.y + R[5] * P.z + T[1]),
+										               (float)(R[6] * P.x + R[7] * P.y + R[8] * P.z + T[2])};
+										normal_cam[li] = {(float)(R[0] * N.x + R[1] * N.y + R[2] * N.z),
+										                  (float)(R[3] * N.x + R[4] * N.y + R[5] * N.z),
+										                  (float)(R[6] * N.x + R[7] * N.y + R[8] * N.z)};
+									}
+									int pre_hits = 0;
+									for (const PreCam &pc : pre) {
+										for (uint32_t li = 0; li < leds.led_count && pre_hits < kMultiCameraSearchMinOtherLeds; li++) {
+											xrt_vec3 q, n;
+											math_matrix_3x3_transform_vec3(&pc.M, &led_cam[li], &q);
+											math_vec3_accum(&pc.t, &q);
+											if (q.z <= 0.0f) {
+												continue;
+											}
+											math_matrix_3x3_transform_vec3(&pc.M, &normal_cam[li], &n);
+											const float facing = m_vec3_dot(q, n) / m_vec3_len(q);
+											if (facing > cosf((float)M_PI - leds.leds[li].visibility_angle)) {
+												continue;
+											}
+											const float u = q.x / q.z, w = q.y / q.z;
+											const float tol_px = fmaxf(4.0f, 1.5f * pc.max_f * leds.leds[li].radius_m / q.z);
+											const float tol = tol_px / pc.min_f;
+											for (const xrt_vec2 &bp : pc.blobs) {
+												const float du = bp.x - u, dv = bp.y - w;
+												if (du * du + dv * dv <= tol * tol) {
+													pre_hits++;
+													break;
+												}
+											}
+										}
+										if (pre_hits >= kMultiCameraSearchMinOtherLeds) {
+											break;
+										}
+									}
+									if (pre_hits < kMultiCameraSearchMinOtherLeds) {
+										continue;
+									}
+									xrt_matrix_3x3 mat;
+									for (int t = 0; t < 9; t++) {
+										mat.v[t] = (float)R[t];
+									}
+									xrt_pose Tcv_cam_device;
+									math_quat_from_matrix_3x3(&mat, &Tcv_cam_device.orientation);
+									math_quat_normalize(&Tcv_cam_device.orientation);
+									Tcv_cam_device.position = {(float)T[0], (float)T[1], (float)T[2]};
+									xrt_pose Tcv_world_device;
+									math_pose_transform(&Tcv_world_cam[a], &Tcv_cam_device, &Tcv_world_device);
+
+									// Check it against the other cameras first: most candidates match nothing there.
+									out_candidates++;
+									MultiCameraHypothesis h = {Tcv_world_device, 0, 0, 0.0f};
+									for (size_t c = 0; c < ncam; c++) {
+										if (c == a || free_blobs[c].empty()) {
+											continue;
+										}
+										xrt_pose Tcv_c_device;
+										math_pose_transform(&Tcv_cam_world[c], &Tcv_world_device, &Tcv_c_device);
+										multi_camera_match(entries[c].camera, entries[c].blobs, device,
+										                   Tcv_c_device, 1.5f, 4.0f, m);
+										h.other_leds += (int)m.size();
+										for (const auto &mm : m) {
+											h.sq += mm.dist * mm.dist;
+										}
+									}
+									if (h.other_leds < kMultiCameraSearchMinOtherLeds) {
+										continue;
+									}
+									multi_camera_match(entries[a].camera, entries[a].blobs, device,
+									                   Tcv_cam_device, 1.5f, 4.0f, m);
+									h.leds = h.other_leds + (int)m.size();
+									for (const auto &mm : m) {
+										h.sq += mm.dist * mm.dist;
+									}
+									if (h.leds < kMultiCameraSearchMinLeds) {
+										continue;
+									}
+									bool merged = false;
+									for (auto &f : found) {
+										if (multi_camera_same_pose(f.Tcv_world_device, h.Tcv_world_device)) {
+											if (h.leds > f.leds || (h.leds == f.leds && h.sq < f.sq)) {
+												f = h;
+											}
+											merged = true;
+											break;
+										}
+									}
+									if (!merged) {
+										found.push_back(h);
+									}
+									if (h.leds >= kMultiCameraSearchStrongLeds &&
+									    h.other_leds >= kMultiCameraSearchStrongOtherLeds) {
+										strong = true;
+										break;
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if (found.empty()) {
+		out_why = out_candidates == 0 ? "no candidate (no camera with 3-12 free blobs, or none facing / upright)"
+		                              : "no candidate matched enough LEDs";
+		return false;
+	}
+	std::sort(found.begin(), found.end(), [](const MultiCameraHypothesis &x, const MultiCameraHypothesis &y) {
+		return x.leds != y.leds ? x.leds > y.leds : x.sq < y.sq;
+	});
+	out = std::move(found);
+	return true;
+}
+
 } // namespace
 
 void
@@ -2145,7 +2577,14 @@ ConstellationTracker::multiCameraDeposit(Camera *camera, const CameraSample &sam
 	e.blobs.assign(sample.blobs, sample.blobs + sample.blob_count);
 	for (uint32_t i = 0; i < sample.device_count; i++) {
 		const DeviceState &ds = sample.device_states[i];
-		e.devices.push_back({ds.device_id, ds.found_pose.has_value(), ds.Txr_world_device_prior});
+		std::optional<xrt_pose> found_world;
+		if (ds.found_pose.has_value()) {
+			xrt_pose Tcv_world_cam, Tcv_world_device;
+			math_pose_convert_from_opencv(&e.Txr_world_cam, &Tcv_world_cam);
+			math_pose_transform(&Tcv_world_cam, &ds.found_pose->Tcv_cam_device, &Tcv_world_device);
+			found_world = Tcv_world_device;
+		}
+		e.devices.push_back({ds.device_id, ds.found_pose.has_value(), ds.Txr_world_device_prior, found_world});
 	}
 
 	std::vector<MultiCameraSlot> ready;
@@ -2203,6 +2642,46 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 		math_pose_invert(&Tcv_world_cam, &Tcv_cam_world[c]);
 	}
 
+	/*
+	 * The LEDs of the devices a camera found at this exposure, in every camera: a camera that didn't find the device
+	 * itself leaves them free, and to the search they're blobs like any other (in the 21:18 replay its slowest
+	 * exposures had 7-12 free blobs per camera, the user's two-handed-grip session 0.1-6.5 not the other device's).
+	 * Claimed in the slot's copies only; the samples pushed on acceptance get the cameras' own blobs.
+	 */
+	std::vector<std::vector<t_blob>> camera_blobs(ncam);
+	for (size_t c = 0; c < ncam; c++) {
+		camera_blobs[c] = slot.entries[c].blobs;
+	}
+	{
+		std::vector<MultiCameraMatch> claim;
+		for (std::unique_ptr<Device> &device_ptr : this->devices) {
+			Device *other = device_ptr.get();
+			if (!other->enabled.load()) {
+				continue;
+			}
+			std::optional<xrt_pose> found_at;
+			for (const auto &e : slot.entries) {
+				for (const auto &d : e.devices) {
+					if (d.id == other->id && d.Tcv_world_device_found.has_value() && !found_at.has_value()) {
+						found_at = d.Tcv_world_device_found;
+					}
+				}
+			}
+			if (!found_at.has_value()) {
+				continue;
+			}
+			for (size_t c = 0; c < ncam; c++) {
+				xrt_pose Tcv_cam_device;
+				math_pose_transform(&Tcv_cam_world[c], &found_at.value(), &Tcv_cam_device);
+				multi_camera_match(slot.entries[c].camera, slot.entries[c].blobs, other, Tcv_cam_device, 1.5f, 4.0f,
+				                   claim);
+				for (const auto &m : claim) {
+					slot.entries[c].blobs[m.blob].matched_device_id = other->id;
+				}
+			}
+		}
+	}
+
 	for (std::unique_ptr<Device> &device_ptr : this->devices) {
 		Device *device = device_ptr.get();
 		if (!device->enabled.load()) {
@@ -2225,100 +2704,200 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 		if (found) {
 			continue;
 		}
-		if (!prior.has_value()) {
-			CT_DEBUG(this, "Multi-camera: device %d not found and without a prediction at %" PRId64, device->id, ts);
-			continue;
+		xrt_pose Tcv_world_device = XRT_POSE_IDENTITY;
+		xrt_pose Tcv_world_device_prior = XRT_POSE_IDENTITY;
+		if (prior.has_value()) {
+			math_pose_convert_from_opencv(&prior.value(), &Tcv_world_device);
+			Tcv_world_device_prior = Tcv_world_device;
 		}
-
-		xrt_pose Tcv_world_device;
-		math_pose_convert_from_opencv(&prior.value(), &Tcv_world_device);
-		const xrt_pose Tcv_world_device_prior = Tcv_world_device;
 
 		/*
-		 * Match from the prediction (loose: it can be a few pixels off), solve from all cameras, match again from
-		 * the solved pose (tight, as the single-camera matching), solve again; then drop what still doesn't fit and
-		 * solve once more.
+		 * One refinement from a start pose: match (loose from the prediction, which can be a few pixels off; tight
+		 * from a search pose, which puts its LEDs within that already), solve from all cameras, match again from the
+		 * solved pose (tight, as the single-camera matching), solve again; then drop what still doesn't fit and solve
+		 * once more. Then the acceptance: the fit, and from the prediction the prior snap's limits (good snaps stayed
+		 * within 2 cm / 6.7 deg, p90); a pose from the search doesn't come from the prediction, the other cameras' LEDs
+		 * check it instead, and it needs kMultiCameraSearchMinLeds of them.
 		 */
-		std::vector<std::vector<MultiCameraMatch>> matches(ncam);
-		std::vector<optimizer::MultiCameraObservation> obs;
-		std::vector<std::pair<size_t, size_t>> obs_src; // camera, index into its matches
-		std::vector<float> residuals;
-		bool ok = false;
-		size_t cams_used = 0;
-		for (int pass = 0; pass < 3; pass++) {
-			obs.clear();
-			obs_src.clear();
-			cams_used = 0;
-			for (size_t c = 0; c < ncam; c++) {
-				xrt_pose Tcv_cam_device;
-				math_pose_transform(&Tcv_cam_world[c], &Tcv_world_device, &Tcv_cam_device);
-				if (pass == 0) {
-					multi_camera_match(slot.entries[c].camera, slot.entries[c].blobs, device, Tcv_cam_device,
-					                   2.0f, 8.0f, matches[c]);
-				} else if (pass == 1) {
-					multi_camera_match(slot.entries[c].camera, slot.entries[c].blobs, device, Tcv_cam_device,
-					                   1.5f, 4.0f, matches[c]);
+		struct Refined
+		{
+			bool ok = false;
+			xrt_pose Tcv_world_device = XRT_POSE_IDENTITY;
+			std::vector<std::vector<MultiCameraMatch>> matches;
+			size_t leds = 0;
+			size_t cams_used = 0;
+			float sq = 0.0f;
+			float rms = 0.0f;
+			float rot_deg = 0.0f;
+		};
+		const auto refine = [&](const xrt_pose &start, bool from_search) {
+			Refined r;
+			r.Tcv_world_device = start;
+			r.matches.resize(ncam);
+			std::vector<optimizer::MultiCameraObservation> obs;
+			std::vector<std::pair<size_t, size_t>> obs_src; // camera, index into its matches
+			std::vector<float> residuals;
+			for (int pass = 0; pass < 3; pass++) {
+				obs.clear();
+				obs_src.clear();
+				r.cams_used = 0;
+				for (size_t c = 0; c < ncam; c++) {
+					xrt_pose Tcv_cam_device;
+					math_pose_transform(&Tcv_cam_world[c], &r.Tcv_world_device, &Tcv_cam_device);
+					if (pass == 0 && !from_search) {
+						multi_camera_match(slot.entries[c].camera, slot.entries[c].blobs, device,
+						                   Tcv_cam_device, 2.0f, 8.0f, r.matches[c]);
+					} else if (pass < 2) {
+						multi_camera_match(slot.entries[c].camera, slot.entries[c].blobs, device,
+						                   Tcv_cam_device, 1.5f, 4.0f, r.matches[c]);
+					}
+					for (size_t m = 0; m < r.matches[c].size(); m++) {
+						const t_blob &b = slot.entries[c].blobs[r.matches[c][m].blob];
+						const t_constellation_tracker_led &led =
+						    device->params.led_model.leds[r.matches[c][m].led];
+						obs.push_back({&slot.entries[c].camera->model,
+						               Tcv_cam_world[c],
+						               {b.center_undistorted.x, b.center_undistorted.y},
+						               {led.position.x, led.position.y, led.position.z}});
+						obs_src.push_back({c, m});
+					}
+					r.cams_used += r.matches[c].empty() ? 0 : 1;
 				}
-				for (size_t m = 0; m < matches[c].size(); m++) {
-					const t_blob &b = slot.entries[c].blobs[matches[c][m].blob];
-					const t_constellation_tracker_led &led = device->params.led_model.leds[matches[c][m].led];
-					obs.push_back({&slot.entries[c].camera->model,
-					               Tcv_cam_world[c],
-					               {b.center_undistorted.x, b.center_undistorted.y},
-					               {led.position.x, led.position.y, led.position.z}});
-					obs_src.push_back({c, m});
+				if (obs.size() < 4 || r.cams_used < 2) {
+					CT_DEBUG(this, "Multi-camera: device %d pass %d: %zu LEDs on %zu cameras, too few%s",
+					         device->id, pass, obs.size(), r.cams_used, from_search ? " (searched)" : "");
+					return r;
 				}
-				cams_used += matches[c].empty() ? 0 : 1;
+				xrt_pose solved;
+				if (!optimizer::optimizePoseMultiCamera(this->log_level, obs, r.Tcv_world_device, solved,
+				                                        residuals)) {
+					return r;
+				}
+				r.Tcv_world_device = solved;
+				if (pass == 1) {
+					// Drop the matches that don't fit the solved pose before the last solve.
+					std::vector<std::vector<MultiCameraMatch>> kept(ncam);
+					for (size_t i = 0; i < obs.size(); i++) {
+						if (residuals[i] <= kMultiCameraOutlierPx) {
+							kept[obs_src[i].first].push_back(
+							    r.matches[obs_src[i].first][obs_src[i].second]);
+						}
+					}
+					r.matches = std::move(kept);
+				}
 			}
-			if (obs.size() < 4 || cams_used < 2) {
-				CT_DEBUG(this, "Multi-camera: device %d pass %d: %zu LEDs on %zu cameras, too few", device->id, pass,
-				         obs.size(), cams_used);
-				ok = false;
-				break;
+			float worst = 0.0f;
+			for (float res : residuals) {
+				r.sq += res * res;
+				worst = fmaxf(worst, res);
 			}
-			xrt_pose solved;
-			if (!optimizer::optimizePoseMultiCamera(this->log_level, obs, Tcv_world_device, solved, residuals)) {
-				ok = false;
-				break;
+			r.leds = obs.size();
+			r.rms = sqrtf(r.sq / (float)residuals.size());
+			xrt_vec3 d = r.Tcv_world_device.position;
+			math_vec3_subtract(&Tcv_world_device_prior.position, &d);
+			xrt_quat inv, dq;
+			math_quat_invert(&Tcv_world_device_prior.orientation, &inv);
+			math_quat_rotate(&inv, &r.Tcv_world_device.orientation, &dq);
+			const float rot_deg = RAD_TO_DEG(2.0f * acosf(fminf(1.0f, fabsf(dq.w))));
+			r.rot_deg = rot_deg;
+			const bool off_prior =
+			    from_search
+			        ? rot_deg > (obs.size() > (size_t)kMultiCameraSearchMinLeds ? kMultiCameraSearchMaxTurnDeg
+			                                                                         : kMultiCameraSearchMaxTurnFewDeg)
+			        : (m_vec3_len(d) > debug_get_float_option_constellation_tracker_prior_snap_max_m() ||
+			           rot_deg > debug_get_float_option_constellation_tracker_prior_snap_max_deg());
+			if (worst > kMultiCameraMaxResidualPx || r.rms > kMultiCameraMaxRmsPx || off_prior ||
+			    (from_search && r.leds < (size_t)kMultiCameraSearchMinLeds)) {
+				CT_DEBUG(this,
+				         "Multi-camera solve for device %d at %" PRId64 " turned down: %zu LEDs on %zu cameras, "
+				         "rms %.2f px, worst %.2f px, %.3f m %.1f deg from the prediction%s",
+				         device->id, ts, r.leds, r.cams_used, r.rms, worst, m_vec3_len(d), rot_deg,
+				         from_search ? " (searched)" : "");
+				return r;
 			}
-			Tcv_world_device = solved;
-			ok = true;
-			if (pass == 1) {
-				// Drop the matches that don't fit the solved pose before the last solve.
-				std::vector<std::vector<MultiCameraMatch>> kept(ncam);
-				for (size_t i = 0; i < obs.size(); i++) {
-					if (residuals[i] <= kMultiCameraOutlierPx) {
-						kept[obs_src[i].first].push_back(matches[obs_src[i].first][obs_src[i].second]);
+			r.ok = true;
+			return r;
+		};
+
+		/*
+		 * From the prediction first; from the search (multi_camera_search) when that fails. Not without a
+		 * prediction: the search's poses are checked against its orientation, and without that the mirror-image
+		 * fit onto the other controller's LEDs gets through (the 2026-11-19 replays, before either controller's
+		 * first fix: the left controller put onto the right one at 1 cm, and the right onto the left).
+		 */
+		if (!prior.has_value()) {
+			continue;
+		}
+		Refined best = refine(Tcv_world_device_prior, false);
+		bool from_search = false;
+		if (!best.ok) {
+			xrt_quat q_imu;
+			bool up_known = false;
+			xrt_vec3 imu_up_in_device;
+			const bool have_up = this->gravity_gate_deg > 0.0f && device->device->get_imu_orientation != NULL &&
+			                     device->device->get_imu_orientation(device->device, ts, &q_imu, &up_known) &&
+			                     up_known;
+			if (have_up) {
+				imu_up_in_device = device->imuUpInDevice(q_imu);
+			}
+			const int64_t search_start_ns = os_monotonic_get_ns();
+			std::vector<MultiCameraHypothesis> hyps;
+			uint32_t candidates = 0;
+			const char *why = "";
+			multi_camera_search(slot.entries, Tcv_cam_world, device, Tcv_world_device_prior,
+			                    have_up ? &imu_up_in_device : nullptr,
+			                    DEG_TO_RAD(this->gravity_gate_deg), hyps, candidates, why);
+			const int64_t searched_ns = os_monotonic_get_ns();
+			/*
+			 * The search scores its candidates by a loose match (the single-camera tolerance, up to 1.5x an LED's
+			 * size), which a wrong pose passes too: in the 21:18 replay most of its best candidates left the anchor's
+			 * LEDs at ~1 px and the other cameras' at 5-15 px once solved together. So the best few distinct ones are
+			 * refined, and the best that passes is taken, unless a different pose passes as well.
+			 */
+			std::vector<Refined> passed;
+			for (size_t h = 0; h < hyps.size() && h < kMultiCameraSearchRefine; h++) {
+				Refined r = refine(hyps[h].Tcv_world_device, true);
+				if (!r.ok) {
+					continue;
+				}
+				bool same = false;
+				for (auto &p : passed) {
+					if (multi_camera_same_pose(p.Tcv_world_device, r.Tcv_world_device)) {
+						if (r.leds > p.leds || (r.leds == p.leds && r.rms < p.rms)) {
+							p = std::move(r);
+						}
+						same = true;
+						break;
 					}
 				}
-				matches = std::move(kept);
+				if (!same) {
+					passed.push_back(std::move(r));
+				}
+			}
+			std::sort(passed.begin(), passed.end(), [](const Refined &x, const Refined &y) {
+				return x.leds != y.leds ? x.leds > y.leds : x.rms < y.rms;
+			});
+			const bool ambiguous = passed.size() > 1 && passed[1].leds >= passed[0].leds;
+			CT_DEBUG(this,
+			         "Multi-camera search for device %d at %" PRId64 ": %u candidates, %zu distinct, %zu refined "
+			         "passed%s (%" PRId64 " + %" PRId64 " us)%s%s",
+			         device->id, ts, candidates, hyps.size(), passed.size(), ambiguous ? ", ambiguous" : "",
+			         (searched_ns - search_start_ns) / 1000, (os_monotonic_get_ns() - searched_ns) / 1000,
+			         hyps.empty() ? ": " : "", why);
+			if (!passed.empty() && !ambiguous) {
+				best = std::move(passed[0]);
+				from_search = true;
 			}
 		}
-		if (!ok) {
+		if (!best.ok) {
 			continue;
 		}
-		float sq = 0.0f, worst = 0.0f;
-		for (float r : residuals) {
-			sq += r * r;
-			worst = fmaxf(worst, r);
-		}
-		const float rms = sqrtf(sq / (float)residuals.size());
-		// Within the prior snap's limits of the prediction (good snaps stayed within 2 cm / 6.7 deg, p90).
-		xrt_vec3 d = Tcv_world_device.position;
-		math_vec3_subtract(&Tcv_world_device_prior.position, &d);
-		xrt_quat inv, dq;
-		math_quat_invert(&Tcv_world_device_prior.orientation, &inv);
-		math_quat_rotate(&inv, &Tcv_world_device.orientation, &dq);
-		const float rot_deg = RAD_TO_DEG(2.0f * acosf(fminf(1.0f, fabsf(dq.w))));
-		if (worst > kMultiCameraMaxResidualPx || rms > kMultiCameraMaxRmsPx ||
-		    m_vec3_len(d) > debug_get_float_option_constellation_tracker_prior_snap_max_m() ||
-		    rot_deg > debug_get_float_option_constellation_tracker_prior_snap_max_deg()) {
-			CT_DEBUG(this,
-			         "Multi-camera solve for device %d at %" PRId64 " turned down: %zu LEDs on %zu cameras, rms %.2f "
-			         "px, worst %.2f px, %.3f m %.1f deg from the prediction",
-			         device->id, ts, obs.size(), cams_used, rms, worst, m_vec3_len(d), rot_deg);
-			continue;
-		}
+		Tcv_world_device = best.Tcv_world_device;
+		std::vector<std::vector<MultiCameraMatch>> &matches = best.matches;
+		const size_t cams_used = best.cams_used;
+		const float sq = best.sq;
+		const float rms = best.rms;
+		const size_t nleds = best.leds;
 
 		xrt_pose Txr_world_device;
 		math_pose_convert_from_opencv(&Tcv_world_device, &Txr_world_device);
@@ -2353,8 +2932,8 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 			cs->id = e.id;
 			cs->sequence_id = e.sequence_id;
 			cs->timestamp_ns = ts;
-			cs->blob_count = (uint32_t)std::min<size_t>(e.blobs.size(), XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME);
-			std::copy(e.blobs.begin(), e.blobs.begin() + cs->blob_count, cs->blobs);
+			cs->blob_count = (uint32_t)std::min<size_t>(camera_blobs[c].size(), XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME);
+			std::copy(camera_blobs[c].begin(), camera_blobs[c].begin() + cs->blob_count, cs->blobs);
 			for (uint32_t b = 0; b < cs->blob_count; b++) {
 				if (cs->blobs[b].matched_device_id == device->id) {
 					cs->blobs[b].matched_device_id = XRT_CONSTELLATION_INVALID_DEVICE_ID;
@@ -2387,6 +2966,10 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 			if (c == primary) {
 				Tcv_cam_device_primary = Tcv_cam_device;
 			}
+			// The LEDs are this device's for the rest of this exposure: another device's solve can't take them.
+			for (const auto &m : matches[c]) {
+				e.blobs[m.blob].matched_device_id = device->id;
+			}
 			DeviceState &ds = cs->putDeviceState(device->id);
 			ds.Txr_world_device_prior = prior;
 			ds.found_pose = FoundDevicePose{
@@ -2401,8 +2984,8 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 		}
 		out.average_brightness = nbright > 0 ? brightness / (float)nbright : 0.0f;
 		out.metrics = {
-		    .matched_blob_count = (uint32_t)obs.size(),
-		    .visible_led_count = (uint32_t)obs.size(),
+		    .matched_blob_count = (uint32_t)nleds,
+		    .visible_led_count = (uint32_t)nleds,
 		    .reprojection_error = rms,
 		};
 		t_constellation_tracker_device_push_sample(device->device, &out);
@@ -2412,16 +2995,19 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 			device->locked_data.last_known_pose = DeviceLastPose(Txr_world_device, Tcv_cam_device_primary, ts);
 		}
 		pose_metrics score = {};
-		score.matched_blobs = (uint32_t)obs.size();
-		score.visible_leds = (uint32_t)obs.size();
+		score.matched_blobs = (uint32_t)nleds;
+		score.visible_leds = (uint32_t)nleds;
 		score.reprojection_error = sq;
 		loss_note_accepted(this, device, slot.entries[primary].camera_index, score, true, ts);
 		diag_dev_inc(this, device->id, &TrackerDiag::Dev::accepted);
 		diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera);
+		if (from_search) {
+			diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera_search);
+		}
 		CT_DEBUG(this,
-		         "Multi-camera solve for device %d at %" PRId64 ": %zu LEDs on %zu cameras, rms %.2f px, %.3f m %.1f "
-		         "deg from the prediction",
-		         device->id, ts, obs.size(), cams_used, rms, m_vec3_len(d), rot_deg);
+		         "Multi-camera solve for device %d at %" PRId64 ": %zu LEDs on %zu cameras, rms %.2f px, %.1f deg from "
+		         "the prediction%s",
+		         device->id, ts, nleds, cams_used, rms, best.rot_deg, from_search ? " (searched)" : "");
 	}
 }
 
