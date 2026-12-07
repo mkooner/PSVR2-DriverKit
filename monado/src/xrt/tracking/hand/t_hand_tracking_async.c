@@ -81,6 +81,7 @@ static void *
 ht_async_mainloop(void *ptr)
 {
 	U_TRACE_SET_THREAD_NAME("Hand Tracking: Async");
+	os_thread_name_self("HT async");
 
 	struct ht_async_impl *hta = (struct ht_async_impl *)ptr;
 

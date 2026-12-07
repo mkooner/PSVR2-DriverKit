@@ -46,6 +46,7 @@ static void *
 recorder_thread(void *ptr)
 {
 	struct psvr2_camera_recorder *rec = (struct psvr2_camera_recorder *)ptr;
+	os_thread_name_self("PSVR2 cam rec");
 	os_thread_helper_lock(&rec->thread);
 	for (;;) {
 		struct recorder_slot *slot = &rec->slots[rec->read_index];

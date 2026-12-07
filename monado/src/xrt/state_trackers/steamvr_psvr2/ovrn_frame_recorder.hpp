@@ -138,6 +138,7 @@ private:
 	void
 	writerLoop()
 	{
+		pthread_setname_np(pthread_self(), "OVRN frame rec");
 		// Idle priority: the writer only runs when nothing else wants the CPU.
 		struct sched_param sp = {};
 		pthread_setschedparam(pthread_self(), SCHED_IDLE, &sp);

@@ -42,6 +42,7 @@
 #include "ovrn_log.hpp"
 #include "ovrn_steamvr_internal.hpp"
 
+#include <pthread.h>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -470,6 +471,7 @@ private:
 	void
 	loop()
 	{
+		pthread_setname_np(pthread_self(), "OVRN room mesh");
 		bool on = false;
 		std::chrono::steady_clock::time_point started;
 		int shown = -1;

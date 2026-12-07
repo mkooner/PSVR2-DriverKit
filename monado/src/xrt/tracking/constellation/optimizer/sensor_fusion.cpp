@@ -1142,6 +1142,11 @@ extern "C" void *
 thread_runner(void *ptr)
 {
 	SensorFusion *fusion = static_cast<SensorFusion *>(ptr);
+	{
+		char name[16];
+		snprintf(name, sizeof(name), "CT fusion %d", (int)fusion->device.id);
+		os_thread_name_self(name);
+	}
 
 	std::vector<constellation::CameraSample> pending;
 	// Reserve the maximum amount of samples up front, so we don't keep allocating over time

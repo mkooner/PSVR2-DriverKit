@@ -17,7 +17,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#include <pthread.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -124,6 +126,16 @@ constexpr double kMaxReprojPx = 12.0;
 #define OVRN_RELOC_MAP_RATE 6.0
 #endif
 constexpr double kMapRate = OVRN_RELOC_MAP_RATE;
+/*!
+ * Pose B is the headset's own tracking frame, which restarts when the headset's tracking resets (the driver carries the
+ * head pose over those, so games and the pose link's head side don't jump; pose B does). A step of B faster than a head
+ * moves is a new frame: this session's map points and the pose link start over, or they mix the two frames. 2026-12-04
+ * 00:57: five resets in the first 14 s (0.34-0.73 m steps, the headset lying unworn) put the session's map together
+ * across them; the pose link went from 0.4 cm (good) to 46 cm, and that map, saved with the playspace drawn then,
+ * replaced the working one (250,000 points, located in most sessions) with 96,780 points nothing located against in
+ * any session after it.
+ */
+constexpr double kFrameResetM = 0.25, kFrameResetMps = 2.5;
 //! Map files: version 1 raw SIFT descriptors, version 2 RootSIFT (x255).
 constexpr char kMagic1[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '1'};
 constexpr char kMagic[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '2'};
@@ -241,6 +253,7 @@ struct Packet
 	M3 K;
 	M4 B;
 	std::vector<uint8_t> img;
+	uint32_t frame = 0; //!< pose B's frame (see kFrameResetM): packets of different frames don't mix
 };
 
 struct Key
@@ -267,6 +280,18 @@ public:
 	Impl(std::string path, HeadAt head, Recognised done)
 	    : m_path(std::move(path)), m_head(std::move(head)), m_done(std::move(done))
 	{
+		/*
+		 * OpenCV single-threaded in the SteamVR server. Its parallel loops (TBB here) spread each picture's SIFT over a
+		 * worker per core: 23 threads at normal priority (the worker's nice +10 doesn't reach them) that spin between
+		 * the many small loops. Measured 2026-12-06: SIFT(3000) on a 640x640 picture took 21.6 ms but 289 ms of CPU
+		 * with OpenCV's default threads, 55.6 ms / 55 ms single-threaded; live, room recognition looking for the room
+		 * (10 pictures a second, all session when it doesn't match) cost vrserver 250% of a core and ~90,000 forced
+		 * thread switches a second, beside the game. 55.6 ms still keeps up with the pictures (the worker takes the
+		 * newest). OpenCV's thread count is the process's (its TBB arena ignores the caller's), so this covers the
+		 * hand tracking too: replayed (camera-20261128-233422), it processed all 1652 of 1652 frames either way, tracked
+		 * the same and used 3.72 instead of 3.79 cores (its work is in its own inference threads, not OpenCV's loops).
+		 */
+		cv::setNumThreads(1);
 		m_sift = cv::SIFT::create(OVRN_RELOC_FEATURES);
 #ifndef OVRN_RELOC_LOG_STDERR
 		// ovrd_log's handle is per file (static in ovrn_room_log.hpp): this file's own, or its lines go nowhere.
@@ -311,6 +336,23 @@ public:
 		if (std::abs(p.K(0, 0)) < 1 || !std::isfinite(p.B(0, 0))) {
 			return;
 		}
+		// Every packet comes through here in order (the worker takes only the newest): a reset of pose B's frame.
+		if (m_push_have_prev && host_ns > m_push_prev_ns) {
+			const double dt = (double)(host_ns - m_push_prev_ns) / 1e9;
+			const double step = cv::norm(pos(p.B) - pos(m_push_prev_B));
+			if (dt < 0.5 && step > kFrameResetM && step / dt > kFrameResetMps) {
+				std::lock_guard<std::mutex> lock(m_pairs_mutex);
+				m_pairs.clear();
+				m_frame.fetch_add(1);
+				RLOG("Room recognition: the headset's tracking frame reset (pose B moved %.2f m in %.0f ms): this "
+				     "session's map and headset pose link start over\n",
+				     step, dt * 1000);
+			}
+		}
+		m_push_have_prev = true;
+		m_push_prev_B = p.B;
+		m_push_prev_ns = host_ns;
+		p.frame = m_frame.load();
 		// The head pose now, while it's in the history (the worker may be busy for a while).
 		xrt_pose h;
 		if (m_head && m_head(host_ns - kLagNs, &h)) {
@@ -370,6 +412,12 @@ private:
 
 	std::mutex m_pairs_mutex;
 	std::vector<std::pair<M4, M4>> m_pairs; //!< (B, head) for S
+	std::atomic<uint32_t> m_frame{0}; //!< pose B's frame, counted up at each reset
+
+	// push() only (the caller's thread).
+	bool m_push_have_prev = false;
+	M4 m_push_prev_B;
+	int64_t m_push_prev_ns = 0;
 
 	// Worker thread only.
 	bool m_have_prev = false;
@@ -380,6 +428,8 @@ private:
 	std::vector<cv::Point3f> m_points; //!< this session's map, B frame
 	cv::Mat m_point_desc;              //!< CV_32F, one row a point
 	bool m_S_ok = false;
+	bool m_S_last_ok = false; //!< the latest fit's verdict (m_S_ok stays once it was good)
+	uint32_t m_worker_frame = 0;
 	size_t m_S_pairs = 0;
 	bool m_have_answer = false;
 	double m_answer_spread = 99;          //!< yaw spread (deg) of the packets behind the answer
@@ -399,6 +449,7 @@ private:
 	void
 	run()
 	{
+		pthread_setname_np(pthread_self(), "Room recog");
 		setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10); // below the pose and frame threads
 		while (true) {
 			Packet p;
@@ -461,6 +512,18 @@ private:
 	void
 	handle(const Packet &p)
 	{
+		if (p.frame != m_worker_frame) {
+			// A new pose B frame (see kFrameResetM): what this session built in the old one doesn't fit the new one.
+			m_worker_frame = p.frame;
+			m_points.clear();
+			m_point_desc.release();
+			m_recent.clear();
+			m_located.clear();
+			m_S_ok = false;
+			m_S_last_ok = false;
+			m_pairs_at_fit = 0;
+			m_have_prev = false;
+		}
 		fit_S(false);
 		bool slow = false;
 		if (m_have_prev) {
@@ -670,6 +733,7 @@ private:
 			m_S = make(SR, V3(x[0], x[1], x[2]));
 		}
 		m_S_ok = ok || m_S_ok;
+		m_S_last_ok = ok;
 	}
 
 	void
@@ -964,9 +1028,20 @@ private:
 	void
 	write_map(const ovrd_room_transform &raw_from_saved, bool merge)
 	{
-		if (!m_S_ok || m_points.empty()) {
+		/*
+		 * The latest fit, not whether it was ever good: the points are placed with S, and a link gone bad since (46 cm
+		 * at the 2026-12-04 00:57 save) leaves them where they weren't.
+		 */
+		if (!m_S_last_ok || m_points.empty()) {
 			RLOG("Room recognition: room map NOT saved (%s)\n",
-			         !m_S_ok ? "the headset pose link isn't there yet" : "no map points yet: look around the room");
+			         !m_S_last_ok ? "the headset pose link isn't good" : "no map points yet: look around the room");
+			if (!merge && m_map_loaded) {
+				// A new playspace was saved: the old map's frame isn't the new playspace's, it would misplace it.
+				const std::string stale = m_path + ".stale";
+				const bool moved = rename(m_path.c_str(), stale.c_str()) == 0;
+				RLOG("Room recognition: the old room map %s (it doesn't belong to the new playspace) %s\n",
+				     moved ? "moved aside to" : "could NOT be moved aside to", stale.c_str());
+			}
 			return;
 		}
 		// B frame -> tracking frame (S) -> saved frame (inverse of raw_from_saved).

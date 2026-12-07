@@ -53,6 +53,7 @@
 #include "xrt/xrt_frame.h"
 #include "util/u_builder_search.h"
 #include "xrt/xrt_prober.h"
+#include <pthread.h>
 #include <chrono>
 #include <condition_variable>
 #include <thread>
@@ -1585,6 +1586,7 @@ private:
 	void
 	hotplugLoop()
 	{
+		pthread_setname_np(pthread_self(), "OVRN hotplug");
 		std::unique_lock<std::mutex> l(m_hpMutex);
 		while (!m_hpQuit) {
 			m_hpCv.wait_for(l, std::chrono::seconds(2), [&] { return m_hpQuit; });
