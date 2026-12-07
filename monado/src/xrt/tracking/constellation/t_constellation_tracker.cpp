@@ -11,6 +11,7 @@
 #include "xrt/xrt_defines.h"
 
 #include "util/u_time.h"
+#include "util/u_file.h"
 
 #include "tracking/t_euroc_recorder.h"
 
@@ -101,6 +102,14 @@ DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_prior_snap_radius_px, "T_CONST
 //! Run the prior-seeded shallow correspondence search in the fast path when the prior itself didn't match.
 DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_fast_prior_search, "T_CONSTELLATION_FAST_PRIOR_SEARCH", false)
 DEBUG_GET_ONCE_OPTION(constellation_tracker_data_recorder_output, "CONSTELLATION_TRACKER_DATA_RECORDER_OUTPUT", "")
+//! Head camera calibration (head_rig_calibration.hpp): on (it measures a headset without a calibration by itself, once,
+//! and uses the saved one); recalibrate (DriverKit's "Recalibrate cameras": measure again); where its per-unit file
+//! goes (default: Monado's config directory), and how much time (seconds of 3 s blocks with data, across sessions) it
+//! needs before a fit.
+DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_head_calib, "T_CONSTELLATION_HEAD_CALIB", true)
+DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_head_calib_recalibrate, "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", false)
+DEBUG_GET_ONCE_OPTION(constellation_tracker_head_calib_dir, "T_CONSTELLATION_HEAD_CALIB_DIR", "")
+DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_head_calib_min_s, "T_CONSTELLATION_HEAD_CALIB_MIN_S", 180)
 
 // Unconditionally present to allow warning that the feature is not enabled.
 DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_enable_rerun, "CONSTELLATION_TRACKER_RERUN_ENABLE", false)
@@ -172,6 +181,7 @@ diag_maybe_report(ConstellationTracker *tracker)
 		TrackerDiag::Dev &d = g.dev[i];
 		const uint64_t searches = d.slow_searches.exchange(0, std::memory_order_relaxed);
 		const uint64_t found = d.slow_found.exchange(0, std::memory_order_relaxed);
+		const uint64_t unique = d.slow_unique.exchange(0, std::memory_order_relaxed);
 		const uint64_t fast = d.fast_found.exchange(0, std::memory_order_relaxed);
 		const uint64_t refine = d.refine_failed.exchange(0, std::memory_order_relaxed);
 		const uint64_t up = d.rejected_up.exchange(0, std::memory_order_relaxed);
@@ -181,11 +191,12 @@ diag_maybe_report(ConstellationTracker *tracker)
 		const uint64_t multi_search = d.multi_camera_search.exchange(0, std::memory_order_relaxed);
 		const uint64_t multi_two = d.multi_camera_two_light.exchange(0, std::memory_order_relaxed);
 		CT_INFO(tracker,
-		        "Tracker report device %d: searches %" PRIu64 " found %" PRIu64 ", fast path %" PRIu64
+		        "Tracker report device %d: searches %" PRIu64 " found %" PRIu64 " (%" PRIu64
+		        " by the gyro's rotation), fast path %" PRIu64
 		        ", refinement failed %" PRIu64 ", rejected by IMU up %" PRIu64 " / gyro %" PRIu64
 		        ", accepted %" PRIu64 " (multi-camera %" PRIu64 ", %" PRIu64 " of them searched, %" PRIu64
 		        " from 2-3 lights)",
-		        i, searches, found, fast, refine, up, gyro, accepted, multi, multi_search, multi_two);
+		        i, searches, found, unique, fast, refine, up, gyro, accepted, multi, multi_search, multi_two);
 	}
 }
 
@@ -234,11 +245,12 @@ loss_log_progress(ConstellationTracker *tracker, Device *device, int64_t now_ns,
 	        "; candidates turned down: out of range %" PRIu64 ", gravity %" PRIu64 ", IMU up %" PRIu64
 	        ", no LEDs in view %" PRIu64 ", too few LEDs %" PRIu64 ", poor fit %" PRIu64
 	        ", extra blobs in its area %" PRIu64 ", off the prediction %" PRIu64 ", other %" PRIu64
-	        " (refined and judged again %" PRIu64 ", passed %" PRIu64 "); closest: %s",
+	        " (refined and judged again %" PRIu64 ", passed %" PRIu64 "; taken by the gyro's rotation %" PRIu64
+	        ", ambiguous %" PRIu64 "); closest: %s",
 	        device->id, what, (double)(now_ns - l.since_ns) / (double)U_TIME_1S_IN_NS, n > 0 ? cams : "none",
 	        l.unsynced_skips, l.no_prior, l.rej_range, l.rej_gravity, l.rej_imu_up, l.rej_no_leds,
 	        l.miss[CS_MISS_FEW_LEDS], l.miss[CS_MISS_ERROR], l.miss[CS_MISS_EXTRA_BLOBS], l.miss[CS_MISS_OFF_PRIOR],
-	        l.miss[CS_MISS_OTHER], l.refine_tried, l.refine_good, best);
+	        l.miss[CS_MISS_OTHER], l.refine_tried, l.refine_good, l.unique_accepted, l.unique_ambiguous, best);
 	l.last_log_ns = now_ns;
 }
 
@@ -309,6 +321,8 @@ loss_note_search(ConstellationTracker *tracker,
 	l.rej_no_leds += d.rej_no_leds;
 	l.refine_tried += d.refine_tried;
 	l.refine_good += d.refine_good;
+	l.unique_accepted += d.unique_accepted;
+	l.unique_ambiguous += d.unique_ambiguous;
 	for (int i = 0; i < CS_MISS_COUNT; i++) {
 		l.miss[i] += d.miss[i];
 	}
@@ -557,8 +571,39 @@ CameraSample::CameraSample(t_blob_observation &blobservation, Camera *camera)
 	memcpy(blobs, blobservation.blobs, sizeof(t_blob) * num_blobs);
 	this->blob_count = num_blobs;
 
+	/*
+	 * The head camera calibration's lens scale (projection u = scale * fx * x / z + cx): the blobs move to where the
+	 * tracker's unscaled model projects, here where they enter, so every path sees the same.
+	 */
+	this->lens_scale = camera->lens_scale.load(std::memory_order_relaxed);
+	if (this->lens_scale != 1.0f) {
+		const float k = 1.0f / this->lens_scale;
+		const float cx = camera->model.calib_pinhole.cx, cy = camera->model.calib_pinhole.cy;
+		this->lens_cx = cx;
+		this->lens_cy = cy;
+		for (uint32_t i = 0; i < num_blobs; i++) {
+			blobs[i].center_undistorted.x = (blobs[i].center_undistorted.x - cx) * k + cx;
+			blobs[i].center_undistorted.y = (blobs[i].center_undistorted.y - cy) * k + cy;
+			// The ray keeps its own z (blobwatch: z = 1): scaling x and y scales x/z, y/z.
+			blobs[i].center_homogenized.x *= k;
+			blobs[i].center_homogenized.y *= k;
+		}
+	}
+
 	// Get the camera pose
 	this->Txr_world_cam = camera->getWorldPose(blobservation.timestamp_ns);
+	if (this->Txr_world_cam.has_value()) {
+		xrt_pose Txr_origin_cam;
+		{
+			std::unique_lock<os::Mutex> lock(camera->processing_lock);
+			Txr_origin_cam = camera->locked_data.Txr_origin_cam;
+		}
+		xrt_pose inv, Txr_world_origin, factory;
+		math_pose_invert(&Txr_origin_cam, &inv);
+		math_pose_transform(&this->Txr_world_cam.value(), &inv, &Txr_world_origin);
+		math_pose_transform(&Txr_world_origin, &camera->Txr_origin_cam_factory, &factory);
+		this->Txr_world_cam_factory = factory;
+	}
 
 	this->device_states = {};
 	this->device_count = 0;
@@ -637,6 +682,7 @@ Camera::Camera(ConstellationTracker *tracker,
 	    .Txr_origin_cam = camera_params.pose_in_origin,
 	    .has_concrete_pose = camera_params.has_concrete_pose,
 	};
+	this->Txr_origin_cam_factory = camera_params.pose_in_origin;
 
 	this->slow_processing_thread_data.cs = correspondence_search_new(log_level_ptr, &this->model);
 	this->fast_processing_thread_data.cs = correspondence_search_new(log_level_ptr, &this->model);
@@ -1142,6 +1188,7 @@ Camera::handleStepComplete(CameraSample &sample)
 #endif
 
 	// Both callers hold `tracker->device_lock`, which is what lets this resolve the sample's devices.
+	tracker->headRigCollect(sample);
 	tracker->rig_calibration->pushCameraSample(tracker, sample);
 
 	if (!tracker->checkSensorCalibration()) {
@@ -1409,6 +1456,9 @@ Camera::processSampleSlow(CameraSample &sample)
 			}
 			if (found_pose) {
 				diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::slow_found);
+				if (data.cs->diag.unique_accepted > 0) {
+					diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::slow_unique);
+				}
 				const auto solve_type = shallow ? CONSTELLATION_SOLVE_TYPE_SHALLOW_CORRESPONDENCE_SEARCH
 				                                : CONSTELLATION_SOLVE_TYPE_DEEP_CORRESPONDENCE_SEARCH;
 
@@ -3634,7 +3684,139 @@ ConstellationTracker::ConstellationTracker(t_constellation_tracker_params *param
 		}
 	}
 
+	/*
+	 * Head camera calibration: the first mosaic, if its cameras ride on a moving origin with concrete poses (a
+	 * headset's), calibrated against each other. A correction saved for this unit applies from the start.
+	 */
+	if (debug_get_bool_option_constellation_tracker_head_calib() && !this->mosaics.empty() &&
+	    this->mosaics[0]->cameras.size() >= 2 && this->mosaics[0]->cameras.size() <= head_rig::kMaxCameras) {
+		auto &mosaic = this->mosaics[0];
+		bool concrete = true;
+		for (auto &camera : mosaic->cameras) {
+			concrete = concrete && camera->locked_data.has_concrete_pose;
+		}
+		if (concrete) {
+			xrt_pose Tcv_origin_cam0, inv0;
+			math_pose_convert_from_opencv(&mosaic->cameras[0]->Txr_origin_cam_factory, &Tcv_origin_cam0);
+			math_pose_invert(&Tcv_origin_cam0, &inv0);
+			std::vector<xrt_pose> factory;
+			std::vector<head_rig::CameraIntrinsics> intr;
+			for (auto &camera : mosaic->cameras) {
+				xrt_pose Tcv_origin_cam, T0c;
+				math_pose_convert_from_opencv(&camera->Txr_origin_cam_factory, &Tcv_origin_cam);
+				math_pose_transform(&inv0, &Tcv_origin_cam, &T0c);
+				factory.push_back(T0c);
+				const auto &k = camera->model.calib_pinhole;
+				intr.push_back({k.fx, k.fy, k.cx, k.cy});
+			}
+			std::string dir = debug_get_option_constellation_tracker_head_calib_dir();
+			if (dir.empty()) {
+				char buf[1024];
+				u_file_get_config_dir(buf, sizeof(buf));
+				dir = buf;
+			}
+			this->head_rig_mosaic = mosaic;
+			this->head_rig = std::make_unique<head_rig::HeadRigCalibration>(
+			    factory, intr, dir,
+			    (int64_t)debug_get_num_option_constellation_tracker_head_calib_min_s() * U_TIME_1S_IN_NS,
+			    this->log_level, debug_get_bool_option_constellation_tracker_head_calib_recalibrate());
+			for (size_t i = 0; i < factory.size(); i++) {
+				const xrt_pose &p = factory[i];
+				CT_INFO(this,
+				        "Head camera calibration: headset's camera %zu in camera 0 (factory): %.2f %.2f %.2f cm, "
+				        "quat %.5f %.5f %.5f %.5f, fx %.3f",
+				        i, p.position.x * 100.0, p.position.y * 100.0, p.position.z * 100.0, p.orientation.x,
+				        p.orientation.y, p.orientation.z, p.orientation.w, intr[i].fx);
+			}
+			const head_rig::Correction c = this->head_rig->current();
+			if (c.valid) {
+				this->applyHeadRig(c);
+			}
+		}
+	}
+
 	CT_DEBUG(this, "Created constellation tracker with %zu mosaics", this->mosaics.size());
+}
+
+void
+ConstellationTracker::applyHeadRig(const head_rig::Correction &c)
+{
+	if (!this->head_rig_mosaic) {
+		return;
+	}
+	auto &cameras = this->head_rig_mosaic->cameras;
+	xrt_pose Tcv_origin_cam0, inv0;
+	math_pose_convert_from_opencv(&cameras[0]->Txr_origin_cam_factory, &Tcv_origin_cam0);
+	math_pose_invert(&Tcv_origin_cam0, &inv0);
+	for (size_t i = 0; i < cameras.size(); i++) {
+		auto &camera = cameras[i];
+		xrt_pose Tcv_origin_cam, T0c, Tcv_new, Txr_new;
+		math_pose_convert_from_opencv(&camera->Txr_origin_cam_factory, &Tcv_origin_cam);
+		math_pose_transform(&inv0, &Tcv_origin_cam, &T0c);
+		const xrt_pose T0c_new = head_rig::corrected_cam0_cam(c, i, T0c);
+		math_pose_transform(&Tcv_origin_cam0, &T0c_new, &Tcv_new);
+		math_pose_convert_from_opencv(&Tcv_new, &Txr_new); // its own inverse: back to OpenXR axes
+		{
+			std::unique_lock<os::Mutex> lock(camera->processing_lock);
+			camera->locked_data.Txr_origin_cam = Txr_new;
+		}
+		camera->lens_scale.store(c.valid ? (float)c.lens[i] : 1.0f, std::memory_order_relaxed);
+		CT_INFO(this, "Head camera calibration: camera %zu turn %.2f %.2f %.2f deg, shift %.1f %.1f %.1f mm, lens %.4f",
+		        i, c.turn[i].x * 180.0 / M_PI, c.turn[i].y * 180.0 / M_PI, c.turn[i].z * 180.0 / M_PI,
+		        c.shift[i].x * 1000.0, c.shift[i].y * 1000.0, c.shift[i].z * 1000.0, c.valid ? c.lens[i] : 1.0);
+	}
+}
+
+void
+ConstellationTracker::headRigCollect(const CameraSample &sample)
+{
+	if (!this->head_rig || sample.mosaic_index != this->head_rig_mosaic->index ||
+	    sample.camera_index >= this->head_rig_mosaic->cameras.size() ||
+	    !this->head_rig->wants(sample.timestamp_ns)) {
+		return;
+	}
+	const Camera &camera = *this->head_rig_mosaic->cameras[sample.camera_index];
+	const float cx = camera.model.calib_pinhole.cx, cy = camera.model.calib_pinhole.cy;
+	for (uint32_t i = 0; i < sample.device_count; i++) {
+		const DeviceState &state = sample.device_states[i];
+		if (!state.found_pose.has_value() || state.found_pose->handled) {
+			continue;
+		}
+		const Device *device = nullptr;
+		for (const auto &d : this->devices) {
+			if (d->id == state.device_id) {
+				device = d.get();
+			}
+		}
+		if (device == nullptr || device->search_model == nullptr) {
+			continue;
+		}
+		const t_constellation_tracker_led_model *leds = device->search_model->led_model;
+		std::vector<head_rig::Observation> obs;
+		for (uint32_t b = 0; b < sample.blob_count; b++) {
+			const t_blob &blob = sample.blobs[b];
+			if (blob.matched_device_id != state.device_id ||
+			    blob.matched_device_led_id == XRT_CONSTELLATION_INVALID_LED_ID) {
+				continue;
+			}
+			for (uint32_t l = 0; l < leds->led_count; l++) {
+				if (leds->leds[l].id == blob.matched_device_led_id) {
+					// Raw pixels: the lens scale this sample's blobs got undone.
+					obs.push_back({(uint8_t)sample.camera_index,
+					               (blob.center_undistorted.x - cx) * sample.lens_scale + cx,
+					               (blob.center_undistorted.y - cy) * sample.lens_scale + cy,
+					               leds->leds[l].position});
+					break;
+				}
+			}
+		}
+		this->head_rig->push(sample.timestamp_ns, (uint8_t)sample.camera_index, (uint8_t)state.device_id,
+		                     state.found_pose->Tcv_cam_device, obs);
+	}
+	head_rig::Correction accepted;
+	if (this->head_rig->takeAccepted(accepted)) {
+		this->applyHeadRig(accepted);
+	}
 }
 
 ConstellationTracker::~ConstellationTracker()
