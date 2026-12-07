@@ -56,15 +56,29 @@ constexpr double kAgreeShiftM = 0.003;
 constexpr double kAgreeLens = 0.005;
 //! At most this many fits a session without settling (then collecting stops until the next session).
 constexpr size_t kMaxFitsPerSession = 8;
-//! The check once settled: exposures in the first 20 ms of every 500 ms (about two a second, every camera of an
-//! exposure alike), a running level over them, and a warning when it stays above twice the settled level (and 1 px
-//! more) for 600 checked frames (about 5 minutes).
+/*!
+ * The check once settled: exposures in the first 20 ms of every 500 ms (every camera of an exposure alike, about six
+ * frames a second), scored in batches the way the fit scores data (device poses solved from all cameras, the rig as
+ * calibrated: each camera's median LED error), so it compares with the level the fit measured per camera when it
+ * settled. A warning when a camera is above both kCheckFactor times its level and kCheckMinRisePx more in
+ * kCheckOverBatches scored batches in a row. Per camera: the front pair sees most LEDs, and in the median over all
+ * cameras a side camera turned by 1 deg barely showed (offline, 2026-12-07, the session's 6000 frames: overall 0.55 ->
+ * 0.6-0.95 px, that camera 1.4-2.7 -> 2.6-9 px).
+ *
+ * (2026-12-07, live: the earlier check took the device pose from one camera and measured the others against it; one
+ * camera's pose is noisy in depth, so that error was 1.2 px median and 2 px at p90 with the cameras calibrated, and
+ * varied with distance and motion; with a one-moment reference of 0.76 px it warned in normal play.)
+ */
 constexpr int64_t kCheckEveryNs = 500 * 1000 * 1000;
 constexpr int64_t kCheckWindowNs = 20 * 1000 * 1000;
-constexpr double kCheckAlpha = 0.02;
-constexpr double kCheckFactor = 2.0;
-constexpr double kCheckMinRisePx = 1.0;
-constexpr size_t kCheckOverFrames = 600;
+constexpr size_t kCheckBatch = 600;
+constexpr double kCheckFactor = 1.5;
+constexpr double kCheckMinRisePx = 0.5;
+constexpr size_t kCheckOverBatches = 2;
+//! A camera is scored in a batch with at least this many LEDs seen.
+constexpr size_t kCheckMinObs = 100;
+//! A saved calibration without the fit's level (older files): it's measured on this many of the saved frames.
+constexpr size_t kLevelFrames = 1500;
 //! Robust loss scale and the error past which an observation is left out after the first solve (pixels).
 constexpr double kHuberPx = 2.0;
 constexpr double kOutlierPx = 8.0;
@@ -180,7 +194,27 @@ struct SolveResult
 	Params params;
 	double median_px{1e9};
 	size_t observations{0};
+	//! Each camera's median error (-1 without observations) and its number of observations.
+	std::array<double, kMaxCameras> camera_median_px{-1.0, -1.0, -1.0, -1.0};
+	std::array<size_t, kMaxCameras> camera_observations{};
 };
+
+//! The level of @p r, a solve with the rig fixed.
+Level
+level_of(const SolveResult &r)
+{
+	Level l;
+	l.all = r.median_px;
+	l.cam = r.camera_median_px;
+	return l;
+}
+
+//! Whether a camera's error in a check batch is well above its level.
+bool
+camera_over(double batch_px, double level_px)
+{
+	return level_px > 0 && batch_px > std::max(kCheckFactor * level_px, level_px + kCheckMinRisePx);
+}
 
 /*!
  * Solve the device poses (and with @p fit_rig the corrections of cameras 1.. and every lens scale) over @p frames;
@@ -273,6 +307,21 @@ solve(const std::vector<Frame> &frames,
 		std::nth_element(errs.begin(), errs.begin() + errs.size() / 2, errs.end());
 		out.median_px = errs[errs.size() / 2];
 	}
+	for (size_t c = 0; c < ncam; c++) {
+		std::vector<double> ce;
+		for (size_t f = 0; f < frames.size(); f++) {
+			for (size_t o = 0; o < frames[f].obs.size(); o++) {
+				if (frames[f].obs[o].camera == c) {
+					ce.push_back(residual(f, o));
+				}
+			}
+		}
+		out.camera_observations[c] = ce.size();
+		if (!ce.empty()) {
+			std::nth_element(ce.begin(), ce.begin() + ce.size() / 2, ce.end());
+			out.camera_median_px[c] = ce[ce.size() / 2];
+		}
+	}
 	return out;
 }
 
@@ -346,7 +395,7 @@ HeadRigCalibration::HeadRigCalibration(const std::vector<xrt_pose> &factory_cam0
 		in_use = Correction{};
 		frames.clear();
 		settled = false;
-		settled_level = -1.0;
+		settled_level = Level{};
 		new_since_fit = 0;
 	}
 	collecting.store(!settled);
@@ -466,49 +515,107 @@ HeadRigCalibration::flushPendingLocked(int64_t now_ns)
 void
 HeadRigCalibration::checkFrameLocked(const Frame &f)
 {
-	if (!in_use.valid) {
+	if (!settled || !in_use.valid) {
 		return;
 	}
-	const Params p = params_of(in_use);
-	std::array<double, 6> pose;
-	const xrt_quat &q = f.T_cam0_device.orientation;
-	const double wxyz[4] = {q.w, q.x, q.y, q.z};
-	ceres::QuaternionToAngleAxis(wxyz, pose.data());
-	pose[3] = f.T_cam0_device.position.x;
-	pose[4] = f.T_cam0_device.position.y;
-	pose[5] = f.T_cam0_device.position.z;
-	std::vector<double> errs;
-	for (const Observation &o : f.obs) {
-		if (o.camera == f.source_camera || o.camera >= factory.size()) {
-			continue;
+	check_batch.push_back(f);
+	if (check_batch.size() < kCheckBatch) {
+		return;
+	}
+	if (fitting.load()) {
+		// The worker is busy (a save): keep the newest frames, score them when it's free.
+		if (check_batch.size() >= 2 * kCheckBatch) {
+			check_batch.erase(check_batch.begin(), check_batch.begin() + kCheckBatch);
 		}
-		ReprojectionCost cost(o.u, o.v, o.led, rig_of(factory[o.camera]), intr[o.camera]);
-		double r[2];
-		cost(pose.data(), p.corr[o.camera].data(), &p.lens[o.camera], r);
-		errs.push_back(std::hypot(r[0], r[1]));
-	}
-	if (errs.empty()) {
 		return;
 	}
-	std::nth_element(errs.begin(), errs.begin() + errs.size() / 2, errs.end());
-	const double e = errs[errs.size() / 2];
-	check_level = check_level < 0 ? e : (1.0 - kCheckAlpha) * check_level + kCheckAlpha * e;
-	if (!settled || settled_level <= 0) {
-		return;
+	std::vector<Frame> level_frames;
+	if (settled_level.all <= 0 && !frames.empty()) {
+		// No level from the fit (a file from before it was stored): measure it on the saved frames, evenly spread.
+		const size_t n = std::min(kLevelFrames, frames.size());
+		for (size_t k = 0; k < n; k++) {
+			level_frames.push_back(frames[k * frames.size() / n]);
+		}
 	}
-	const bool over = check_level > std::max(kCheckFactor * settled_level, settled_level + kCheckMinRisePx);
-	check_over = over ? check_over + 1 : 0;
-	if (++check_count % 300 == 0) {
-		U_LOG_IFL_I(log_level, "Head camera calibration check: the cameras agree to %.2f px (%.2f px when calibrated)",
-		            check_level, settled_level);
+	if (worker.joinable()) {
+		worker.join(); // finished: fitting is cleared last, after its locked part
 	}
-	if (check_over >= kCheckOverFrames && !check_warned) {
-		check_warned = true;
-		U_LOG_IFL_W(log_level,
-		            "Head camera calibration: the cameras disagree again (%.2f px, %.2f px when calibrated): the "
-		            "headset's cameras may have moved (a knock?); DriverKit's Recalibrate cameras measures again",
-		            check_level, settled_level);
+	fitting.store(true);
+	worker = std::thread(&HeadRigCalibration::checkThread, this, std::move(check_batch), std::move(level_frames),
+	                     in_use);
+	check_batch = {};
+}
+
+void
+HeadRigCalibration::checkThread(std::vector<Frame> batch, std::vector<Frame> level_frames, Correction c)
+{
+	os_thread_name_self("CT head calib");
+	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
+	std::vector<Rig> rigs;
+	for (const xrt_pose &p : factory) {
+		rigs.push_back(rig_of(p));
 	}
+	const Params params = params_of(c);
+	Level level;
+	{
+		std::lock_guard<std::mutex> g(lock);
+		level = settled_level;
+	}
+	const bool new_level = level.all <= 0 && !level_frames.empty();
+	if (new_level) {
+		level = level_of(solve(level_frames, rigs, intr, params, false));
+	}
+	const SolveResult r = solve(batch, rigs, intr, params, false);
+
+	std::vector<Frame> to_save;
+	{
+		std::lock_guard<std::mutex> g(lock);
+		if (new_level) {
+			settled_level = level;
+			to_save = frames;
+			U_LOG_IFL_I(log_level, "Head camera calibration: its level measured on %zu saved frames: %.2f px",
+			            level_frames.size(), level.all);
+		}
+		char cams[256] = "";
+		char moved[64] = "";
+		int n = 0, m = 0;
+		bool warn = false;
+		for (size_t i = 0; i < rigs.size() && i < kMaxCameras; i++) {
+			const bool scored = r.camera_observations[i] >= kCheckMinObs;
+			if (scored) {
+				// A camera without enough LEDs in this batch keeps its count.
+				check_over[i] = camera_over(r.camera_median_px[i], level.cam[i]) ? check_over[i] + 1 : 0;
+			}
+			if (n < (int)sizeof(cams)) {
+				n += scored ? snprintf(cams + n, sizeof(cams) - n, " cam%zu %.2f (%.2f)", i, r.camera_median_px[i],
+				                       level.cam[i])
+				            : snprintf(cams + n, sizeof(cams) - n, " cam%zu - (%.2f)", i, level.cam[i]);
+			}
+			if (check_over[i] >= kCheckOverBatches) {
+				warn = true;
+				if (m < (int)sizeof(moved)) {
+					m += snprintf(moved + m, sizeof(moved) - m, " %zu", i);
+				}
+			}
+		}
+		U_LOG_IFL_I(log_level,
+		            "Head camera calibration check: %zu frames, the cameras agree to %.2f px (%.2f px when "
+		            "calibrated); per camera (when calibrated):%s",
+		            batch.size(), r.median_px, level.all, cams);
+		if (warn && !check_warned) {
+			check_warned = true;
+			U_LOG_IFL_W(log_level,
+			            "Head camera calibration: camera%s disagree%s with the others again (per camera (when "
+			            "calibrated):%s): the headset's cameras may have moved (a knock?); DriverKit's Recalibrate "
+			            "cameras measures again",
+			            moved, m > 3 ? "" : "s", cams);
+		}
+	}
+	if (new_level) {
+		// Store the level, so it's measured once.
+		save(c, to_save, true, level, 0);
+	}
+	fitting.store(false);
 }
 
 bool
@@ -521,7 +628,7 @@ HeadRigCalibration::wants(int64_t timestamp_ns) const
 }
 
 void
-HeadRigCalibration::saveThread(std::vector<Frame> data, Correction c, bool is_settled, double level, size_t unfitted)
+HeadRigCalibration::saveThread(std::vector<Frame> data, Correction c, bool is_settled, Level level, size_t unfitted)
 {
 	os_thread_name_self("CT head calib");
 	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
@@ -629,7 +736,7 @@ HeadRigCalibration::fitThread(std::vector<Frame> data, Correction start)
 
 	U_LOG_IFL_I(log_level, "%s (fit took %.1f s)", line, (double)(os_monotonic_get_ns() - start_ns) / 1e9);
 	bool is_settled = false;
-	double level = -1.0;
+	Level level;
 	size_t unfitted = 0;
 	{
 		std::lock_guard<std::mutex> g(lock);
@@ -644,12 +751,18 @@ HeadRigCalibration::fitThread(std::vector<Frame> data, Correction start)
 		} else if (!better && start.valid) {
 			// A fit on fresh data finds nothing better than the calibration in use: it's settled, measuring stops.
 			settled = true;
-			settled_level = check_level;
+			// The level the check compares with: the fresh data's error with this calibration, scored as the
+			// check scores its batches.
+			settled_level.all = 0.5 * (base[0].median_px + base[1].median_px);
+			for (size_t c = 0; c < kMaxCameras; c++) {
+				const double a = base[0].camera_median_px[c], b = base[1].camera_median_px[c];
+				settled_level.cam[c] = a > 0 && b > 0 ? 0.5 * (a + b) : std::max(a, b);
+			}
 			collecting.store(false);
 			U_LOG_IFL_I(log_level,
 			            "Head camera calibration: settled (the cameras agree to %.2f px): nothing more is measured, "
 			            "this calibration is used from now on",
-			            check_level);
+			            settled_level.all);
 		}
 		if (!settled && fits_this_session >= kMaxFitsPerSession) {
 			collecting.store(false);
@@ -685,7 +798,7 @@ HeadRigCalibration::readFile(const std::string &file,
                              std::vector<Frame> &out_frames,
                              uint16_t &max_session,
                              bool &out_settled,
-                             double &out_settled_level,
+                             Level &out_settled_level,
                              size_t &out_unfitted)
 {
 	FILE *f = fopen(file.c_str(), "r");
@@ -698,9 +811,9 @@ HeadRigCalibration::readFile(const std::string &file,
 	layout.clear();
 	layout_intr.clear();
 	out_settled = false;
-	out_settled_level = -1.0;
+	out_settled_level = Level{};
 	bool ok = fscanf(f, "%31s %d", tag, &version) == 2 && std::string(tag) == "head_rig" &&
-	          (version >= 1 && version <= 3);
+	          (version >= 1 && version <= 4);
 	if (ok && version >= 2) {
 		size_t n = 0;
 		ok = fscanf(f, " layout %zu", &n) == 1 && n <= kMaxCameras;
@@ -718,8 +831,15 @@ HeadRigCalibration::readFile(const std::string &file,
 	out_unfitted = 0;
 	if (ok && version >= 3) {
 		int st = 0;
-		ok = fscanf(f, " state %d %lf %zu", &st, &out_settled_level, &out_unfitted) == 3;
+		ok = fscanf(f, " state %d %lf %zu", &st, &out_settled_level.all, &out_unfitted) == 3;
 		out_settled = st != 0;
+		if (ok && version >= 4) {
+			Level &l = out_settled_level;
+			ok = fscanf(f, " levels %lf %lf %lf %lf", &l.cam[0], &l.cam[1], &l.cam[2], &l.cam[3]) == 4;
+		} else {
+			// Version 3's level was the earlier check's (one camera's pose against the others), not comparable.
+			out_settled_level = Level{};
+		}
 	}
 	ok = ok && fscanf(f, " corr %d", &valid) == 1;
 	c = Correction{};
@@ -796,7 +916,7 @@ HeadRigCalibration::load(const std::string &dir)
 		std::vector<Frame> fr;
 		uint16_t ms;
 		bool st;
-		double lvl;
+		Level lvl;
 		size_t unf;
 		// Only the header and layout are needed here: frames are read for the chosen file below.
 		if (!readFile(file, lay, lk, c, fr, ms, st, lvl, unf) || lay.size() != factory.size()) {
@@ -834,7 +954,7 @@ HeadRigCalibration::load(const std::string &dir)
 	std::vector<Frame> fr;
 	uint16_t ms = 0;
 	bool st = false;
-	double lvl = -1.0;
+	Level lvl;
 	size_t unf = 0;
 	if (best.empty() || !readFile(best, lay, lk, c, fr, ms, st, lvl, unf)) {
 		return false;
@@ -883,7 +1003,7 @@ void
 HeadRigCalibration::save(const Correction &c,
                          const std::vector<Frame> &data,
                          bool is_settled,
-                         double level,
+                         const Level &level,
                          size_t unfitted)
 {
 	const std::string tmp = path + ".tmp";
@@ -894,15 +1014,18 @@ HeadRigCalibration::save(const Correction &c,
 	}
 	// Version 2: the factory layout (camera i in camera 0, OpenCV axes, and its pinhole intrinsics) the correction
 	// is relative to, which identifies the unit (HeadRigCalibration::load).
-	fprintf(f, "head_rig 3\nlayout %zu\n", factory.size());
+	fprintf(f, "head_rig 4\nlayout %zu\n", factory.size());
 	for (size_t i = 0; i < factory.size(); i++) {
 		const xrt_pose &p = factory[i];
 		fprintf(f, "cam %zu %.7f %.7f %.7f %.8f %.8f %.8f %.8f %.4f %.4f %.4f %.4f\n", i, p.position.x, p.position.y,
 		        p.position.z, p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w, intr[i].fx,
 		        intr[i].fy, intr[i].cx, intr[i].cy);
 	}
-	// Version 3: settled (nothing measured any more) and the check's level then.
-	fprintf(f, "state %d %.4f %zu\n", is_settled ? 1 : 0, level, unfitted);
+	// Version 3: settled (nothing measured any more) and the check's level then. Version 4: that level is the fit's
+	// (the fresh data's error with the calibration, device poses solved from all cameras), as the check scores, and
+	// per camera after it.
+	fprintf(f, "state %d %.4f %zu levels %.4f %.4f %.4f %.4f\n", is_settled ? 1 : 0, level.all, unfitted, level.cam[0],
+	        level.cam[1], level.cam[2], level.cam[3]);
 	fprintf(f, "corr %d\n", c.valid ? 1 : 0);
 	for (size_t i = 0; i < kMaxCameras; i++) {
 		fprintf(f, "cam %zu %.8f %.8f %.8f %.6f %.6f %.6f %.6f\n", i, c.turn[i].x, c.turn[i].y, c.turn[i].z,
