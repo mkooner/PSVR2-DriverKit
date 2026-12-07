@@ -445,6 +445,25 @@ correspondence_search_judge_pose(struct correspondence_search *cs,
 	}
 
 	/*
+	 * Keep a candidate off the predicted position that fits well and has the LEDs a with-prior match needs, turned
+	 * down only for the without-prior count: the search's end may still take it (cs_unique_rotation).
+	 */
+	if ((mi->search_flags & CS_FLAG_HAVE_POSE_PRIOR) && POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD) &&
+	    POSE_HAS_FLAGS(&score, POSE_MATCH_DEGENERATE) && !POSE_HAS_FLAGS(&score, POSE_MATCH_POSITION) &&
+	    score.matched_blobs >= leds->match_parameters.min_leds_for_correspondence_search_with_prior) {
+		float rot = sqrtf(score.orient_error.x * score.orient_error.x + score.orient_error.y * score.orient_error.y +
+		                  score.orient_error.z * score.orient_error.z) *
+		            (float)(180.0 / M_PI);
+		rot = fminf(rot, 360.0f - rot); // q and -q
+		if (mi->num_rot_cands < (int)ARRAY_SIZE(mi->rot_cands)) {
+			mi->rot_cands[mi->num_rot_cands].pose = *pose;
+			mi->rot_cands[mi->num_rot_cands].score = score;
+			mi->rot_cands[mi->num_rot_cands].rot_deg = rot;
+			mi->num_rot_cands++;
+		}
+	}
+
+	/*
 	 * If this pose is any good, test it further.
 	 * Block degenerate solves from being considered since those are always "good" or "strong" by construction.
 	 */
@@ -924,6 +943,59 @@ generate_led_match_candidates(struct correspondence_search *cs,
 	                     max_search_depth, mi->min_led_depth);
 }
 
+/*
+ * The search's last word when it found nothing: the light count stands in for "is this answer unique?". Off the
+ * predicted position a pose needs the without-prior count (7 on PS VR2), because a look-alike (the controller turned
+ * by one step of its LED pattern) can fit the blobs nearly as well; the predicted rotation (the controller's own gyro
+ * while it's lost) tells them apart directly. Replaying the 2026-11-19 recordings (grip emulation and plain, 389
+ * candidates turned down only for the count, scored against the reference): the right ones were 4.5 deg (median), 11
+ * deg (p90) from the predicted rotation, the wrong ones (look-alikes, 1.6 cm but 14.6 deg off) never nearer than 13.1
+ * deg; taking the candidate nearest the predicted rotation when no clearly different one (5 deg / 5 cm) comes within
+ * 5 deg of it answered 19 of 30 such searches, all right, and turned down 1 as ambiguous, for every limit tried
+ * (10-20 deg, 3-8 deg). So: the nearest candidate within 12 deg, unless another distinct one is within 5 deg more.
+ */
+#define CS_UNIQUE_MAX_ROT_DEG 12.0f
+#define CS_UNIQUE_MARGIN_DEG 5.0f
+#define CS_UNIQUE_DISTINCT_DEG 5.0f
+#define CS_UNIQUE_DISTINCT_M 0.05f
+
+static void
+cs_unique_rotation(struct correspondence_search *cs, struct cs_model_info *mi)
+{
+	if ((mi->match_flags & POSE_MATCH_GOOD) || mi->num_rot_cands == 0) {
+		return;
+	}
+	int best = 0;
+	for (int i = 1; i < mi->num_rot_cands; i++) {
+		if (mi->rot_cands[i].rot_deg < mi->rot_cands[best].rot_deg) {
+			best = i;
+		}
+	}
+	if (mi->rot_cands[best].rot_deg > CS_UNIQUE_MAX_ROT_DEG) {
+		return;
+	}
+	const struct xrt_pose *b = &mi->rot_cands[best].pose;
+	for (int i = 0; i < mi->num_rot_cands; i++) {
+		if (i == best || mi->rot_cands[i].rot_deg - mi->rot_cands[best].rot_deg >= CS_UNIQUE_MARGIN_DEG) {
+			continue;
+		}
+		const struct xrt_pose *o = &mi->rot_cands[i].pose;
+		struct xrt_quat d;
+		math_quat_unrotate(&o->orientation, &b->orientation, &d);
+		const float ang = 2.0f * acosf(fminf(1.0f, fabsf(d.w))) * (float)(180.0 / M_PI);
+		const struct xrt_vec3 dp = m_vec3_sub(o->position, b->position);
+		if (ang > CS_UNIQUE_DISTINCT_DEG || m_vec3_len(dp) > CS_UNIQUE_DISTINCT_M) {
+			cs->diag.unique_ambiguous++;
+			return;
+		}
+	}
+	mi->best_pose = *b;
+	mi->best_score = mi->rot_cands[best].score;
+	mi->best_score.match_flags &= ~POSE_MATCH_DEGENERATE;
+	mi->match_flags = mi->best_score.match_flags;
+	cs->diag.unique_accepted++;
+}
+
 static bool
 search_pose_for_model(struct correspondence_search *cs, struct cs_model_info *mi)
 {
@@ -933,6 +1005,7 @@ search_pose_for_model(struct correspondence_search *cs, struct cs_model_info *mi
 	// Clear the info for this model
 	memset(&mi->best_score, 0, sizeof(struct pose_metrics));
 	mi->match_flags = 0;
+	mi->num_rot_cands = 0;
 
 	// Clear stats
 	cs->num_trials = cs->num_pose_checks = 0;
@@ -1025,6 +1098,8 @@ search_pose_for_model(struct correspondence_search *cs, struct cs_model_info *mi
 			break;
 		}
 	}
+
+	cs_unique_rotation(cs, mi);
 
 	return (mi->match_flags & POSE_MATCH_GOOD);
 }

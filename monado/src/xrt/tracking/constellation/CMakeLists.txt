@@ -48,6 +48,8 @@ add_library(
 	optimizer/pose_optimize.hpp
 	optimizer/ransac.cpp
 	optimizer/ransac.hpp
+	optimizer/head_rig_calibration.cpp
+	optimizer/head_rig_calibration.hpp
 	optimizer/rig_calibration.cpp
 	optimizer/rig_calibration.hpp
 	optimizer/sensor_fusion.cpp

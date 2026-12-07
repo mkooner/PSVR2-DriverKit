@@ -497,7 +497,26 @@ DataRecorder::recordSample(const CameraSample &sample)
 	std::lock_guard<std::mutex> guard(this->lock);
 
 	this->serializer.write(static_cast<uint8_t>(PACKET_TYPE_CAMERA_SAMPLE));
-	this->serializer.write(sample);
+	if (sample.lens_scale == 1.0f && !sample.Txr_world_cam_factory.has_value()) {
+		this->serializer.write(sample);
+	} else {
+		// Recordings keep the raw data: the factory camera pose and blobs without the head camera calibration's
+		// lens scale, so a replay (which applies its own calibration) doesn't get it twice.
+		CameraSample raw = sample;
+		raw.Txr_world_cam = sample.Txr_world_cam_factory;
+		raw.Txr_world_cam_factory.reset();
+		raw.lens_scale = 1.0f;
+		if (sample.lens_scale != 1.0f) {
+			for (uint32_t i = 0; i < raw.blob_count; i++) {
+				t_blob &b = raw.blobs[i];
+				b.center_undistorted.x = (b.center_undistorted.x - sample.lens_cx) * sample.lens_scale + sample.lens_cx;
+				b.center_undistorted.y = (b.center_undistorted.y - sample.lens_cy) * sample.lens_scale + sample.lens_cy;
+				b.center_homogenized.x *= sample.lens_scale;
+				b.center_homogenized.y *= sample.lens_scale;
+			}
+		}
+		this->serializer.write(raw);
+	}
 	this->serializer.flush();
 }
 

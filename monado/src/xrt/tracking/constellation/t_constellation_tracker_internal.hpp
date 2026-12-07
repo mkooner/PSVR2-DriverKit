@@ -33,6 +33,7 @@
 #include "trace_log/t_constellation_tracker_trace_log.hpp"
 #include "optimizer/pose_optimize.hpp"
 #include "optimizer/rig_calibration.hpp"
+#include "optimizer/head_rig_calibration.hpp"
 #include "optimizer/sensor_fusion.hpp"
 
 #include <array>
@@ -147,6 +148,11 @@ public: // Fields
 
 	//! The camera's position in the constellation tracker's tracking origin
 	std::optional<xrt_pose> Txr_world_cam{std::nullopt};
+	//! The same with the camera's factory pose (no head camera calibration), for recordings.
+	std::optional<xrt_pose> Txr_world_cam_factory{std::nullopt};
+	//! The lens scale applied to the blobs (head camera calibration), 1 if none: raw = (u - cx) * scale + cx.
+	float lens_scale{1.0f};
+	float lens_cx{0.0f}, lens_cy{0.0f}; //!< The pinhole centre it was applied around.
 
 	std::array<DeviceState, XRT_CONSTELLATION_MAX_DEVICES> device_states{};
 	uint32_t device_count{};
@@ -285,6 +291,11 @@ public: // Fields
 		xrt_pose Txr_origin_cam;
 		bool has_concrete_pose;
 	} locked_data;
+
+	//! The pose the camera was created with (the factory calibration), before any head camera calibration.
+	xrt_pose Txr_origin_cam_factory;
+	//! The head camera calibration's lens scale for this camera (projection u = scale * fx * x / z + cx).
+	std::atomic<float> lens_scale{1.0f};
 
 	std::atomic<uint32_t> shallow_searches_failed{0};
 
@@ -480,6 +491,7 @@ public: // Fields
 		uint64_t unsynced_skips{0}, no_prior{0};
 		uint64_t rej_range{0}, rej_gravity{0}, rej_imu_up{0}, rej_no_leds{0};
 		uint64_t refine_tried{0}, refine_good{0}; //!< Search candidates refined and judged again, and passed.
+		uint64_t unique_accepted{0}, unique_ambiguous{0}; //!< Searches answered by the gyro's rotation / ambiguous.
 		uint64_t miss[CS_MISS_COUNT]{};
 		bool have_best{false};
 		cs_miss_reason best_reason{CS_MISS_OTHER};
@@ -569,6 +581,7 @@ struct TrackerDiag
 	{
 		std::atomic<uint64_t> slow_searches{0}; //!< Correspondence searches run.
 		std::atomic<uint64_t> slow_found{0};    //!< ... that found a pose.
+		std::atomic<uint64_t> slow_unique{0};   //!< ... of them the one candidate agreeing with the gyro's rotation.
 		std::atomic<uint64_t> fast_found{0};    //!< Poses found by the fast path (prediction, recovery, snap).
 		std::atomic<uint64_t> refine_failed{0}; //!< Found poses whose RANSAC refinement failed.
 		std::atomic<uint64_t> rejected_up{0};   //!< Rejected: up direction disagrees with the IMU.
@@ -656,6 +669,11 @@ public: // Fields
 	bool running_calibration{false};
 	std::unique_ptr<rig_calibration::RigCalibration> rig_calibration{};
 
+	//! Self-calibration of the first mosaic's cameras against each other (head_rig_calibration.hpp), if on.
+	std::unique_ptr<head_rig::HeadRigCalibration> head_rig{};
+	//! The mosaic it calibrates.
+	std::shared_ptr<CameraMosaic> head_rig_mosaic{};
+
 	//! The current EuRoC recorder snapshot, if any. Only touched from the toggle thread (and on destroy).
 	std::unique_ptr<EurocRecorderSession> euroc_session{};
 	//! The sinks of @ref euroc_session, published only while it is fully set up. Read by the push paths, a debug
@@ -719,6 +737,14 @@ public: // Methods
 
 	bool
 	checkSensorCalibration();
+
+	//! Put a head camera calibration into the head_rig mosaic's camera poses and lens scales.
+	void
+	applyHeadRig(const head_rig::Correction &c);
+
+	//! Hand a finished sample's labelled LEDs to the head camera calibration, take up an accepted correction.
+	void
+	headRigCollect(const CameraSample &sample);
 
 	void
 	setupVariableTracking();
