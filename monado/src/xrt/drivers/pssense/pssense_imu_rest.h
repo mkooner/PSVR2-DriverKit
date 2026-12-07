@@ -49,6 +49,8 @@ struct pssense_imu_rest
 	struct xrt_vec3 bias;
 	bool leveled;
 	uint32_t rest_windows;
+	//! The last rest window's mean accelerometer reading (gravity in the IMU frame, m/s^2).
+	struct xrt_vec3 last_rest_accel;
 };
 
 static inline void
@@ -150,6 +152,7 @@ pssense_imu_rest_push(struct pssense_imu_rest *r,
 	}
 	f->gyro_bias.value = r->bias;
 	r->rest_windows++;
+	r->last_rest_accel = (struct xrt_vec3){(float)ma[0], (float)ma[1], (float)ma[2]};
 
 	if (!r->leveled) {
 		struct xrt_vec3 mean_a = {(float)ma[0], (float)ma[1], (float)ma[2]};
