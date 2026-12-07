@@ -119,6 +119,8 @@ struct cs_search_diag
 	uint32_t rej_gravity;     //!< ... off the device's gravity.
 	uint32_t rej_imu_up;      //!< ... whose up disagrees with the device IMU.
 	uint32_t rej_no_leds;     //!< ... with no LED projecting onto the picture.
+	uint32_t refine_tried;    //!< Failed candidates with enough LEDs matched to be refined and judged again.
+	uint32_t refine_good;     //!< ... whose refined pose passed.
 	uint32_t miss[CS_MISS_COUNT];
 	bool have_best_miss;
 	enum cs_miss_reason best_miss_reason;
