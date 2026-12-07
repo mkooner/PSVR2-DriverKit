@@ -19,6 +19,7 @@
 
 #include "util/u_git_tag.h"
 
+#include <pthread.h>
 #include <cstdlib>
 #include <cstddef>
 #include <cstring>
@@ -545,6 +546,7 @@ private:
 	void
 	poseLoop()
 	{
+		pthread_setname_np(pthread_self(), "OVRN poses");
 		const int64_t step = 1000000;
 		int64_t next = now_ns() + step;
 		while (m_running) {

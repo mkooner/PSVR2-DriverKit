@@ -1004,6 +1004,7 @@ worker_thread(void *ptr)
 {
 	struct psvr2_hand_tracking *h = (struct psvr2_hand_tracking *)ptr;
 	U_TRACE_SET_THREAD_NAME("PS VR2 hand tracking");
+	os_thread_name_self("PSVR2 hands");
 	uint8_t *local = U_TYPED_ARRAY_CALLOC(uint8_t, CAM_TRANSFER_BYTES);
 
 	os_thread_helper_lock(&h->worker);

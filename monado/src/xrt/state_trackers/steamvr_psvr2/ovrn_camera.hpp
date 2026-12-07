@@ -38,6 +38,7 @@
 #include "bcdec.h"
 
 #if defined(__x86_64__) || defined(__i386__)
+#include <pthread.h>
 #include <immintrin.h>
 #endif
 
@@ -919,6 +920,7 @@ private:
 	void
 	watchLoop()
 	{
+		pthread_setname_np(pthread_self(), "OVRN cam watch");
 		std::unique_lock<std::mutex> l(m_watchMutex);
 		while (!m_watchQuit) {
 			bool has = false;
@@ -1329,6 +1331,7 @@ private:
 	void
 	workerLoop()
 	{
+		pthread_setname_np(pthread_self(), "OVRN cam work");
 		std::vector<uint8_t> pair;
 		while (true) {
 			int64_t exposure = 0, arrived = 0;

@@ -183,6 +183,7 @@ pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
 static void *
 pt_run(void *ptr)
 {
+	pthread_setname_np(pthread_self(), "PSVR2 passthru");
 	struct psvr2_passthrough *pt = ptr;
 	int64_t log_ns = 0, spent_ns = 0, slowest_ns = 0;
 	uint32_t shown = 0, skipped = 0;
