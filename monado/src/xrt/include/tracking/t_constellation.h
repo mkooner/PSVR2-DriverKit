@@ -441,11 +441,17 @@ struct t_constellation_tracker_device
 	 * last accepted pose disagrees with the IMU's by more than T_CONSTELLATION_GYRO_GATE_DEG: both catch LED
 	 * correspondences off by a step of a symmetric LED pattern.
 	 *
+	 * @p out_up_known: whether the orientation's up is gravity's at that time. False when the device can't vouch for
+	 * its tilt (before it was ever levelled, or after drifting untracked for long); the up checks are then skipped,
+	 * since they would reject the correct poses, while the rotation check still applies (it compares turns, which an
+	 * unknown tilt doesn't change).
+	 *
 	 * @return false if the device has no estimate for that time.
 	 */
 	bool (*get_imu_orientation)(struct t_constellation_tracker_device *connection,
 	                            int64_t timestamp_ns,
-	                            struct xrt_quat *out_orientation);
+	                            struct xrt_quat *out_orientation,
+	                            bool *out_up_known);
 
 	/*!
 	 * Optional (may be NULL, meaning always): whether the device's LEDs are currently synchronised to the camera

@@ -422,29 +422,9 @@ public: // Fields
 	//! Devices are disabled by default, and the constellation tracker must choose to enable them.
 	std::atomic<bool> enabled{false};
 
-	/*!
-	 * Learned "up" in the device IMU's world frame (T_CONSTELLATION_IMU_UP_LEARN), which the IMU up checks use instead
-	 * of +Y: the device's IMU-only orientation tilts during vigorous motion (00:06 run: 12 -> 73 deg from the optical up
-	 * within 15 s), and past the gate every correct pose was rejected. Updated from poses that passed the checks.
-	 */
-	std::mutex imu_up_lock;
-	xrt_vec3 imu_world_up{0.0f, 1.0f, 0.0f};
-	//! Whether the learned up was last said to be far off, and when (log only).
-	bool imu_up_said_off{false};
-	timepoint_ns imu_up_said_ns{0};
-	//! Anchor for the learned up (learnImuUp): where it settled, following slowly; set after kImuUpSettleUpdates.
-	xrt_vec3 imu_up_settled{0.0f, 1.0f, 0.0f};
-	uint32_t imu_up_updates{0};
-	bool imu_up_held{false};   //!< the last update was held at the anchor's edge (for the log)
-	uint32_t imu_up_holds{0};  //!< updates held since the last log line
-	timepoint_ns imu_up_held_said_ns{0};
-
-	//! The IMU's up direction in the device frame for an IMU orientation, with the learned up.
+	//! The IMU's up direction (gravity's) in the device frame for an IMU orientation.
 	xrt_vec3
 	imuUpInDevice(const xrt_quat &q_imu);
-	//! Move the learned up toward the up of an accepted optical pose.
-	void
-	learnImuUp(const xrt_quat &q_imu, const xrt_quat &q_optical);
 
 	//! This device's IMU index in the EuRoC recorder session, or -1 if it has none.
 	std::atomic<int32_t> euroc_imu_index{-1};
@@ -593,8 +573,44 @@ struct TrackerDiag
 		std::atomic<uint64_t> rejected_up{0};   //!< Rejected: up direction disagrees with the IMU.
 		std::atomic<uint64_t> rejected_gyro{0}; //!< Rejected: rotation disagrees with the gyro.
 		std::atomic<uint64_t> accepted{0};      //!< Poses accepted ("Found pose for device").
+		std::atomic<uint64_t> multi_camera{0};  //!< ... of them solved from several cameras together.
+		std::atomic<uint64_t> multi_camera_search{0}; //!< ... of those found by the search, not the prediction.
 	} dev[kDevices];
 	std::atomic<int64_t> last_report_ns{0};
+};
+
+/*!
+ * One camera's view of one exposure, for the multi-camera solve (ConstellationTracker::multiCameraDeposit): its blobs
+ * after its own fast pass, which devices it found, and the devices' predicted poses.
+ */
+struct MultiCameraEntry
+{
+	Camera *camera{nullptr};
+	t_blobwatch *source{nullptr};
+	//! The observation's id, which the blobwatch uses to find its frame when labels are carried over.
+	uint64_t id{};
+	uint64_t sequence_id{};
+	uint32_t mosaic_index{};
+	uint32_t camera_index{};
+	xrt_pose Txr_world_cam{};
+	std::vector<t_blob> blobs;
+	struct DeviceInfo
+	{
+		t_constellation_device_id_t id;
+		bool found;
+		std::optional<xrt_pose> Txr_world_device_prior;
+		//! The pose this camera found it at (world -> device, OpenCV axes).
+		std::optional<xrt_pose> Tcv_world_device_found;
+	};
+	std::vector<DeviceInfo> devices;
+};
+
+//! The cameras' entries for one exposure time.
+struct MultiCameraSlot
+{
+	int64_t timestamp_ns{};
+	size_t expected{};
+	std::vector<MultiCameraEntry> entries;
 };
 
 struct ConstellationTracker : public ConstellationTrackerBase
@@ -628,6 +644,11 @@ public: // Fields
 
 	std::unique_ptr<DataRecorder> data_recorder{};
 
+	//! The multi-camera solve's pending exposures (multiCameraDeposit), newest last.
+	std::mutex multi_camera_lock;
+	std::vector<MultiCameraSlot> multi_camera_slots;
+	std::vector<std::pair<uint32_t, int64_t>> multi_camera_solved; //!< (mosaic, exposure) recently solved
+
 	mutable os::Mutex rig_calibration_lock{};
 	os_thread_helper rig_calibration_thread{};
 	bool running_calibration{false};
@@ -650,6 +671,23 @@ public: // Fields
 #endif
 
 public: // Methods
+	/*!
+	 * After a camera's fast pass: add its view of this exposure, and once every camera of the mosaic has, solve the
+	 * devices none of them found from all their LEDs together (multiCameraSolve). Called with device_lock held.
+	 */
+	void
+	multiCameraDeposit(Camera *camera, const CameraSample &sample);
+
+	void
+	multiCameraSolve(MultiCameraSlot &slot);
+
+	/*!
+	 * The IMU checks of an accepted pose (up and rotation, see Camera::pushPose), true if it passes. Updates the
+	 * rotation check's reference when it does.
+	 */
+	bool
+	passesImuChecks(Device *device, int64_t timestamp_ns, const xrt_quat &Txr_world_device_orientation);
+
 	static ConstellationTracker *
 	Get(xrt_frame_node *node)
 	{
