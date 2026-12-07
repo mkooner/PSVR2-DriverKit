@@ -233,11 +233,12 @@ loss_log_progress(ConstellationTracker *tracker, Device *device, int64_t now_ns,
 	        "the LEDs weren't synced %" PRIu64 ", without a prediction %" PRIu64
 	        "; candidates turned down: out of range %" PRIu64 ", gravity %" PRIu64 ", IMU up %" PRIu64
 	        ", no LEDs in view %" PRIu64 ", too few LEDs %" PRIu64 ", poor fit %" PRIu64
-	        ", extra blobs in its area %" PRIu64 ", off the prediction %" PRIu64 ", other %" PRIu64 "; closest: %s",
+	        ", extra blobs in its area %" PRIu64 ", off the prediction %" PRIu64 ", other %" PRIu64
+	        " (refined and judged again %" PRIu64 ", passed %" PRIu64 "); closest: %s",
 	        device->id, what, (double)(now_ns - l.since_ns) / (double)U_TIME_1S_IN_NS, n > 0 ? cams : "none",
 	        l.unsynced_skips, l.no_prior, l.rej_range, l.rej_gravity, l.rej_imu_up, l.rej_no_leds,
 	        l.miss[CS_MISS_FEW_LEDS], l.miss[CS_MISS_ERROR], l.miss[CS_MISS_EXTRA_BLOBS], l.miss[CS_MISS_OFF_PRIOR],
-	        l.miss[CS_MISS_OTHER], best);
+	        l.miss[CS_MISS_OTHER], l.refine_tried, l.refine_good, best);
 	l.last_log_ns = now_ns;
 }
 
@@ -306,6 +307,8 @@ loss_note_search(ConstellationTracker *tracker,
 	l.rej_gravity += d.rej_gravity;
 	l.rej_imu_up += d.rej_imu_up;
 	l.rej_no_leds += d.rej_no_leds;
+	l.refine_tried += d.refine_tried;
+	l.refine_good += d.refine_good;
 	for (int i = 0; i < CS_MISS_COUNT; i++) {
 		l.miss[i] += d.miss[i];
 	}
@@ -2626,8 +2629,12 @@ constexpr int kTwoLightLedNeighbours = 4;
  * Its position was 0.6 cm off (median, p99 3.5 cm) in the first 50 ms of a loss in the replays (correct gravity, the
  * gyro rotation), 1.4 cm (p99 22 cm) at 50-100 ms, 4.1 cm (p99 50 cm) at 0.1-0.2 s. Searched from scratch further
  * from it (within 50 cm of where the device was last seen), 26 of 366 poses were > 5 cm off.
+ * 100 ms, not 50 (2026-12-07): measured again on the current code (21:18 grip runs) the prediction was 0.7 cm off
+ * (median, p90 3.1) at 0-50 ms and 1.3 cm (p90 8.3) at 50-100 ms, 4.6 cm (p90 13) at 0.1-0.2 s, then ran away; the 5 cm
+ * gate drops its tail. Grip emulation, 2 lights: 20:58 left 60 -> 69 %, right 84 -> 93 %, 21:18 within +-2; the
+ * extra poses > 5 cm from the reference were 4 at 5.6-5.8 cm (worst still 6.1 cm, 20:58's 2-3 cm reference offset).
  */
-constexpr time_duration_ns kTwoLightMaxLostNs = 50 * U_TIME_1MS_IN_NS;
+constexpr time_duration_ns kTwoLightMaxLostNs = 100 * U_TIME_1MS_IN_NS;
 
 struct TwoLightResult
 {
