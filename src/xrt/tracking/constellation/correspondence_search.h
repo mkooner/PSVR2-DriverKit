@@ -95,6 +95,18 @@ struct cs_model_info
 	struct xrt_vec3 imu_up_in_device;
 	struct xrt_vec3 up_in_camera;
 	float imu_up_tolerance_rad;
+
+	/*
+	 * Candidates off the predicted position that fit well and have the LEDs a with-prior match needs, turned down
+	 * only for the without-prior count (see cs_unique_rotation): their poses and rotation from the predicted one.
+	 */
+	struct
+	{
+		struct xrt_pose pose;
+		struct pose_metrics score;
+		float rot_deg;
+	} rot_cands[16];
+	int num_rot_cands;
 };
 
 /*!
@@ -121,6 +133,8 @@ struct cs_search_diag
 	uint32_t rej_no_leds;     //!< ... with no LED projecting onto the picture.
 	uint32_t refine_tried;    //!< Failed candidates with enough LEDs matched to be refined and judged again.
 	uint32_t refine_good;     //!< ... whose refined pose passed.
+	uint32_t unique_accepted; //!< Searches answered by the one candidate agreeing with the predicted rotation.
+	uint32_t unique_ambiguous; //!< ... turned down: another candidate agreed nearly as well.
 	uint32_t miss[CS_MISS_COUNT];
 	bool have_best_miss;
 	enum cs_miss_reason best_miss_reason;

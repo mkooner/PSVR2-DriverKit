@@ -271,6 +271,21 @@ public:
 		// Playspace mode: the playspace handed to SteamVR as the Steam Frame's PC driver does (see OvrdRoom::init).
 		m_room.init(play_area, play_area, std::string(), kRoomUniverse, kSessionUniverse, true);
 		m_handTrackingWanted = driverkitSetting("HAND_TRACKING") == "1";
+		/*
+		 * Recalibrate cameras (DriverKit's setting): the controller tracker measures this headset's camera
+		 * calibration again (head_rig_calibration.hpp; a headset without one is measured by itself anyway). Read by
+		 * the tracker when the headset's calibration block arrives, after this; a launch's own
+		 * T_CONSTELLATION_HEAD_CALIB_RECALIBRATE wins.
+		 */
+		if (getenv("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") == nullptr &&
+		    driverkitSetting("CAMERA_RECALIBRATE") == "1") {
+			setenv("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "1", 1);
+		}
+		ovrd_log("ovrn: recalibrate cameras %s\n",
+		         getenv("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") != nullptr &&
+		                 std::string(getenv("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE")) == "1"
+		             ? "on: the controller tracker measures the headset cameras' calibration again while you play"
+		             : "off (the saved camera calibration is used; a headset without one is measured once by itself)");
 #ifdef XRT_BUILD_DRIVER_PSVR2
 		psvr2_hand_tracking_want(m_handTrackingWanted);
 #endif
