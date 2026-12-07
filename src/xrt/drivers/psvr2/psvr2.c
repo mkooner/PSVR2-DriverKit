@@ -1807,6 +1807,7 @@ static void *
 psvr2_usb_thread(void *ptr)
 {
 	U_TRACE_SET_THREAD_NAME("PSVR2: USB communication");
+	os_thread_name_self("PSVR2 USB");
 
 	struct psvr2_hmd *hmd = ptr;
 
