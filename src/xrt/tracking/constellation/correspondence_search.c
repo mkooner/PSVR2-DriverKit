@@ -205,12 +205,165 @@ cs_note_miss(struct correspondence_search *cs,
 	}
 }
 
+/*
+ * Candidate refinement. A candidate is a raw P3P pose from 3 LEDs: noise on those 3 blobs tilts it, so the device's
+ * other LEDs land a few pixels off and a correct correspondence can fail the error limit (2026-12-06 23:43 session:
+ * best rejected candidates with 7-10 LEDs, every expected one matched, at 3.6-8 px^2/LED against the 3 px^2 limit, while
+ * the device was lost up to 24 s). The tracker refines every pose it accepts over all its matched LEDs (optimizePose),
+ * the search scored candidates before that step. Here a candidate that matched enough LEDs to be judged is refined
+ * the same way (least squares over its LED <-> blob matches, re-matched after each round) and judged again by the same
+ * checks: the limits don't change, only the candidate stops carrying the 3-point noise.
+ */
+#define CS_REFINE_MIN_MATCHED 4
+#define CS_REFINE_ROUNDS 3
+#define CS_REFINE_ITERATIONS 3
+
+//! Solve the 6x6 system A x = b (A symmetric positive definite) by Cholesky; false if it isn't.
 static bool
-correspondence_search_project_pose(struct correspondence_search *cs,
-                                   const struct t_constellation_search_model *model,
-                                   const struct xrt_pose *pose,
-                                   struct cs_model_info *mi,
-                                   int depth)
+cs_solve6(double A[6][6], const double b[6], double x[6])
+{
+	double L[6][6] = {{0}};
+	for (int i = 0; i < 6; i++) {
+		for (int j = 0; j <= i; j++) {
+			double sum = A[i][j];
+			for (int k = 0; k < j; k++) {
+				sum -= L[i][k] * L[j][k];
+			}
+			if (i == j) {
+				if (sum <= 1e-12) {
+					return false;
+				}
+				L[i][i] = sqrt(sum);
+			} else {
+				L[i][j] = sum / L[j][j];
+			}
+		}
+	}
+	double y[6];
+	for (int i = 0; i < 6; i++) {
+		double sum = b[i];
+		for (int k = 0; k < i; k++) {
+			sum -= L[i][k] * y[k];
+		}
+		y[i] = sum / L[i][i];
+	}
+	for (int i = 5; i >= 0; i--) {
+		double sum = y[i];
+		for (int k = i + 1; k < 6; k++) {
+			sum -= L[k][i] * x[k];
+		}
+		x[i] = sum / L[i][i];
+	}
+	return true;
+}
+
+/*!
+ * Refine @p in over the LEDs it matches (undistorted pinhole pixels, the space the pose metrics use): Gauss-Newton on
+ * the reprojection error, rotation as a small turn on the left; the matches are found again after each round, so LEDs
+ * the refined pose now lands on join. False if fewer than CS_REFINE_MIN_MATCHED matches or the solve fails.
+ */
+static bool
+cs_refine_pose(struct correspondence_search *cs,
+               const struct t_constellation_search_model *model,
+               const struct xrt_pose *in,
+               struct xrt_pose *out)
+{
+	static __thread struct pose_metrics_blob_match_info info;
+	const struct t_camera_model_params *k = &cs->calib->calib_pinhole;
+	const double fx = k->fx, fy = k->fy, cx = k->cx, cy = k->cy;
+	struct xrt_pose pose = *in;
+
+	for (int round = 0; round < CS_REFINE_ROUNDS; round++) {
+		memset(&info, 0, sizeof(info));
+		if (!pose_metrics_match_pose_to_blobs_ranked(&pose, cs->blobs, cs->num_points, model->led_model,
+		                                             model->device_id,
+		                                             cs->ranking_valid ? cs->device_ids_by_distance : NULL,
+		                                             cs->calib, &info)) {
+			return false;
+		}
+		if (info.matched_blobs < CS_REFINE_MIN_MATCHED) {
+			return false;
+		}
+
+		for (int it = 0; it < CS_REFINE_ITERATIONS; it++) {
+			double H[6][6] = {{0}};
+			double g[6] = {0};
+			int n = 0;
+			for (int i = 0; i < info.num_visible_leds; i++) {
+				const struct pose_metrics_visible_led_info *v = &info.visible_leds[i];
+				if (v->matched_blob == NULL) {
+					continue;
+				}
+				struct xrt_vec3 q;
+				math_quat_rotate_vec3(&pose.orientation, &v->led->position, &q);
+				const double X = q.x + pose.position.x;
+				const double Y = q.y + pose.position.y;
+				const double Z = q.z + pose.position.z;
+				if (Z <= 1e-3) {
+					return false;
+				}
+				const double iz = 1.0 / Z;
+				const double ru = fx * X * iz + cx - v->matched_blob->center_undistorted.x;
+				const double rv = fy * Y * iz + cy - v->matched_blob->center_undistorted.y;
+				// d(u,v)/dP
+				const double du[3] = {fx * iz, 0.0, -fx * X * iz * iz};
+				const double dv[3] = {0.0, fy * iz, -fy * Y * iz * iz};
+				// dP/d(turn) = -[q]x, dP/d(position) = I
+				const double S[3][3] = {{0.0, q.z, -q.y}, {-q.z, 0.0, q.x}, {q.y, -q.x, 0.0}};
+				double Ju[6], Jv[6];
+				for (int c = 0; c < 3; c++) {
+					Ju[c] = du[0] * S[0][c] + du[1] * S[1][c] + du[2] * S[2][c];
+					Jv[c] = dv[0] * S[0][c] + dv[1] * S[1][c] + dv[2] * S[2][c];
+					Ju[c + 3] = du[c];
+					Jv[c + 3] = dv[c];
+				}
+				for (int a = 0; a < 6; a++) {
+					g[a] += Ju[a] * ru + Jv[a] * rv;
+					for (int b = 0; b <= a; b++) {
+						H[a][b] += Ju[a] * Ju[b] + Jv[a] * Jv[b];
+					}
+				}
+				n++;
+			}
+			if (n < CS_REFINE_MIN_MATCHED) {
+				return false;
+			}
+			for (int a = 0; a < 6; a++) {
+				for (int b = a + 1; b < 6; b++) {
+					H[a][b] = H[b][a];
+				}
+				g[a] = -g[a];
+			}
+			double d[6];
+			if (!cs_solve6(H, g, d)) {
+				return false;
+			}
+			struct xrt_vec3 turn = {(float)d[0], (float)d[1], (float)d[2]};
+			struct xrt_quat dq, rot;
+			math_quat_exp_so3(&turn, &dq);
+			math_quat_rotate(&dq, &pose.orientation, &rot);
+			math_quat_normalize(&rot);
+			pose.orientation = rot;
+			pose.position.x += (float)d[3];
+			pose.position.y += (float)d[4];
+			pose.position.z += (float)d[5];
+		}
+	}
+
+	*out = pose;
+	return true;
+}
+
+/*!
+ * Judge one candidate pose. @p refined: @p pose is already a refined candidate (cs_refine_pose), don't refine again.
+ */
+static bool
+correspondence_search_judge_pose(struct correspondence_search *cs,
+                                 const struct t_constellation_search_model *model,
+                                 const struct xrt_pose *pose,
+                                 struct cs_model_info *mi,
+                                 int depth,
+                                 bool refined)
 {
 	// Given a pose, project each 3D LED point back to 2D and assign correspondences to blobs.
 	// If enough match, print out the pose.
@@ -364,9 +517,37 @@ correspondence_search_project_pose(struct correspondence_search *cs,
 
 	CS_FULL_LOG(cs, "Failed pose match - only %u blobs matched %u visible LEDs. %u unmatched blobs. Error %f",
 	            score.matched_blobs, score.visible_leds, score.unmatched_blobs, score.reprojection_error);
+
+	/*
+	 * Refine a candidate that matched enough LEDs and judge the refined pose by the same checks (range, gravity, IMU
+	 * up, LEDs, error, prior). Degenerate solves are left out, as above.
+	 */
+	if (!refined && score.matched_blobs >= CS_REFINE_MIN_MATCHED && !POSE_HAS_FLAGS(&score, POSE_MATCH_DEGENERATE)) {
+		// The counters describe the candidates as found: a refined pose that fails leaves them as they were.
+		struct cs_search_diag before = cs->diag;
+		struct xrt_pose better;
+		cs->diag.refine_tried++;
+		if (cs_refine_pose(cs, model, pose, &better) &&
+		    correspondence_search_judge_pose(cs, model, &better, mi, depth, true)) {
+			cs->diag.refine_good++;
+			return true;
+		}
+		before.refine_tried++;
+		cs->diag = before;
+	}
 	cs_note_miss(cs, model, mi, &score);
 
 	return false;
+}
+
+static bool
+correspondence_search_project_pose(struct correspondence_search *cs,
+                                   const struct t_constellation_search_model *model,
+                                   const struct xrt_pose *pose,
+                                   struct cs_model_info *mi,
+                                   int depth)
+{
+	return correspondence_search_judge_pose(cs, model, pose, mi, depth, false);
 }
 
 static void
