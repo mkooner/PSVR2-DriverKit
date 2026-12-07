@@ -43,6 +43,7 @@
 #include "ovrn_frame_recorder.hpp"
 #include "ovrn_direct_room.hpp"
 
+#include <pthread.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -483,6 +484,7 @@ public:
 		if (m_log != NULL && check_head != NULL) {
 			// The reference for "where the head was" at any display time: the device's own pose every 2 ms.
 			m_truthThread = std::thread([this]() {
+				pthread_setname_np(pthread_self(), "OVRN truth");
 				while (m_running) {
 					os_nanosleep(2000000);
 					logTruth();
@@ -1140,6 +1142,7 @@ private:
 	void
 	frameLoop()
 	{
+		pthread_setname_np(pthread_self(), "OVRN frame");
 		struct xrt_compositor *xc = &m_out.xcn->base;
 		while (m_running) {
 			int64_t id = 0, display = 0, period = 0;
@@ -1785,6 +1788,7 @@ private:
 	void
 	vsyncLoop()
 	{
+		pthread_setname_np(pthread_self(), "OVRN vsync");
 		if (m_out.xcn != NULL) {
 			clockLoop();
 			return;

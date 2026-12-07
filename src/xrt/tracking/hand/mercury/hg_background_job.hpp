@@ -11,6 +11,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <pthread.h>
 
 namespace xrt::tracking::hand::mercury {
 
@@ -94,6 +95,7 @@ private:
 	void
 	loop()
 	{
+		pthread_setname_np(pthread_self(), "HT bg job");
 		std::unique_lock<std::mutex> lock(m_mutex);
 		while (true) {
 			m_changed.wait(lock, [&] { return m_quit || m_state == State::Running; });

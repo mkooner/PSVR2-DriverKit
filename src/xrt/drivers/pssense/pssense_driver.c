@@ -1488,6 +1488,7 @@ pssense_run_thread(void *ptr)
 	U_TRACE_SET_THREAD_NAME("PS Sense");
 
 	struct pssense_device *pssense = ptr;
+	os_thread_name_self(pssense->hand == XRT_HAND_LEFT ? "PS Sense L" : "PS Sense R");
 
 #ifdef XRT_OS_LINUX
 	u_linux_try_to_set_realtime_priority_on_thread(pssense->log_level, "PS Sense");

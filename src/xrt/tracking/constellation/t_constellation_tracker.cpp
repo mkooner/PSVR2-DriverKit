@@ -441,6 +441,7 @@ collect_devices_nearest_first(ConstellationTracker *tracker,
 extern "C" void *
 run_room_calibration_func(void *ptr)
 {
+	os_thread_name_self("CT rig calib");
 	ConstellationTracker *tracker = static_cast<ConstellationTracker *>(ptr);
 	auto &calib = tracker->rig_calibration;
 
@@ -3743,6 +3744,7 @@ ConstellationTracker::setupVariableTracking()
 		         wanted ? "Destroy EuRoC recorder" : "Create EuRoC recorder");
 
 		self->euroc_toggle_thread = std::thread([self, wanted]() {
+			os_thread_name_self("CT euroc");
 			self->setEurocRecorderSession(wanted);
 			self->euroc_toggle_pending = false;
 		});
@@ -3994,6 +3996,11 @@ void *
 constellation_tracker_camera_slow_thread(void *ptr)
 {
 	Camera *camera = (Camera *)ptr;
+	{
+		char name[16];
+		snprintf(name, sizeof(name), "CT cam%u slow", (unsigned)camera->index);
+		os_thread_name_self(name);
+	}
 
 	os_thread_helper_lock(&camera->slow_processing_thread);
 	while (os_thread_helper_is_running_locked(&camera->slow_processing_thread)) {
@@ -4019,6 +4026,11 @@ void *
 constellation_tracker_camera_fast_thread(void *ptr)
 {
 	Camera *camera = (Camera *)ptr;
+	{
+		char name[16];
+		snprintf(name, sizeof(name), "CT cam%u fast", (unsigned)camera->index);
+		os_thread_name_self(name);
+	}
 
 	os_thread_helper_lock(&camera->fast_processing_thread);
 	while (os_thread_helper_is_running_locked(&camera->fast_processing_thread)) {
