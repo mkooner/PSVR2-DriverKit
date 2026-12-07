@@ -575,6 +575,7 @@ struct TrackerDiag
 		std::atomic<uint64_t> accepted{0};      //!< Poses accepted ("Found pose for device").
 		std::atomic<uint64_t> multi_camera{0};  //!< ... of them solved from several cameras together.
 		std::atomic<uint64_t> multi_camera_search{0}; //!< ... of those found by the search, not the prediction.
+		std::atomic<uint64_t> multi_camera_two_light{0}; //!< ... of those found by the 2-3 light search.
 	} dev[kDevices];
 	std::atomic<int64_t> last_report_ns{0};
 };

@@ -179,11 +179,13 @@ diag_maybe_report(ConstellationTracker *tracker)
 		const uint64_t accepted = d.accepted.exchange(0, std::memory_order_relaxed);
 		const uint64_t multi = d.multi_camera.exchange(0, std::memory_order_relaxed);
 		const uint64_t multi_search = d.multi_camera_search.exchange(0, std::memory_order_relaxed);
+		const uint64_t multi_two = d.multi_camera_two_light.exchange(0, std::memory_order_relaxed);
 		CT_INFO(tracker,
 		        "Tracker report device %d: searches %" PRIu64 " found %" PRIu64 ", fast path %" PRIu64
 		        ", refinement failed %" PRIu64 ", rejected by IMU up %" PRIu64 " / gyro %" PRIu64
-		        ", accepted %" PRIu64 " (multi-camera %" PRIu64 ", %" PRIu64 " of them searched)",
-		        i, searches, found, fast, refine, up, gyro, accepted, multi, multi_search);
+		        ", accepted %" PRIu64 " (multi-camera %" PRIu64 ", %" PRIu64 " of them searched, %" PRIu64
+		        " from 2-3 lights)",
+		        i, searches, found, fast, refine, up, gyro, accepted, multi, multi_search, multi_two);
 	}
 }
 
@@ -1451,6 +1453,13 @@ Camera::processSampleSlow(CameraSample &sample)
 	this->handleProcessingComplete(sample);
 }
 
+/*!
+ * Lost for longer than this, a device's predicted rotation comes from its gyro since its last accepted pose (see
+ * Camera::processSampleFast). Before it the fusion's is as good (1.3-1.8 deg median, p90 3.4-3.5, in the first 0.1 s
+ * of losses in the replays) and carries the fast path from frame to frame.
+ */
+constexpr time_duration_ns kGyroRotationWhenLostNs = 100 * U_TIME_1MS_IN_NS;
+
 bool
 Camera::processSampleFast(CameraSample &sample)
 {
@@ -1484,6 +1493,43 @@ Camera::processSampleFast(CameraSample &sample)
 		    (device_predicted_relation.relation_flags &
 		     (XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT)) ==
 		    (XRT_SPACE_RELATION_POSITION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT);
+
+		/*
+		 * While the device is lost, its rotation from its own gyro since the last accepted pose. The fusion's rotation,
+		 * with no camera pose to hold it, wandered: replaying the 2026-11-19 recordings (grip emulation, 8 runs), it was
+		 * 4.9 deg off (median) but 51.9 deg (p90) after 1-2 s lost, where the last pose turned by the controller's gyro
+		 * (its 3DoF orientation) was 5.1 / 11.4 deg off; 0.3-1 s lost 5.1 / 16.1 against 4.4 / 12.2. The searches
+		 * check candidates against this rotation (the multi-camera search's turn limit, the prior in the single-camera
+		 * ones), so a wandered one turned down right poses and let wrong ones through.
+		 */
+		if (prior_pose_valid && device->device->get_imu_orientation != NULL) {
+			std::optional<DeviceLastPose> last;
+			{
+				std::lock_guard<os::Mutex> lock(device->data_lock);
+				last = device->locked_data.last_known_pose;
+			}
+			xrt_quat q_then, q_now;
+			bool up_then = false, up_now = false;
+			if (last.has_value() && sample.timestamp_ns - last->timestamp_ns > kGyroRotationWhenLostNs &&
+			    device->device->get_imu_orientation(device->device, last->timestamp_ns, &q_then, &up_then) &&
+			    device->device->get_imu_orientation(device->device, sample.timestamp_ns, &q_now, &up_now)) {
+				/*
+				 * The device's turn since then, in its own frame, applied to the fusion's rotation at that pose (it
+				 * had the camera poses up to there: within 3.4 deg p90 in the replays, where the single last pose,
+				 * often a few-LED one when the device is being lost, put the 20:58 replay at 10-13 deg p90).
+				 */
+				xrt_space_relation then_rel = XRT_SPACE_RELATION_ZERO;
+				device->sensor_fusion->getKeyframeTrackedPose(last->timestamp_ns, then_rel);
+				const xrt_quat anchor = (then_rel.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) != 0
+				                            ? then_rel.pose.orientation
+				                            : last->Txr_world_device.orientation;
+				xrt_quat inv_then, turn;
+				math_quat_invert(&q_then, &inv_then);
+				math_quat_rotate(&inv_then, &q_now, &turn);
+				math_quat_rotate(&anchor, &turn, &device_predicted_relation.pose.orientation);
+				math_quat_normalize(&device_predicted_relation.pose.orientation);
+			}
+		}
 
 		std::optional<xrt_space_relation> Tcv_cam_device_predicted = std::nullopt; //< AKA "the prior"
 		// Whether the prior pose is actually valid and we have a pose for the camera
@@ -2155,17 +2201,19 @@ constexpr float kMultiCameraSearchSamePoseDeg = 10.0f;
 //! How many of the search's best distinct candidates are refined (see ConstellationTracker::multiCameraSolve).
 constexpr size_t kMultiCameraSearchRefine = 4;
 /*
- * A pose from the search must turn no more than this from the prediction's orientation, when there is one. The
- * prediction's position runs away while the device is lost (median 1.7 m in the 21:18 replay) but its orientation,
- * from the gyro, stayed a median 10 deg (p90 28) from the true one. The left and right controllers' LEDs are mirror
- * images, so one's model can fit the other's free LEDs (the 21:18 replay: the left controller put 33 cm away onto the
- * right one); that fit's orientation has nothing to do with the device's own.
+ * A pose from the search must turn no more than this from the prediction's orientation. While the device is lost
+ * that orientation comes from its gyro (kGyroRotationWhenLostNs): in the replays with the right gravity it was 2.8 deg
+ * off (median), p90 8.8, p99 17 deg after 0.1 s lost. Searched poses (limits lifted, 8 grip runs) that turned 30-45 deg
+ * from it were wrong in 11 of 24; a wrong lock in the 20:58 replay started from poses turned 36-38 deg from a
+ * prediction 2 deg off the true orientation (the accelerometer agreed with the reference, 1.8 deg, not with them,
+ * 7.9). The left and right controllers' LEDs are mirror images and the ring repeats, so a well fitting pose can be
+ * the device turned. 25 deg covers the gyro's p99 plus the searched pose's own error.
  */
-constexpr float kMultiCameraSearchMaxTurnDeg = 45.0f;
+constexpr float kMultiCameraSearchMaxTurnDeg = 25.0f;
 /*
- * ... and with only kMultiCameraSearchMinLeds LEDs, no more than this: in the 21:18 replay 5-LED poses 22-35 deg from
- * the prediction were 23-35 deg off the true orientation (4 of 4), the right 5-LED ones were within 16 deg of it,
- * and poses with 6 or more LEDs were right up to 32 deg from it.
+ * ... and with only kMultiCameraSearchMinLeds LEDs, no more than this: 5-LED poses are a weaker fit (limits lifted:
+ * 0 of 26 wrong within 10 deg, 2 of 8 at 10-20, 12 of 13 beyond 20). Within 10 deg turned down a right one turned
+ * 17.7 deg from a 9-deg-off prediction, and the controller stayed lost: 240 right poses fewer (21:18 replay).
  */
 constexpr float kMultiCameraSearchMaxTurnFewDeg = 20.0f;
 /*
@@ -2553,6 +2601,324 @@ multi_camera_search(std::vector<MultiCameraEntry> &entries,
 	return true;
 }
 
+/*
+ * The 2-3 light search, for a lost device whose cameras each see too few of its LEDs for the searches above (they
+ * start from 3 free blobs in one camera). As the Quest/Rift S trackers' P2P solver: the rotation is the prediction's,
+ * and 2 blob <-> LED matches then give the position (each says the LED lies on its blob's ray: linear in the
+ * position), checked by at least one more matched LED. With fewer than 4 LEDs only the position is refined, the
+ * rotation stays the prediction's (3 LEDs under-constrain it). Meta: "both P2P and P1P solvers require very accurate
+ * prior information ... as they rely on the predicted pose as a hard constraint"; here the refined fit (the
+ * multi-camera limits, kMultiCameraMaxRmsPx / kMultiCameraMaxResidualPx) only passes with a rotation that close.
+ * User sessions 2026-12-06: with 2-3 free blobs in the best camera, the left controller was lost 5.6 s / 17.1 s and
+ * the right 31.3 s / 18.8 s (19:24 / 20:35 sessions), the largest share of lost time where the cameras saw it at all.
+ */
+//! Matched LEDs a pose from the 2-3 light search needs: the 2 it's solved from and at least 1 to check them.
+constexpr size_t kTwoLightMinLeds = 3;
+//! Cameras with more free blobs than this aren't used as the anchor (more blobs: the searches above apply).
+constexpr size_t kTwoLightMaxBlobs = 12;
+//! Each anchor blob is paired with its nearest free blobs, and each LED with its nearest LEDs.
+constexpr int kTwoLightBlobNeighbours = 3;
+constexpr int kTwoLightLedNeighbours = 4;
+/*
+ * Only this soon after the device's last accepted pose, and within T_CONSTELLATION_PRIOR_SNAP_MAX_M (5 cm) of the
+ * predicted position: the prediction as a hard constraint, as Meta's P1P/P2P need ("very accurate prior information").
+ * Its position was 0.6 cm off (median, p99 3.5 cm) in the first 50 ms of a loss in the replays (correct gravity, the
+ * gyro rotation), 1.4 cm (p99 22 cm) at 50-100 ms, 4.1 cm (p99 50 cm) at 0.1-0.2 s. Searched from scratch further
+ * from it (within 50 cm of where the device was last seen), 26 of 366 poses were > 5 cm off.
+ */
+constexpr time_duration_ns kTwoLightMaxLostNs = 50 * U_TIME_1MS_IN_NS;
+
+struct TwoLightResult
+{
+	xrt_pose Tcv_world_device;
+	std::vector<std::vector<MultiCameraMatch>> matches;
+	size_t leds = 0;
+	size_t cams_used = 0;
+	float sq = 0.0f;
+	float rms = 0.0f;
+	float worst = 0.0f;
+};
+
+//! One blob <-> LED match for two_light_position: the camera (world -> camera), the blob's ray, the LED's rotated
+//! offset in the world (R_world_device x LED).
+struct TwoLightRay
+{
+	double Rc[9]; // row major
+	double tc[3];
+	double d[3]; // unit, camera frame
+	double p[3];
+};
+
+/*!
+ * The device position (world) for which every match's LED lies on its blob's ray, least squares, the rotation known:
+ * per match [d]x (Rc (t + p) + tc) = 0, i.e. [d]x Rc t = -[d]x (Rc p + tc). False when the rays don't fix it.
+ */
+bool
+two_light_position(const std::vector<TwoLightRay> &rays, xrt_vec3 &out)
+{
+	double N[9] = {0}, v[3] = {0};
+	for (const TwoLightRay &r : rays) {
+		const double *d = r.d;
+		const double D[9] = {0, -d[2], d[1], d[2], 0, -d[0], -d[1], d[0], 0}; // [d]x
+		double A[9];
+		for (int i = 0; i < 3; i++) {
+			for (int j = 0; j < 3; j++) {
+				A[i * 3 + j] = D[i * 3 + 0] * r.Rc[0 * 3 + j] + D[i * 3 + 1] * r.Rc[1 * 3 + j] +
+				               D[i * 3 + 2] * r.Rc[2 * 3 + j];
+			}
+		}
+		double q[3];
+		for (int i = 0; i < 3; i++) {
+			q[i] = r.Rc[i * 3 + 0] * r.p[0] + r.Rc[i * 3 + 1] * r.p[1] + r.Rc[i * 3 + 2] * r.p[2] + r.tc[i];
+		}
+		double b[3];
+		for (int i = 0; i < 3; i++) {
+			b[i] = -(D[i * 3 + 0] * q[0] + D[i * 3 + 1] * q[1] + D[i * 3 + 2] * q[2]);
+		}
+		for (int i = 0; i < 3; i++) {
+			for (int j = 0; j < 3; j++) {
+				N[i * 3 + j] += A[0 * 3 + i] * A[0 * 3 + j] + A[1 * 3 + i] * A[1 * 3 + j] + A[2 * 3 + i] * A[2 * 3 + j];
+			}
+			v[i] += A[0 * 3 + i] * b[0] + A[1 * 3 + i] * b[1] + A[2 * 3 + i] * b[2];
+		}
+	}
+	const double c00 = N[4] * N[8] - N[5] * N[7], c01 = N[5] * N[6] - N[3] * N[8], c02 = N[3] * N[7] - N[4] * N[6];
+	const double det = N[0] * c00 + N[1] * c01 + N[2] * c02;
+	const double tr = (N[0] + N[4] + N[8]) / 3.0;
+	// Two rays from one camera at a few cm apart fix the depth only weakly; this refuses (near-)parallel ones.
+	if (!(tr > 0.0) || det < 1e-9 * tr * tr * tr) {
+		return false;
+	}
+	const double inv[9] = {c00, N[2] * N[7] - N[1] * N[8], N[1] * N[5] - N[2] * N[4],
+	                       c01, N[0] * N[8] - N[2] * N[6], N[2] * N[3] - N[0] * N[5],
+	                       c02, N[1] * N[6] - N[0] * N[7], N[0] * N[4] - N[1] * N[3]};
+	out.x = (float)((inv[0] * v[0] + inv[1] * v[1] + inv[2] * v[2]) / det);
+	out.y = (float)((inv[3] * v[0] + inv[4] * v[1] + inv[5] * v[2]) / det);
+	out.z = (float)((inv[6] * v[0] + inv[7] * v[1] + inv[8] * v[2]) / det);
+	return true;
+}
+
+/*!
+ * The 2-3 light search (see kTwoLightMinLeds): @p out gets the distinct poses that pass, most matched LEDs first, at
+ * the rotation @p q_world_device (world <- device, OpenCV axes) within @p max_from_m of @p center.
+ */
+void
+two_light_search(std::vector<MultiCameraEntry> &entries,
+                 const std::vector<xrt_pose> &Tcv_cam_world,
+                 Device *device,
+                 const xrt_quat &q_world_device,
+                 const xrt_vec3 &center,
+                 float max_from_m,
+                 std::vector<TwoLightResult> &out,
+                 uint32_t &out_candidates)
+{
+	out.clear();
+	out_candidates = 0;
+	const size_t ncam = entries.size();
+	const t_constellation_search_model *model = device->search_model;
+	if (model == nullptr) {
+		return;
+	}
+	const t_constellation_tracker_led_model &leds = device->params.led_model;
+
+	std::vector<std::vector<int>> free_blobs(ncam);
+	for (size_t c = 0; c < ncam; c++) {
+		for (size_t b = 0; b < entries[c].blobs.size(); b++) {
+			const t_blob &blob = entries[c].blobs[b];
+			if (blob.matched_device_id == XRT_CONSTELLATION_INVALID_DEVICE_ID || blob.matched_device_id == device->id) {
+				free_blobs[c].push_back((int)b);
+			}
+		}
+	}
+
+	// Per camera: world -> camera as doubles; the LEDs rotated into the world (offsets from the device's position).
+	struct Cam
+	{
+		double Rc[9];
+		double tc[3];
+	};
+	std::vector<Cam> cams(ncam);
+	for (size_t c = 0; c < ncam; c++) {
+		xrt_matrix_3x3 m;
+		math_matrix_3x3_from_quat(&Tcv_cam_world[c].orientation, &m);
+		for (int i = 0; i < 9; i++) {
+			cams[c].Rc[i] = m.v[i];
+		}
+		cams[c].tc[0] = Tcv_cam_world[c].position.x;
+		cams[c].tc[1] = Tcv_cam_world[c].position.y;
+		cams[c].tc[2] = Tcv_cam_world[c].position.z;
+	}
+	std::vector<xrt_vec3> led_world(leds.led_count), normal_world(leds.led_count);
+	for (uint32_t l = 0; l < leds.led_count; l++) {
+		math_quat_rotate_vec3(&q_world_device, &leds.leds[l].position, &led_world[l]);
+		math_quat_rotate_vec3(&q_world_device, &leds.leds[l].normal, &normal_world[l]);
+	}
+	const auto make_ray = [&](size_t c, const t_blob &blob, uint32_t l) {
+		TwoLightRay r;
+		std::memcpy(r.Rc, cams[c].Rc, sizeof(r.Rc));
+		std::memcpy(r.tc, cams[c].tc, sizeof(r.tc));
+		const double n = sqrt((double)blob.center_homogenized.x * blob.center_homogenized.x +
+		                      (double)blob.center_homogenized.y * blob.center_homogenized.y +
+		                      (double)blob.center_homogenized.z * blob.center_homogenized.z);
+		r.d[0] = blob.center_homogenized.x / n;
+		r.d[1] = blob.center_homogenized.y / n;
+		r.d[2] = blob.center_homogenized.z / n;
+		r.p[0] = led_world[l].x;
+		r.p[1] = led_world[l].y;
+		r.p[2] = led_world[l].z;
+		return r;
+	};
+	// Whether LED l, at device position t, is in front of camera c, in range and facing it.
+	const auto faces = [&](size_t c, uint32_t l, const xrt_vec3 &t) {
+		const double w[3] = {t.x + led_world[l].x, t.y + led_world[l].y, t.z + led_world[l].z};
+		const double *R = cams[c].Rc;
+		const double cx = R[0] * w[0] + R[1] * w[1] + R[2] * w[2] + cams[c].tc[0];
+		const double cy = R[3] * w[0] + R[4] * w[1] + R[5] * w[2] + cams[c].tc[1];
+		const double cz = R[6] * w[0] + R[7] * w[1] + R[8] * w[2] + cams[c].tc[2];
+		const xrt_vec3 &nw = normal_world[l];
+		const double nx = R[0] * nw.x + R[1] * nw.y + R[2] * nw.z;
+		const double ny = R[3] * nw.x + R[4] * nw.y + R[5] * nw.z;
+		const double nz = R[6] * nw.x + R[7] * nw.y + R[8] * nw.z;
+		return cz >= CLOSEST_ACCEPTABLE_POSE_M && cz <= FARTHEST_ACCEPTABLE_POSE_M && cx * nx + cy * ny + cz * nz <= 0.0;
+	};
+
+	// Matches at a pose in every camera, and the position refined from them (rotation fixed), twice.
+	const auto refine = [&](xrt_pose pose, TwoLightResult &r) {
+		r.matches.assign(ncam, {});
+		for (int pass = 0; pass < 3; pass++) {
+			std::vector<TwoLightRay> rays;
+			for (size_t c = 0; c < ncam; c++) {
+				xrt_pose Tcv_cam_device;
+				math_pose_transform(&Tcv_cam_world[c], &pose, &Tcv_cam_device);
+				multi_camera_match(entries[c].camera, entries[c].blobs, device, Tcv_cam_device, 1.5f, 4.0f,
+				                   r.matches[c]);
+				/*
+				 * A camera counts only with 2 or more of the device's LEDs: with the position free, a lone LED
+				 * lands on some blob near it whichever LED it is, so it checks nothing (correct replays, gyro
+				 * rotation: 3 LEDs as 2+1 over two cameras were > 5 cm off in 118 of 151 poses, 4 as 2+1+1 in 15 of
+				 * 15; 3 in one camera in 1 of 27, 2+2 in 2 of 66, 2+2+2 in 1 of 118).
+				 */
+				if (r.matches[c].size() < 2) {
+					r.matches[c].clear();
+				}
+				for (const auto &m : r.matches[c]) {
+					rays.push_back(make_ray(c, entries[c].blobs[m.blob], (uint32_t)m.led));
+				}
+			}
+			if (rays.size() < kTwoLightMinLeds || pass == 2) {
+				break;
+			}
+			xrt_vec3 t;
+			if (!two_light_position(rays, t)) {
+				r.matches.assign(ncam, {});
+				return false;
+			}
+			pose.position = t;
+		}
+		r.Tcv_world_device = pose;
+		r.leds = 0;
+		r.cams_used = 0;
+		r.sq = 0.0f;
+		r.worst = 0.0f;
+		for (size_t c = 0; c < ncam; c++) {
+			for (const auto &m : r.matches[c]) {
+				r.sq += m.dist * m.dist;
+				r.worst = fmaxf(r.worst, m.dist);
+			}
+			r.leds += r.matches[c].size();
+			r.cams_used += r.matches[c].empty() ? 0 : 1;
+		}
+		if (r.leds < kTwoLightMinLeds) {
+			return false;
+		}
+		r.rms = sqrtf(r.sq / (float)r.leds);
+		return r.rms <= kMultiCameraMaxRmsPx && r.worst <= kMultiCameraMaxResidualPx;
+	};
+
+	std::unordered_set<uint64_t> tried;
+	for (size_t a = 0; a < ncam; a++) {
+		const std::vector<int> &fa = free_blobs[a];
+		if (fa.size() < 2 || fa.size() > kTwoLightMaxBlobs) {
+			continue;
+		}
+		for (size_t i = 0; i < fa.size(); i++) {
+			const t_blob &bi = entries[a].blobs[fa[i]];
+			std::vector<std::pair<float, int>> near;
+			for (size_t j = 0; j < fa.size(); j++) {
+				if (j == i) {
+					continue;
+				}
+				const t_blob &bj = entries[a].blobs[fa[j]];
+				const float dx = bj.center_undistorted.x - bi.center_undistorted.x;
+				const float dy = bj.center_undistorted.y - bi.center_undistorted.y;
+				near.push_back({dx * dx + dy * dy, fa[j]});
+			}
+			std::sort(near.begin(), near.end());
+			const int nn = std::min<int>((int)near.size(), kTwoLightBlobNeighbours);
+			for (int j = 0; j < nn; j++) {
+				const int bj_idx = near[j].second;
+				const t_blob &bj = entries[a].blobs[bj_idx];
+				for (int l = 0; l < model->num_points; l++) {
+					const t_constellation_search_led_candidate *cand = model->points[l];
+					const uint32_t l1 = (uint32_t)(cand->led - leds.leds);
+					const int ln = std::min<int>(cand->num_neighbours, kTwoLightLedNeighbours);
+					for (int p = 0; p < ln; p++) {
+						const uint32_t l2 = (uint32_t)(cand->neighbours[p] - leds.leds);
+						// The same two blob <-> LED pairs, whichever blob came first.
+						uint64_t k1 = ((uint64_t)a << 40) | ((uint64_t)fa[i] << 8) | l1;
+						uint64_t k2 = ((uint64_t)a << 40) | ((uint64_t)bj_idx << 8) | l2;
+						if (k1 > k2) {
+							std::swap(k1, k2);
+						}
+						if (!tried.insert(k1 * 1000003ULL ^ k2).second) {
+							continue;
+						}
+						const std::vector<TwoLightRay> rays = {make_ray(a, bi, l1), make_ray(a, bj, l2)};
+						xrt_vec3 t;
+						if (!two_light_position(rays, t)) {
+							continue;
+						}
+						xrt_vec3 from_near = t;
+						math_vec3_subtract(&center, &from_near);
+						if (m_vec3_len(from_near) > max_from_m || !faces(a, l1, t) ||
+						    !faces(a, l2, t)) {
+							continue;
+						}
+						out_candidates++;
+						TwoLightResult r;
+						if (!refine(xrt_pose{q_world_device, t}, r)) {
+							continue;
+						}
+						xrt_vec3 refined_from_near = r.Tcv_world_device.position;
+						math_vec3_subtract(&center, &refined_from_near);
+						if (m_vec3_len(refined_from_near) > max_from_m) {
+							continue;
+						}
+						bool same = false;
+						for (auto &o : out) {
+							xrt_vec3 d = o.Tcv_world_device.position;
+							math_vec3_subtract(&r.Tcv_world_device.position, &d);
+							if (m_vec3_len(d) < kMultiCameraSearchSamePoseM) {
+								if (r.leds > o.leds || (r.leds == o.leds && r.rms < o.rms)) {
+									o = std::move(r);
+								}
+								same = true;
+								break;
+							}
+						}
+						if (!same) {
+							out.push_back(std::move(r));
+						}
+					}
+				}
+			}
+		}
+	}
+	std::sort(out.begin(), out.end(), [](const TwoLightResult &x, const TwoLightResult &y) {
+		return x.leds != y.leds ? x.leds > y.leds : x.rms < y.rms;
+	});
+}
+
 } // namespace
 
 void
@@ -2889,6 +3255,56 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 				from_search = true;
 			}
 		}
+		bool from_two_light = false;
+		if (!best.ok) {
+			// Too few LEDs for the searches above: the 2-3 light search, right after a pose, at the prediction.
+			std::optional<DeviceLastPose> last;
+			{
+				std::lock_guard<os::Mutex> lock(device->data_lock);
+				last = device->locked_data.last_known_pose;
+			}
+			bool recent = last.has_value() && ts - last->timestamp_ns <= kTwoLightMaxLostNs;
+			/*
+			 * ... and only once the fusion has taken that pose in: its pose at that time within the same 5 cm of it.
+			 * Just after a loss the prediction still comes from the state before it (the first 50 ms after a loss
+			 * over 1 s: p90 58 cm off, against 1.5 cm 50-150 ms later); a 2-3 LED pose matched to it then was 57 cm
+			 * off (20:58 replay).
+			 */
+			if (recent) {
+				xrt_space_relation then = XRT_SPACE_RELATION_ZERO;
+				device->sensor_fusion->getKeyframeTrackedPose(last->timestamp_ns, then);
+				xrt_vec3 d = then.pose.position;
+				math_vec3_subtract(&last->Txr_world_device.position, &d);
+				recent = (then.relation_flags & XRT_SPACE_RELATION_POSITION_VALID_BIT) != 0 &&
+				         m_vec3_len(d) <= debug_get_float_option_constellation_tracker_prior_snap_max_m();
+			}
+			if (recent) {
+				const int64_t start_ns = os_monotonic_get_ns();
+				std::vector<TwoLightResult> results;
+				uint32_t candidates = 0;
+				two_light_search(slot.entries, Tcv_cam_world, device, Tcv_world_device_prior.orientation,
+				                 Tcv_world_device_prior.position,
+				                 debug_get_float_option_constellation_tracker_prior_snap_max_m(), results, candidates);
+				const bool ambiguous = results.size() > 1 && results[1].leds >= results[0].leds;
+				CT_DEBUG(this,
+				         "2-3 light search for device %d at %" PRId64 ": %u candidates, %zu passed%s (%" PRId64
+				         " us)",
+				         device->id, ts, candidates, results.size(), ambiguous ? ", ambiguous" : "",
+				         (os_monotonic_get_ns() - start_ns) / 1000);
+				if (!results.empty() && !ambiguous) {
+					TwoLightResult &r = results[0];
+					best.ok = true;
+					best.Tcv_world_device = r.Tcv_world_device;
+					best.matches = std::move(r.matches);
+					best.leds = r.leds;
+					best.cams_used = r.cams_used;
+					best.sq = r.sq;
+					best.rms = r.rms;
+					best.rot_deg = 0.0f;
+					from_two_light = true;
+				}
+			}
+		}
 		if (!best.ok) {
 			continue;
 		}
@@ -3004,10 +3420,14 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 		if (from_search) {
 			diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera_search);
 		}
+		if (from_two_light) {
+			diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera_two_light);
+		}
 		CT_DEBUG(this,
 		         "Multi-camera solve for device %d at %" PRId64 ": %zu LEDs on %zu cameras, rms %.2f px, %.1f deg from "
 		         "the prediction%s",
-		         device->id, ts, nleds, cams_used, rms, best.rot_deg, from_search ? " (searched)" : "");
+		         device->id, ts, nleds, cams_used, rms, best.rot_deg,
+		         from_search ? " (searched)" : (from_two_light ? " (2-3 lights)" : ""));
 	}
 }
 
