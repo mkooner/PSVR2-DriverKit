@@ -126,6 +126,8 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
                  "Send Sony's LED detector settings to the headset (controller tracking in bright rooms).", true)),
         t(toggle("PSVR2_HAND_TRACKING", "Hand tracking (experimental)",
                  "Experimental, off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Feature is experimental.", false)),
+        t(toggle("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "Recalibrate cameras",
+                 "For better controller tracking. Each headset's cameras sit slightly differently, so the driver measures yours once by itself, during your first session (needs about 10 minutes of gameplay with the controllers in view), saves it and uses it from then on. Turn this on only to measure again (for example after the headset was dropped): play about 10 minutes, then turn it off again. It only needs to run once.", false)),
         t(toggle("PSVR2_BASALT", "Basalt referee",
                  "Basalt visual-inertial tracking checks the headset's position jumps in fast turns (~2 CPU cores).", false)),
         t(value("VIT_SYSTEM_LIBRARY_PATH", "Basalt library", "libbasalt.so for the Basalt referee.", "", true)),
@@ -429,12 +431,13 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
         value_of("OVRN_CAMERA_MODE"),
-        if on("OVRN_DIRECT_MODE") { 1 } else { 0 }
+        if on("OVRN_DIRECT_MODE") { 1 } else { 0 },
+        if on("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") { 1 } else { 0 }
     );
     let path = config_dir().join("settings.conf");
     if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
