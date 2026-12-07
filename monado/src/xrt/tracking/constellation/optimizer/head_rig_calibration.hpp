@@ -17,9 +17,10 @@
  * It runs once: on a unit without a calibration it collects and fits by itself; after an accepted fit, the next fit
  * on fresh data confirms it (finds nothing better) and the calibration is marked settled, after which nothing is
  * collected or fitted again (2026-12-07, live: the fit after the first accepted one refined it once, the six after
- * that changed nothing and cost ~20 s of a core each). A cheap check stays: how far each camera's labelled LEDs land
- * from where another camera's pose of the device puts them, which only warns if it rises well above the settled
- * level (the cameras moved, say the headset was knocked); recalibrating is the user's choice.
+ * that changed nothing and cost ~20 s of a core each). A cheap check stays: about six frames a second, scored in
+ * batches as the fit scores data (device poses solved from all cameras, each camera's median LED error), which only
+ * warns if a camera stays well above the level the fit measured for it when it settled (the cameras moved, say the
+ * headset was knocked); recalibrating is the user's choice.
  */
 
 #pragma once
@@ -81,6 +82,16 @@ struct Frame
 	std::vector<Observation> obs;
 };
 
+/*!
+ * The error the fit measured with a calibration on fresh data (device poses solved from all cameras, the median LED
+ * error in pixels), overall and per camera: the level the check compares with. Negative: unknown.
+ */
+struct Level
+{
+	double all{-1.0};
+	std::array<double, kMaxCameras> cam{-1.0, -1.0, -1.0, -1.0};
+};
+
 //! Camera @p i's pose in camera 0's frame (OpenCV axes) under @p c, from its factory pose.
 xrt_pose
 corrected_cam0_cam(const Correction &c, size_t i, const xrt_pose &factory_cam0_cam);
@@ -136,8 +147,11 @@ private:
 	maybeStartFitLocked();
 	void
 	fitThread(std::vector<Frame> frames, Correction start);
+	//! Score a batch of checked frames (and first the saved frames, if the level isn't known).
 	void
-	saveThread(std::vector<Frame> frames, Correction c, bool is_settled, double level, size_t unfitted);
+	checkThread(std::vector<Frame> batch, std::vector<Frame> level_frames, Correction c);
+	void
+	saveThread(std::vector<Frame> frames, Correction c, bool is_settled, Level level, size_t unfitted);
 	//! Read a file: its stored layout (empty for version 1 files), correction and frames.
 	bool
 	readFile(const std::string &file,
@@ -147,13 +161,13 @@ private:
 	         std::vector<Frame> &out_frames,
 	         uint16_t &max_session,
 	         bool &out_settled,
-	         double &out_settled_level,
+	         Level &out_settled_level,
 	         size_t &out_unfitted);
 	//! Find this unit's file (stored layout within tolerance of ours), take over its correction and frames.
 	bool
 	load(const std::string &dir);
 	void
-	save(const Correction &c, const std::vector<Frame> &frames, bool is_settled, double level, size_t unfitted);
+	save(const Correction &c, const std::vector<Frame> &frames, bool is_settled, const Level &level, size_t unfitted);
 
 	std::vector<xrt_pose> factory;
 	std::vector<CameraIntrinsics> intr;
@@ -169,12 +183,11 @@ private:
 	//! The next fit confirms an accepted one.
 	bool confirming{false};
 	size_t fits_this_session{0};
-	//! The check: running level of the frames' LED error across cameras (pixels), the level when settled, and how
-	//! many checked frames in a row it has been well above that.
-	double check_level{-1.0};
-	double settled_level{-1.0};
-	size_t check_over{0};
-	size_t check_count{0};
+	//! The check: the level the fit measured when it settled, how many scored batches in a row each camera has been
+	//! well above its level, and the frames gathered for the next batch.
+	Level settled_level{};
+	std::array<size_t, kMaxCameras> check_over{};
+	std::vector<Frame> check_batch;
 	bool check_warned{false};
 
 	mutable std::mutex lock;
