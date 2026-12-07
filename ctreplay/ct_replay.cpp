@@ -387,6 +387,10 @@ main(int argc, char **argv)
 
 	if (gate_lag)
 		g_imu_lag_ns = imu_lag_ns;
+	// The tracker's head camera calibration writes a per-headset file into Monado's config directory: a replay
+	// never touches it, only a test directory given with T_CONSTELLATION_HEAD_CALIB_DIR.
+	if (getenv("T_CONSTELLATION_HEAD_CALIB_DIR") == nullptr)
+		setenv("T_CONSTELLATION_HEAD_CALIB", "0", 1);
 	DatasetReader reader(argv[1]);
 	std::vector<ImuRow> imu[2] = {load_imu(argv[2]), load_imu(argv[3])};
 	if (reader.mosaics.size() != 1 || reader.samples.empty()) {
@@ -444,6 +448,80 @@ main(int argc, char **argv)
 			changed++;
 		}
 		printf("--head-rot: %zu camera poses changed, %zu without a head pose dropped\n", changed, dropped);
+	}
+
+	if (getenv("CT_CAM_CORR")) {
+		// Offline camera calibration test: file of "camera qx qy qz qw tx ty tz", a rigid correction G in camera 0's
+		// frame for that camera's measurements: its world pose becomes cam0 * G * cam0^-1 * cam.
+		std::map<int, xrt_pose> corr;
+		FILE *cf = fopen(getenv("CT_CAM_CORR"), "r");
+		char line[256];
+		while (cf && fgets(line, sizeof(line), cf)) {
+			int c;
+			xrt_pose g;
+			if (sscanf(line, "%d %f %f %f %f %f %f %f", &c, &g.orientation.x, &g.orientation.y, &g.orientation.z,
+			           &g.orientation.w, &g.position.x, &g.position.y, &g.position.z) == 8)
+				corr[c] = g;
+		}
+		if (cf)
+			fclose(cf);
+		std::map<int64_t, xrt_pose> cam0;
+		for (auto &s : samples)
+			if (s.camera_index == 0 && s.Txr_world_cam.has_value())
+				cam0[s.timestamp_ns] = *s.Txr_world_cam;
+		size_t changed = 0, missing = 0;
+		for (auto &s : samples) {
+			auto ci = corr.find((int)s.camera_index);
+			if (ci == corr.end() || !s.Txr_world_cam.has_value())
+				continue;
+			auto it = cam0.lower_bound(s.timestamp_ns - 2000000);
+			if (it == cam0.end() || llabs((long long)(it->first - s.timestamp_ns)) > 2000000) {
+				missing++;
+				continue;
+			}
+			xrt_pose inv0, a, b, c;
+			math_pose_invert(&it->second, &inv0);
+			math_pose_transform(&inv0, &*s.Txr_world_cam, &a); // camera in camera 0
+			math_pose_transform(&ci->second, &a, &b);
+			math_pose_transform(&it->second, &b, &c);
+			*s.Txr_world_cam = c;
+			changed++;
+		}
+		printf("CT_CAM_CORR: %zu camera poses corrected, %zu without a camera 0 pose\n", changed, missing);
+	}
+
+	if (getenv("CT_CAM_LENS")) {
+		// Offline calibration test: "camera scale" lines, a lens scale s on the camera's focal length (projection
+		// u = s fx x/z + cx): measured blobs become (u - cx) / s + cx for the tracker's (unscaled) model.
+		std::map<int, double> lens;
+		FILE *lf = fopen(getenv("CT_CAM_LENS"), "r");
+		char line[128];
+		while (lf && fgets(line, sizeof(line), lf)) {
+			int c;
+			double sc;
+			if (sscanf(line, "%d %lf", &c, &sc) == 2)
+				lens[c] = sc;
+		}
+		if (lf)
+			fclose(lf);
+		size_t n = 0;
+		for (auto &s : samples) {
+			auto li = lens.find((int)s.camera_index);
+			if (li == lens.end())
+				continue;
+			const auto &cal = reader.mosaics[0].camera_calibrations[s.camera_index];
+			const double cx = cal.intrinsics[0][2], cy = cal.intrinsics[1][2], k = 1.0 / li->second;
+			for (uint32_t i = 0; i < s.blob_count; i++) {
+				t_blob &b = s.blobs[i];
+				b.center_undistorted.x = (float)((b.center_undistorted.x - cx) * k + cx);
+				b.center_undistorted.y = (float)((b.center_undistorted.y - cy) * k + cy);
+				// The ray keeps its own z (blobwatch: z = 1): scaling x and y scales x/z, y/z.
+				b.center_homogenized.x = (float)(b.center_homogenized.x * k);
+				b.center_homogenized.y = (float)(b.center_homogenized.y * k);
+				n++;
+			}
+		}
+		printf("CT_CAM_LENS: %zu blobs rescaled\n", n);
 	}
 
 	// Camera poses in camera 0's frame, from a frame where every camera has a recorded pose.
@@ -1159,5 +1237,12 @@ main(int argc, char **argv)
 		       (long long)g_cap_t0);
 	// The tracker's threads may still be running: leave without destructors (the dataset is still referenced).
 	fflush(stdout);
+	if (getenv("CT_REPLAY_LINGER_S")) {
+		// Let the tracker's background work (head camera calibration fit/save) finish before the hard exit.
+		fflush(stdout);
+		sleep((unsigned)atoi(getenv("CT_REPLAY_LINGER_S")));
+		fflush(stdout);
+		fflush(stderr);
+	}
 	_exit(0);
 }
