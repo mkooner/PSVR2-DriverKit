@@ -473,7 +473,7 @@ private:
 			}
 			if (save_now) {
 				fit_S(true);
-				write_map(rfs, false);
+				write_map(rfs, false, true);
 				continue;
 			}
 			if (have) {
@@ -492,7 +492,7 @@ private:
 		}
 		if (again) {
 			fit_S(true);
-			write_map(rfs, false);
+			write_map(rfs, false, false);
 		} else if (m_have_answer) {
 			if (m_located.size() >= kMergeLocated && m_answer_spread <= kMergeSpreadDeg) {
 				// Recognised and nothing drawn: this session's points join the saved map (the room's coverage grows).
@@ -500,7 +500,7 @@ private:
 				ovrd_room_transform T;
 				T.rotation = ovrd_room_quat_from_yaw((float)m_answer[0]);
 				T.translation = {(float)m_answer[1], (float)m_answer[2], (float)m_answer[3]};
-				write_map(T, true);
+				write_map(T, true, false);
 			} else {
 				RLOG("Room recognition: this session's points NOT added to the saved map (%zu packets located, yaw "
 				     "spread %.1f deg: needs %zu and %.1f)\n",
@@ -1024,9 +1024,12 @@ private:
 		RLOG("Room recognition: saved room map loaded (%u points): looking for the room\n", n);
 	}
 
-	//! @p merge: the saved map's points (already in the saved frame) first, this session's added.
+	/*!
+	 * @p merge: the saved map's points (already in the saved frame) first, this session's added. @p new_playspace: a
+	 * playspace was just drawn (Playspace Setup's commit), not the end of a session rewriting a map saved earlier in it.
+	 */
 	void
-	write_map(const ovrd_room_transform &raw_from_saved, bool merge)
+	write_map(const ovrd_room_transform &raw_from_saved, bool merge, bool new_playspace)
 	{
 		/*
 		 * The latest fit, not whether it was ever good: the points are placed with S, and a link gone bad since (46 cm
@@ -1035,8 +1038,13 @@ private:
 		if (!m_S_last_ok || m_points.empty()) {
 			RLOG("Room recognition: room map NOT saved (%s)\n",
 			         !m_S_last_ok ? "the headset pose link isn't good" : "no map points yet: look around the room");
-			if (!merge && m_map_loaded) {
-				// A new playspace was saved: the old map's frame isn't the new playspace's, it would misplace it.
+			/*
+			 * Only for a new playspace: the old map's frame isn't its frame, it would misplace it. Not at the end of a
+			 * session: the map there is the one this session saved with its playspace, and nothing new to add (no
+			 * points after a tracking reset, 2026-12-06 23:32:56) is no reason to lose it; moving it aside then left
+			 * the next session (23:43) without a map.
+			 */
+			if (new_playspace && m_map_loaded) {
 				const std::string stale = m_path + ".stale";
 				const bool moved = rename(m_path.c_str(), stale.c_str()) == 0;
 				RLOG("Room recognition: the old room map %s (it doesn't belong to the new playspace) %s\n",
