@@ -192,6 +192,25 @@ struct multi_compositor
 	struct u_pacing_app *upa;
 
 	float current_refresh_rate_hz;
+
+	/*!
+	 * The app's frames, logged every 30 s (multi_compositor_frame_log): how many new frames it delivered, how long
+	 * it waited in xrWaitFrame, its xrBeginFrame -> xrEndFrame time and when its GPU work finished. Counters only,
+	 * the line comes from the app's own xrWaitFrame. The client thread's fields are plain; the waiter and render
+	 * threads' are atomic.
+	 */
+	struct
+	{
+		int64_t window_start_ns;
+		int64_t period_ns; //!< The display period xrWaitFrame last returned.
+		uint32_t waits, begins, commits, discards;
+		int64_t wait_sum_ns, wait_max_ns;
+		int64_t work_sum_ns, work_max_ns;
+		int64_t begin_ns; //!< The last xrBeginFrame.
+		_Atomic int64_t commit_ns; //!< The last xrEndFrame, for the GPU time (waiter thread).
+		_Atomic uint32_t gpu_n, delivered, late;
+		_Atomic int64_t gpu_sum_ns, gpu_max_ns;
+	} frame_log;
 };
 
 /*!
