@@ -66,19 +66,24 @@ DEBUG_GET_ONCE_BOOL_OPTION(constellation_tracker_near_takes_blobs, "T_CONSTELLAT
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_deep_delay_ms, "T_CONSTELLATION_DEEP_DELAY_MS", 1000)
 /*
  * Searching for a lost device (no solve for T_CONSTELLATION_LOST_MS): each camera searches for it only every Nth sample,
- * the cameras and devices offset so they take turns. 1 = every sample (the old behaviour). The sunny PS VR2 replay
- * (2026-11-17 15:22) spent 82% of the tracker's time in samples where no device was solved by any camera.
+ * the cameras and devices offset so they take turns (with 4 cameras, one searches each exposure). 1 = every sample.
+ * The sunny PS VR2 replay (2026-11-17 15:22) spent 82% of the tracker's time in samples where no device was solved by
+ * any camera, and live a lost controller sent every frame of every camera to the search: on 2026-12-08 (sun, 14:52)
+ * all four cameras' search threads ran flat out and dropped up to 115 samples a second (about four cores) while the
+ * left controller stayed lost. On by default (4) since then: replay of 20261119-211827 (long losses) deterministic
+ * 5.6 -> 1.65 ms a camera sample (p95 26.8 -> 5.7 ms), fixes identical; real time (two runs each) dropped samples
+ * 443/530 -> 12/8, fixes 39-43%/91-92% -> 40-46%/91%; 20261119-205843 unchanged. The fast path (prediction, recovery,
+ * snap) still runs every sample, and the first T_CONSTELLATION_LOST_MS of a gap are searched every sample. The
+ * 2026-11-19 normal-light real-time replay that lost fixes with 2 (left 91-92% -> 86-88%) is no longer on disk.
  */
-DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_search_every, "T_CONSTELLATION_LOST_SEARCH_EVERY", 1)
+DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_search_every, "T_CONSTELLATION_LOST_SEARCH_EVERY", 4)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_ms, "T_CONSTELLATION_LOST_MS", 300)
 /*
  * Blobs larger than this (pixels, the larger side) are left out of matching; 0 = all. In that replay the LED-matched
  * blobs were at most 30 px (p99) while sun patches reached 98-240 px: 48 px dropped 15% of the other blobs and 0.05% of
  * the LED ones. On by default (48): sunny replay right controller fixes 73% -> 78%, 16 -> 11 gaps, -16% tracker time;
  * the 10:58 normal-light replay unchanged (deterministic and real time). T_CONSTELLATION_MAX_BLOB_PX=0 turns it off.
- * T_CONSTELLATION_LOST_SEARCH_EVERY=2 alone halved the sunny replay's tracker time with no fixes lost and changed nothing
- * in normal light, but together with the size limit it lost fixes in the normal-light real-time replay (left 91-92% ->
- * 86-88%, three runs each), cause not yet found: off by default.
+ * T_CONSTELLATION_LOST_SEARCH_EVERY: see above.
  */
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_max_blob_px, "T_CONSTELLATION_MAX_BLOB_PX", 48)
 //! Above this rotation rate (deg/s), the fast path skips blob recovery and wipes the blob associations.
