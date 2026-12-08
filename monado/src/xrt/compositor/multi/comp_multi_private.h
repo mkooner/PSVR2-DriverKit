@@ -196,13 +196,14 @@ struct multi_compositor
 	/*!
 	 * The app's frames, logged every 30 s (multi_compositor_frame_log): how many new frames it delivered, how long
 	 * it waited in xrWaitFrame, its xrBeginFrame -> xrEndFrame time and when its GPU work finished. Counters only,
-	 * the line comes from the app's own xrWaitFrame. The client thread's fields are plain; the waiter and render
+	 * the line comes from the app's wake up mark (its xrWaitFrame). The client thread's fields are plain; the waiter and render
 	 * threads' are atomic.
 	 */
 	struct
 	{
 		int64_t window_start_ns;
-		int64_t period_ns; //!< The display period xrWaitFrame last returned.
+		int64_t period_ns; //!< The display period the last prediction returned.
+		int64_t predict_ns; //!< When the app last asked for a frame prediction (its xrWaitFrame starts), 0 after.
 		uint32_t waits, begins, commits, discards;
 		int64_t wait_sum_ns, wait_max_ns;
 		int64_t work_sum_ns, work_max_ns;
