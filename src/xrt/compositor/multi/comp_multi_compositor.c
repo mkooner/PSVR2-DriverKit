@@ -242,7 +242,8 @@ wait_for_scheduled_free(struct multi_compositor *mc)
 
 /*
  *
- * Per-app frame log (see multi_compositor::frame_log).
+ * Per-app frame log (see multi_compositor::frame_log): counted in predict_frame / mark_frame (WOKE), begin_frame,
+ * layer_commit, the waiter thread and the render loop's delivery.
  *
  */
 
@@ -617,6 +618,10 @@ multi_compositor_predict_frame(struct xrt_compositor *xc,
 
 	*out_predicted_gpu_time_ns = 0;
 
+	// The frame log's xrWaitFrame: from this prediction to the app's wake up (see multi_compositor_mark_frame).
+	mc->frame_log.predict_ns = now_ns;
+	mc->frame_log.period_ns = *out_predicted_display_period_ns;
+
 	return XRT_SUCCESS;
 }
 
@@ -637,6 +642,22 @@ multi_compositor_mark_frame(struct xrt_compositor *xc,
 		os_mutex_lock(&mc->msc->list_and_timing_lock);
 		u_pa_mark_point(mc->upa, frame_id, U_TIMING_POINT_WAKE_UP, now_ns);
 		os_mutex_unlock(&mc->msc->list_and_timing_lock);
+		/*
+		 * The frame log counts xrWaitFrame here: apps over IPC (every real app) predict the frame and sleep in
+		 * their own process, then mark the wake up; only in-process apps go through multi_compositor_wait_frame,
+		 * which does the same two calls. Counted in wait_frame alone, the line never came for Mario 64 MR
+		 * (2026-12-08 16:14, 80 s).
+		 */
+		if (mc->frame_log.predict_ns != 0) {
+			const int64_t waited_ns = when_ns - mc->frame_log.predict_ns;
+			mc->frame_log.waits++;
+			mc->frame_log.wait_sum_ns += waited_ns > 0 ? waited_ns : 0;
+			if (waited_ns > mc->frame_log.wait_max_ns) {
+				mc->frame_log.wait_max_ns = waited_ns;
+			}
+			mc->frame_log.predict_ns = 0;
+		}
+		frame_log_maybe_report(mc, when_ns);
 		break;
 	default: assert(false);
 	}
@@ -657,7 +678,6 @@ multi_compositor_wait_frame(struct xrt_compositor *xc,
 	int64_t frame_id = -1;
 	int64_t wake_up_time_ns = 0;
 	int64_t predicted_gpu_time_ns = 0;
-	const int64_t wait_start_ns = os_monotonic_get_ns();
 
 	xrt_comp_predict_frame(               //
 	    xc,                               //
@@ -676,15 +696,6 @@ multi_compositor_wait_frame(struct xrt_compositor *xc,
 	xrt_comp_mark_frame(xc, frame_id, XRT_COMPOSITOR_FRAME_POINT_WOKE, now_ns);
 
 	*out_frame_id = frame_id;
-
-	const int64_t waited_ns = now_ns - wait_start_ns;
-	mc->frame_log.waits++;
-	mc->frame_log.wait_sum_ns += waited_ns;
-	if (waited_ns > mc->frame_log.wait_max_ns) {
-		mc->frame_log.wait_max_ns = waited_ns;
-	}
-	mc->frame_log.period_ns = *out_predicted_display_period_ns;
-	frame_log_maybe_report(mc, now_ns);
 
 	return XRT_SUCCESS;
 }
