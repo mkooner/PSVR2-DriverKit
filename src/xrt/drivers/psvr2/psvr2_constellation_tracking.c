@@ -224,6 +224,21 @@ psvr2_parse_gen_calibration_block(struct psvr2_hmd *hmd, uint8_t *data, uint32_t
 			for (int k = 0; k < 3; k++)
 				mosaic->cameras[i].calibration.intrinsics[j][k] =
 				    __lef32_to_cpu(calib->pixel_matrix[j][k]);
+
+		/*
+		 * This headset's own lens values, once at start: each unit has its own, and a lens model that's slightly
+		 * off for one unit's values moves every LED blob by a few pixels (more towards the edges) while the LEDs
+		 * still match, which is what one user's losses looked like (2026-12-08). With these, the model can be
+		 * checked offline against the values of other units.
+		 */
+		const double *p = mosaic->cameras[i].calibration.psvr2.params;
+		double(*K)[3] = mosaic->cameras[i].calibration.intrinsics;
+		PSVR2_INFO(hmd,
+		           "Camera %d lens: %dx%d, fx %.3f fy %.3f cx %.3f cy %.3f skew %.4f; distortion %.6g %.6g %.6g %.6g "
+		           "%.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g %.6g",
+		           calib->camera_id, calib->width_pixels, calib->height_pixels, K[0][0], K[1][1], K[0][2], K[1][2],
+		           K[0][1], p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11], p[12], p[13],
+		           p[14], p[15], p[16], p[17], p[18], p[19]);
 	}
 
 	// The order we get the relations in isn't very nice to work with by default.
