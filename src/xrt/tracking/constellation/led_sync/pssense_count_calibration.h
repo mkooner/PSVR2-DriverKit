@@ -1509,6 +1509,8 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 #define COUNT_HOLD_REC_STEP_FRAC 0.45
 //! Steps between fresh LEDs-off counts (the background can change during a search).
 #define COUNT_HOLD_REC_OFF_EVERY 6
+//! A step whose LEDs-off counts disagree (the background changed across it) is read again this often, then skipped.
+#define COUNT_HOLD_REC_UNSTEADY_RETRIES 2
 //! Recovery moves the same way this close together are drift (see count_hold_rec_found).
 #define COUNT_HOLD_REC_REPEAT_NS (U_TIME_1S_IN_NS * 60)
 
@@ -1635,6 +1637,8 @@ count_hold_rec_maybe_start(struct t_led_sync_refinement *refinement, timepoint_n
 	cc->rec_tests = 0;
 	cc->rec_best_d = -1e9f;
 	cc->rec_best_k = 0;
+	cc->rec_unsteady = 0;
+	cc->rec_confirm_move = false;
 	if (cc->rec_loss_ns == 0) {
 		cc->rec_loss_ns = now_ns - unseen_ns;
 	}
@@ -1797,9 +1801,40 @@ handle_count_hold_recover(struct t_led_sync_refinement *refinement)
 	const float threshold = count_hold_rec_threshold(refinement);
 
 	if (cc->off_phase) {
+		const float off_before = cc->rec_off_mean;
 		cc->rec_off_mean = mean;
 		if (cc->rec_confirm) {
 			cc->rec_confirm = false;
+			/*
+			 * The lit count against the LEDs-off counts on both sides of it, which must agree: a background that
+			 * changed across the step (sun patches coming and going, 2026-12-08 14:52: 83-110 blobs with the LEDs
+			 * off) isn't evidence either way, the step is read again. Taking a lit count over an older off count
+			 * moved a lost controller's timing +5641 us the wrong way and declared it "visible at the held timing"
+			 * 65 times while it stayed lost for 50 and 62 s (each such positive holds off the next search 8 s).
+			 */
+			if (fabsf(mean - off_before) > threshold) {
+				cc->rec_unsteady++;
+				// A step is read again; a move isn't retried (its step is no longer the one under test), the search goes on.
+				if (!cc->rec_confirm_move && cc->rec_unsteady <= COUNT_HOLD_REC_UNSTEADY_RETRIES) {
+					count_hold_rec_test(refinement, cc->rec_x_ns);
+					return;
+				}
+				// The background never held still: the count can't tell, go on (the tracker still can).
+				cc->rec_unsteady = 0;
+				cc->rec_confirm_move = false;
+				count_hold_rec_next(refinement, now_ns);
+				return;
+			}
+			cc->rec_unsteady = 0;
+			if (cc->rec_confirm_move) {
+				cc->rec_confirm_move = false;
+				if (cc->rec_on_mean - mean > threshold) {
+					count_hold_rec_found(refinement, now_ns, cc->rec_pos_k, "blob count, nearer step dark");
+				} else {
+					count_hold_rec_next(refinement, now_ns);
+				}
+				return;
+			}
 			if (cc->rec_on_mean - mean > threshold) {
 				int k = 0;
 				count_hold_rec_k(refinement, cc->rec_step, &k);
@@ -1833,8 +1868,14 @@ handle_count_hold_recover(struct t_led_sync_refinement *refinement)
 	if (cc->rec_recheck) {
 		// The positive once more: on, it stands; off, it was something else (the other controller), search on.
 		cc->rec_recheck = false;
-		if (tracker || d > threshold) {
-			count_hold_rec_found(refinement, now_ns, cc->rec_pos_k, "blob count, nearer step dark");
+		if (tracker) {
+			count_hold_rec_found(refinement, now_ns, cc->rec_pos_k, "tracker, nearer step dark");
+		} else if (d > threshold) {
+			// Moving the timing on the count: once more against a fresh LEDs-off count (see the confirm above).
+			cc->rec_on_mean = mean;
+			cc->rec_confirm = true;
+			cc->rec_confirm_move = true;
+			count_hold_rec_measure_off(refinement);
 		} else {
 			count_hold_rec_next(refinement, now_ns);
 		}
@@ -1857,12 +1898,8 @@ handle_count_hold_recover(struct t_led_sync_refinement *refinement)
 		count_hold_rec_positive(refinement, now_ns, k, "tracker");
 		return;
 	}
-	if (d > threshold && k == 0) {
-		// Nothing moves on a positive at the centre, so it needs no confirmation (the LEDs stay lit there).
-		count_hold_rec_found(refinement, now_ns, 0, "blob count");
-		return;
-	}
 	if (d > threshold) {
+		// Confirmed by a fresh LEDs-off count, at the centre too: a positive there holds off the next search 8 s.
 		cc->rec_on_mean = mean;
 		cc->rec_confirm = true;
 		count_hold_rec_measure_off(refinement);
