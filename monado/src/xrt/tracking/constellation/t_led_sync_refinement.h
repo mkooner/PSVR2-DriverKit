@@ -489,6 +489,10 @@ struct t_led_sync_refinement
 		int rec_best_k;
 		time_duration_ns rec_x_ns, rec_step_ns;
 		float rec_off_mean, rec_on_mean;
+		//! Times in a row the current step's LEDs-off counts disagreed (see COUNT_HOLD_REC_UNSTEADY_RETRIES).
+		uint32_t rec_unsteady;
+		//! The confirm under way is for moving the timing to rec_pos_k on the count (after a dark nearer step).
+		bool rec_confirm_move;
 		timepoint_ns rec_started_ns, rec_next_ns;
 		time_duration_ns rec_backoff_ns;
 		uint32_t rec_tests;
