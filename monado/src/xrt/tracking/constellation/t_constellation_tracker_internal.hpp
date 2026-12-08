@@ -595,6 +595,41 @@ struct TrackerDiag
 };
 
 /*!
+ * The fit of accepted poses, sampled (about 5 poses a second per device, nothing on the other frames but one time
+ * check), logged every 30 s (2026-12-08: one user's losses had every LED matched but a few pixels off, and the logs
+ * couldn't tell a lens model error from wrong LED matches):
+ *  - per camera, by where the LED is in the picture (4 rings by the angle from the camera's axis): a lens model error
+ *    grows towards the edge and points outward or inward, a flat error doesn't come from the lens;
+ *  - per device and LED: a few LEDs always off point to wrong matches (or those LEDs), all LEDs off about equally to
+ *    the camera side.
+ * Errors are LED blob minus the pose's projection of the LED, in undistorted pinhole pixels.
+ */
+struct FitDiag
+{
+	static constexpr int kCams = 8;
+	static constexpr int kRings = 4;
+	static constexpr double kRingDeg = 20.0; //!< Ring width: 0-20, 20-40, 40-60, over 60 deg from the camera's axis.
+	static constexpr int kDevices = TrackerDiag::kDevices;
+	static constexpr int kLeds = XRT_CONSTELLATION_MAX_LEDS_PER_DEVICE;
+	static constexpr int64_t kSampleNs = U_TIME_1MS_IN_NS * 200;
+	static constexpr int64_t kReportNs = U_TIME_1S_IN_NS * 30;
+	struct Sum
+	{
+		uint32_t n{0};
+		double sq{0};      //!< Squared errors, for the RMS.
+		double outward{0}; //!< Error along the direction away from the picture centre (signed).
+		double sideways{0}; //!< |error| across that direction.
+	};
+	//! Per device, the last sampled pose's frame time (claimed with a compare-exchange).
+	std::atomic<int64_t> sampled_ns[kDevices]{};
+	std::mutex lock;
+	int64_t window_start_ns{0}; //!< Camera frame time (as the loss log: the host clock live, the recording's replayed).
+	Sum ring[kCams][kRings]{};
+	Sum led[kDevices][kLeds]{};
+	uint32_t poses[kDevices]{};
+};
+
+/*!
  * One camera's view of one exposure, for the multi-camera solve (ConstellationTracker::multiCameraDeposit): its blobs
  * after its own fast pass, which devices it found, and the devices' predicted poses.
  */
@@ -636,6 +671,7 @@ public: // Fields
 
 	//! Counters for the periodic tracker report.
 	TrackerDiag diag;
+	FitDiag fit_diag;
 
 	enum u_logging_level log_level;
 
