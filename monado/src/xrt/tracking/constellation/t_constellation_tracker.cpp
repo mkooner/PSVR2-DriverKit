@@ -202,6 +202,125 @@ diag_maybe_report(ConstellationTracker *tracker)
 
 /*
  *
+ * Fit log (see FitDiag)
+ *
+ */
+
+static void
+fit_diag_log_sum(char *out, size_t size, size_t &n, const char *label, const FitDiag::Sum &s)
+{
+	if (s.n == 0 || n >= size) {
+		return;
+	}
+	n += (size_t)snprintf(out + n, size - n, "%s%s %.2f px, outward %+.2f, sideways %.2f (%u)", n > 0 ? "; " : "",
+	                      label, sqrt(s.sq / s.n), s.outward / s.n, s.sideways / s.n, s.n);
+}
+
+//! The 30 s fit report (lock held), then the sums start over.
+static void
+fit_diag_report_locked(ConstellationTracker *tracker, FitDiag &f, int64_t now_ns)
+{
+	static const char *const ring_names[FitDiag::kRings] = {"0-20 deg", "20-40 deg", "40-60 deg", "over 60 deg"};
+	const double secs = (double)(now_ns - f.window_start_ns) / (double)U_TIME_1S_IN_NS;
+	for (int c = 0; c < FitDiag::kCams; c++) {
+		char line[512] = "";
+		size_t n = 0;
+		for (int r = 0; r < FitDiag::kRings; r++) {
+			fit_diag_log_sum(line, sizeof(line), n, ring_names[r], f.ring[c][r]);
+		}
+		if (n > 0) {
+			CT_INFO(tracker, "Fit by picture position (%.0fs sampled) cam%d, by angle from the camera's axis: %s", secs, c, line);
+		}
+	}
+	for (int d = 0; d < FitDiag::kDevices; d++) {
+		if (f.poses[d] == 0) {
+			continue;
+		}
+		char line[2048] = "";
+		size_t n = 0;
+		for (int i = 0; i < FitDiag::kLeds && n < sizeof(line); i++) {
+			const FitDiag::Sum &s = f.led[d][i];
+			if (s.n > 0) {
+				n += (size_t)snprintf(line + n, sizeof(line) - n, "%sLED%d %.2f/%+.2f (%u)", n > 0 ? ", " : "",
+				                      i, sqrt(s.sq / s.n), s.outward / s.n, s.n);
+			}
+		}
+		CT_INFO(tracker, "Fit per LED (%.0fs sampled) device %d, %u poses (LED px / outward px (count)): %s", secs, d,
+		        f.poses[d], line);
+	}
+	std::memset(f.ring, 0, sizeof(f.ring));
+	std::memset(f.led, 0, sizeof(f.led));
+	std::memset(f.poses, 0, sizeof(f.poses));
+	f.window_start_ns = now_ns;
+}
+
+/*!
+ * An accepted single-camera pose: about every kSampleNs per device, add its LEDs' errors to the fit sums. On the
+ * other frames only the time check runs.
+ */
+static void
+fit_diag_maybe_sample(ConstellationTracker *tracker,
+                      const camera_model &model,
+                      uint32_t cam,
+                      Device *device,
+                      CameraSample &camera_sample,
+                      const xrt_pose &Tcv_cam_device)
+{
+	FitDiag &f = tracker->fit_diag;
+	if (device->id < 0 || device->id >= FitDiag::kDevices || cam >= (uint32_t)FitDiag::kCams) {
+		return;
+	}
+	const int64_t ts = camera_sample.timestamp_ns;
+	int64_t last = f.sampled_ns[device->id].load(std::memory_order_relaxed);
+	if (ts - last < FitDiag::kSampleNs ||
+	    !f.sampled_ns[device->id].compare_exchange_strong(last, ts, std::memory_order_relaxed)) {
+		return;
+	}
+
+	// The pose's own match (the accept path's may be from before the refinement); read only, blobs untouched.
+	pose_metrics_blob_match_info info;
+	if (!pose_metrics_match_pose_to_blobs_ranked(&Tcv_cam_device, camera_sample.blobs, camera_sample.blob_count,
+	                                             &device->params.led_model, device->id, camera_sample.nearRanking(),
+	                                             const_cast<camera_model *>(&model), &info)) {
+		return;
+	}
+	const double cx = model.calib_pinhole.cx, cy = model.calib_pinhole.cy, fx = model.calib_pinhole.fx;
+	if (fx <= 0) {
+		return;
+	}
+
+	std::lock_guard<std::mutex> lock(f.lock);
+	if (f.window_start_ns == 0) {
+		f.window_start_ns = ts;
+	}
+	f.poses[device->id]++;
+	for (int i = 0; i < info.num_visible_leds; i++) {
+		const pose_metrics_visible_led_info &v = info.visible_leds[i];
+		if (v.matched_blob == nullptr || v.led == nullptr || v.led->id < 0 || v.led->id >= FitDiag::kLeds) {
+			continue;
+		}
+		const double px = v.pos_px_undistorted.x, py = v.pos_px_undistorted.y;
+		const double ex = v.matched_blob->center_undistorted.x - px, ey = v.matched_blob->center_undistorted.y - py;
+		const double rx = px - cx, ry = py - cy, r = std::hypot(rx, ry);
+		const double ux = r > 1e-6 ? rx / r : 0.0, uy = r > 1e-6 ? ry / r : 0.0;
+		const double out = ex * ux + ey * uy, side = std::fabs(ex * uy - ey * ux), sq = ex * ex + ey * ey;
+		// By the angle from the camera's axis (pinhole radius = fx tan(angle)): 0-20, 20-40, 40-60, over 60 deg.
+		const double angle_deg = RAD_TO_DEG(std::atan(r / fx));
+		const int ring = std::min(FitDiag::kRings - 1, (int)(angle_deg / FitDiag::kRingDeg));
+		for (FitDiag::Sum *s : {&f.ring[cam][ring], &f.led[device->id][v.led->id]}) {
+			s->n++;
+			s->sq += sq;
+			s->outward += out;
+			s->sideways += side;
+		}
+	}
+	if (ts - f.window_start_ns >= FitDiag::kReportNs) {
+		fit_diag_report_locked(tracker, f, ts);
+	}
+}
+
+/*
+ *
  * Loss log (see Device::LossDiag)
  *
  */
@@ -254,9 +373,46 @@ loss_log_progress(ConstellationTracker *tracker, Device *device, int64_t now_ns,
 	l.last_log_ns = now_ns;
 }
 
+/*!
+ * Where the device was at its last pose and how it moved, for the loss line: distance from the camera and angle from
+ * its axis from the last pose, speed and turn rate from the
+ * prediction the tracker already made for @p sample (nothing computed per frame for this).
+ */
+static void
+loss_describe_motion(Device *device,
+                     uint32_t cam,
+                     const CameraSample *sample,
+                     char *out,
+                     size_t size)
+{
+	const DeviceLastPose &last = *device->locked_data.last_known_pose;
+	const xrt_vec3 &p = last.Tcv_cam_device.position;
+	const double dist = std::sqrt((double)p.x * p.x + (double)p.y * p.y + (double)p.z * p.z);
+	// Its angle from the camera's axis (OpenCV axes: +z forward), lens independent.
+	const double angle_deg = RAD_TO_DEG(std::atan2(std::hypot((double)p.x, (double)p.y), (double)p.z));
+	char motion[80] = "speed unknown (no prediction)";
+	if (sample != nullptr) {
+		for (uint32_t i = 0; i < sample->device_count; i++) {
+			const DeviceState &st = sample->device_states[i];
+			if (st.device_id != device->id || !st.Tcv_cam_device_predicted.has_value()) {
+				continue;
+			}
+			const xrt_space_relation &r = *st.Tcv_cam_device_predicted;
+			// Magnitudes only (the prediction's velocities are in the world frame, their length is the same).
+			snprintf(motion, sizeof(motion), "moving %.2f m/s, turning %.0f deg/s",
+			         (r.relation_flags & XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT) ? m_vec3_len(r.linear_velocity)
+			                                                                          : -1.0f,
+			         (r.relation_flags & XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT)
+			             ? RAD_TO_DEG(m_vec3_len(r.angular_velocity))
+			             : -1.0f);
+		}
+	}
+	snprintf(out, size, "at its last pose %.2f m from cam%u, %.0f deg off its axis; %s", dist, cam, angle_deg, motion);
+}
+
 //! Start a loss if the device just got lost (data_lock held): log what its last accepted poses looked like.
 static bool
-loss_maybe_start(ConstellationTracker *tracker, Device *device, int64_t ts_ns)
+loss_maybe_start(ConstellationTracker *tracker, Device *device, int64_t ts_ns, const CameraSample *sample)
 {
 	Device::LossDiag &l = device->loss;
 	if (l.active) {
@@ -287,11 +443,13 @@ loss_maybe_start(ConstellationTracker *tracker, Device *device, int64_t ts_ns)
 			n += (size_t)snprintf(cams + n, sizeof(cams) - n, "%s%u", n > 0 ? "," : "", c);
 		}
 	}
+	char motion[200];
+	loss_describe_motion(device, l.good_cam, sample, motion, sizeof(motion));
 	CT_INFO(tracker,
 	        "Device %d lost (no pose for %.2fs): its last poses had %.1f of %.1f LEDs matched, %.1f extra blobs in "
-	        "its area, fit %.2f px^2/LED; the last on cam%u (%s path); cameras with a pose in its last 0.5s: %s",
+	        "its area, fit %.2f px^2/LED; the last on cam%u (%s path); cameras with a pose in its last 0.5s: %s; %s",
 	        device->id, (double)(ts_ns - last_ns) / (double)U_TIME_1S_IN_NS, l.good_matched, l.good_visible,
-	        l.good_unmatched, l.good_err, l.good_cam, l.good_fast ? "fast" : "search", n > 0 ? cams : "none");
+	        l.good_unmatched, l.good_err, l.good_cam, l.good_fast ? "fast" : "search", n > 0 ? cams : "none", motion);
 	return true;
 }
 
@@ -305,7 +463,7 @@ loss_note_search(ConstellationTracker *tracker,
                  bool had_prior)
 {
 	std::lock_guard<os::Mutex> lock(device->data_lock);
-	if (!loss_maybe_start(tracker, device, sample.timestamp_ns)) {
+	if (!loss_maybe_start(tracker, device, sample.timestamp_ns, &sample)) {
 		return;
 	}
 	Device::LossDiag &l = device->loss;
@@ -346,7 +504,7 @@ static void
 loss_note_unsynced(ConstellationTracker *tracker, Device *device, const CameraSample &sample)
 {
 	std::lock_guard<os::Mutex> lock(device->data_lock);
-	if (loss_maybe_start(tracker, device, sample.timestamp_ns)) {
+	if (loss_maybe_start(tracker, device, sample.timestamp_ns, &sample)) {
 		device->loss.unsynced_skips++;
 	}
 }
@@ -2020,6 +2178,9 @@ Camera::pushPose(CameraSample &camera_sample,
 		                   solve_type != CONSTELLATION_SOLVE_TYPE_SHALLOW_CORRESPONDENCE_SEARCH &&
 		                       solve_type != CONSTELLATION_SOLVE_TYPE_DEEP_CORRESPONDENCE_SEARCH,
 		                   camera_sample.timestamp_ns);
+	}
+	if (Txr_world_device.has_value()) {
+		fit_diag_maybe_sample(tracker, this->model, this->index, device, camera_sample, Tcv_cam_device);
 	}
 
 	diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::accepted);

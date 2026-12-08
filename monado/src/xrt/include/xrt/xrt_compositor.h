@@ -959,6 +959,8 @@ struct xrt_session_info
 	bool is_wayvr;
 	//! Our hands and controllers (psvr2-xr-models), shown over WayVR only. Set by the service, not the client.
 	bool is_models;
+	//! The app's name (xrt_instance_info's, same size), for the per-app frame log. Set by the service, not the client.
+	char application_name[128];
 };
 
 /*!

@@ -31,6 +31,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 
 #ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_FD
 #include <unistd.h>
@@ -239,6 +240,92 @@ wait_for_scheduled_free(struct multi_compositor *mc)
 	os_mutex_unlock(&mc->msc->list_and_timing_lock);
 }
 
+/*
+ *
+ * Per-app frame log (see multi_compositor::frame_log).
+ *
+ */
+
+#define FRAME_LOG_PERIOD_NS (U_TIME_1S_IN_NS * 30)
+
+static void
+frame_log_atomic_max(_Atomic int64_t *max, int64_t v)
+{
+	int64_t prev = atomic_load_explicit(max, memory_order_relaxed);
+	while (v > prev && !atomic_compare_exchange_weak_explicit(max, &prev, v, memory_order_relaxed,
+	                                                          memory_order_relaxed)) {
+	}
+}
+
+//! From the app's xrWaitFrame: every 30 s, the line, then the counters start over.
+static void
+frame_log_maybe_report(struct multi_compositor *mc, int64_t now_ns)
+{
+	if (mc->frame_log.window_start_ns == 0) {
+		mc->frame_log.window_start_ns = now_ns;
+		return;
+	}
+	const int64_t span_ns = now_ns - mc->frame_log.window_start_ns;
+	if (span_ns < FRAME_LOG_PERIOD_NS) {
+		return;
+	}
+	const double secs = (double)span_ns / (double)U_TIME_1S_IN_NS;
+	const uint32_t delivered = atomic_exchange_explicit(&mc->frame_log.delivered, 0, memory_order_relaxed);
+	const uint32_t late = atomic_exchange_explicit(&mc->frame_log.late, 0, memory_order_relaxed);
+	const uint32_t gpu_n = atomic_exchange_explicit(&mc->frame_log.gpu_n, 0, memory_order_relaxed);
+	const int64_t gpu_sum = atomic_exchange_explicit(&mc->frame_log.gpu_sum_ns, 0, memory_order_relaxed);
+	const int64_t gpu_max = atomic_exchange_explicit(&mc->frame_log.gpu_max_ns, 0, memory_order_relaxed);
+	const double hz = mc->frame_log.period_ns > 0 ? 1e9 / (double)mc->frame_log.period_ns : 0.0;
+	const uint32_t w = mc->frame_log.waits, c = mc->frame_log.commits;
+	char gpu[96] = "GPU finish not seen (the app waited for its GPU itself)";
+	if (gpu_n > 0) {
+		snprintf(gpu, sizeof(gpu), "its GPU done %.1f ms after xrEndFrame on average, %.1f at most",
+		         (double)gpu_sum / 1e6 / gpu_n, (double)gpu_max / 1e6);
+	}
+	U_LOG_I("App '%s' frames (%.0f s): %.1f new frames/s shown of %.1f Hz (%u shown, %u late); %u xrWaitFrame, %u "
+	        "xrEndFrame, %u discarded; xrWaitFrame waited %.1f ms on average, %.1f at most; xrBeginFrame to "
+	        "xrEndFrame %.1f ms on average, %.1f at most; %s",
+	        mc->xsi.application_name[0] != '\0' ? mc->xsi.application_name : "?", secs, delivered / secs, hz,
+	        delivered, late, w, c, mc->frame_log.discards,
+	        w > 0 ? (double)mc->frame_log.wait_sum_ns / 1e6 / w : 0.0, (double)mc->frame_log.wait_max_ns / 1e6,
+	        c > 0 ? (double)mc->frame_log.work_sum_ns / 1e6 / c : 0.0, (double)mc->frame_log.work_max_ns / 1e6, gpu);
+	mc->frame_log.window_start_ns = now_ns;
+	mc->frame_log.waits = mc->frame_log.begins = mc->frame_log.commits = mc->frame_log.discards = 0;
+	mc->frame_log.wait_sum_ns = mc->frame_log.wait_max_ns = 0;
+	mc->frame_log.work_sum_ns = mc->frame_log.work_max_ns = 0;
+}
+
+//! xrEndFrame (client thread): its xrBeginFrame -> xrEndFrame time, and the time the GPU wait starts from.
+static void
+frame_log_commit(struct multi_compositor *mc)
+{
+	const int64_t now_ns = os_monotonic_get_ns();
+	mc->frame_log.commits++;
+	if (mc->frame_log.begin_ns != 0) {
+		const int64_t work = now_ns - mc->frame_log.begin_ns;
+		mc->frame_log.work_sum_ns += work;
+		if (work > mc->frame_log.work_max_ns) {
+			mc->frame_log.work_max_ns = work;
+		}
+		mc->frame_log.begin_ns = 0;
+	}
+	atomic_store_explicit(&mc->frame_log.commit_ns, now_ns, memory_order_relaxed);
+}
+
+//! The waiter thread saw the app's GPU work finish.
+static void
+frame_log_gpu_done(struct multi_compositor *mc, int64_t now_ns)
+{
+	const int64_t commit = atomic_load_explicit(&mc->frame_log.commit_ns, memory_order_relaxed);
+	if (commit == 0 || now_ns < commit) {
+		return;
+	}
+	const int64_t gpu = now_ns - commit;
+	atomic_fetch_add_explicit(&mc->frame_log.gpu_n, 1, memory_order_relaxed);
+	atomic_fetch_add_explicit(&mc->frame_log.gpu_sum_ns, gpu, memory_order_relaxed);
+	frame_log_atomic_max(&mc->frame_log.gpu_max_ns, gpu);
+}
+
 static void *
 run_func(void *ptr)
 {
@@ -301,6 +388,7 @@ run_func(void *ptr)
 
 		// Sample time outside of lock.
 		int64_t now_ns = os_monotonic_get_ns();
+		frame_log_gpu_done(mc, now_ns);
 
 		os_mutex_lock(&mc->msc->list_and_timing_lock);
 		u_pa_mark_gpu_done(mc->upa, frame_id, now_ns);
@@ -569,6 +657,7 @@ multi_compositor_wait_frame(struct xrt_compositor *xc,
 	int64_t frame_id = -1;
 	int64_t wake_up_time_ns = 0;
 	int64_t predicted_gpu_time_ns = 0;
+	const int64_t wait_start_ns = os_monotonic_get_ns();
 
 	xrt_comp_predict_frame(               //
 	    xc,                               //
@@ -588,6 +677,15 @@ multi_compositor_wait_frame(struct xrt_compositor *xc,
 
 	*out_frame_id = frame_id;
 
+	const int64_t waited_ns = now_ns - wait_start_ns;
+	mc->frame_log.waits++;
+	mc->frame_log.wait_sum_ns += waited_ns;
+	if (waited_ns > mc->frame_log.wait_max_ns) {
+		mc->frame_log.wait_max_ns = waited_ns;
+	}
+	mc->frame_log.period_ns = *out_predicted_display_period_ns;
+	frame_log_maybe_report(mc, now_ns);
+
 	return XRT_SUCCESS;
 }
 
@@ -602,6 +700,8 @@ multi_compositor_begin_frame(struct xrt_compositor *xc, int64_t frame_id)
 	int64_t now_ns = os_monotonic_get_ns();
 	u_pa_mark_point(mc->upa, frame_id, U_TIMING_POINT_BEGIN, now_ns);
 	os_mutex_unlock(&mc->msc->list_and_timing_lock);
+	mc->frame_log.begins++;
+	mc->frame_log.begin_ns = now_ns;
 
 	return XRT_SUCCESS;
 }
@@ -613,6 +713,9 @@ multi_compositor_discard_frame(struct xrt_compositor *xc, int64_t frame_id)
 
 	struct multi_compositor *mc = multi_compositor(xc);
 	int64_t now_ns = os_monotonic_get_ns();
+
+	mc->frame_log.discards++;
+	mc->frame_log.begin_ns = 0;
 
 	os_mutex_lock(&mc->msc->list_and_timing_lock);
 	u_pa_mark_discarded(mc->upa, frame_id, now_ns);
@@ -783,6 +886,7 @@ multi_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handl
 	struct multi_compositor *mc = multi_compositor(xc);
 	struct xrt_compositor_fence *xcf = NULL;
 	int64_t frame_id = mc->progress.data.frame_id;
+	frame_log_commit(mc);
 
 	do {
 		if (!xrt_graphics_sync_handle_is_valid(sync_handle)) {
@@ -831,6 +935,7 @@ multi_compositor_layer_commit_with_semaphore(struct xrt_compositor *xc,
 	struct multi_compositor *mc = multi_compositor(xc);
 	int64_t frame_id = mc->progress.data.frame_id;
 
+	frame_log_commit(mc);
 	push_semaphore_to_wait_thread(mc, frame_id, xcsem, value);
 
 	return XRT_SUCCESS;
@@ -946,10 +1051,14 @@ multi_compositor_deliver_any_frames(struct multi_compositor *mc, int64_t display
 
 	if (time_is_greater_then_or_within_half_ms(display_time_ns, mc->scheduled.data.display_time_ns)) {
 		slot_move_and_clear_locked(mc, &mc->delivered, &mc->scheduled);
+		atomic_fetch_add_explicit(&mc->frame_log.delivered, 1, memory_order_relaxed);
 
 		int64_t frame_time_ns = mc->delivered.data.display_time_ns;
 		if (!time_is_within_half_ms(frame_time_ns, display_time_ns)) {
 			log_frame_time_diff(frame_time_ns, display_time_ns);
+			if (frame_time_ns < display_time_ns) {
+				atomic_fetch_add_explicit(&mc->frame_log.late, 1, memory_order_relaxed);
+			}
 		}
 	}
 
