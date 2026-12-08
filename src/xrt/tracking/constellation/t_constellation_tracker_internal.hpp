@@ -302,6 +302,18 @@ public: // Fields
 	//! Samples the slow search has taken (slow thread only): staggers the search for lost devices across cameras.
 	uint64_t slow_samples{0};
 
+	/*!
+	 * Per device, this camera's blobs at its last search for it while lost (slow thread only): the same blobs give the
+	 * same answer, so the search is skipped until they change (see lost_search_unchanged).
+	 */
+	struct LostSearchMemo
+	{
+		bool valid{false};
+		int64_t timestamp_ns{0};
+		std::vector<xrt_vec2> blobs;
+	};
+	std::array<LostSearchMemo, XRT_CONSTELLATION_MAX_DEVICES> lost_memo{};
+
 	//! This camera's index in the EuRoC recorder session (flattened across mosaics), or -1 if it has none.
 	std::atomic<int32_t> euroc_cam_index{-1};
 
@@ -697,6 +709,13 @@ public: // Fields
 
 	//! The multi-camera solve's pending exposures (multiCameraDeposit), newest last.
 	std::mutex multi_camera_lock;
+	/*!
+	 * The multi-camera search for lost devices: per device every camera's blobs at its last search (the same blobs give
+	 * the same answer). Under multi_search_lock: cameras solve exposures concurrently.
+	 */
+	std::mutex multi_search_lock;
+	std::array<std::vector<std::vector<xrt_vec2>>, XRT_CONSTELLATION_MAX_DEVICES> multi_search_blobs{};
+	std::array<int64_t, XRT_CONSTELLATION_MAX_DEVICES> multi_search_ns{};
 	std::vector<MultiCameraSlot> multi_camera_slots;
 	std::vector<std::pair<uint32_t, int64_t>> multi_camera_solved; //!< (mosaic, exposure) recently solved
 

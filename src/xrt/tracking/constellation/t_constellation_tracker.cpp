@@ -207,6 +207,54 @@ diag_maybe_report(ConstellationTracker *tracker)
 
 /*
  *
+ * Unchanged pictures (see Camera::LostSearchMemo)
+ *
+ */
+
+/*!
+ * A lost device's search is skipped while the camera's blobs are the ones its last search for it already found nothing
+ * in (the same count, each within kLostSameBlobPx of one then), for at most kLostSameRecheckNs: the search only sees the
+ * blobs, so the same blobs give the same answer. A controller lying still, out of view, with the head still left every
+ * camera searching the same picture for nothing (2026-12-08: a user's controllers put down after a game, 25 dropped
+ * samples a second). Anything that moves changes the blobs, and so do the LED timing checks lighting the LEDs at a
+ * test offset.
+ */
+static constexpr float kLostSameBlobPx = 1.0f;
+static constexpr int64_t kLostSameRecheckNs = U_TIME_1MS_IN_NS * 500;
+
+static bool
+lost_search_blobs_same(const std::vector<xrt_vec2> &then, const t_blob *blobs, uint32_t count)
+{
+	if (then.size() != count) {
+		return false;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		bool near = false;
+		for (const xrt_vec2 &p : then) {
+			const float dx = blobs[i].center_undistorted.x - p.x, dy = blobs[i].center_undistorted.y - p.y;
+			if (dx * dx + dy * dy <= kLostSameBlobPx * kLostSameBlobPx) {
+				near = true;
+				break;
+			}
+		}
+		if (!near) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void
+lost_search_blobs_keep(std::vector<xrt_vec2> &out, const t_blob *blobs, uint32_t count)
+{
+	out.resize(count);
+	for (uint32_t i = 0; i < count; i++) {
+		out[i] = {blobs[i].center_undistorted.x, blobs[i].center_undistorted.y};
+	}
+}
+
+/*
+ *
  * Fit log (see FitDiag)
  *
  */
@@ -1524,8 +1572,9 @@ Camera::processSampleSlow(CameraSample &sample)
 			}
 
 
-			// A lost device: this camera searches for it only every lost_every-th sample, in turn with the others.
-			if (lost_every > 1) {
+			// A lost device: this camera searches for it only every lost_every-th sample, in turn with the others,
+			// and not again in the same blobs (lost_search_blobs_same).
+			{
 				bool lost = true;
 				{
 					std::lock_guard<os::Mutex> lock(device->data_lock);
@@ -1537,9 +1586,27 @@ Camera::processSampleSlow(CameraSample &sample)
 						                          debug_get_num_option_constellation_tracker_lost_ms());
 					}
 				}
-				if (lost && ((slow_n + this->index + (uint64_t)device->id) % (uint64_t)lost_every) != 0) {
-					device_state.solve_type = CONSTELLATION_SOLVE_TYPE_NO_SOLVE_DELAYED_DEEP;
-					continue;
+				LostSearchMemo &memo = this->lost_memo[(size_t)device->id % this->lost_memo.size()];
+				if (!lost) {
+					memo.valid = false;
+				} else {
+					if (lost_every > 1 &&
+					    ((slow_n + this->index + (uint64_t)device->id) % (uint64_t)lost_every) != 0) {
+						device_state.solve_type = CONSTELLATION_SOLVE_TYPE_NO_SOLVE_DELAYED_DEEP;
+						continue;
+					}
+					// An earlier sample's search (both passes of one sample are one search).
+					const bool earlier = memo.valid && memo.timestamp_ns != sample.timestamp_ns;
+					if (earlier && sample.timestamp_ns - memo.timestamp_ns < kLostSameRecheckNs &&
+					    lost_search_blobs_same(memo.blobs, sample.blobs, sample.blob_count)) {
+						device_state.solve_type = CONSTELLATION_SOLVE_TYPE_NO_SOLVE_DELAYED_DEEP;
+						continue;
+					}
+					if (!memo.valid || memo.timestamp_ns != sample.timestamp_ns) {
+						memo.valid = true;
+						memo.timestamp_ns = sample.timestamp_ns;
+						lost_search_blobs_keep(memo.blobs, sample.blobs, sample.blob_count);
+					}
 				}
 			}
 
@@ -3420,7 +3487,47 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 		}
 		Refined best = refine(Tcv_world_device_prior, false);
 		bool from_search = false;
+		/*
+		 * The search for a lost device (no solve for T_CONSTELLATION_LOST_MS): not again in the same blobs
+		 * (lost_search_blobs_same). Every exposure otherwise: it finds lost controllers the single cameras don't, and
+		 * paced like the single-camera search (every 4th exposure) the 21:18 replay's right controller lost fixes
+		 * (42 -> 39%, gaps over 1 s 3 -> 7); every 2nd was mixed (45%, but 5 gaps over 1 s).
+		 */
+		bool search_now = true;
 		if (!best.ok) {
+			bool lost = true;
+			{
+				std::lock_guard<os::Mutex> lock(device->data_lock);
+				if (device->locked_data.last_known_pose.has_value()) {
+					lost = ts - device->locked_data.last_known_pose->timestamp_ns >
+					       (int64_t)U_TIME_1MS_IN_NS * debug_get_num_option_constellation_tracker_lost_ms();
+				}
+			}
+			const size_t di = (size_t)device->id % this->multi_search_blobs.size();
+			std::lock_guard<std::mutex> g(this->multi_search_lock);
+			if (lost) {
+				auto &then = this->multi_search_blobs[di];
+				bool same = then.size() == ncam && ts != this->multi_search_ns[di] &&
+				            ts - this->multi_search_ns[di] < kLostSameRecheckNs;
+				for (size_t c = 0; same && c < ncam; c++) {
+					same = lost_search_blobs_same(then[c], slot.entries[c].blobs.data(),
+					                              (uint32_t)slot.entries[c].blobs.size());
+				}
+				if (same) {
+					search_now = false;
+				} else {
+					then.resize(ncam);
+					for (size_t c = 0; c < ncam; c++) {
+						lost_search_blobs_keep(then[c], slot.entries[c].blobs.data(),
+						                       (uint32_t)slot.entries[c].blobs.size());
+					}
+					this->multi_search_ns[di] = ts;
+				}
+			} else {
+				this->multi_search_blobs[di].clear();
+			}
+		}
+		if (!best.ok && search_now) {
 			xrt_quat q_imu;
 			bool up_known = false;
 			xrt_vec3 imu_up_in_device;
