@@ -54,7 +54,7 @@ Arch-based system (onnxruntime packages).
 | Camera passthrough on Monado (WayVR, over games) | – | ✓ | Works, off by default |
 | Room setup in the headset | ✓ | – | Stable |
 | Bare-hand tracking | ✓ | ✓ | Works; best in a clear area |
-| Desktop in VR (WayVR) | ✓ | ✓ | Works |
+| Desktop in VR (WayVR) | ✓ | ✓ | Stable |
 | Async reprojection | GPU-dependent | Monado's own | Not on Intel Arc |
 | Windows | – | – | Not supported |
 
