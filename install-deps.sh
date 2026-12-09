@@ -6,12 +6,13 @@
 # based: apt, Fedora based: dnf). DriverKit's "Install dependencies" button runs it (through pkexec, which asks for
 # your password).
 #
-#   ./install-deps.sh [--no-hand-tracking] [--list] [--dry-run]
+#   ./install-deps.sh [--no-hand-tracking] [--recolor] [--list] [--dry-run]
 #
 # With what hand tracking needs, OpenCV and onnxruntime (Monado's Mercury hand tracker and the MediaPipe hand models,
 # which come with the repository). A distribution without onnxruntime gets the rest, and a driver without hand tracking.
 #
 #   --no-hand-tracking  without them (--hand-tracking, the default, is accepted too)
+#   --recolor        recolor's packages too (experimental; the rest, as you, comes from install-recolor.sh)
 #   --list           print the distribution found and the command, install nothing
 #   --dry-run        the same, after checking which packages are missing (no root needed)
 #
@@ -26,10 +27,13 @@ HT=1
 LIST=0
 DRY=0
 UPDATED=0
+RC=0
 for a in "$@"; do
 	case "$a" in
 	--hand-tracking) HT=1 ;;
 	--no-hand-tracking) HT=0 ;;
+	--recolor) RC=1 ;;
+	--no-recolor) RC=0 ;;
 	--list) LIST=1 ;;
 	--dry-run) DRY=1 ;;
 	-h | --help) sed -n '4,20p' "$0"; exit 0 ;;
@@ -92,11 +96,18 @@ FED_BASE=(gcc-c++ git cmake ninja-build python3 pkgconf-pkg-config eigen3-devel 
 ARCH_HT=(opencv onnxruntime-cpu curl)
 DEB_HT=(libopencv-dev libonnxruntime-dev curl)
 FED_HT=(opencv-devel onnxruntime-devel curl)
+# Recolor (experimental, --recolor): curl for install-recolor.sh, which then puts Microsoft's ONNX Runtime package, its
+# WebGPU plugin and the model into your home folder (as you, not root). The model runs on Vulkan, which the base
+# packages already bring (the loader; your GPU's Vulkan driver comes with its graphics driver).
+ARCH_RC=(curl)
+DEB_RC=(curl ca-certificates)
+FED_RC=(curl)
 
 if command -v pacman >/dev/null; then
 	FAMILY="Arch based"
 	PKGS=("${ARCH_BASE[@]}")
 	[ "$HT" = 1 ] && PKGS+=("${ARCH_HT[@]}")
+	[ "$RC" = 1 ] && PKGS+=("${ARCH_RC[@]}")
 	# Only what isn't there yet, by what installed packages provide: rustup already gives cargo, onnxruntime-cuda or
 	# -rocm already give onnxruntime (installing rust or onnxruntime-cpu next to them would conflict).
 	MISSING=()
@@ -110,6 +121,7 @@ if command -v pacman >/dev/null; then
 elif command -v apt-get >/dev/null; then
 	FAMILY="Debian based"
 	PKGS=("${DEB_BASE[@]}")
+	[ "$RC" = 1 ] && PKGS+=("${DEB_RC[@]}")
 	if [ "$HT" = 1 ]; then
 		# A system that hasn't fetched its package lists yet knows no libonnxruntime-dev: fetch them before asking.
 		if [ "$(id -u)" = 0 ] && [ "$LIST$DRY" = 00 ]; then
@@ -130,6 +142,7 @@ elif command -v apt-get >/dev/null; then
 elif command -v dnf >/dev/null; then
 	FAMILY="Fedora based"
 	PKGS=("${FED_BASE[@]}")
+	[ "$RC" = 1 ] && PKGS+=("${FED_RC[@]}")
 	if [ "$HT" = 1 ]; then
 		if ! dnf -q info onnxruntime-devel >/dev/null 2>&1; then
 			echo "NOTE: $NAME has no onnxruntime-devel package: hand tracking needs Fedora 43 or newer."
@@ -147,7 +160,7 @@ else
 	exit 1
 fi
 
-echo "== $NAME ($FAMILY)$([ "$HT" = 1 ] && echo ", with hand tracking")"
+echo "== $NAME ($FAMILY)$([ "$HT" = 1 ] && echo ", with hand tracking")$([ "$RC" = 1 ] && echo ", with recolor")"
 PKGS_NEEDED=1
 [ "$FAMILY" = "Arch based" ] && [ ${#MISSING[@]} -eq 0 ] && PKGS_NEEDED=0
 if [ "$LIST" = 1 ] || [ "$DRY" = 1 ]; then
