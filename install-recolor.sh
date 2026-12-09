@@ -27,7 +27,7 @@ WEBGPU_VERSION=0.6.0
 WEBGPU_URL="https://files.pythonhosted.org/packages/98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl"
 WEBGPU_SHA=791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79
 MODEL_FILE=ddcolor-tiny-256-b2.onnx
-MODEL_URL="https://github.com/mkooner/PSVR2-DriverKit/releases/download/recolor-model-1/$MODEL_FILE"
+MODEL_URL="https://github.com/mkooner/PSVR2-DriverKit/releases/download/v0.4/$MODEL_FILE"
 MODEL_SHA=e215326ec1c1c48853046fa96038369770ce43852474e455102399f4570eee4b
 
 if [ "$(uname -m)" != x86_64 ]; then
