@@ -51,12 +51,16 @@
   <div class="card"><h3>GUI management <span class="status stable">Stable</span></h3>
     <p>The PSVR2-DriverKit app installs packages and udev rules, compiles the driver, registers it with Steam, and launches it with pre-flight checks.</p>
     <a class="more" href="{{root}}installation/">Installation</a></div>
+  <div class="card"><h3>Bare-hand tracking <span class="status stable">Works</span></h3>
+    <p>Hands tracked by the headset's cameras with Monado's Mercury tracker and MediaPipe's hand model while a controller is off. On by default in SteamVR; best in a clear area without background clutter or noise.</p>
+    <a class="more" href="{{root}}hand-tracking/">Hand tracking</a></div>
 </div>
 
 <h2>Experimental</h2>
 <div class="grid">
-  <div class="card"><h3>Bare-hand tracking <span class="status exp">Experimental</span></h3>
-    <p>Hands tracked by the headset's cameras with Monado's Mercury tracker and MediaPipe's hand model while a controller is off. On by default in SteamVR. <a href="{{root}}hand-tracking/">Hand tracking</a></p></div>
+  <div class="card"><h3>Recolor camera <span class="status exp">Experimental</span></h3>
+    <p>Colour for the headset's black-and-white camera picture in Mixed Reality games, from an AI model on your GPU (WebGPU, any GPU with Vulkan). Off by default; not used for the default passthrough.</p>
+    <a class="more" href="{{root}}passthrough/">Passthrough</a></div>
   <div class="card"><h3>Desktop in VR (WayVR) <span class="status stable">Works</span></h3>
     <p>Starts the separate WayVR overlay with SteamVR (or Monado), with Sense controller bindings included. Off by default.</p></div>
 </div>

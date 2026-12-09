@@ -36,7 +36,7 @@ See [Wayland](psvr2-wayland.md).
 ## Distributions
 
 `install-deps.sh` installs packages on Arch-based (pacman), Debian-based (apt) and Fedora-based (dnf) systems.
-Tested: CachyOS (Arch-based). Experimental hand tracking needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an
+Tested: CachyOS (Arch-based). Hand tracking needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an
 Arch-based system (onnxruntime packages).
 
 ## Features
@@ -53,7 +53,7 @@ Arch-based system (onnxruntime packages).
 | Room View passthrough, wall camera | ✓ | – | Stable (not on Intel Arc) |
 | Camera passthrough on Monado (WayVR, over games) | – | ✓ | Works, off by default |
 | Room setup in the headset | ✓ | – | Stable |
-| Bare-hand tracking | ✓ | ✓ | Experimental |
+| Bare-hand tracking | ✓ | ✓ | Works; best in a clear area |
 | Desktop in VR (WayVR) | ✓ | ✓ | Works |
 | Async reprojection | GPU-dependent | Monado's own | Not on Intel Arc |
 | Windows | – | – | Not supported |
