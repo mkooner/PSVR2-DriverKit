@@ -1,15 +1,15 @@
 <!--
-{"path": "hand-tracking/", "title": "PSVR2 Hand Tracking on Linux: Bare Hands in SteamVR", "description": "Experimental bare-hand tracking for the PlayStation VR2 on Linux: the headset's cameras, Mercury and MediaPipe, finger gestures as controller inputs in SteamVR.", "breadcrumb": "Hand tracking"}
+{"path": "hand-tracking/", "title": "PSVR2 Hand Tracking on Linux: Bare Hands in SteamVR", "description": "Bare-hand tracking for the PlayStation VR2 on Linux: the headset's cameras, Mercury and MediaPipe, finger gestures as controller inputs in SteamVR.", "breadcrumb": "Hand tracking"}
 -->
 <h1>PSVR2 hand tracking on Linux</h1>
 <p class="lead">PSVR2-DriverKit can track your bare hands with the headset's own cameras, no controllers needed.
-  It's experimental, and on by default in SteamVR whenever a Sense controller is off.</p>
+  It's on by default in SteamVR whenever a Sense controller is off, and works best in a clear area without background clutter or noise.</p>
 
 <div class="table-wrap"><table>
   <thead><tr><th>Runtime</th><th>What you get</th><th>Status</th></tr></thead>
   <tbody>
-    <tr><td>SteamVR</td><td>A tracked hand with fingers, and finger gestures as controller inputs</td><td><span class="status exp">Experimental, on by default</span></td></tr>
-    <tr><td>OpenXR (Monado)</td><td>Bare-hand tracking in a driver compiled with it</td><td><span class="status exp">Experimental</span></td></tr>
+    <tr><td>SteamVR</td><td>A tracked hand with fingers, and finger gestures as controller inputs</td><td><span class="status stable">Works, on by default</span></td></tr>
+    <tr><td>OpenXR (Monado)</td><td>Bare-hand tracking in a driver compiled with it</td><td><span class="status stable">Works</span></td></tr>
   </tbody>
 </table></div>
 
@@ -27,8 +27,8 @@
 </ul>
 
 <h2>Turning it on or off</h2>
-<p>It's on by default in SteamVR. DriverKit's <strong>Settings</strong> tab has a <strong>Hand tracking
-  (experimental)</strong> switch to turn it off. Hand tracking uses several CPU cores while it runs.</p>
+<p>It's on by default in SteamVR. DriverKit's <strong>Settings</strong> tab has a <strong>Hand tracking</strong>
+  switch to turn it off. Hand tracking uses several CPU cores while it runs.</p>
 
 <h2>Requirements</h2>
 <ul>
@@ -43,8 +43,11 @@
 
 <h2>Limitations</h2>
 <ul>
-  <li><strong>Experimental:</strong> hands can be lost in fast movements, at the edges of the cameras' view, or when
-    they overlap.</li>
+  <li><strong>Background clutter and noise:</strong> clutter (shelves, cables, plants, busy patterns) behind or around
+    your hands can be mistaken for fingers or hide where a hand ends, and noise (people or things moving behind you,
+    flickering lights, a dim room's grainy camera picture) confuses it too. Use a clear, well-lit area with a plain
+    background for the best results.</li>
+  <li>Hands can be lost in fast movements, at the edges of the cameras' view, or when they overlap.</li>
   <li>Not tested together with camera passthrough on Monado.</li>
 </ul>
 <p>Related: <a href="{{root}}controllers/">Sense controllers</a> (including the finger skeleton from the controllers'

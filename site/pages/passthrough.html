@@ -29,6 +29,23 @@
     and still gets your controllers' input.</li>
 </ul>
 
+<h2>Recolor camera <span class="status exp">Experimental</span></h2>
+<p>The headset's cameras see in black and white. <strong>Recolor</strong> colours their picture with an AI model
+  (DDColor-Tiny, Apache 2.0) running on your graphics card through ONNX Runtime's WebGPU plugin, so it works on AMD,
+  Intel and NVIDIA GPUs with a Vulkan driver (x86_64 PCs). It's meant for <strong>Mixed Reality games</strong>, games
+  that show your room behind or around them; the default passthrough (SteamVR's Room View, the room behind WayVR)
+  stays black and white.</p>
+<ul>
+  <li><strong>Turning it on:</strong> tick <strong>Compile recolor</strong> on DriverKit's Compile Driver tab, press
+    <strong>Install dependencies</strong> (it also downloads ONNX Runtime, the WebGPU plugin and the model into
+    <code>~/.local/share/PSVR2-DriverKit/recolor</code>, about 290 MB, each checked against its SHA-256), compile,
+    then turn on <strong>Recolor camera</strong> in the Settings tab, for SteamVR and/or Monado.</li>
+  <li><strong>SteamVR:</strong> needs <strong>Direct mode</strong> on: recolor is drawn by Monado's compositor, which
+    shows the picture in direct mode.</li>
+  <li><strong>Experimental:</strong> the colours are the model's guess, learned for each place in your room over the
+    first seconds; it uses some GPU time while a Mixed Reality game runs.</li>
+</ul>
+
 <h2>Limitations</h2>
 <ul>
   <li>Monado: the room is drawn at a fixed 2 m, so near and far things look slightly off; the top of the view is black.</li>

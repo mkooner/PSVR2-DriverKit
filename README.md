@@ -30,9 +30,10 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | Hand skeleton from the controllers' touch and distance sensors | Stable |
 | Room View passthrough and the camera near play-area walls (SteamVR) | Stable (not on Intel Arc) |
 | Camera passthrough on Monado: your room behind WayVR or over a game | Works, off by default |
+| Recolor camera: colour for the camera picture in Mixed Reality games | Experimental, off by default |
 | Room setup in the headset (SteamVR Playspace menu) | Stable |
 | Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration yet |
-| Bare-hand tracking (Monado's Mercury tracker, MediaPipe's hand model) | Experimental, on by default |
+| Bare-hand tracking (Monado's Mercury tracker, MediaPipe's hand model) | Works, on by default; best in a clear area |
 | Your desktop in VR through [WayVR](https://github.com/wayvr-org/wayvr) | Works, off by default |
 | PSVR2-DriverKit app: install, compile, register, launch, settings, device status | Stable |
 
@@ -53,7 +54,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **Finger tracking:** a hand skeleton driven by the Sense's touch and distance sensors, for games that animate hands.
 - **PS button:** opens the SteamVR dashboard. See [Sense controllers](docs/psvr2-sense-controllers.md).
 
-### Hand tracking (experimental)
+### Hand tracking
 - **Bare-hand tracking** with the headset's cameras, using Monado's Mercury hand tracker and MediaPipe's hand model,
   while a Sense controller is off. On by default in SteamVR; DriverKit's Settings tab turns it off. It uses several CPU
   cores while it runs.
@@ -61,6 +62,22 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
   ring and little finger as inputs of their own; hold your left fist up in front of you for the dashboard.
 - Compiled in by default (Compile hand tracking on DriverKit's Compile Driver tab); a distribution without onnxruntime
   gets the driver without it.
+- **Known limitations:** background clutter and background noise make tracking less reliable. Clutter (shelves,
+  cables, plants, busy patterns) behind or around your hands can be mistaken for fingers or hide where a hand ends;
+  noise (people or things moving behind you, flickering lights, a dim room's grainy camera picture) confuses it too.
+  Use a clear, well-lit area with a plain background for the best results. Hands can also be lost in very fast
+  movements or at the edge of the cameras' view.
+
+### Recolor camera (experimental)
+- **Colour for the camera picture in Mixed Reality games:** an AI model (DDColor-Tiny) colours the headset's
+  black-and-white camera picture for games that show your room behind or around them. It isn't used for the default
+  passthrough (SteamVR's Room View, the room behind WayVR).
+- **Any GPU:** the model runs on your graphics card through ONNX Runtime's WebGPU plugin (Vulkan), on AMD, Intel or
+  NVIDIA, x86_64 only.
+- **Off by default:** tick Compile recolor on DriverKit's Compile Driver tab, press Install dependencies (it also
+  downloads ONNX Runtime, the WebGPU plugin and the model into `~/.local/share/PSVR2-DriverKit/recolor`, about 290 MB,
+  each checked against its SHA-256), compile, then turn on Recolor camera in the Settings tab. In SteamVR it needs
+  Direct mode on.
 
 ### SteamVR integration
 - **A native SteamVR driver.** Registered with Steam, so Steam starts SteamVR with it like any headset, from the
@@ -146,7 +163,7 @@ Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
    cd PSVR2-DriverKit && ./install-deps.sh
    ```
    `install-deps.sh` finds your package manager (Arch based: pacman, Debian based: apt, Fedora based: dnf) and asks for
-   your password. `--no-hand-tracking` leaves out the experimental hand tracking's packages. It also installs our copy
+   your password. `--no-hand-tracking` leaves out the hand tracking's packages. It also installs our copy
    of Monado's [xr-hardware](https://gitlab.freedesktop.org/monado/utilities/xr-hardware) udev rules
    (`udev/70-xrhardware.rules`) as `/etc/udev/rules.d/70-xrhardware.rules` and reloads udev: without them only root
    can open the headset and the Sense controllers, and the controllers aren't found.
@@ -156,9 +173,12 @@ Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
    ./target/release/PSVR2-DriverKit
    ```
 3. **Compile Driver tab → Compile Driver.** (With the AppImage, press **Install dependencies** first.)
-   - **Hand tracking (experimental):** compiled in by default (Install dependencies adds OpenCV and onnxruntime; the
+   - **Hand tracking:** compiled in by default (Install dependencies adds OpenCV and onnxruntime; the
      driver gets several hundred MB bigger). Needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an Arch based system;
      elsewhere the driver is built without it. Untick Compile hand tracking to leave it out.
+   - **Recolor (experimental):** off by default. Tick Compile recolor, press Install dependencies (it also downloads
+     ONNX Runtime, its WebGPU plugin and the model, about 290 MB, into your home folder), then Compile Driver. Runs on any
+     GPU with a Vulkan driver; for Mixed Reality games, not the default passthrough.
    - **Where it installs:** by default `~/.local/share/PSVR2-DriverKit`. Choose another folder with Browse.
    - **What it builds:** it downloads the latest version of this repository and builds the SteamVR driver,
      monado-service, the launch scripts and tools, and a new copy of DriverKit, all into that folder. A progress bar

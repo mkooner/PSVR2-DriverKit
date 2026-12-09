@@ -13,7 +13,7 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 | Headset 6DoF tracking, distortion, IPD | Stable |
 | Sense controllers: 6DoF, inputs, haptics | Stable |
 | Eye gaze (`XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration |
-| Bare-hand tracking | Experimental (driver compiled with hand tracking) |
+| Bare-hand tracking | Works (driver compiled with hand tracking) |
 | Camera passthrough (WayVR, over games, alpha-blending apps) | Works, off by default. See [passthrough](psvr2-passthrough.md#monado) |
 
 ## Run an OpenXR app

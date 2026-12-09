@@ -41,7 +41,7 @@ DriverKit's Settings tab. The SteamVR driver reads them when SteamVR starts:
 | Legacy games' controllers | touch | What games without SteamVR Input see: touch, vive, knuckles or native. |
 | Headset cameras in SteamVR | on | `on`, `noimages` or `off` (for Intel Arc, see [troubleshooting](troubleshooting.md)). |
 | Lighter camera picture | off | Half-size camera picture for slower PCs. |
-| Hand tracking (experimental) | on | While a controller is off. Needs a driver compiled with hand tracking (the default). |
+| Hand tracking | on | While a controller is off. Needs a driver compiled with hand tracking (the default). |
 | Start WayVR with SteamVR | off | Desktop in VR, see [Wayland](psvr2-wayland.md). |
 
 ## Windows games through Proton
