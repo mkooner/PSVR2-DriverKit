@@ -43,8 +43,8 @@ analysis/harness/replay_test
 tools/vrposeprobe
 tools/vrdisplaydump
 tools/vrtestscene
-tools/xr_frame_log/libxr_frame_log.so
-tools/xr_frame_log/layer_test_client
+tools/xr_layer/libxr_layer.so
+tools/xr_layer/layer_test_client
 directmode/dm_harness
 tools/vrlaunch
 tools/vrprobe

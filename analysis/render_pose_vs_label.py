@@ -7,7 +7,7 @@ Does SteamVR label the game's frame with the pose the game rendered it with?
 In the plugin's driver direct mode SteamVR hands the game's own eye images to our driver (SubmitLayer, layer 0) with a
 head pose (mHmdPose, logged as S rows in logs/direct-<stamp>.csv). Monado's compositor re-warps each image from that
 pose to the latest one, so if the label differs from the pose the game actually rendered with (the view poses the game
-submitted in xrEndFrame, V rows of tools/xr_frame_log), the difference is never corrected and shows as image error.
+submitted in xrEndFrame, V rows of the tools/xr_layer frame timing log), the difference is never corrected and shows as image error.
 
 The two poses are in different spaces (the game's OpenXR reference space, SteamVR's world) that differ by a constant
 rigid transform, so the constant part is estimated (median) and only the per-frame deviation from it is reported:

@@ -38,7 +38,7 @@ echo "  $LOGDIR/vrposelog-$TAG-$STAMP.csv"
 
 if [ -n "$GAME" ]; then
 	echo "== game with the frame-timing layer: play for a minute or two (stand still, turn your head, move), then quit it"
-	"$HERE/tools/xr_frame_log/run-with-frame-log.sh" "$GAME" >"$LOGDIR/ref-$TAG-$STAMP-game.txt" 2>&1
+	"$HERE/tools/xr_layer/run-with-frame-log.sh" "$GAME" >"$LOGDIR/ref-$TAG-$STAMP-game.txt" 2>&1
 else
 	echo "== no game given: recording 60 s (turn your head slowly and quickly)"
 	sleep 60

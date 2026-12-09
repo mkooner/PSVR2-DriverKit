@@ -1,5 +1,5 @@
 // Offline check of the V (projection layer pose) rows: feeds xrEndFrame a two-view projection layer through the layer.
-#include "xr_frame_log.c"
+#include "xr_layer.c"
 #include <assert.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -11,6 +11,7 @@ int main(void)
 	assert(fd >= 0);
 	log_file = fdopen(fd, "w");
 	next_end = fake_end;
+	logging = 1;
 	XrCompositionLayerProjectionView v[2] = {{XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
 	v[0].pose = (XrPosef){{0, 0.1305262f, 0, 0.9914449f}, {-0.032f, 1.6f, 0.0f}};
 	v[1].pose = (XrPosef){{0, 0.1305262f, 0, 0.9914449f}, {0.032f, 1.6f, 0.0f}};
