@@ -12,7 +12,7 @@
 #                 the half-precision one gives wrong colours on WebGPU, correlation 0.32 with the CPU, 2026-12-08)
 #
 # Every download is a pinned version, checked against its SHA-256. Already there and correct: skipped. DriverKit's
-# Install dependencies runs it after install-deps.sh when Compile recolor is ticked; build-driver.sh --recolor too.
+# Install dependencies runs it after install-deps.sh when Compile Camera Recolor is ticked; build-driver.sh --recolor too.
 #
 #   ./install-recolor.sh [--check]     --check: only report what's missing (exit 1 if anything is)
 set -euo pipefail
