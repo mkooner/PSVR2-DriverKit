@@ -5,14 +5,17 @@
 # Compile the PS VR2 driver and install everything PSVR2-DriverKit needs into one folder, from our GitHub repository
 # (https://github.com/mkooner/PSVR2-DriverKit, cloned or updated into <dest>/source; the source isn't selectable):
 #
-#   ./build-driver.sh [--dest <install folder>] [--no-hand-tracking] [--ref <release>]
+#   ./build-driver.sh [--dest <install folder>] [--no-hand-tracking] [--recolor] [--ref <release>]
 #
 #   --ref <release>  build a release (a tag such as v0.2) instead of the latest on the main branch ("nightly", the
 #                    default; --ref nightly is the same). The release's own scripts and DriverKit are installed with
 #                    it; DriverKit's Compile Driver in that older version builds the latest again.
-#   --no-hand-tracking  build without hand tracking. By default Monado's Mercury hand tracking (experimental) is built
+#   --no-hand-tracking  build without hand tracking. By default Monado's Mercury hand tracking is built
 #                    in: needs OpenCV and onnxruntime (install-deps.sh), and downloads its two models into
 #                    ~/.local/share/monado/hand-tracking-models. Where they're missing, the driver is built without.
+#   --recolor        build recolor in (experimental: colour for the camera picture in mixed reality games): its
+#                    packages come from install-recolor.sh (run first if anything is missing), the model runs on the
+#                    GPU through WebGPU (Vulkan, any GPU). Off by default.
 #
 #   <dest>/source                        the repository (main branch): the Monado fork in monado/, DriverKit, the kit
 #   <dest>/build                         the Monado build: the SteamVR plugin (build/steamvr-monado-psvr2, with the
@@ -35,12 +38,15 @@ REPO_BRANCH="main"
 REPO_REF="" # a release tag, or empty for nightly (the main branch)
 DEST="${HOME}/.local/share/PSVR2-DriverKit"
 HAND_TRACKING=1
+RECOLOR=0
 ORIG_ARGS=("$@")
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--dest) DEST="$2"; shift 2 ;;
 	--hand-tracking) HAND_TRACKING=1; shift ;;
 	--no-hand-tracking) HAND_TRACKING=0; shift ;;
+	--recolor) RECOLOR=1; shift ;;
+	--no-recolor) RECOLOR=0; shift ;;
 	--ref) REPO_REF="$2"; shift 2 ;;
 	-h | --help) sed -n '4,30p' "$0"; exit 0 ;;
 	*) echo "unknown option $1"; exit 2 ;;
@@ -87,7 +93,8 @@ else
 	echo "  source:  $REPO_URL (nightly: the latest on $REPO_BRANCH)"
 fi
 echo "  install: $DEST"
-echo "  hand tracking: $([ "$HAND_TRACKING" = 1 ] && echo "yes (experimental)" || echo no)"
+echo "  hand tracking: $([ "$HAND_TRACKING" = 1 ] && echo "yes" || echo no)"
+echo "  recolor: $([ "$RECOLOR" = 1 ] && echo "yes (experimental)" || echo no)"
 
 TOOLS=(git cmake ninja python3 g++ cargo)
 if [ "$HAND_TRACKING" = 1 ] && ! { command -v curl && command -v sha256sum; } >/dev/null; then
@@ -166,8 +173,25 @@ echo "STEP 2/5 configure"
 OFF=(-DXRT_HAVE_GST=OFF -DXRT_HAVE_SDL2=OFF -DXRT_OPENCV_HIGHGUI=OFF
 	-DXRT_FEATURE_DEBUG_GUI=OFF -DXRT_FEATURE_SLAM=OFF -DXRT_FEATURE_RENDERDOC=OFF
 	-DXRT_HAVE_BLUETOOTH=OFF -DXRT_HAVE_HIDAPI=OFF -DXRT_HAVE_REALSENSE=OFF -DXRT_BUILD_DRIVER_EUROC=OFF)
-# The camera's recolor experiment isn't part of DriverKit.
-OFF+=(-DXRT_FEATURE_RECOLOR_CAMERA=OFF)
+# Recolor (experimental, --recolor): built against the ONNX Runtime package install-recolor.sh puts in your home folder
+# (the helper loads it and the WebGPU plugin at start). A release from before WebGPU recolor (--ref) never builds it.
+RECOLOR_DIR_USED="${RECOLOR_DIR:-$HOME/.local/share/PSVR2-DriverKit/recolor}"
+if [ "$RECOLOR" = 1 ] && ! grep -q RECOLOR_ORT_DIR "$SRC/src/xrt/targets/recolor/CMakeLists.txt" 2>/dev/null; then
+	echo "NOTE: this version has no recolor for DriverKit: building without it"
+	RECOLOR=0
+fi
+if [ "$RECOLOR" = 1 ]; then
+	RC_SCRIPT="$HERE/install-recolor.sh"
+	if ! bash "$RC_SCRIPT" --check >/dev/null 2>&1 && ! bash "$RC_SCRIPT"; then
+		echo "NOTE: recolor's packages couldn't be installed (see above): building without recolor"
+		RECOLOR=0
+	fi
+fi
+if [ "$RECOLOR" = 1 ]; then
+	OFF+=(-DXRT_FEATURE_RECOLOR_CAMERA=ON -DRECOLOR_ORT_DIR="$RECOLOR_DIR_USED/onnxruntime")
+else
+	OFF+=(-DXRT_FEATURE_RECOLOR_CAMERA=OFF)
+fi
 # cJSON from our own source: Steam's runtimes (sniper and 4) have no libcjson, so the OpenXR runtime couldn't load in the
 # container Proton games run in (tried in both, 2026-11-30). Not for releases (--ref) from before that: they don't link.
 if grep -q XRT_HAVE_SYSTEM_CJSON "$SRC/src/xrt/targets/steamvr_hand_view/CMakeLists.txt" 2>/dev/null; then
@@ -237,6 +261,14 @@ case "$rc" in
 esac
 [ -x "$BUILD/src/xrt/targets/service/monado-service" ] || { echo "ERROR: monado-service wasn't built"; exit 1; }
 
+# Recolor: the model on this PC's GPU against the CPU, once (psvr2-recolor --check): a GPU or driver that can't run it
+# shows here, not in a game. Not a reason to stop: the driver works without recolor.
+if [ "$RECOLOR" = 1 ] && [ -x "$BUILD/src/xrt/targets/recolor/psvr2-recolor" ]; then
+	echo "  checking recolor on this PC's GPU..."
+	if ! RECOLOR_DIR="$RECOLOR_DIR_USED" "$BUILD/src/xrt/targets/recolor/psvr2-recolor" --check 2>/dev/null; then
+		echo "NOTE: recolor's check on the GPU failed (above): recolor won't work on this PC; the rest of the driver does"
+	fi
+fi
 echo "STEP 4/5 DriverKit, scripts and tools"
 # Sony's Sense render models and PS VR2 icons, from the PlayStation VR2 App if it's installed in one of Steam's
 # libraries: copied into the driver's resources (they're Sony's files, so they aren't in the repository). The driver
@@ -264,7 +296,7 @@ else
 	echo "  note: PlayStation VR2 App not found in Steam's libraries: SteamVR will show generic controller models and icons"
 fi
 mkdir -p "$KIT/tools" "$KIT/analysis" "$KIT/logs"
-for f in launch-steamvr.sh launch-openxr.sh summarize.sh build-driver.sh install-deps.sh README.md ROOM.md; do
+for f in launch-steamvr.sh launch-openxr.sh summarize.sh build-driver.sh install-deps.sh install-recolor.sh README.md ROOM.md; do
 	[ -f "$HERE/$f" ] && cp -f "$HERE/$f" "$KIT/"
 done
 # install-deps.sh installs our copy of the udev rules from udev/ next to itself.
@@ -279,7 +311,35 @@ done
 [ -f "$HERE/tools/stop-steamvr.sh" ] && cp -f "$HERE/tools/stop-steamvr.sh" "$KIT/tools/"
 [ -f "$HERE/tools/cpusample.py" ] && cp -f "$HERE/tools/cpusample.py" "$KIT/tools/"
 [ -f "$HERE/tools/gesture_prompts.py" ] && cp -f "$HERE/tools/gesture_prompts.py" "$KIT/tools/"
-[ -d "$HERE/tools/xr_frame_log" ] && cp -rf "$HERE/tools/xr_frame_log" "$KIT/tools/"
+# Our OpenXR layer (tools/xr_layer, XR_APILAYER_psvr2), installed as an implicit layer so every OpenXR app has it:
+# passthrough for mixed reality games on SteamVR (its runtime offers only OPAQUE; the layer adds ALPHA_BLEND while our
+# driver can put the cameras behind the game), and the frame timing log when XR_FRAME_LOG is set. Off for one app:
+# DISABLE_XR_APILAYER_PSVR2=1. The old frame-log-only folder is replaced.
+rm -rf "$KIT/tools/xr_frame_log"
+if [ -d "$HERE/tools/xr_layer" ]; then
+	cp -rf "$HERE/tools/xr_layer" "$KIT/tools/"
+	rm -f "$KIT/tools/xr_layer/libxr_layer.so"
+	LAYER_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/openxr/1/api_layers/implicit.d"
+	if gcc -O2 -fPIC -shared -o "$KIT/tools/xr_layer/libxr_layer.so" "$KIT/tools/xr_layer/xr_layer.c" -lpthread &&
+		mkdir -p "$LAYER_DIR"; then
+		cat >"$LAYER_DIR/XR_APILAYER_psvr2.json" <<LAYER
+{
+    "file_format_version": "1.0.0",
+    "api_layer": {
+        "name": "XR_APILAYER_psvr2",
+        "library_path": "$KIT/tools/xr_layer/libxr_layer.so",
+        "api_version": "1.0",
+        "implementation_version": "2",
+        "description": "PS VR2 DriverKit: passthrough for mixed reality games on SteamVR; frame timing log with XR_FRAME_LOG",
+        "disable_environment": "DISABLE_XR_APILAYER_PSVR2"
+    }
+}
+LAYER
+		echo "OpenXR layer XR_APILAYER_psvr2 installed ($LAYER_DIR)"
+	else
+		echo "WARNING: the OpenXR layer couldn't be built: mixed reality games on SteamVR won't see the room"
+	fi
+fi
 # The OpenVR tools (background clients: room setup, probes, timing): built against SteamVR's own libopenvr_api.
 STEAMVR_DIR="$(python3 -I "$HERE/tools/openvr_paths.py" find-steamvr 2>/dev/null || echo "${STEAMVR_DIR:-$HOME/.local/share/Steam/steamapps/common/SteamVR}")"
 HDR="$SRC/src/external/openvr_includes"
@@ -357,6 +417,7 @@ SOURCE_COMMIT="$(git -C "$REPO" rev-parse HEAD)"
 SOURCE_DATE="$(git -C "$REPO" log -1 --format=%cI)"
 SOURCE_REF="${REPO_REF:-nightly}"
 HAND_TRACKING_BUILT="$HAND_TRACKING"
+RECOLOR_BUILT="$RECOLOR"
 EOF
 echo "  $CONF_DIR/driver.env"
 echo "DONE plugin: $PLUGIN"

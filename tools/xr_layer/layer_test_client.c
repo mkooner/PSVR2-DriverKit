@@ -1,6 +1,6 @@
 // Copyright 2026, Mehrab Kooner
 // SPDX-License-Identifier: BSL-1.0
-// Minimal headless OpenXR client (XR_MND_headless) running 300 frames, to check XR_APILAYER_psvr2_frame_log offline
+// Minimal headless OpenXR client (XR_MND_headless) running 300 frames, to check XR_APILAYER_psvr2 (frame timing log) offline
 // against monado-service with a simulated headset and the null compositor.
 #include <openxr/openxr.h>
 #include <stdio.h>

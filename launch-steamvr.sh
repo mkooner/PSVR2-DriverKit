@@ -767,7 +767,7 @@ else
 		CPU_PID=$!
 	fi
 	# GAME=/path/to/openxr-app: start it once the compositor is up, with the OpenXR frame-timing layer
-	# (tools/xr_frame_log: each frame's predicted display time and period as SteamVR's OpenXR runtime gives them).
+	# (tools/xr_layer frame timing log: each frame's predicted display time and period as SteamVR's OpenXR runtime gives them).
 	GAME_PID=""
 	if [ -n "${GAME:-}" ]; then
 		for _ in $(seq 1 60); do pgrep -x vrcompositor >/dev/null && break; sleep 1; done
@@ -776,7 +776,7 @@ else
 		# The game's frame-timing layer (call times and poses of each game frame, written by the game's process): with
 		# TRACKING=1, and with FRAME_LOG=1 for analysis/sync_check.py. It was on in the smooth OpenXR sessions.
 		if [ "${TRACKING:-0}" = 1 ] || [ "${FRAME_LOG:-0}" = 1 ]; then
-			"$HERE/tools/xr_frame_log/run-with-frame-log.sh" "$GAME" >"$LOGDIR/steamvr-$STAMP-game.txt" 2>&1 &
+			"$HERE/tools/xr_layer/run-with-frame-log.sh" "$GAME" >"$LOGDIR/steamvr-$STAMP-game.txt" 2>&1 &
 		else
 			"$GAME" >"$LOGDIR/steamvr-$STAMP-game.txt" 2>&1 &
 		fi

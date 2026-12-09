@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026, Mehrab Kooner
 # SPDX-License-Identifier: BSL-1.0
-"""An app's OpenXR frame timing as the runtime gave it (tools/xr_frame_log layer output).
+"""An app's OpenXR frame timing as the runtime gave it (tools/xr_layer frame timing log, XR_FRAME_LOG).
 
 On a steady display every xrWaitFrame's predicted display time is exactly one refresh after the previous one and the
 predicted period is one refresh. This counts the frames where the runtime said otherwise: the period over 1.5 refreshes
