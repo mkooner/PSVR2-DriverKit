@@ -42,6 +42,7 @@
 #include "ovrn_vk_wait.hpp"
 #include "ovrn_frame_recorder.hpp"
 #include "ovrn_direct_room.hpp"
+#include "ovrn_xr_link.h"
 
 #include <pthread.h>
 #include <algorithm>
@@ -1243,6 +1244,7 @@ private:
 				continue;
 			}
 			lookForKey(p);
+			probeAlpha(p);
 			// Build the frame under m_mutex, but hand it to Monado without it: layer_commit renders the whole frame
 			// synchronously (comp_compositor.c), which must not block SteamVR's Present, the clock thread's pose
 			// and vsync, or the pose thread (audit 1).
@@ -1399,10 +1401,11 @@ private:
 		if (xrt_comp_begin_frame(xc, frame_id) != XRT_SUCCESS) {
 			return false;
 		}
+		const uint32_t game_alpha = gameRoomLocked(in_room);
 		struct xrt_layer_frame_data fd = {};
 		fd.frame_id = frame_id;
 		fd.display_time_ns = display_ns;
-		fd.env_blend_mode = in_room ? XRT_BLEND_MODE_ALPHA_BLEND : XRT_BLEND_MODE_OPAQUE;
+		fd.env_blend_mode = in_room || game_alpha != 0 ? XRT_BLEND_MODE_ALPHA_BLEND : XRT_BLEND_MODE_OPAQUE;
 		if (xrt_comp_layer_begin(xc, &fd) != XRT_SUCCESS) {
 			xrt_comp_discard_frame(xc, frame_id);
 			return false;
@@ -1416,6 +1419,7 @@ private:
 			struct xrt_layer_data d = m_last.d[l];
 			d.timestamp = display_ns;
 			cutOut(show, &d);
+			gameOverRoom(game_alpha, &d);
 			struct xrt_swapchain *xsc[XRT_MAX_VIEWS] = {m_last.xsc[l][0], m_last.xsc[l][1]};
 			if (xrt_comp_layer_projection(xc, m_out.head, xsc, &d) == XRT_SUCCESS) {
 				shown++;
@@ -1472,10 +1476,11 @@ private:
 		*out_begun = true;
 		const ovrn::DirectRoom::Show show = room.frame(os_monotonic_get_ns(), prep.n);
 		const bool in_room = show != ovrn::DirectRoom::Show::Game;
+		const uint32_t game_alpha = gameRoomLocked(in_room);
 		struct xrt_layer_frame_data fd = {};
 		fd.frame_id = frame_id;
 		fd.display_time_ns = display_ns;
-		fd.env_blend_mode = in_room ? XRT_BLEND_MODE_ALPHA_BLEND : XRT_BLEND_MODE_OPAQUE;
+		fd.env_blend_mode = in_room || game_alpha != 0 ? XRT_BLEND_MODE_ALPHA_BLEND : XRT_BLEND_MODE_OPAQUE;
 		if (xrt_comp_layer_begin(xc, &fd) != XRT_SUCCESS) {
 			xrt_comp_discard_frame(xc, frame_id);
 			return false;
@@ -1489,6 +1494,7 @@ private:
 			struct xrt_swapchain *xsc[XRT_MAX_VIEWS] = {prep.xsc[l][0], prep.xsc[l][1]};
 			struct xrt_layer_data d = prep.d[l];
 			cutOut(show, &d);
+			gameOverRoom(game_alpha, &d);
 			if (xrt_comp_layer_projection(xc, m_out.head, xsc, &d) == XRT_SUCCESS) {
 				shown++;
 			}
@@ -1540,6 +1546,97 @@ private:
 			// Not blended by its own alpha: what SteamVR or a game left in there isn't meant for this.
 			d->proj.chroma_key = room.roomSetup() ? ovrn::roomUnmix(room.keyColour()) : ovrn::roomKey();
 		}
+	}
+
+	/*!
+	 * Mixed reality games on SteamVR (tools/xr_layer, psvr2_xr_link.h): SteamVR's OpenXR runtime offers games only
+	 * OPAQUE; our OpenXR layer adds ALPHA_BLEND while we offer it (renewed here every frame, cameras there), hands the
+	 * game's ALPHA_BLEND frames to SteamVR as OPAQUE and tells us. While a game does, its picture is blended over the
+	 * cameras by its alpha (the frame ALPHA_BLEND, the game's layer by its alpha: gameOverRoom), as on monado-service.
+	 * Room View (@p in_room) goes first. Returns the alpha flags for the game's layer (0: not now). Under m_compMutex.
+	 */
+	uint32_t
+	gameRoomLocked(bool in_room)
+	{
+		const int64_t now = os_monotonic_get_ns();
+		if (room.available()) {
+			m_xrLink.offer(now);
+		}
+		uint32_t flags = 0;
+		int32_t pid = 0;
+		const bool wanted = room.available() && m_xrLink.wanted(now, &flags, &pid);
+		if (wanted != m_gameRoom) {
+			m_gameRoom = wanted;
+			if (wanted) {
+				ovrn::log("Direct mode: a mixed reality game (pid %d) wants the room behind it: its picture blended "
+				          "over the cameras by its alpha (%s alpha)\n",
+				          pid, (flags & XRT_LAYER_COMPOSITION_UNPREMULTIPLIED_ALPHA_BIT) ? "unpremultiplied" : "premultiplied");
+			} else {
+				ovrn::log("Direct mode: the mixed reality game stopped asking for the room (%llu frames so far)\n",
+				          (unsigned long long)m_xrLink.frames());
+			}
+		}
+		if (!wanted || in_room) {
+			return 0;
+		}
+		return XRT_LAYER_COMPOSITION_BLEND_TEXTURE_SOURCE_ALPHA_BIT |
+		       (flags & XRT_LAYER_COMPOSITION_UNPREMULTIPLIED_ALPHA_BIT);
+	}
+
+	//! The game's layer blended over the cameras by its alpha (@p alpha from gameRoomLocked; 0: as it is).
+	static void
+	gameOverRoom(uint32_t alpha, struct xrt_layer_data *d)
+	{
+		if (alpha != 0 && isScene(*d)) {
+			d->flags = (enum xrt_layer_composition_flags)(d->flags | alpha);
+		}
+	}
+
+	/*!
+	 * While a mixed reality game wants the room (gameRoomLocked): every 5 s, how much of the game's picture as SteamVR
+	 * hands it over is see-through (its alpha on a 32x32 grid), logged. Whether SteamVR keeps the game's alpha decides
+	 * whether the room shows behind it (2026-12-08: unknown).
+	 */
+	void
+	probeAlpha(const Pending &p)
+	{
+		const int64_t t0 = os_monotonic_get_ns();
+		if (!m_gameRoom || t0 - m_alphaProbeNs < 5 * 1000000000LL) {
+			return;
+		}
+		m_alphaProbeNs = t0;
+		constexpr uint32_t kGrid = 32;
+		std::vector<uint8_t> px;
+		uint64_t key = 0;
+		uint32_t w = 0, h = 0, format = 0;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			auto it = m_handleToSet.find(p.layers[0].tex[0]);
+			if (it != m_handleToSet.end() && p.dstIndex[0][0] >= 0) {
+				const Set &set = m_sets[it->second];
+				key = dstKey(set.uid, (uint32_t)p.dstIndex[0][0]);
+				w = set.desc.nWidth;
+				h = set.desc.nHeight;
+				format = set.desc.nFormat;
+			}
+		}
+		const bool known = format == 37 || format == 43 || format == 44 || format == 50; // RGBA8 and BGRA8
+		if (!known || key == 0 || !m_vk.readGrid(key, w, h, kGrid, &px) || px.size() < 4) {
+			ovrn::log("Direct mode: the game's alpha couldn't be read (format %u, %ux%u)\n", format, w, h);
+			return;
+		}
+		const size_t n = px.size() / 4;
+		size_t clear = 0, part = 0;
+		double sum = 0;
+		for (size_t i = 0; i < n; i++) {
+			const uint8_t a = px[4 * i + 3];
+			clear += a < 8;
+			part += a >= 8 && a <= 247;
+			sum += a;
+		}
+		ovrn::log("Direct mode: the game's picture as SteamVR hands it over: %.0f%% see-through, %.0f%% partly, %.0f%% "
+		          "solid, alpha %.0f on average (%zu points, format %u, %ux%u)\n",
+		          100.0 * clear / n, 100.0 * part / n, 100.0 * (n - clear - part) / n, sum / n, n, format, w, h);
 	}
 
 	//! Looks for the key colour in SteamVR's only picture (DirectRoom::setPixels), after copyLayers.
@@ -2024,6 +2121,9 @@ private:
 	uint64_t m_lastSrcKey = 0;           //!< and its source (SteamVR's image)
 	uint64_t m_setUid = 0;
 	bool m_flipWarned = false;
+	ovrn::XrLink m_xrLink;               //!< (under m_compMutex) gameRoomLocked
+	bool m_gameRoom = false;             //!< (under m_compMutex) a mixed reality game wants the room
+	int64_t m_alphaProbeNs = 0;          //!< (frame thread) probeAlpha
 	int m_keyLogs = 0;                   //!< (frame thread) lookForKey
 	bool m_keyWas = false;
 	Prepared m_last;                     //!< the last frame shown, for repeatLast (under m_compMutex)
