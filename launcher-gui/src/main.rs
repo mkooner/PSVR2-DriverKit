@@ -127,7 +127,7 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
         t(toggle("PSVR2_HAND_TRACKING", "Hand tracking",
                  "Off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.", false)),
         t(toggle("RECOLOR_CAMERA", "Recolor camera (experimental)",
-                 "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View, the room behind WayVR). Needs a driver compiled with Compile recolor (Compile Driver tab).", false)),
+                 "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View, the room behind WayVR). Needs a driver compiled with Compile Camera Recolor (Compile Driver tab).", false)),
         t(toggle("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "Recalibrate cameras",
                  "For better controller tracking. Each headset's cameras sit slightly differently, so the driver measures yours once by itself, during your first session (needs about 10 minutes of gameplay with the controllers in view), saves it and uses it from then on. Turn this on only to measure again (for example after the headset was dropped): play about 10 minutes, then turn it off again. It only needs to run once.", false)),
         t(toggle("PSVR2_BASALT", "Basalt referee",
@@ -191,7 +191,7 @@ fn default_settings() -> Vec<Setting> {
             s.help = "On by default (in a driver compiled with hand tracking). Tracks your bare hands with the headset's cameras while a Sense controller is off, and shows them as 3D hands in SteamVR's dashboard. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.".into();
         }
         if s.key == "RECOLOR_CAMERA" {
-            s.help = "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View). In SteamVR it needs Direct mode on (Monado's compositor draws the picture then). Needs a driver compiled with Compile recolor (Compile Driver tab).".into();
+            s.help = "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View). In SteamVR it needs Direct mode on (Monado's compositor draws the picture then). Needs a driver compiled with Compile Camera Recolor (Compile Driver tab).".into();
         }
         s
     }));
@@ -2722,7 +2722,7 @@ impl Launcher {
     }
 
     /// Install dependencies: install-deps.sh (built into this app) as root through pkexec, which asks for the password
-    /// in a desktop dialog; with --hand-tracking when Compile hand tracking is ticked. Its output shows below.
+    /// in a desktop dialog; with --hand-tracking when Compile Hand Tracking is ticked. Its output shows below.
     fn start_install_deps(&mut self) {
         let script = config_dir().join("install-deps.sh");
         // Our copy of the xr-hardware udev rules goes beside it: install-deps.sh installs it from udev/ next to itself.
@@ -2894,13 +2894,13 @@ impl Launcher {
             // A release without hand tracking shows the box unticked (it won't be built), keeping the saved choice for nightly.
             let mut ht_none = false;
             let ht_value = if ht_ok { &mut self.cfg.compile_hand_tracking } else { &mut ht_none };
-            ui.add_enabled(!running && !deps_running && ht_ok, egui::Checkbox::new(ht_value, "Compile hand tracking"))
+            ui.add_enabled(!running && !deps_running && ht_ok, egui::Checkbox::new(ht_value, "Compile Hand Tracking"))
                 .on_disabled_hover_text(if ht_ok { "Busy..." } else { "This release has no hand tracking: it came with v0.2." })
                 .on_hover_text("Builds Monado's Mercury hand tracking into the driver: needs OpenCV and onnxruntime (Install dependencies adds them; Debian 13, Ubuntu 25.04, Fedora 43 or newer, or any Arch based system), downloads its two models, and the driver gets several hundred MB bigger. A distribution without onnxruntime gets the driver without it. Settings: Hand tracking turns it on and off.");
             let rc_ok = ref_has_recolor(&self.cfg.compile_ref);
             let mut rc_none = false;
             let rc_value = if rc_ok { &mut self.cfg.compile_recolor } else { &mut rc_none };
-            ui.add_enabled(!running && !deps_running && rc_ok, egui::Checkbox::new(rc_value, "Compile recolor (experimental)"))
+            ui.add_enabled(!running && !deps_running && rc_ok, egui::Checkbox::new(rc_value, "Compile Camera Recolor (experimental)"))
                 .on_disabled_hover_text(if rc_ok { "Busy..." } else { "This release has no recolor: it came with v0.4." })
                 .on_hover_text("Experimental, off by default. Builds recolor into the driver: an AI model that colours the headset's black-and-white camera picture for Mixed Reality games, running on your GPU through WebGPU (Vulkan: AMD, Intel or NVIDIA). Install dependencies then also downloads what it needs into your home folder (ONNX Runtime, its WebGPU plugin and the model, about 290 MB, each checked against its SHA-256). Settings: Recolor camera turns it on, for SteamVR (with Direct mode) and Monado.");
             ui.horizontal(|ui| {
@@ -3133,7 +3133,7 @@ impl Launcher {
         });
 
         theme::section(ui, "Packages needed to compile", |ui| {
-            theme::note(ui, "Install dependencies (above) installs these for you. To do it by hand, copy the line for your distribution into a terminal. With Compile hand tracking, also: Arch: opencv onnxruntime-cpu; Debian 13 / Ubuntu 25.04 or newer: libopencv-dev libonnxruntime-dev; Fedora 43 or newer: opencv-devel onnxruntime-devel.");
+            theme::note(ui, "Install dependencies (above) installs these for you. To do it by hand, copy the line for your distribution into a terminal. With Compile Hand Tracking, also: Arch: opencv onnxruntime-cpu; Debian 13 / Ubuntu 25.04 or newer: libopencv-dev libonnxruntime-dev; Fedora 43 or newer: opencv-devel onnxruntime-devel.");
             for (distro, cmd) in PACKAGES {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(distro).font(theme::bold(14.0)));
