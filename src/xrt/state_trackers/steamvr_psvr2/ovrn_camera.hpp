@@ -33,6 +33,16 @@
 #include "ovrn_steamvr_internal.hpp"
 
 #include "openvr_driver.h"
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+#include "../../compositor/main/comp_recolor_chroma.h"
+#include "os/os_time.h"
+// Weak: the SteamVR driver links the compositor, tests of this file don't (then nothing is coloured).
+extern "C" void
+comp_recolor_chroma_request(void) __attribute__((weak));
+extern "C" bool
+comp_recolor_chroma_get(uint8_t *uv, size_t size, uint32_t *out_w, uint32_t *out_h, int64_t *out_exposure_ns)
+    __attribute__((weak));
+#endif
 
 #define BCDEC_BC4BC5_PRECISE
 #include "bcdec.h"
@@ -604,8 +614,68 @@ public:
 		m_decodeHelper.run([&] { decodeCamera(pair, nv12, 1); });
 		decodeCamera(pair, nv12, 0);
 		memset(nv12 + (size_t)m_w * m_h, 128, (size_t)m_w * m_h / 2);
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+		colourChroma(nv12 + (size_t)m_w * m_h);
+#endif
 		m_decodeHelper.wait();
 	}
+
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	/*!
+	 * Recolor (DriverKit's Recolor camera, direct mode): while a game runs, the chroma of the compositor's newest
+	 * coloured picture goes into this picture's grey chroma (@p uv, NV12's U, V plane), so the views SteamVR draws
+	 * itself (Room View over the game, a game showing the room) are in colour; SteamVR Home's stay grey. The colour
+	 * is a picture or two older than the brightness, which colour's slow change hides. Nothing waits for it: no colour
+	 * yet, or none for half a second, and the picture stays grey. In SteamVR's own mode there's no compositor, so none.
+	 */
+	void
+	colourChroma(uint8_t *uv) const
+	{
+		static const bool on = getenv("RECOLOR_CAMERA") != nullptr && strcmp(getenv("RECOLOR_CAMERA"), "1") == 0;
+		if (!on || !m_gameNow.load(std::memory_order_relaxed) || comp_recolor_chroma_request == nullptr ||
+		    comp_recolor_chroma_get == nullptr) {
+			return;
+		}
+		comp_recolor_chroma_request();
+		m_recolorPictures++;
+		// The compositor's chroma is at full size (half the cameras' pixels each way, both cameras: 2 x 1016 x 1016
+		// bytes at most), whatever size this picture is.
+		const size_t most = 2 * (size_t)1016 * 1016;
+		if (m_recolorUv.size() < most) {
+			m_recolorUv.resize(most);
+		}
+		uint32_t w = 0, h = 0;
+		int64_t exposure = 0;
+		const int64_t now = (int64_t)os_monotonic_get_ns();
+		const bool have = comp_recolor_chroma_get(m_recolorUv.data(), m_recolorUv.size(), &w, &h, &exposure) &&
+		                  now - exposure < 500 * 1000 * 1000LL;
+		const uint32_t pairs = m_w / 2, rows = m_h / 2; // this picture's chroma: U, V pairs per row, rows
+		if (have && w == pairs && h == rows) {
+			memcpy(uv, m_recolorUv.data(), (size_t)pairs * 2 * rows);
+			m_recolorColoured++;
+		} else if (have && w == pairs * 2 && h == rows * 2) {
+			// Half size pictures: the mean of each 2x2 chroma pixels.
+			for (uint32_t y = 0; y < rows; y++) {
+				const uint8_t *a = &m_recolorUv[(size_t)(2 * y) * w * 2], *b = a + (size_t)w * 2;
+				uint8_t *o = uv + (size_t)y * pairs * 2;
+				for (uint32_t x = 0; x < pairs; x++) {
+					for (int c = 0; c < 2; c++) {
+						o[x * 2 + c] = (uint8_t)((a[x * 4 + c] + a[x * 4 + 2 + c] + b[x * 4 + c] + b[x * 4 + 2 + c] + 2) / 4);
+					}
+				}
+			}
+			m_recolorColoured++;
+		}
+		if (now - m_recolorLogNs > 30 * 1000 * 1000 * 1000LL) {
+			if (m_recolorLogNs != 0) {
+				log("ovrn: recolor: %llu of %llu pictures to SteamVR in colour in the last 30 s (a game running)\n",
+				    (unsigned long long)m_recolorColoured, (unsigned long long)m_recolorPictures);
+			}
+			m_recolorLogNs = now;
+			m_recolorPictures = m_recolorColoured = 0;
+		}
+	}
+#endif
 
 	//! One camera's image of the pair into its half of the NV12 frame (decode).
 	void
@@ -988,6 +1058,7 @@ public:
 			return;
 		}
 		m_game = on;
+		m_gameNow.store(on, std::memory_order_relaxed);
 		m_gameHidden = false; // (the picture rate on a SteamVR that aborts only)
 		updateRate(on ? "a game started" : "the game ended");
 	}
@@ -1545,6 +1616,13 @@ private:
 	bool m_constructSeen = false;               //!< (RunFrame thread) constructRoomView was called
 	bool m_gameHidden = false;                  //!< (RunFrame thread) a game's Room View is hidden
 	bool m_game = false;                        //!< (RunFrame thread) a game is running (setGame)
+	std::atomic<bool> m_gameNow{false};         //!< The same, for the camera thread (recolor's chroma)
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	//! (Camera thread) recolor's newest chroma, as comp_recolor_chroma_get gives it.
+	mutable std::vector<uint8_t> m_recolorUv;
+	mutable uint64_t m_recolorPictures = 0, m_recolorColoured = 0;
+	mutable int64_t m_recolorLogNs = 0;
+#endif
 	bool m_wantFull = false;             //!< (RunFrame thread) Room View open, as far as known
 	int64_t m_roomSetupUntilNs = 0;      //!< (RunFrame thread) room setup running until then; 0 = not
 	int64_t m_pauseUntilNs = 0;          //!< (RunFrame thread) pauseUploads until then; 0 = not
