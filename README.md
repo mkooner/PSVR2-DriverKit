@@ -34,7 +34,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | Room setup in the headset (SteamVR Playspace menu) | Stable |
 | Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration yet |
 | Bare-hand tracking (Monado's Mercury tracker, MediaPipe's hand model) | Works, on by default; best in a clear area |
-| Your desktop in VR through [WayVR](https://github.com/wayvr-org/wayvr) | Works, off by default |
+| Your desktop in VR through [WayVR](https://github.com/wayvr-org/wayvr) | Stable, off by default |
 | PSVR2-DriverKit app: install, compile, register, launch, settings, device status | Stable |
 
 ### Headset
@@ -58,9 +58,9 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **Bare-hand tracking** with the headset's cameras, using Monado's Mercury hand tracker and MediaPipe's hand model,
   while a Sense controller is off. On by default in SteamVR; DriverKit's Settings tab turns it off. It uses several CPU
   cores while it runs.
-- **Finger tracking** in SteamVR games, a pinch as the trigger, a closed hand as the grip, the thumb on the middle,
-  ring and little finger as inputs of their own; hold your left fist up in front of you for the dashboard.
-- Compiled in by default (Compile hand tracking on DriverKit's Compile Driver tab); a distribution without onnxruntime
+- **Finger tracking** in SteamVR games: a pinch (the thumb on any finger) as the trigger, a closed hand as the grip.
+  The headset's button opens the dashboard, where the index pinch clicks.
+- Compiled in by default (Compile Hand Tracking on DriverKit's Compile Driver tab); a distribution without onnxruntime
   gets the driver without it.
 - **Known limitations:** background clutter and background noise make tracking less reliable. Clutter (shelves,
   cables, plants, busy patterns) behind or around your hands can be mistaken for fingers or hide where a hand ends;
@@ -74,7 +74,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
   passthrough (SteamVR's Room View, the room behind WayVR).
 - **Any GPU:** the model runs on your graphics card through ONNX Runtime's WebGPU plugin (Vulkan), on AMD, Intel or
   NVIDIA, x86_64 only.
-- **Off by default:** tick Compile recolor on DriverKit's Compile Driver tab, press Install dependencies (it also
+- **Off by default:** tick Compile Camera Recolor on DriverKit's Compile Driver tab, press Install dependencies (it also
   downloads ONNX Runtime, the WebGPU plugin and the model into `~/.local/share/PSVR2-DriverKit/recolor`, about 290 MB,
   each checked against its SHA-256), compile, then turn on Recolor camera in the Settings tab. In SteamVR it needs
   Direct mode on.
@@ -175,8 +175,8 @@ Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
 3. **Compile Driver tab → Compile Driver.** (With the AppImage, press **Install dependencies** first.)
    - **Hand tracking:** compiled in by default (Install dependencies adds OpenCV and onnxruntime; the
      driver gets several hundred MB bigger). Needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an Arch based system;
-     elsewhere the driver is built without it. Untick Compile hand tracking to leave it out.
-   - **Recolor (experimental):** off by default. Tick Compile recolor, press Install dependencies (it also downloads
+     elsewhere the driver is built without it. Untick Compile Hand Tracking to leave it out.
+   - **Recolor (experimental):** off by default. Tick Compile Camera Recolor, press Install dependencies (it also downloads
      ONNX Runtime, its WebGPU plugin and the model, about 290 MB, into your home folder), then Compile Driver. Runs on any
      GPU with a Vulkan driver; for Mixed Reality games, not the default passthrough.
    - **Where it installs:** by default `~/.local/share/PSVR2-DriverKit`. Choose another folder with Browse.
@@ -245,6 +245,13 @@ logs to issues (required; the form says where they are).
 
 ## Known limitations
 
+- Hand tracking is less reliable with background clutter (shelves, cables, plants, busy patterns) and background
+  noise (people or things moving behind you, flickering lights, a dim room's grainy picture). Use a clear, well-lit
+  area with a plain background for the best results.
+- Mixed reality games on SteamVR need Direct mode; tested with native Linux OpenXR games, not yet with games running
+  through Proton.
+- Recolor camera is experimental: it uses part of your GPU, its colour is a frame or two behind the picture, and
+  Room View in SteamVR Home stays black and white.
 - Controller tracking drops in bright sunlight.
 - The controllers' initial calibration takes about 5 seconds to start in SteamVR.
 - No async reprojection on Intel Arc GPUs; Room View can crash SteamVR's compositor on Intel Arc.
