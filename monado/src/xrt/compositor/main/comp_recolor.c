@@ -12,6 +12,7 @@
 
 #include "comp_recolor.h"
 #include "comp_recolor_fine.h"
+#include "comp_recolor_chroma_gpu.h"
 #include "comp_recolor_shm.h"
 
 #include "os/os_time.h"
@@ -37,6 +38,7 @@
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <dlfcn.h>
 
 extern char **environ;
 
@@ -132,6 +134,9 @@ struct comp_recolor
 	VkImageView clean_view[2];
 	int clean_last;
 	struct comp_recolor_fine *fine;
+	//! The coloured pictures as chroma for the SteamVR driver (comp_recolor_chroma.h), made when first asked for.
+	struct comp_recolor_chroma *chroma;
+	bool chroma_tried;
 	uint32_t w, h; //!< Of the pictures made, both eyes.
 	VkBuffer no_motion; //!< Bound where there are no tiles.
 	VkDeviceMemory no_motion_memory;
@@ -267,6 +272,9 @@ stop_program(struct comp_recolor *rc)
 	}
 }
 
+//! An address in this module, for finding the recolor program next to it (dladdr).
+static const char recolor_start_program_marker = 0;
+
 static bool
 start_program(struct comp_recolor *rc)
 {
@@ -281,14 +289,25 @@ start_program(struct comp_recolor *rc)
 	if (given != NULL) {
 		snprintf(path, sizeof(path), "%s", given);
 	} else {
-		const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-		if (n <= 0) {
+		/*
+		 * Next to the module this compositor is in: monado-service itself, or the SteamVR driver's library (direct
+		 * mode, where the program running is SteamVR's vrserver): the driver folder's bin/linux64 has its own copy.
+		 * In a build tree, monado-service's is in targets/recolor.
+		 */
+		Dl_info info;
+		if (dladdr(&recolor_start_program_marker, &info) == 0 || info.dli_fname == NULL) {
 			return false;
 		}
-		exe[n] = '\0';
+		snprintf(exe, sizeof(exe), "%s", info.dli_fname);
 		char *slash = strrchr(exe, '/');
+		if (slash == NULL) {
+			return false;
+		}
 		*slash = '\0';
-		snprintf(path, sizeof(path), "%s/../recolor/psvr2-recolor", exe);
+		snprintf(path, sizeof(path), "%s/psvr2-recolor", exe);
+		if (access(path, X_OK) != 0) {
+			snprintf(path, sizeof(path), "%s/../recolor/psvr2-recolor", exe);
+		}
 	}
 	memset(rc->shm, 0, offsetof(struct recolor_shm, map));
 	rc->shm->magic = RECOLOR_MAGIC;
@@ -874,6 +893,14 @@ comp_recolor_run(struct comp_recolor *rc,
 		}
 		done = make_clean(rc, rc->w, rc->h) && make_image(rc, out, rc->w, rc->h) &&
 		       draw(rc, pool, f, grey_view, out);
+		// The SteamVR driver's pictures (which SteamVR draws itself) get this picture's colour as their chroma.
+		if (done && comp_recolor_chroma_wanted()) {
+			if (rc->chroma == NULL && !rc->chroma_tried) {
+				rc->chroma_tried = true;
+				rc->chroma = comp_recolor_chroma_create(rc->vk, f);
+			}
+			comp_recolor_chroma_run(rc->chroma, pool, out->view, f->exposure_ns);
+		}
 		const int64_t end = os_monotonic_get_ns();
 		rc->coloured += done ? 1 : 0;
 		rc->gpu_ms += (end - prepared) * 1e-6;
@@ -979,6 +1006,7 @@ comp_recolor_destroy(struct comp_recolor **rc_ptr)
 		vk->vkFreeMemory(vk->device, rc->buffer_memory, NULL);
 	}
 	comp_recolor_fine_destroy(&rc->fine);
+	comp_recolor_chroma_destroy(&rc->chroma);
 	if (rc->probe != VK_NULL_HANDLE) {
 		vk->vkDestroyBuffer(vk->device, rc->probe, NULL);
 	}

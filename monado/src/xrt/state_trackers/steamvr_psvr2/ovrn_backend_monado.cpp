@@ -286,6 +286,20 @@ public:
 		                 std::string(getenv("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE")) == "1"
 		             ? "on: the controller tracker measures the headset cameras' calibration again while you play"
 		             : "off (the saved camera calibration is used; a headset without one is measured once by itself)");
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+		/*
+		 * Recolor (DriverKit's setting, experimental): colour for the camera picture in mixed reality games, drawn
+		 * by Monado's compositor, so only in direct mode (in SteamVR's own mode its compositor draws Room View from
+		 * the pictures, which recolor doesn't reach). A launch's own RECOLOR_CAMERA wins.
+		 */
+		if (getenv("RECOLOR_CAMERA") == nullptr && driverkitSetting("RECOLOR") == "1") {
+			setenv("RECOLOR_CAMERA", "1", 1);
+		}
+		ovrd_log("ovrn: recolor %s\n",
+		         getenv("RECOLOR_CAMERA") != nullptr && std::string(getenv("RECOLOR_CAMERA")) == "1"
+		             ? "on: mixed reality games get the camera picture in colour (direct mode only)"
+		             : "off");
+#endif
 #ifdef XRT_BUILD_DRIVER_PSVR2
 		psvr2_hand_tracking_want(m_handTrackingWanted);
 #endif
