@@ -46,8 +46,10 @@ if(XRT_FEATURE_RECOLOR_CAMERA)
 	file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 	spirv_shaders(RECOLOR_SHADERS SOURCES shaders/recolor.comp shaders/recolor_clean.comp
 		shaders/recolor_straight.comp shaders/recolor_small.comp shaders/recolor_align.comp shaders/recolor_colour.comp
+		shaders/recolor_chroma.comp
 		)
-	target_sources(comp_main PRIVATE comp_recolor.c comp_recolor.h comp_recolor_fine.c comp_recolor_fine.h comp_recolor_shm.h ${RECOLOR_SHADERS})
+	target_sources(comp_main PRIVATE comp_recolor.c comp_recolor.h comp_recolor_fine.c comp_recolor_fine.h comp_recolor_shm.h
+		comp_recolor_chroma.c comp_recolor_chroma.h comp_recolor_chroma_gpu.h ${RECOLOR_SHADERS})
 	target_include_directories(comp_main PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 # The sky pictures are built in.
