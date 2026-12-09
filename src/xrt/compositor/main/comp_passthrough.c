@@ -34,6 +34,7 @@
 #include "comp_sky_image.h"
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
 #include "comp_recolor.h"
+#include "comp_recolor_chroma.h"
 #endif
 
 #include <assert.h>
@@ -466,6 +467,14 @@ comp_passthrough_add_layers(struct comp_passthrough *cp,
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
 	const bool mixed = background == XRT_BACKGROUND_CAMERA_MIXED;
 	comp_recolor_want(cp->recolor, mixed, camera);
+	/*
+	 * The SteamVR driver asks for colour for the pictures SteamVR draws itself (while a game runs, comp_recolor_chroma.h):
+	 * the cameras keep coming and recolor runs as for a mixed reality app, without our own camera layer.
+	 */
+	if (cp->recolor != NULL && comp_recolor_chroma_wanted()) {
+		cp->source->keep_alive(cp->source);
+		comp_recolor_want(cp->recolor, true, false);
+	}
 	camera |= mixed;
 	background = mixed ? XRT_BACKGROUND_CAMERA : background;
 #endif

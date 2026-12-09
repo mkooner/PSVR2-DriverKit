@@ -1,0 +1,38 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+// The coloured picture as chroma at the cameras' own pixels (half size, as NV12's U and V): for the pictures SteamVR
+// shows itself, whose brightness the driver sends and keeps.
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D colour;               // linear RGB, both eyes side by side
+layout(set = 0, binding = 1) readonly buffer Where { vec2 at[]; } where; // per chroma pixel: where in it; x < 0: nowhere
+layout(set = 0, binding = 2) writeonly buffer Out { uint uv[]; } result; // per 2 chroma pixels: U0 V0 U1 V1 (bytes)
+layout(push_constant) uniform Push {
+	ivec2 size; // chroma pixels per row (both cameras, even), rows
+} p;
+
+//! One chroma pixel as U | V << 8 (grey where the coloured picture has nothing).
+uint chroma(int i)
+{
+	const vec2 at = where.at[i];
+	if (at.x < 0) {
+		return 0x8080u;
+	}
+	// The driver brightens the cameras' values with a square root (gamma 0.5): the chroma in the same terms.
+	const vec3 c = sqrt(clamp(textureLod(colour, at, 0).rgb, 0, 1));
+	const float u = 128 + 255 * (-0.168736 * c.r - 0.331264 * c.g + 0.5 * c.b);
+	const float v = 128 + 255 * (0.5 * c.r - 0.418688 * c.g - 0.081312 * c.b);
+	return uint(clamp(u + 0.5, 0, 255)) | (uint(clamp(v + 0.5, 0, 255)) << 8);
+}
+
+// Each invocation two chroma pixels side by side, written as NV12's bytes are laid out, so the CPU copies them as is.
+void main()
+{
+	const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+	const int pairs = p.size.x / 2;
+	if (px.x >= pairs || px.y >= p.size.y) {
+		return;
+	}
+	const int i = px.y * p.size.x + px.x * 2;
+	result.uv[px.y * pairs + px.x] = chroma(i) | (chroma(i + 1) << 16);
+}
