@@ -32,9 +32,9 @@ encode(float l)
 class Room
 {
 public:
-	float need = 40;        //!< Guesses until a place is locked.
+	float need = 15;        //!< Guesses until a place is locked (the soonr7 profile, the shipped look).
 	float colour = 12; //!< How far apart the room's colours are made, RMS.
-	float bright = 0.48f; //!< The middle of the room's brightness is brought here.
+	float bright = 0.37f; //!< The middle of the room's brightness is brought here (soonr7).
 	bool styled = true; //!< Tint out, colours apart, brightness curve. Off: as guessed.
 	float angle = 2.617994f; //!< What a picture covers, both ways.
 
