@@ -124,8 +124,10 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
                  "Keeps the head position continuous when the headset's tracking re-originates (after its first 20 s).", true)),
         t(toggle("PSVR2_SONY_LD_CONFIG", "Sony's LED detector settings",
                  "Send Sony's LED detector settings to the headset (controller tracking in bright rooms).", true)),
-        t(toggle("PSVR2_HAND_TRACKING", "Hand tracking (experimental)",
-                 "Experimental, off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Feature is experimental.", false)),
+        t(toggle("PSVR2_HAND_TRACKING", "Hand tracking",
+                 "Off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.", false)),
+        t(toggle("RECOLOR_CAMERA", "Recolor camera (experimental)",
+                 "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View, the room behind WayVR). Needs a driver compiled with Compile recolor (Compile Driver tab).", false)),
         t(toggle("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "Recalibrate cameras",
                  "For better controller tracking. Each headset's cameras sit slightly differently, so the driver measures yours once by itself, during your first session (needs about 10 minutes of gameplay with the controllers in view), saves it and uses it from then on. Turn this on only to measure again (for example after the headset was dropped): play about 10 minutes, then turn it off again. It only needs to run once.", false)),
         t(toggle("PSVR2_BASALT", "Basalt referee",
@@ -176,7 +178,7 @@ fn default_settings() -> Vec<Setting> {
               "Which of Sony's headset properties to report: all (the plugin's default, as Sony's driver and PSVR2Toolkit), none, or a list of throttle, framerate, syslayer, texindex, supersample, dsc, edid, display, mask.", "all", false).steamvr(),
         toggle("WAYVR", "Start WayVR with SteamVR (desktop in VR)",
                "Off (default). On: Start SteamVR also starts WayVR (a separate desktop overlay program you install yourself). Close SteamVR's dashboard (PS button) to use it. Sense controllers: press Options (right controller) to show or hide it.", false).steamvr(),
-        toggle("OVRN_DIRECT_MODE", "Direct mode (experimental)",
+        toggle("OVRN_DIRECT_MODE", "Direct mode",
                "Off (default): SteamVR's compositor drives the headset's display. On: SteamVR hands its finished frames to the driver and Monado's compositor shows them on the headset, the way the OpenXR (monado-service) path does.", false).steamvr(),
         toggle("RECORD_DATASET", "Record controller dataset", "Record LED tracking data (logs/).", false).steamvr(),
         toggle("RECORD_SLAM", "Record headset SLAM", "Record the headset's raw SLAM stream (logs/).", false).steamvr(),
@@ -186,7 +188,10 @@ fn default_settings() -> Vec<Setting> {
     v.extend(headset_settings(Target::SteamVR, true).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
             s.enabled = true;
-            s.help = "Experimental, on by default (in a driver compiled with hand tracking). Tracks your bare hands with the headset's cameras while a Sense controller is off, and shows them as 3D hands in SteamVR's dashboard.".into();
+            s.help = "On by default (in a driver compiled with hand tracking). Tracks your bare hands with the headset's cameras while a Sense controller is off, and shows them as 3D hands in SteamVR's dashboard. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.".into();
+        }
+        if s.key == "RECOLOR_CAMERA" {
+            s.help = "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View). In SteamVR it needs Direct mode on (Monado's compositor draws the picture then). Needs a driver compiled with Compile recolor (Compile Driver tab).".into();
         }
         s
     }));
@@ -204,7 +209,7 @@ fn default_settings() -> Vec<Setting> {
     // The same switch as SteamVR's, but what it does there differs: its own description.
     v.extend(headset_settings(Target::Monado, false).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
-            s.help = "Experimental, off by default. Use your bare hands in OpenXR apps: point, pinch to click, make a fist to grab (a held fist can let go by itself). Works in apps that support hands or the simple or generic controller. Feature is experimental.".into();
+            s.help = "Off by default. Use your bare hands in OpenXR apps: point, pinch to click, make a fist to grab (a held fist can let go by itself). Works in apps that support hands or the simple or generic controller. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.".into();
         }
         s
     }));
@@ -228,6 +233,11 @@ struct Config {
     /// with Install dependencies. On for a new user; a saved config without it is from before there was any.
     #[serde(default)]
     compile_hand_tracking: bool,
+    /// Compile Driver tab: build recolor in (experimental: colour for the camera picture in mixed reality games), and
+    /// install its packages with Install dependencies (install-deps.sh --recolor, then install-recolor.sh as you).
+    /// Off by default.
+    #[serde(default)]
+    compile_recolor: bool,
     /// Compile Driver tab: which version Compile Driver builds: empty for nightly (the latest on the main branch,
     /// the default), or a release tag such as v0.2 (build-driver.sh --ref).
     #[serde(default)]
@@ -264,6 +274,7 @@ impl Default for Config {
             steamvr_dir: String::new(),
             install_dir: default_install_dir(),
             compile_hand_tracking: true,
+            compile_recolor: false,
             compile_ref: String::new(),
             keep_running: true,
             told_background: false,
@@ -431,13 +442,14 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
         value_of("OVRN_CAMERA_MODE"),
         if on("OVRN_DIRECT_MODE") { 1 } else { 0 },
-        if on("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") { 1 } else { 0 }
+        if on("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") { 1 } else { 0 },
+        if on("RECOLOR_CAMERA") { 1 } else { 0 }
     );
     let path = config_dir().join("settings.conf");
     if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
@@ -1804,6 +1816,11 @@ fn ref_has_hand_tracking(r: &str) -> bool {
     r.is_empty() || version_key(r) >= vec![0, 2]
 }
 
+/// Whether a release has DriverKit's recolor (WebGPU, install-recolor.sh): nightly and v0.4 on.
+fn ref_has_recolor(r: &str) -> bool {
+    r.is_empty() || version_key(r) >= vec![0, 4]
+}
+
 fn check_build(dest: &Path) -> CheckResult {
     // A release built on purpose (Version list): say so instead of offering nightly as an update.
     let env = driver_env();
@@ -2631,6 +2648,7 @@ impl Launcher {
         let compile_ref = self.cfg.compile_ref.trim().to_string();
         // v0.1 has no hand tracking: the checkbox is greyed out for it, and the flag isn't passed.
         let hand_tracking = self.cfg.compile_hand_tracking && ref_has_hand_tracking(&compile_ref);
+        let recolor = self.cfg.compile_recolor && ref_has_recolor(&compile_ref);
         let log = Path::new(&dest).join("compile-output.log");
         self.message = format!("Compiling into {dest} (log {})", log.display());
         thread::spawn(move || {
@@ -2638,6 +2656,9 @@ impl Launcher {
             let mut cmd = Command::new("bash");
             cmd.arg(&script).args(["--dest", &dest]);
             cmd.arg(if hand_tracking { "--hand-tracking" } else { "--no-hand-tracking" });
+            if recolor {
+                cmd.arg("--recolor");
+            }
             if !compile_ref.is_empty() {
                 cmd.args(["--ref", &compile_ref]);
             }
@@ -2714,16 +2735,29 @@ impl Launcher {
             return;
         }
         let ht = self.cfg.compile_hand_tracking;
+        let rc = self.cfg.compile_recolor && ref_has_recolor(&self.cfg.compile_ref);
+        let rc_script = config_dir().join("install-recolor.sh");
+        if rc {
+            if let Err(e) = fs::write(&rc_script, RECOLOR_SCRIPT) {
+                self.message = format!("Can't write {}: {e}", rc_script.display());
+                return;
+            }
+        }
         let _ = save_config(&self.cfg);
         let mut args = vec![script.display().to_string()];
         args.push(if ht { "--hand-tracking" } else { "--no-hand-tracking" }.into());
+        if rc {
+            args.push("--recolor".into());
+        }
         if Command::new("pkexec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             self.message = format!("pkexec isn't installed: run this in a terminal instead: bash {}", args.join(" "));
             return;
         }
         let mut cmd = vec!["bash".to_string()];
         cmd.extend(args);
-        run_as_root(self.deps.clone(), "Installing dependencies...", cmd, |st, code| match code {
+        // Recolor's runtime and model go into your home folder as you, after the packages (curl) are in.
+        let then = if rc { Some(vec!["bash".to_string(), rc_script.display().to_string()]) } else { None };
+        run_as_root(self.deps.clone(), "Installing dependencies...", cmd, then, |st, code| match code {
             Some(0) => Ok(if st.lines.iter().any(|l| l.contains("everything is installed")) {
                 "Everything needed is already installed.".to_string()
             } else {
@@ -2758,7 +2792,7 @@ impl Launcher {
             );
             return;
         }
-        run_as_root(self.deps.clone(), "Setting the XR hardware rules...", vec!["sh".into(), "-c".into(), script], |st, code| match code {
+        run_as_root(self.deps.clone(), "Setting the XR hardware rules...", vec!["sh".into(), "-c".into(), script], None, |st, code| match code {
             Some(0) => Ok("XR hardware rules set: turn the controllers off and on if they were on.".to_string()),
             Some(126) | Some(127) => Err("Not set: the password wasn't given.".to_string()),
             _ => Err(st.lines.last().cloned().unwrap_or_else(|| "Setting the XR hardware rules failed: see the output.".into())),
@@ -2860,14 +2894,24 @@ impl Launcher {
             // A release without hand tracking shows the box unticked (it won't be built), keeping the saved choice for nightly.
             let mut ht_none = false;
             let ht_value = if ht_ok { &mut self.cfg.compile_hand_tracking } else { &mut ht_none };
-            ui.add_enabled(!running && !deps_running && ht_ok, egui::Checkbox::new(ht_value, "Compile hand tracking (experimental)"))
+            ui.add_enabled(!running && !deps_running && ht_ok, egui::Checkbox::new(ht_value, "Compile hand tracking"))
                 .on_disabled_hover_text(if ht_ok { "Busy..." } else { "This release has no hand tracking: it came with v0.2." })
                 .on_hover_text("Builds Monado's Mercury hand tracking into the driver: needs OpenCV and onnxruntime (Install dependencies adds them; Debian 13, Ubuntu 25.04, Fedora 43 or newer, or any Arch based system), downloads its two models, and the driver gets several hundred MB bigger. A distribution without onnxruntime gets the driver without it. Settings: Hand tracking turns it on and off.");
+            let rc_ok = ref_has_recolor(&self.cfg.compile_ref);
+            let mut rc_none = false;
+            let rc_value = if rc_ok { &mut self.cfg.compile_recolor } else { &mut rc_none };
+            ui.add_enabled(!running && !deps_running && rc_ok, egui::Checkbox::new(rc_value, "Compile recolor (experimental)"))
+                .on_disabled_hover_text(if rc_ok { "Busy..." } else { "This release has no recolor: it came with v0.4." })
+                .on_hover_text("Experimental, off by default. Builds recolor into the driver: an AI model that colours the headset's black-and-white camera picture for Mixed Reality games, running on your GPU through WebGPU (Vulkan: AMD, Intel or NVIDIA). Install dependencies then also downloads what it needs into your home folder (ONNX Runtime, its WebGPU plugin and the model, about 290 MB, each checked against its SHA-256). Settings: Recolor camera turns it on, for SteamVR (with Direct mode) and Monado.");
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!running && !deps_running, egui::Button::new("Install dependencies"))
                     .on_hover_text(if self.cfg.compile_hand_tracking {
-                        "Installs the packages compiling needs, with hand tracking's (OpenCV and onnxruntime), using your system's package manager (pacman, apt or dnf). Asks for your password."
+                        if self.cfg.compile_recolor {
+                            "Installs the packages compiling needs, with hand tracking's (OpenCV and onnxruntime), using your system's package manager (pacman, apt or dnf), then recolor's ONNX Runtime, WebGPU plugin and model into your home folder. Asks for your password."
+                        } else {
+                            "Installs the packages compiling needs, with hand tracking's (OpenCV and onnxruntime), using your system's package manager (pacman, apt or dnf). Asks for your password."
+                        }
                     } else {
                         "Installs the packages compiling needs, using your system's package manager (pacman, apt or dnf). Asks for your password."
                     })
@@ -3234,6 +3278,7 @@ fn run_as_root(
     state: Arc<Mutex<DepsState>>,
     busy: &str,
     cmd: Vec<String>,
+    then: Option<Vec<String>>,
     finish: fn(&DepsState, Option<i32>) -> Result<String, String>,
 ) {
     *state.lock().unwrap() = DepsState { running: true, busy: busy.to_string(), ..Default::default() };
@@ -3274,7 +3319,27 @@ fn run_as_root(
             }
         }
         let _ = err_thread.join();
-        let code = child.wait().ok().and_then(|s| s.code());
+        let mut code = child.wait().ok().and_then(|s| s.code());
+        // Then, if that worked, a step as you (not root), its output below the first's: recolor's packages.
+        if let (Some(0), Some(then)) = (code, then) {
+            let out = Command::new(&then[0]).args(&then[1..]).stdin(Stdio::null()).output();
+            let mut st = state.lock().unwrap();
+            match out {
+                Ok(o) => {
+                    for l in String::from_utf8_lossy(&o.stdout).lines().chain(String::from_utf8_lossy(&o.stderr).lines()) {
+                        st.lines.push(l.to_string());
+                    }
+                    if !o.status.success() {
+                        st.lines.push("ERROR: recolor's packages weren't installed (see above)".into());
+                        code = Some(1);
+                    }
+                }
+                Err(e) => {
+                    st.lines.push(format!("ERROR: couldn't run {}: {e}", then.join(" ")));
+                    code = Some(1);
+                }
+            }
+        }
         let mut st = state.lock().unwrap();
         st.running = false;
         let r = finish(&st, code);
@@ -3284,6 +3349,8 @@ fn run_as_root(
 
 /// The dependency installer (psvr2-test/install-deps.sh), built into the app like the compile script.
 const DEPS_SCRIPT: &str = include_str!("../../install-deps.sh");
+/// Recolor's runtime, WebGPU plugin and model, installed as you (psvr2-test/install-recolor.sh).
+const RECOLOR_SCRIPT: &str = include_str!("../../install-recolor.sh");
 /// Our copy of Monado's xr-hardware udev rules (udev/70-xrhardware.rules), installed by install-deps.sh.
 const UDEV_RULES: &str = include_str!("../../udev/70-xrhardware.rules");
 const REPO_WEB: &str = "github.com/mkooner/PSVR2-DriverKit";
