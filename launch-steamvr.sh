@@ -711,7 +711,9 @@ write_kept_settings() {
 		env | LC_ALL=C sort | grep -E '^(PSVR2_|PSSENSE_|OVRN_|OVRD_|XRT_|OXR_|T_CONSTELLATION_|T_LED_|CONSTELLATION_|MERCURY_|VIT_|RECOLOR_)[A-Z0-9_]*=' |
 			grep -vE '^[A-Z0-9_]*(RECORD|RECORDER)[A-Z0-9_]*=|^OVRN_(PLAYSPACE_TRACE|GESTURE_DEBUG|BACKEND)=' |
 			grep -vE '^[A-Z0-9_]*_LOG=([^i]|i[^n]|in[^f]|inf[^o]|info.)' |
-			grep -vE '^(OVRN_CAMERA_MODE|OVRN_CAMERA|OVRN_DIRECT_MODE|PSVR2_HAND_TRACKING|OVRN_LEGACY_CONTROLLER|OVRN_CAMERA_HALF|RECOLOR_CAMERA|T_CONSTELLATION_HEAD_CALIB_RECALIBRATE)='
+			grep -vE '^(OVRN_CAMERA_MODE|OVRN_CAMERA|OVRN_DIRECT_MODE|PSVR2_HAND_TRACKING|OVRN_LEGACY_CONTROLLER|OVRN_CAMERA_HALF|RECOLOR_CAMERA|T_CONSTELLATION_HEAD_CALIB_RECALIBRATE|PSVR2_DRIVER_LOG_DIR)='
+		# The driver's own log file goes here (ovrn_driver_log.hpp): Steam's start doesn't pass this script's output on.
+		echo "PSVR2_DRIVER_LOG_DIR=$LOGDIR"
 	} >"$file.tmp" && mv -f "$file.tmp" "$file" && echo "  driver settings kept in $file (used by starts from Steam too)"
 }
 if [ "${ROOM_SETUP:-0}" != 1 ]; then
@@ -776,6 +778,8 @@ start_through_steam() {
 	run_clean "${steam_cmd[@]}" "${flags[@]}" "$url"
 }
 START_WAIT=60
+# Started directly (below), SteamVR's output is this script's, saved as $LOG: no second copy from the driver.
+[ "$IN_CONTAINER" = 1 ] || [ -n "$direct_reasons" ] && export PSVR2_DRIVER_LOG_DIR=""
 if [ "$IN_CONTAINER" = 1 ]; then
 	"${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" >"$LOG" 2>&1 &
 elif [ -z "$direct_reasons" ] && pgrep -x steam >/dev/null && start_through_steam; then
@@ -943,6 +947,14 @@ find "$STEAM_LOGS" -maxdepth 1 \( -name 'vrclient_*.txt' -o -name 'xrclient_*.tx
 	while IFS= read -r f; do cp -f "$f" "$LOGDIR/steamvr-$STAMP-${f##*/}"; done
 echo "  what games got this session:"
 openvr_paths check --steamvr "$STEAMVR"
+# Started through Steam, Monado's output went to Steam, and the driver wrote it to its own file instead
+# (driver-<time>.log in $LOGDIR, ovrn_driver_log.hpp): the newest one of this session becomes the session log.
+if [ ! -s "$LOG" ]; then
+	DRIVER_LOG=$(find "$LOGDIR" -maxdepth 1 -name 'driver-*.log' -newermt "@$SESSION_T0" -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -1 | cut -d' ' -f2-)
+	if [ -n "$DRIVER_LOG" ] && [ -s "$DRIVER_LOG" ]; then
+		mv -f "$DRIVER_LOG" "$LOG" && echo "  driver log of this session: $LOG"
+	fi
+fi
 # Monado's output can land in either the launcher log or vrserver.txt, summarize both together.
 cat "$LOG" "$LOGDIR/steamvr-$STAMP-vrserver.txt" 2>/dev/null >"$LOGDIR/steamvr-$STAMP-combined.log"
 echo "  logs in $LOGDIR/steamvr-$STAMP-*"
