@@ -190,7 +190,7 @@ if [ -f "$SESSION" ] || [ -f "$BACKUP" ]; then
 fi
 openvr_paths check --steamvr "$STEAMVR" || fail "SteamVR's registration can't be used (see above)"
 lsusb | grep -qi '054c:0cde' && echo "  [ok] PS VR2 headset on USB" || echo "  [??] PS VR2 headset not seen on USB (054c:0cde)"
-pgrep -x steam >/dev/null && echo "  [ok] Steam is running" || echo "  [--] Steam isn't running: it is started from its menu entry, then SteamVR through it"
+pgrep -x steam >/dev/null && echo "  [ok] Steam is running" || echo "  [--] Steam isn't running: it is started in the background (tray only) with SteamVR"
 # The Sense controllers reach the driver over Bluetooth only: say which are paired and connected (a user's 2026-11-23
 # runs had none connected and the logs didn't show it). Only a warning: one turned on after the start is picked up.
 if ! bt_adapter; then
@@ -736,58 +736,59 @@ run_clean() {
 	for v in "${keep[@]}"; do [ -n "${!v:-}" ] && args+=("$v=${!v}"); done
 	env -i "${args[@]}" setsid -f "$@" >>"$LOG" 2>&1 </dev/null
 }
-# Whether the desktop has a menu entry for Steam (steam.desktop in the user's or the system's applications).
-steam_desktop_entry() {
-	local d IFS=:
+# The options in the desktop's menu entry for Steam (steam.desktop in the user's, else the system's applications;
+# its Exec line without the program and the %U-style fields), one per line: the player's own, such as -pipewire.
+steam_desktop_flags() {
+	local d f="" IFS=:
 	for d in "${XDG_DATA_HOME:-$HOME/.local/share}" ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
-		[ -f "$d/applications/steam.desktop" ] && return 0
+		[ -f "$d/applications/steam.desktop" ] && f="$d/applications/steam.desktop" && break
 	done
-	return 1
+	[ -n "$f" ] || return 0
+	sed -n '/^\[Desktop Entry\]/,/^\[/{s/^Exec=//p}' "$f" | head -1 | tr ' ' '\n' | tail -n +2 | grep -v '^%' | grep -v '^$'
 }
-# Steam's start of SteamVR. A Steam that isn't running is started first the way the desktop starts it (its menu
-# entry, so the player's own options there, such as -pipewire for the desktop view, apply), then given the link.
+# Steam's start of SteamVR: Steam given the link (steam://rungameid/250820). A Steam that isn't running is started
+# with it in one go, in the background (-silent: tray only, no window), with the options of its menu entry and
+# -pipewire (Steam's desktop capture, which SteamVR's desktop view shows; 2026-12-09: without it "Desktop capture
+# unavailable, try running Steam with -pipewire"); Steam starts SteamVR as soon as it's up.
 start_through_steam() {
-	local url="steam://rungameid/250820" steam_cmd=() _
+	local url="steam://rungameid/250820" steam_cmd=() flags=() f
 	if command -v steam >/dev/null; then
 		steam_cmd=(steam)
 	elif [ -x "$STEAM_ROOT/steam.sh" ]; then
 		steam_cmd=("$STEAM_ROOT/steam.sh")
 	fi
-	if ! pgrep -x steam >/dev/null; then
-		if command -v gtk-launch >/dev/null && steam_desktop_entry && run_clean gtk-launch steam; then
-			:
-		elif [ ${#steam_cmd[@]} -gt 0 ]; then
-			run_clean "${steam_cmd[@]}" || return 1
+	if pgrep -x steam >/dev/null; then
+		if [ ${#steam_cmd[@]} -gt 0 ]; then
+			run_clean "${steam_cmd[@]}" "$url"
+		elif command -v xdg-open >/dev/null; then
+			run_clean xdg-open "$url"
 		else
 			return 1
 		fi
-		for _ in $(seq 1 90); do pgrep -x steam >/dev/null && break; sleep 1; done
-		pgrep -x steam >/dev/null || return 1
-		sleep 10 # Steam takes its links once its client is up
+		return
 	fi
-	if [ ${#steam_cmd[@]} -gt 0 ]; then
-		run_clean "${steam_cmd[@]}" "$url"
-	elif command -v xdg-open >/dev/null; then
-		run_clean xdg-open "$url"
-	else
-		return 1
-	fi
+	[ ${#steam_cmd[@]} -gt 0 ] || return 1
+	while IFS= read -r f; do flags+=("$f"); done < <(steam_desktop_flags)
+	for f in -pipewire -silent; do
+		[[ " ${flags[*]} " == *" $f "* ]] || flags+=("$f")
+	done
+	echo "  starting Steam in the background (${flags[*]}) with SteamVR"
+	run_clean "${steam_cmd[@]}" "${flags[@]}" "$url"
 }
-
 START_WAIT=60
 if [ "$IN_CONTAINER" = 1 ]; then
 	"${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" >"$LOG" 2>&1 &
 elif [ -z "$direct_reasons" ] && pgrep -x steam >/dev/null && start_through_steam; then
 	echo "  SteamVR started through Steam (inside Steam's runtime, as SteamVR's own button does)"
-elif [ -z "$direct_reasons" ] && ! pgrep -x steam >/dev/null &&
-	echo "  Steam isn't running: starting it from its menu entry, then SteamVR through it" && start_through_steam; then
-	echo "  SteamVR started through Steam"
+elif [ -z "$direct_reasons" ] && ! pgrep -x steam >/dev/null && start_through_steam; then
+	START_WAIT=180 # Steam's own start first (it may update itself)
+	echo "  SteamVR started through Steam (up to 3 minutes while Steam starts)"
 else
 	if [ -n "$direct_reasons" ]; then
 		echo "  SteamVR started directly (not through Steam) for this session's recordings/debug logs:$direct_reasons"
 		echo "  (SteamVR's desktop view needs a start through Steam: turn those off for it)"
 	else
-		echo "  [??] Steam couldn't be reached (no steam command, Steam script or menu entry): SteamVR started directly;"
+		echo "  [??] Steam couldn't be reached (no steam command or Steam script): SteamVR started directly;"
 		echo "       SteamVR's desktop view may not work this way"
 	fi
 	if STEAMVR_LIBS=$(openssl10_library_path); then
