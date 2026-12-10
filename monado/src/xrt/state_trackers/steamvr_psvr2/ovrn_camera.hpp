@@ -622,18 +622,19 @@ public:
 
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
 	/*!
-	 * Recolor (DriverKit's Recolor camera, direct mode): while a game runs, the chroma of the compositor's newest
-	 * coloured picture goes into this picture's grey chroma (@p uv, NV12's U, V plane), so the views SteamVR draws
-	 * itself (Room View over the game, a game showing the room) are in colour; SteamVR Home's stay grey. The colour
-	 * is a picture or two older than the brightness, which colour's slow change hides. Nothing waits for it: no colour
-	 * yet, or none for half a second, and the picture stays grey. In SteamVR's own mode there's no compositor, so none.
+	 * Recolor (DriverKit's Recolor camera): the chroma of recolor's newest coloured picture goes into this picture's
+	 * grey chroma (@p uv, NV12's U, V plane), so the views SteamVR draws itself (Room View, over a game or SteamVR
+	 * Home, a game showing the room) are in colour, whenever SteamVR reads the camera (user 2026-12-10: always; the
+	 * setting turns it off). In direct mode recolor runs in Monado's compositor; in SteamVR's own mode on its own
+	 * device (comp_recolor_host, ovrn_backend_monado.cpp). The colour is a picture or two older than the brightness,
+	 * which colour's slow change hides. Nothing waits for it: no colour yet, or none for half a second, and the
+	 * picture stays grey.
 	 */
 	void
 	colourChroma(uint8_t *uv) const
 	{
 		static const bool on = getenv("RECOLOR_CAMERA") != nullptr && strcmp(getenv("RECOLOR_CAMERA"), "1") == 0;
-		if (!on || !m_gameNow.load(std::memory_order_relaxed) || comp_recolor_chroma_request == nullptr ||
-		    comp_recolor_chroma_get == nullptr) {
+		if (!on || comp_recolor_chroma_request == nullptr || comp_recolor_chroma_get == nullptr) {
 			return;
 		}
 		comp_recolor_chroma_request();
@@ -668,7 +669,7 @@ public:
 		}
 		if (now - m_recolorLogNs > 30 * 1000 * 1000 * 1000LL) {
 			if (m_recolorLogNs != 0) {
-				log("ovrn: recolor: %llu of %llu pictures to SteamVR in colour in the last 30 s (a game running)\n",
+				log("ovrn: recolor: %llu of %llu pictures to SteamVR in colour in the last 30 s\n",
 				    (unsigned long long)m_recolorColoured, (unsigned long long)m_recolorPictures);
 			}
 			m_recolorLogNs = now;
@@ -1058,7 +1059,6 @@ public:
 			return;
 		}
 		m_game = on;
-		m_gameNow.store(on, std::memory_order_relaxed);
 		m_gameHidden = false; // (the picture rate on a SteamVR that aborts only)
 		updateRate(on ? "a game started" : "the game ended");
 	}
@@ -1616,7 +1616,6 @@ private:
 	bool m_constructSeen = false;               //!< (RunFrame thread) constructRoomView was called
 	bool m_gameHidden = false;                  //!< (RunFrame thread) a game's Room View is hidden
 	bool m_game = false;                        //!< (RunFrame thread) a game is running (setGame)
-	std::atomic<bool> m_gameNow{false};         //!< The same, for the camera thread (recolor's chroma)
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
 	//! (Camera thread) recolor's newest chroma, as comp_recolor_chroma_get gives it.
 	mutable std::vector<uint8_t> m_recolorUv;
