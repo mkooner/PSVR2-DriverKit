@@ -190,7 +190,7 @@ if [ -f "$SESSION" ] || [ -f "$BACKUP" ]; then
 fi
 openvr_paths check --steamvr "$STEAMVR" || fail "SteamVR's registration can't be used (see above)"
 lsusb | grep -qi '054c:0cde' && echo "  [ok] PS VR2 headset on USB" || echo "  [??] PS VR2 headset not seen on USB (054c:0cde)"
-pgrep -x steam >/dev/null && echo "  [ok] Steam is running" || echo "  [??] Steam isn't running; start it first if SteamVR complains"
+pgrep -x steam >/dev/null && echo "  [ok] Steam is running" || echo "  [--] Steam isn't running: it is started from its menu entry, then SteamVR through it"
 # The Sense controllers reach the driver over Bluetooth only: say which are paired and connected (a user's 2026-11-23
 # runs had none connected and the logs didn't show it). Only a warning: one turned on after the start is picked up.
 if ! bt_adapter; then
@@ -680,18 +680,127 @@ case "${QT_QPA_PLATFORM:-}" in
 	[ -n "${DISPLAY:-}" ] || echo "  [??] no X11 display (DISPLAY): SteamVR's window needs one (XWayland; on niri: xwayland-satellite)"
 	;;
 esac
+
+# How SteamVR starts. Normally through Steam (steam://rungameid/250820), exactly as SteamVR's own button does: inside
+# Steam's runtime, which SteamVR's desktop view needs (2026-12-09: started directly, outside it, Steam never started
+# the desktop stream and the mouse stopped; started from Steam, both worked). Steam's start doesn't carry this
+# script's environment, so the driver's settings go in DriverKit's kept settings file (driver-settings.env next to
+# settings.conf), which the driver reads at start (ovrn_settings.hpp apply_kept_settings). It is kept, so starting
+# SteamVR from Steam alone gets the same settings.
+# Recordings and debug logs are per session (file names with this start's time, debug levels), so they never go in
+# the kept file: with any of them on, SteamVR is started directly as before, with this environment. STEAMVR_DIRECT=1
+# starts directly too.
+direct_reasons=""
+for v in RECORD_SLAM RECORD_RELOC RECORD_CAMERA RECORD_IMAGES RECORD_DATASET TRACKING POSELOG JITTER_CHECK GESTURE_DEBUG ROOM_SETUP STEAMVR_DIRECT; do
+	[ "${!v:-0}" = 1 ] && direct_reasons="$direct_reasons $v=1"
+done
+[ "$LOG_LEVEL" != info ] && direct_reasons="$direct_reasons LOG_LEVEL=$LOG_LEVEL"
+[ -n "${FUSION_LOG:-}" ] && direct_reasons="$direct_reasons FUSION_LOG=$FUSION_LOG"
+
+# The kept settings: this start's driver settings (the variables the driver and Monado read), without the per-session
+# ones and without what the driver reads from settings.conf itself (so a setting changed in DriverKit and SteamVR then
+# started from Steam alone isn't overridden by an older value here). Not rewritten for Room Setup starts (their play
+# area of 0 is for that session only).
+write_kept_settings() {
+	local dir="${XDG_CONFIG_HOME:-$HOME/.config}/PSVR2-DriverKit" file
+	file="$dir/driver-settings.env"
+	mkdir -p "$dir" || return 1
+	{
+		echo "# Written by DriverKit's SteamVR start (launch-steamvr.sh) $(date '+%Y-%m-%d %H:%M:%S'); the SteamVR driver"
+		echo "# reads it at every start, from Steam too. Recordings and debug logs are never in it."
+		env | LC_ALL=C sort | grep -E '^(PSVR2_|PSSENSE_|OVRN_|OVRD_|XRT_|OXR_|T_CONSTELLATION_|T_LED_|CONSTELLATION_|MERCURY_|VIT_|RECOLOR_)[A-Z0-9_]*=' |
+			grep -vE '^[A-Z0-9_]*(RECORD|RECORDER)[A-Z0-9_]*=|^OVRN_(PLAYSPACE_TRACE|GESTURE_DEBUG|BACKEND)=' |
+			grep -vE '^[A-Z0-9_]*_LOG=([^i]|i[^n]|in[^f]|inf[^o]|info.)' |
+			grep -vE '^(OVRN_CAMERA_MODE|OVRN_CAMERA|OVRN_DIRECT_MODE|PSVR2_HAND_TRACKING|OVRN_LEGACY_CONTROLLER|OVRN_CAMERA_HALF|RECOLOR_CAMERA|T_CONSTELLATION_HEAD_CALIB_RECALIBRATE)='
+	} >"$file.tmp" && mv -f "$file.tmp" "$file" && echo "  driver settings kept in $file (used by starts from Steam too)"
+}
+if [ "${ROOM_SETUP:-0}" != 1 ]; then
+	write_kept_settings || echo "  [??] couldn't write DriverKit's kept driver settings; a start from Steam uses settings.conf only"
+fi
+
+# Runs a command outside this script's environment (which has DriverKit's and this start's variables, e.g.
+# VALVE_SKIP_RUNTIME_SAFETY, that must not reach Steam or the SteamVR it starts): as a transient unit of the user's
+# systemd (its environment, with the desktop's display variables taken along), else with only the desktop's
+# variables. Detached: a Steam started this way outlives this script.
+run_clean() {
+	local keep=(HOME USER LOGNAME PATH LANG LC_ALL DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR XDG_SESSION_TYPE
+		XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_DATA_DIRS XDG_CONFIG_HOME XDG_DATA_HOME DBUS_SESSION_BUS_ADDRESS)
+	local v args=()
+	local state
+	state="$(systemctl --user is-system-running 2>/dev/null)"
+	if command -v systemd-run >/dev/null && { [ "$state" = running ] || [ "$state" = degraded ]; }; then
+		for v in "${keep[@]}"; do [ -n "${!v:-}" ] && args+=(-E "$v"); done
+		systemd-run --user --quiet --collect "${args[@]}" -- "$@" >>"$LOG" 2>&1 </dev/null && return 0
+	fi
+	args=()
+	for v in "${keep[@]}"; do [ -n "${!v:-}" ] && args+=("$v=${!v}"); done
+	env -i "${args[@]}" setsid -f "$@" >>"$LOG" 2>&1 </dev/null
+}
+# Whether the desktop has a menu entry for Steam (steam.desktop in the user's or the system's applications).
+steam_desktop_entry() {
+	local d IFS=:
+	for d in "${XDG_DATA_HOME:-$HOME/.local/share}" ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do
+		[ -f "$d/applications/steam.desktop" ] && return 0
+	done
+	return 1
+}
+# Steam's start of SteamVR. A Steam that isn't running is started first the way the desktop starts it (its menu
+# entry, so the player's own options there, such as -pipewire for the desktop view, apply), then given the link.
+start_through_steam() {
+	local url="steam://rungameid/250820" steam_cmd=() _
+	if command -v steam >/dev/null; then
+		steam_cmd=(steam)
+	elif [ -x "$STEAM_ROOT/steam.sh" ]; then
+		steam_cmd=("$STEAM_ROOT/steam.sh")
+	fi
+	if ! pgrep -x steam >/dev/null; then
+		if command -v gtk-launch >/dev/null && steam_desktop_entry && run_clean gtk-launch steam; then
+			:
+		elif [ ${#steam_cmd[@]} -gt 0 ]; then
+			run_clean "${steam_cmd[@]}" || return 1
+		else
+			return 1
+		fi
+		for _ in $(seq 1 90); do pgrep -x steam >/dev/null && break; sleep 1; done
+		pgrep -x steam >/dev/null || return 1
+		sleep 10 # Steam takes its links once its client is up
+	fi
+	if [ ${#steam_cmd[@]} -gt 0 ]; then
+		run_clean "${steam_cmd[@]}" "$url"
+	elif command -v xdg-open >/dev/null; then
+		run_clean xdg-open "$url"
+	else
+		return 1
+	fi
+}
+
+START_WAIT=60
 if [ "$IN_CONTAINER" = 1 ]; then
 	"${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" >"$LOG" 2>&1 &
-elif STEAMVR_LIBS=$(openssl10_library_path); then
-	echo "  OpenSSL 1.0 for SteamVR's window: from Steam's LegacySteamRuntime"
-	LD_LIBRARY_PATH="$STEAMVR_LIBS" "${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
+elif [ -z "$direct_reasons" ] && pgrep -x steam >/dev/null && start_through_steam; then
+	echo "  SteamVR started through Steam (inside Steam's runtime, as SteamVR's own button does)"
+elif [ -z "$direct_reasons" ] && ! pgrep -x steam >/dev/null &&
+	echo "  Steam isn't running: starting it from its menu entry, then SteamVR through it" && start_through_steam; then
+	echo "  SteamVR started through Steam"
 else
-	echo "  [??] OpenSSL 1.0 not set up (Steam's LegacySteamRuntime): on some distros SteamVR can crash at the start"
-	"${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
+	if [ -n "$direct_reasons" ]; then
+		echo "  SteamVR started directly (not through Steam) for this session's recordings/debug logs:$direct_reasons"
+		echo "  (SteamVR's desktop view needs a start through Steam: turn those off for it)"
+	else
+		echo "  [??] Steam couldn't be reached (no steam command, Steam script or menu entry): SteamVR started directly;"
+		echo "       SteamVR's desktop view may not work this way"
+	fi
+	if STEAMVR_LIBS=$(openssl10_library_path); then
+		echo "  OpenSSL 1.0 for SteamVR's window: from Steam's LegacySteamRuntime"
+		LD_LIBRARY_PATH="$STEAMVR_LIBS" "${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
+	else
+		echo "  [??] OpenSSL 1.0 not set up (Steam's LegacySteamRuntime): on some distros SteamVR can crash at the start"
+		"${STEAMVR_ENV[@]}" "$STEAMVR/bin/vrstartup.sh" --valve-skip-runtime-safety >"$LOG" 2>&1 &
+	fi
 fi
 
 # Wait for vrserver to appear, then for it to exit.
-for _ in $(seq 1 60); do
+for _ in $(seq 1 "$START_WAIT"); do
 	pgrep -x vrserver >/dev/null && break
 	sleep 1
 done
