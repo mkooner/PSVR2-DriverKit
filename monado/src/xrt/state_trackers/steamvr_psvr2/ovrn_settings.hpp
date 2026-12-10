@@ -20,14 +20,76 @@ namespace ovrn {
  * itself so a setting applies however SteamVR is started (from Steam too, not only from DriverKit).
  */
 inline std::string
-driverkit_settings_path()
+driverkit_config_dir()
 {
 	const char *xdg = getenv("XDG_CONFIG_HOME");
 	const char *home = getenv("HOME");
 	const std::string base = xdg != NULL && *xdg != '\0' ? std::string(xdg)
 	                         : home != NULL           ? std::string(home) + "/.config"
 	                                                  : std::string();
-	return base.empty() ? std::string() : base + "/PSVR2-DriverKit/settings.conf";
+	return base.empty() ? std::string() : base + "/PSVR2-DriverKit";
+}
+
+inline std::string
+driverkit_settings_path()
+{
+	const std::string dir = driverkit_config_dir();
+	return dir.empty() ? std::string() : dir + "/settings.conf";
+}
+
+/*!
+ * The settings DriverKit's SteamVR start worked out for the driver (driver-settings.env next to settings.conf,
+ * KEY=VALUE lines, written by launch-steamvr.sh before each start). DriverKit starts SteamVR through Steam, so the
+ * start's own environment doesn't reach vrserver; the file carries it, and it is kept so a start from Steam alone
+ * gets the same settings. Recordings and debug logs are never in it (DriverKit starts those sessions directly).
+ */
+inline std::string
+driverkit_kept_settings_path()
+{
+	const std::string dir = driverkit_config_dir();
+	return dir.empty() ? std::string() : dir + "/driver-settings.env";
+}
+
+/*!
+ * Puts the file's settings into this process's environment, each only where the environment doesn't already have
+ * that variable (a start's own environment wins). Before anything reads its settings (provider Init). Lines that
+ * aren't KEY=VALUE with KEY of A-Z, 0-9 and _ are skipped, as are comments. Returns the names applied, space
+ * separated; *out_skipped gets the names that were already set.
+ */
+inline std::string
+apply_kept_settings(const std::string &path, std::string *out_skipped)
+{
+	std::string applied;
+	FILE *f = path.empty() ? NULL : fopen(path.c_str(), "r");
+	if (f == NULL) {
+		return applied;
+	}
+	char line[4096];
+	while (fgets(line, sizeof(line), f) != NULL) {
+		std::string s = line;
+		while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) {
+			s.pop_back();
+		}
+		const size_t eq = s.find('=');
+		if (s.empty() || s[0] == '#' || eq == std::string::npos || eq == 0) {
+			continue;
+		}
+		const std::string key = s.substr(0, eq);
+		if (key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos) {
+			continue;
+		}
+		std::string *list = &applied;
+		if (getenv(key.c_str()) != NULL) {
+			list = out_skipped;
+		} else if (setenv(key.c_str(), s.c_str() + eq + 1, 0) != 0) {
+			continue;
+		}
+		if (list != NULL) {
+			*list += (list->empty() ? "" : " ") + key;
+		}
+	}
+	fclose(f);
+	return applied;
 }
 
 //! One key's value in DriverKit's settings file (empty: not there, or no file).
