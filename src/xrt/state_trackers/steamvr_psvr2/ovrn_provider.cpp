@@ -55,6 +55,7 @@ public:
 		u_startup_mark("driver: Init begins");
 		// Which build this is (git describe of the source at configure time), to compare users' logs.
 		log("ovrn: driver build %s\n", u_git_tag);
+		applyKeptSettings();
 		applyCompositorDefaults();
 		// OVRN_BACKEND=sim: the simulated headset (tests); otherwise Monado's devices.
 		const char *which = getenv("OVRN_BACKEND");
@@ -345,6 +346,25 @@ private:
 	//! still gets it taken out again by the next one.
 	static constexpr const char *kOwnSection = "driver_monado_psvr2";
 	static constexpr const char *kAsyncNoteKey = "asyncReprojectionSetByDriver";
+
+	/*!
+	 * DriverKit's kept settings (driver-settings.env, ovrn_settings.hpp) into vrserver's environment, first thing in
+	 * Init: DriverKit starts SteamVR through Steam, whose environment doesn't carry the start's settings, and a start
+	 * from Steam alone gets the same ones. The compositor, started after Init, inherits them too.
+	 */
+	void
+	applyKeptSettings()
+	{
+		const std::string path = driverkit_kept_settings_path();
+		std::string skipped;
+		const std::string applied = apply_kept_settings(path, &skipped);
+		if (!applied.empty()) {
+			log("ovrn: DriverKit's settings from %s: %s\n", path.c_str(), applied.c_str());
+		}
+		if (!skipped.empty()) {
+			log("ovrn: DriverKit's settings already set by the start (kept as they are): %s\n", skipped.c_str());
+		}
+	}
 
 	/*!
 	 * SteamVR session defaults for this driver, however SteamVR was started (Steam, the DriverKit launcher,

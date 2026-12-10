@@ -1,0 +1,79 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Tests for DriverKit's kept settings file put into the environment (ovrn_settings.hpp apply_kept_settings).
+ */
+#include "ovrn_settings.hpp"
+
+#include "catch_amalgamated.hpp"
+
+#include <unistd.h>
+
+using namespace ovrn;
+
+namespace {
+
+std::string
+write_file(const char *text)
+{
+	char path[] = "/tmp/ovrn-kept-settings-XXXXXX";
+	const int fd = mkstemp(path);
+	REQUIRE(fd >= 0);
+	REQUIRE(write(fd, text, strlen(text)) == (ssize_t)strlen(text));
+	close(fd);
+	return path;
+}
+
+} // namespace
+
+TEST_CASE("kept settings: applied where unset, the start's own values win")
+{
+	unsetenv("OVRN_TEST_KEPT_A");
+	unsetenv("OVRN_TEST_KEPT_B");
+	unsetenv("OVRN_TEST_KEPT_SPACES");
+	setenv("OVRN_TEST_KEPT_SET", "from-start", 1);
+	const std::string path = write_file("# Written by launch-steamvr.sh\n"
+	                                    "OVRN_TEST_KEPT_A=1\n"
+	                                    "\n"
+	                                    "OVRN_TEST_KEPT_SET=from-file\n"
+	                                    "OVRN_TEST_KEPT_SPACES=all, framerate\r\n"
+	                                    "lower_case=1\n"
+	                                    "=nokey\n"
+	                                    "NO_EQUALS_SIGN\n"
+	                                    "OVRN_TEST_KEPT_B=a=b\n");
+	std::string skipped;
+	const std::string applied = apply_kept_settings(path, &skipped);
+	unlink(path.c_str());
+
+	CHECK(applied == "OVRN_TEST_KEPT_A OVRN_TEST_KEPT_SPACES OVRN_TEST_KEPT_B");
+	CHECK(skipped == "OVRN_TEST_KEPT_SET");
+	CHECK(std::string(getenv("OVRN_TEST_KEPT_A")) == "1");
+	CHECK(std::string(getenv("OVRN_TEST_KEPT_SET")) == "from-start");
+	CHECK(std::string(getenv("OVRN_TEST_KEPT_SPACES")) == "all, framerate");
+	CHECK(std::string(getenv("OVRN_TEST_KEPT_B")) == "a=b");
+	CHECK(getenv("lower_case") == nullptr);
+	CHECK(getenv("NO_EQUALS_SIGN") == nullptr);
+}
+
+TEST_CASE("kept settings: no file changes nothing")
+{
+	std::string skipped;
+	CHECK(apply_kept_settings("/nonexistent/driver-settings.env", &skipped).empty());
+	CHECK(apply_kept_settings("", nullptr).empty());
+	CHECK(skipped.empty());
+}
+
+TEST_CASE("kept settings: next to settings.conf in DriverKit's config folder")
+{
+	const char *old = getenv("XDG_CONFIG_HOME");
+	const std::string saved = old != nullptr ? old : "";
+	setenv("XDG_CONFIG_HOME", "/cfg", 1);
+	CHECK(driverkit_kept_settings_path() == "/cfg/PSVR2-DriverKit/driver-settings.env");
+	CHECK(driverkit_settings_path() == "/cfg/PSVR2-DriverKit/settings.conf");
+	if (old != nullptr) {
+		setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
+	} else {
+		unsetenv("XDG_CONFIG_HOME");
+	}
+}
