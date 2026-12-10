@@ -10,6 +10,7 @@
 #include "util/u_startup_log.h"
 #include "ovrn_backend.hpp"
 #include "ovrn_controller.hpp"
+#include "ovrn_driver_log.hpp"
 #include "ovrn_hand.hpp"
 #include "ovrn_hmd.hpp"
 #include "ovrn_interface.h"
@@ -56,6 +57,13 @@ public:
 		// Which build this is (git describe of the source at configure time), to compare users' logs.
 		log("ovrn: driver build %s\n", u_git_tag);
 		applyKeptSettings();
+		{
+			// Before the backend starts: from here every Monado line also goes to DriverKit's logs folder.
+			std::string path;
+			if (m_driverLog.start(getenv("PSVR2_DRIVER_LOG_DIR"), &path)) {
+				log("ovrn: driver log (Monado's lines: headset, controllers, LED tracker): %s\n", path.c_str());
+			}
+		}
 		applyCompositorDefaults();
 		// OVRN_BACKEND=sim: the simulated headset (tests); otherwise Monado's devices.
 		const char *which = getenv("OVRN_BACKEND");
@@ -124,6 +132,7 @@ public:
 		}
 		restoreCompositorDefaults();
 		restoreSeeThroughSettings();
+		m_driverLog.stop(); // after the backend: its shutdown lines are in the file too
 		VR_CLEANUP_SERVER_DRIVER_CONTEXT();
 	}
 
@@ -596,6 +605,7 @@ private:
 		}
 	}
 
+	DriverLog m_driverLog; //!< the driver's own log file (ovrn_driver_log.hpp)
 	std::unique_ptr<Backend> m_backend;
 	/*!
 	 * SteamVR's Room View without a game (RunFrame thread): opened and closed in the dashboard it's a setting,
