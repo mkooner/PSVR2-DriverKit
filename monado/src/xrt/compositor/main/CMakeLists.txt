@@ -49,7 +49,8 @@ if(XRT_FEATURE_RECOLOR_CAMERA)
 		shaders/recolor_chroma.comp
 		)
 	target_sources(comp_main PRIVATE comp_recolor.c comp_recolor.h comp_recolor_fine.c comp_recolor_fine.h comp_recolor_shm.h
-		comp_recolor_chroma.c comp_recolor_chroma.h comp_recolor_chroma_gpu.h ${RECOLOR_SHADERS})
+		comp_recolor_chroma.c comp_recolor_chroma.h comp_recolor_chroma_gpu.h comp_recolor_host.c comp_recolor_host.h
+		${RECOLOR_SHADERS})
 	target_include_directories(comp_main PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 # The sky pictures are built in.

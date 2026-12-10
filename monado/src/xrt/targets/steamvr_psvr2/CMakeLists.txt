@@ -19,6 +19,14 @@ target_link_libraries(
 # display), the same as with target_instance_no_comp.
 if(TARGET target_instance)
 	target_link_libraries(driver_monado_psvr2 PRIVATE target_instance)
+	if(XRT_FEATURE_RECOLOR_CAMERA)
+		# Recolor in SteamVR's own mode (comp_recolor_host, called by the plugin through weak references, which alone
+		# don't pull it out of the compositor's library).
+		target_link_options(
+			driver_monado_psvr2 PRIVATE
+			"LINKER:--undefined=comp_recolor_host_create,--undefined=comp_recolor_host_destroy"
+			)
+	endif()
 else()
 	target_link_libraries(driver_monado_psvr2 PRIVATE target_instance_no_comp)
 endif()
