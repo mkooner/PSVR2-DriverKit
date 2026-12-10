@@ -42,6 +42,14 @@
 #ifdef XRT_BUILD_DRIVER_PSVR2
 #include "ovrn_camera_fit.hpp"
 #include "psvr2/psvr2_interface.h"
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+#include "../../compositor/main/comp_recolor_host.h"
+// Weak, as the camera's chroma functions (ovrn_camera.hpp): the driver links the compositor, the tests don't.
+extern "C" struct comp_recolor_host *
+comp_recolor_host_create(struct xrt_passthrough_source *source) __attribute__((weak));
+extern "C" void
+comp_recolor_host_destroy(struct comp_recolor_host **host_ptr) __attribute__((weak));
+#endif
 #include "../../targets/common/target_builder_psvr2.h"
 #include "psvr2/psvr2_hand_tracking.h"
 #include "tracking/t_hand_tracking.h"
@@ -297,7 +305,7 @@ public:
 		}
 		ovrd_log("ovrn: recolor %s\n",
 		         getenv("RECOLOR_CAMERA") != nullptr && std::string(getenv("RECOLOR_CAMERA")) == "1"
-		             ? "on: mixed reality games get the camera picture in colour (direct mode only)"
+		             ? "on: the camera picture in colour (SteamVR's camera views; in direct mode mixed reality games too)"
 		             : "off");
 #endif
 #ifdef XRT_BUILD_DRIVER_PSVR2
@@ -388,12 +396,41 @@ public:
 			startDirectMode(direct_source);
 		} else {
 			ovrd_log("ovrn: direct mode off (%s): SteamVR drives the headset's display\n", direct_source.c_str());
+			startRecolorHost();
 		}
 		startEyeTracking();
 #ifdef OVRN_CONTROLLER_HOTPLUG
 		startHotplug();
 #endif
 		return true;
+	}
+
+	/*!
+	 * Recolor in SteamVR's own mode (direct mode off): Monado's compositor doesn't run, so recolor runs on its own
+	 * Vulkan device (comp_recolor_host) on the headset's camera pictures, and their colour goes to the pictures SteamVR
+	 * gets (ovrn_camera.hpp colourChroma), for SteamVR's own camera views (Room View).
+	 */
+	void
+	startRecolorHost()
+	{
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+		const char *on = getenv("RECOLOR_CAMERA");
+		if (on == nullptr || strcmp(on, "1") != 0 || m_head == NULL || m_head->name != XRT_DEVICE_PSVR2) {
+			return;
+		}
+		if (comp_recolor_host_create == nullptr) {
+			return;
+		}
+		if (!psvr2_hmd_enable_passthrough(m_head) || m_head->hmd == NULL || m_head->hmd->passthrough == NULL) {
+			ovrd_log("ovrn: recolor: the headset's camera pictures for recolor couldn't be set up: SteamVR's camera "
+			         "views stay grey\n");
+			return;
+		}
+		m_recolorHost = comp_recolor_host_create(m_head->hmd->passthrough);
+		ovrd_log("ovrn: recolor in SteamVR's own mode: %s\n",
+		         m_recolorHost != NULL ? "running on its own GPU device; SteamVR's camera views get colour"
+		                               : "couldn't start (see Monado's lines): SteamVR's camera views stay grey");
+#endif
 	}
 
 	OvrnDirectMode *
@@ -426,6 +463,12 @@ public:
 			}
 		}
 		stopRoomRecognition(); // before the headset goes: it saves this session's map
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+		// Before the headset: it takes the headset's camera pictures.
+		if (m_recolorHost != NULL && comp_recolor_host_destroy != nullptr) {
+			comp_recolor_host_destroy(&m_recolorHost);
+		}
+#endif
 		// Direct mode's threads and images, then Monado's compositor, before the devices it shows the head of.
 		m_direct.reset();
 		stopDirectModeCompositor();
@@ -2007,6 +2050,9 @@ private:
 	struct xrt_system_devices *m_xsysd = NULL;
 	struct xrt_space_overseer *m_xso = NULL;
 	struct xrt_device *m_head = NULL;
+#ifdef XRT_FEATURE_RECOLOR_CAMERA
+	struct comp_recolor_host *m_recolorHost = NULL; //!< recolor in SteamVR's own mode (startRecolorHost)
+#endif
 	//! RunFrame and pose threads read them; set at start, or by runFrame when a late controller is ready.
 	std::atomic<struct xrt_device *> m_hand[2] = {{NULL}, {NULL}};
 	bool m_handTrackingWanted = false; //!< DriverKit's setting

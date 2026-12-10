@@ -94,6 +94,9 @@ if(TARGET ipc_server)
 endif()
 if(XRT_FEATURE_RECOLOR_CAMERA)
 	list(APPEND tests tests_recolor_room)
+	if(XRT_HAVE_VULKAN AND XRT_MODULE_COMPOSITOR_MAIN)
+		list(APPEND tests tests_recolor_host)
+	endif()
 endif()
 
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
@@ -123,6 +126,12 @@ if(XRT_FEATURE_RECOLOR_CAMERA)
 		tests_recolor_room PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor ${PROJECT_SOURCE_DIR}/src/xrt/targets/recolor
 		)
 	target_link_libraries(tests_recolor_room PRIVATE Threads::Threads)
+	if(TARGET tests_recolor_host)
+		target_include_directories(tests_recolor_host PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor)
+		target_link_libraries(
+			tests_recolor_host PRIVATE comp_main comp_util aux_render aux_vk aux_os aux_math xrt-interfaces
+			)
+	endif()
 endif()
 target_link_libraries(tests_glue_device PRIVATE xrt-interfaces aux_glue)
 target_link_libraries(tests_glue_data_source PRIVATE xrt-interfaces aux_glue)
