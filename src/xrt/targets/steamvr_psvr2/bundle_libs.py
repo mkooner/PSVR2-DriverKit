@@ -91,6 +91,22 @@ def find_runtime(libs):
     return None
 
 
+def find_client_runtime(libs):
+    """The newest runtime the Steam client itself runs in (steamrt3c), or None.
+
+    Steam's client also loads every SteamVR driver (a watchdog check, at each SteamVR start) inside this runtime, which
+    has fewer libraries than sniper: no BLAS, LAPACK or Fortran. With only sniper's list, liblapack.so.3 wasn't bundled
+    and Steam's process logged "DriverManager monado_psvr2 load error liblapack.so.3" at every start (2026-12-10).
+    """
+    import glob
+    import re
+    found = [d for lib in libs for d in glob.glob(os.path.join(
+        glob.escape(lib), "steamrt64/pv-runtime/steam-runtime-steamrt/steamrt3c_platform_*/files")) if runtime_libs(d)]
+    if not found:
+        return None
+    return max(found, key=lambda d: [int(n) for n in re.findall(r"\d+", os.path.basename(os.path.dirname(d)))])
+
+
 def no_runtime_message(libs):
     return ("Steam's runtime \"Steam Linux Runtime 3.0 (sniper)\" wasn't found. Install it in Steam (Library, Tools; or "
             "paste steam://install/1628350 in a browser), then compile again. Looked in: "
@@ -314,8 +330,8 @@ def main():
         print(__doc__)
         return 2
     plugin, files_dir = sys.argv[1], sys.argv[2]
+    libs = steam_libraries()
     if files_dir == "auto":
-        libs = steam_libraries()
         files_dir = find_runtime(libs)
         if not files_dir:
             print(no_runtime_message(libs))
@@ -326,6 +342,12 @@ def main():
     if not have:
         print(f"no runtime libraries found under {files_dir}")
         return 1
+    # A library counts as provided only if the Steam client's runtime has it too (it loads the driver as well).
+    client_dir = find_client_runtime(libs)
+    if client_dir:
+        client_have = runtime_libs(client_dir)
+        print(f"Steam client runtime: {client_dir} (libraries it lacks are bundled too)")
+        have = have & client_have
     out_dir = os.path.dirname(os.path.abspath(plugin))
     deps = dependencies(plugin)
     bundled, skipped, repathed = [], [], []
