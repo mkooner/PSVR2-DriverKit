@@ -9,19 +9,25 @@
  * placeholder) but aborts on inserting one or asking if it's done (ovrn_facet_find.h). SteamVR's tracked camera needs
  * both, so Room View aborted SteamVR in direct mode (2026-11-24, SteamVR-for-Linux #909). Here those two slots of
  * CFacetVRRenderer's vtable are pointed at:
- * - insert: the query is marked pending;
- * - complete: done once a fence submitted after the queue submit that followed the insert has signalled. An empty
- *   vkQueueSubmit with a fence signals "when all work previously submitted to the queue has completed" (Vulkan spec),
- *   so the work recorded before the insert is finished by then (conservatively: possibly a little more).
+ * - insert: the query gets a stamp;
+ * - complete: done once, on every queue the compositor submits to, the work up to the insert is finished: from the
+ *   first insert on, an empty vkQueueSubmit with a fence follows each of the compositor's submits (it signals "when all
+ *   work previously submitted to the queue has completed", Vulkan spec). Which queue Facet's work went to isn't known,
+ *   so all are asked (conservatively: possibly a little more). Until 2026-12-10 only the queue that happened to submit
+ *   next was asked, which could read the query done while its work still ran on another queue.
+ * Nothing changes before Facet's first insert: with driver direct mode off SteamVR uses its own Vulkan renderer
+ * ("Using Vulkan Renderer"), Facet's slots are never called and no submit is fenced.
  * Facet's own objects aren't read or written: the queries are told apart by their address only. Patched only when the
  * slots are verified to be Facet's NOIMPL stubs (a SteamVR that implements them is left alone). PSVR2_FACET_PATCH=0
  * leaves Facet as it is.
  *
- * Limits: an insert is fenced on the queue of the next submit after it (SteamVR's compositor submits its frame work on
- * one queue); a query that is never inserted reads as done.
+ * A query never inserted reads as not done, as SteamVR's own Vulkan renderer answers (vkGetEventStatus of an event never
+ * set). Limits: at most 16 queues; submits from before the first insert count as finished.
  */
 
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include "facet_event_query.h"
 #include "../../state_trackers/steamvr_psvr2/ovrn_facet_find.h"
 
@@ -38,8 +44,9 @@
 #include <unistd.h>
 
 #define FQ_DEVICES 8
-#define FQ_FENCES 32
-#define FQ_ENTRIES 256
+#define FQ_QUEUES 16
+#define FQ_RING 64
+#define FQ_ENTRIES 1024
 
 struct fq_dev
 {
@@ -49,36 +56,54 @@ struct fq_dev
 	PFN_vkDestroyFence destroy_fence;
 	PFN_vkGetFenceStatus fence_status;
 	PFN_vkResetFences reset_fences;
+	PFN_vkWaitForFences wait_fences;
 	PFN_vkQueueSubmit next_submit; //!< for our empty submit: the next layer's
 	PFN_vkQueueSubmit inner_submit;
 	PFN_vkQueueSubmit2 inner_submit2;
 	PFN_vkQueueSubmit2 inner_submit2_khr;
 };
 
+/*!
+ * A queue the compositor submitted to (since the first insert), with our fences behind its submits.
+ * Stamps come from one clock (g_clock) that also numbers the inserts; a submit and the fence placed right behind it share
+ * a stamp (the fence is submitted inside the app's own submit call, so nothing else runs on that queue in between).
+ */
 struct fq_fence
 {
 	VkFence fence;
+	uint64_t stamp;
+	bool made;
+	bool pending;
+};
+
+struct fq_queue
+{
+	VkQueue queue; //!< NULL: free
 	void *dev_key;
-	int refs; //!< queries waiting on it
-	bool used;
+	uint64_t last_submit; //!< stamp of its newest submit
+	uint64_t done;        //!< newest stamp whose fence has signalled (work up to it finished)
+	struct fq_fence ring[FQ_RING];
 };
 
 struct fq_entry
 {
 	const void *query; //!< NULL: free
-	int fence;         //!< -1: inserted, not fenced yet
-	uint64_t seq;
+	uint64_t seq;      //!< stamp of the insert
+	int first_q;       //!< the queue of the first submit after the insert (-1: none yet); for the log only
 };
 
 static pthread_mutex_t g_fq = PTHREAD_MUTEX_INITIALIZER;
 static struct fq_dev g_devs[FQ_DEVICES];
-static struct fq_fence g_fences[FQ_FENCES];
+static struct fq_queue g_queues[FQ_QUEUES];
 static struct fq_entry g_entries[FQ_ENTRIES];
-static uint64_t g_seq = 0;
-static int g_pending = 0; //!< entries inserted, not fenced yet (read without the lock as a hint)
+static uint64_t g_clock = 0;
+static uint64_t g_last_submit = 0; //!< stamp of the newest submit on any queue
+static int g_active = 0;           //!< an insert happened: Facet is in use (driver direct mode), fence every submit
+static int g_unassigned = 0;       //!< entries without first_q yet
 static int g_tried = 0;
 static int g_patched = 0;
 static int g_complaints = 0;
+static uint64_t g_early = 0; //!< answers the old one-queue check would have given too early (log only)
 
 static void *
 fq_key(const void *dispatchable)
@@ -108,14 +133,56 @@ fq_entry_of(const void *query)
 	return NULL;
 }
 
-static void
-fq_unref(struct fq_entry *e)
+static int
+fq_queue_index(VkQueue queue, bool add)
 {
-	if (e->fence >= 0 && g_fences[e->fence].refs > 0) {
-		g_fences[e->fence].refs--;
-	} else if (e->fence < 0 && e->query != NULL && g_pending > 0) {
-		g_pending--;
+	int free_slot = -1;
+	for (int i = 0; i < FQ_QUEUES; i++) {
+		if (g_queues[i].queue == queue && queue != VK_NULL_HANDLE) {
+			return i;
+		}
+		if (g_queues[i].queue == VK_NULL_HANDLE && free_slot < 0) {
+			free_slot = i;
+		}
 	}
+	if (!add || free_slot < 0) {
+		return -1;
+	}
+	memset(&g_queues[free_slot], 0, sizeof(g_queues[free_slot]));
+	g_queues[free_slot].queue = queue;
+	g_queues[free_slot].dev_key = fq_key(queue);
+	return free_slot;
+}
+
+//! Collects the queue's signalled fences (a queue finishes its submits in order). An error (device lost) counts as done.
+static void
+fq_poll(struct fq_queue *q, struct fq_dev *d)
+{
+	for (int i = 0; i < FQ_RING; i++) {
+		struct fq_fence *f = &q->ring[i];
+		if (f->pending && d->fence_status(d->device, f->fence) != VK_NOT_READY) {
+			f->pending = false;
+			if (f->stamp > q->done) {
+				q->done = f->stamp;
+			}
+		}
+	}
+}
+
+/*!
+ * Is the work before this insert finished on this queue? Which queue Facet's work went to isn't known, so every queue
+ * the compositor uses is asked (the old check asked only the queue that happened to submit next, 2026-12-10):
+ * - it submitted after the insert: its first submit after it is fenced and that fence has signalled;
+ * - it didn't: its last submit (before the insert) is fenced and has signalled.
+ */
+static bool
+fq_queue_done_for(struct fq_queue *q, uint64_t seq)
+{
+	if (q->last_submit == 0) {
+		return true;
+	}
+	const uint64_t need = q->last_submit > seq ? seq + 1 : q->last_submit;
+	return q->done >= need;
 }
 
 /*
@@ -130,11 +197,19 @@ fq_insert(void *renderer, void *query)
 		return;
 	}
 	pthread_mutex_lock(&g_fq);
+	if (!g_active) {
+		// Facet starts using event queries now; from here every submit is fenced. Submits before this weren't: they
+		// count as finished (the camera's first query is inserted well after the compositor's start-up work).
+		g_active = 1;
+		for (int i = 0; i < FQ_QUEUES; i++) {
+			g_queues[i].done = g_queues[i].last_submit;
+		}
+	}
 	struct fq_entry *e = fq_entry_of(query);
 	if (e == NULL) {
 		e = fq_entry_of(NULL);
 	}
-	if (e == NULL) { // full: the oldest one goes (it reads as done from then on)
+	if (e == NULL) { // full: the oldest one goes (asked about again it reads as not done, as a never-set event)
 		e = &g_entries[0];
 		for (int i = 1; i < FQ_ENTRIES; i++) {
 			if (g_entries[i].seq < e->seq) {
@@ -142,13 +217,12 @@ fq_insert(void *renderer, void *query)
 			}
 		}
 	}
-	if (e->query != NULL) {
-		fq_unref(e);
+	if (e->query == NULL || e->first_q >= 0) {
+		g_unassigned++;
 	}
 	e->query = query;
-	e->fence = -1;
-	e->seq = ++g_seq;
-	g_pending++;
+	e->seq = ++g_clock;
+	e->first_q = -1;
 	pthread_mutex_unlock(&g_fq);
 }
 
@@ -157,71 +231,99 @@ fq_complete(void *renderer, void *query)
 {
 	(void)renderer;
 	pthread_mutex_lock(&g_fq);
-	bool done = true;
 	struct fq_entry *e = query != NULL ? fq_entry_of(query) : NULL;
-	if (e != NULL) {
-		if (e->fence < 0) {
-			done = false;
-		} else {
-			const struct fq_fence *f = &g_fences[e->fence];
-			struct fq_dev *d = fq_dev_of(f->dev_key);
-			// VK_NOT_READY: still running; VK_SUCCESS or an error (device lost): nothing more to wait for.
-			done = d == NULL || d->fence_status(d->device, f->fence) != VK_NOT_READY;
+	// Never inserted: not complete, as SteamVR's own Vulkan renderer answers for an event never set.
+	bool done = e != NULL && g_last_submit > e->seq;
+	bool old_done = false;
+	for (int i = 0; done && i < FQ_QUEUES; i++) {
+		struct fq_queue *q = &g_queues[i];
+		struct fq_dev *d = q->queue != VK_NULL_HANDLE ? fq_dev_of(q->dev_key) : NULL;
+		if (d == NULL) {
+			continue;
+		}
+		fq_poll(q, d);
+		done = fq_queue_done_for(q, e->seq);
+	}
+	if (!done && e != NULL && e->first_q >= 0) {
+		old_done = g_queues[e->first_q].done >= e->seq + 1;
+		if (old_done) {
+			g_early++;
+			if (g_early == 1 || g_early == 10 || g_early == 100 || g_early % 1000 == 0) {
+				fprintf(stderr,
+				        "PSVR2 layer: Facet event query %llu times not done yet on another queue where checking only the "
+				        "next submit's queue would have read it done\n",
+				        (unsigned long long)g_early);
+			}
 		}
 	}
 	pthread_mutex_unlock(&g_fq);
 	return done;
 }
 
-//! After a submit on @p queue (the lock not held): fences the queries inserted before it.
+//! Right after a submit on @p queue (inside the app's submit call): stamps it and puts a fence behind it.
 static void
-fq_fence_queue(VkQueue queue)
+fq_after_submit(VkQueue queue)
 {
 	pthread_mutex_lock(&g_fq);
 	struct fq_dev *d = fq_dev_of(fq_key(queue));
-	if (d == NULL || g_pending == 0) {
+	const int qi = d != NULL ? fq_queue_index(queue, true) : -1;
+	if (qi < 0) {
+		if (d != NULL && g_complaints++ == 0) {
+			fprintf(stderr, "PSVR2 layer: too many Vulkan queues for the Facet event queries\n");
+		}
 		pthread_mutex_unlock(&g_fq);
 		return;
 	}
-	int pick = -1;
-	for (int i = 0; i < FQ_FENCES && pick < 0; i++) {
-		struct fq_fence *f = &g_fences[i];
-		if (f->used && f->dev_key == d->key && f->refs == 0 &&
-		    d->fence_status(d->device, f->fence) == VK_SUCCESS && d->reset_fences(d->device, 1, &f->fence) == VK_SUCCESS) {
-			pick = i;
-		}
-	}
-	for (int i = 0; i < FQ_FENCES && pick < 0; i++) {
-		struct fq_fence *f = &g_fences[i];
-		if (!f->used) {
-			const VkFenceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-			if (d->create_fence(d->device, &ci, NULL, &f->fence) == VK_SUCCESS) {
-				f->used = true;
-				f->dev_key = d->key;
-				f->refs = 0;
-				pick = i;
+	struct fq_queue *q = &g_queues[qi];
+	const uint64_t s = ++g_clock;
+	q->last_submit = s;
+	g_last_submit = s;
+	if (g_unassigned > 0) {
+		for (int i = 0; i < FQ_ENTRIES; i++) {
+			if (g_entries[i].query != NULL && g_entries[i].first_q < 0) {
+				g_entries[i].first_q = qi;
 			}
-			break;
+		}
+		g_unassigned = 0;
+	}
+	fq_poll(q, d);
+	struct fq_fence *f = NULL;
+	for (int i = 0; i < FQ_RING && f == NULL; i++) {
+		if (!q->ring[i].pending) {
+			f = &q->ring[i];
 		}
 	}
-	if (pick < 0) { // every fence busy: the next submit tries again
-		pthread_mutex_unlock(&g_fq);
-		return;
-	}
-	struct fq_fence *f = &g_fences[pick];
-	if (d->next_submit(queue, 0, NULL, f->fence) != VK_SUCCESS) {
-		d->destroy_fence(d->device, f->fence, NULL);
-		memset(f, 0, sizeof(*f));
-		pthread_mutex_unlock(&g_fq);
-		return;
-	}
-	for (int i = 0; i < FQ_ENTRIES; i++) {
-		if (g_entries[i].query != NULL && g_entries[i].fence < 0) {
-			g_entries[i].fence = pick;
-			f->refs++;
+	if (f == NULL) { // all in flight (the GPU far behind): wait for the oldest instead of leaving this submit unfenced
+		f = &q->ring[0];
+		for (int i = 1; i < FQ_RING; i++) {
+			if (q->ring[i].stamp < f->stamp) {
+				f = &q->ring[i];
+			}
+		}
+		d->wait_fences(d->device, 1, &f->fence, VK_TRUE, 100000000ull);
+		fq_poll(q, d);
+		if (f->pending) { // still not: the next submit's fence covers this one too
+			pthread_mutex_unlock(&g_fq);
+			return;
 		}
 	}
-	g_pending = 0;
+	VkResult r = VK_SUCCESS;
+	if (!f->made) {
+		const VkFenceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+		r = d->create_fence(d->device, &ci, NULL, &f->fence);
+		f->made = r == VK_SUCCESS;
+	} else {
+		r = d->reset_fences(d->device, 1, &f->fence);
+	}
+	if (r == VK_SUCCESS) {
+		r = d->next_submit(queue, 0, NULL, f->fence);
+	}
+	if (r == VK_SUCCESS) {
+		f->pending = true;
+		f->stamp = s;
+	} else {
+		q->done = s; // no fence possible (device lost or out of memory): don't wait forever on this queue
+	}
 	pthread_mutex_unlock(&g_fq);
 }
 
@@ -236,8 +338,8 @@ fq_QueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *submits, VkFen
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
 	const VkResult r = inner(queue, count, submits, fence);
-	if (r == VK_SUCCESS && count > 0 && __atomic_load_n(&g_pending, __ATOMIC_RELAXED) > 0) {
-		fq_fence_queue(queue);
+	if (r == VK_SUCCESS && __atomic_load_n(&g_active, __ATOMIC_RELAXED)) {
+		fq_after_submit(queue);
 	}
 	return r;
 }
@@ -253,8 +355,8 @@ fq_submit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits, VkFence 
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
 	const VkResult r = inner(queue, count, submits, fence);
-	if (r == VK_SUCCESS && count > 0 && __atomic_load_n(&g_pending, __ATOMIC_RELAXED) > 0) {
-		fq_fence_queue(queue);
+	if (r == VK_SUCCESS && __atomic_load_n(&g_active, __ATOMIC_RELAXED)) {
+		fq_after_submit(queue);
 	}
 	return r;
 }
@@ -401,9 +503,10 @@ fq_device_created(VkDevice device, PFN_vkGetDeviceProcAddr gdpa)
 		d->destroy_fence = (PFN_vkDestroyFence)gdpa(device, "vkDestroyFence");
 		d->fence_status = (PFN_vkGetFenceStatus)gdpa(device, "vkGetFenceStatus");
 		d->reset_fences = (PFN_vkResetFences)gdpa(device, "vkResetFences");
+		d->wait_fences = (PFN_vkWaitForFences)gdpa(device, "vkWaitForFences");
 		d->next_submit = (PFN_vkQueueSubmit)gdpa(device, "vkQueueSubmit");
 		if (d->create_fence == NULL || d->destroy_fence == NULL || d->fence_status == NULL ||
-		    d->reset_fences == NULL || d->next_submit == NULL) {
+		    d->reset_fences == NULL || d->wait_fences == NULL || d->next_submit == NULL) {
 			memset(d, 0, sizeof(*d));
 		}
 	} else if (g_complaints++ == 0) {
@@ -418,16 +521,17 @@ fq_device_destroyed(VkDevice device)
 	pthread_mutex_lock(&g_fq);
 	struct fq_dev *d = fq_dev_of(fq_key(device));
 	if (d != NULL) {
-		for (int i = 0; i < FQ_FENCES; i++) {
-			if (g_fences[i].used && g_fences[i].dev_key == d->key) {
-				d->destroy_fence(d->device, g_fences[i].fence, NULL);
-				for (int j = 0; j < FQ_ENTRIES; j++) {
-					if (g_entries[j].fence == i) {
-						memset(&g_entries[j], 0, sizeof(g_entries[j])); // reads as done
-					}
-				}
-				memset(&g_fences[i], 0, sizeof(g_fences[i]));
+		for (int i = 0; i < FQ_QUEUES; i++) {
+			struct fq_queue *q = &g_queues[i];
+			if (q->queue == VK_NULL_HANDLE || q->dev_key != d->key) {
+				continue;
 			}
+			for (int j = 0; j < FQ_RING; j++) {
+				if (q->ring[j].made) {
+					d->destroy_fence(d->device, q->ring[j].fence, NULL);
+				}
+			}
+			memset(q, 0, sizeof(*q)); // its queries stop waiting on it
 		}
 		memset(d, 0, sizeof(*d));
 	}
