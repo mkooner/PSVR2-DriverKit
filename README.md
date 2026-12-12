@@ -119,8 +119,8 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 
 - **PlayStation VR2 headset** with **Sony's PS VR2 PC adapter** (DisplayPort + USB).
 - **PS VR2 Sense controllers** over Bluetooth.
-- A Linux PC with a free DisplayPort output. GPUs: NVIDIA tested; Intel Arc runs with limits; AMD expected but not
-  yet reported. See the [compatibility matrix](docs/compatibility.md).
+- A Linux PC with a free DisplayPort output. GPUs: NVIDIA and AMD work; Intel Arc runs with limits. See
+  the [compatibility matrix](docs/compatibility.md).
 
 ## Compatibility
 
@@ -128,12 +128,12 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 |---|---|
 | SteamVR on Linux (native Steam, not Flatpak or Snap) | Supported |
 | Monado / OpenXR | Supported (this repository's fork) |
-| GNOME Wayland | Tested |
-| KDE Plasma / Sway / Hyprland Wayland, X11 | Expected (DRM leasing); untested by us |
-| Arch-, Debian-, Fedora-based distributions | Automatic package install; tested on CachyOS |
-| NVIDIA | Tested |
+| GNOME, KDE Plasma and niri on Wayland | Works |
+| Sway / Hyprland Wayland, X11 | Expected (DRM leasing); untested |
+| Arch-, Debian-, Fedora-based distributions | Automatic package install; used on CachyOS, Fedora and Bazzite |
+| NVIDIA | Works |
 | Intel Arc | Runs; no async reprojection; Room View can crash SteamVR (set Headset cameras to `off`) |
-| AMD | Expected; untested by us |
+| AMD | Works |
 | Windows | Not supported |
 
 Full details: [docs/compatibility.md](docs/compatibility.md).

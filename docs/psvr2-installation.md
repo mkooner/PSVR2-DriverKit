@@ -59,7 +59,7 @@ installing anything.
 3. **Register our driver.** From now on Steam starts SteamVR with the PS VR2 driver. Unregister removes only ours.
 4. **Turn on PS VR2 features**, once, with SteamVR closed. This switches on SteamVR's camera features: Room View with
    the full camera picture, and the camera view near your play-area walls. Undo restores your previous settings.
-5. **Optional: Allow high priority** (SteamVR features section). This gives SteamVR's compositor the Linux
+5. **Optional: GPU queue, High Priority** (SteamVR features section). This gives SteamVR's compositor the Linux
    capability it needs for a high-priority GPU queue, which async reprojection requires. You choose it yourself; it
    isn't done by default.
 

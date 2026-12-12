@@ -13,9 +13,10 @@ compositor has to offer DRM leasing; on X11 the X server does.
 | Desktop | Status with PSVR2-DriverKit |
 |---|---|
 | GNOME Wayland | Works (tested on GNOME Shell 51: SteamVR logs `wp_drm_lease_device_v1`) |
-| KDE Plasma Wayland, Sway, Hyprland and other compositors with DRM leasing | Expected to work (Valve lists them as supported); not yet tested by us |
+| KDE Plasma Wayland, niri | Works |
+| Sway, Hyprland and other compositors with DRM leasing | Expected to work (Valve lists them as supported); untested |
 | Compositors without DRM leasing | SteamVR can't use the headset |
-| X11 | Supported by SteamVR; not yet tested by us |
+| X11 | Supported by SteamVR; untested |
 
 Older guidance says GNOME Wayland lacks DRM leasing. Current GNOME has it: a GNOME Shell 51 session leased the
 headset to SteamVR without trouble.

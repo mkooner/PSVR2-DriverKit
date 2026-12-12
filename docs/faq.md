@@ -24,14 +24,13 @@ In SteamVR: Room View and the camera near your play-area walls. On Monado: your 
 (off by default). See [passthrough](psvr2-passthrough.md).
 
 ### Does it work on Wayland?
-Yes, on compositors with DRM leasing. Tested on GNOME Wayland. See [Wayland](psvr2-wayland.md).
+Yes, on desktops with DRM leasing, such as GNOME, KDE Plasma and niri. See [Wayland](psvr2-wayland.md).
 
 ### Can I play Windows VR games?
 Yes, through Proton and SteamVR, if the game supports OpenVR or OpenXR. UMU-Proton works best for VR.
 
 ### Which GPUs work?
-NVIDIA is tested. Intel Arc runs, without async reprojection. AMD is expected to work, but nobody has reported a
-session yet. See [compatibility](compatibility.md).
+NVIDIA and AMD cards work. Intel Arc runs, without async reprojection. See [compatibility](compatibility.md).
 
 ### Is hand tracking supported?
 Yes: bare-hand tracking with the headset's cameras (Monado's Mercury tracker and MediaPipe's hand model) while a
