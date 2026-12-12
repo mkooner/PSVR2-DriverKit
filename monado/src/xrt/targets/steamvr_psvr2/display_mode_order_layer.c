@@ -24,6 +24,7 @@
 
 #include "room_view_capture.h"
 #include "facet_event_query.h"
+#include "renderer_fix.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -261,6 +262,7 @@ layer_CreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbac
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
 	fq_install(); // vrcompositor only, once: before any renderer draws
+	rf_install(); // the same; off unless PSVR2_RENDERER_FIX=1
 	const VkResult r = create(info, alloc, out);
 	if (r != VK_SUCCESS) {
 		return r;
