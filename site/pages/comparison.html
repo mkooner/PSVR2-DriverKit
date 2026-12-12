@@ -1,0 +1,53 @@
+<!--
+{"path": "comparison/", "title": "PSVR2 Linux Drivers Compared: DriverKit, Toolkit and Monado", "description": "Compare the ways to use a PSVR2 on Linux: PSVR2-DriverKit, PSVR2Toolkit with Ignition, psvr2-linux-adapter and Monado, with features and setup side by side.", "breadcrumb": "Comparison", "link": "Compare PSVR2 Linux drivers", "related": ["features/", "compatibility/", "installation/", "about/"]}
+-->
+<h1>PSVR2 Linux drivers compared</h1>
+<p class="lead">Four open-source projects bring the PlayStation VR2 to Linux, each in its own way. This page helps you pick
+  the one that suits you.</p>
+
+<h2>Which one should you use?</h2>
+<ul>
+  <li><strong>PSVR2-DriverKit</strong> if you want a native Linux driver for SteamVR and OpenXR that an app sets up for you.</li>
+  <li><strong>PSVR2Toolkit with Ignition</strong> if you want what Sony's own driver adds, such as its eye calibration and
+    adaptive triggers, and don't mind running a Windows driver through Proton.</li>
+  <li><strong>psvr2-linux-adapter</strong> if you write software and want the headset's sensors and cameras as standard Linux
+    devices.</li>
+  <li><strong>Monado</strong> if you only need OpenXR and already use Monado from your distribution.</li>
+</ul>
+
+<h2>Side by side</h2>
+<p>This table lists what each project's own documentation said on 12 December 2026. "Not stated" means it doesn't say,
+  which isn't the same as no.</p>
+<div class="table-wrap wide"><table>
+  <thead><tr><th></th><th>PSVR2-DriverKit</th><th>PSVR2Toolkit with Ignition</th><th>psvr2-linux-adapter</th><th>Monado</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">How it works</th><td>Native Linux driver, based on Monado</td><td>Sony's Windows driver, modified, through Wine or Proton</td><td>Linux kernel module with a SteamVR driver</td><td>Native OpenXR runtime</td></tr>
+    <tr><th scope="row">SteamVR</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Not stated for PS VR2</td></tr>
+    <tr><th scope="row">OpenXR without SteamVR</th><td>Yes</td><td>Not stated</td><td>Not yet</td><td>Yes</td></tr>
+    <tr><th scope="row">Headset 6DoF</th><td>Yes</td><td>Yes</td><td>Yes</td><td>Not stated for PS VR2</td></tr>
+    <tr><th scope="row">Sense controllers</th><td>6DoF, all inputs, vibration</td><td>Yes, with improved tracking and vibration</td><td>Not stated</td><td>Not stated for PS VR2</td></tr>
+    <tr><th scope="row">Adaptive triggers</th><td>No</td><td>Yes</td><td>Not stated</td><td>Not stated for PS VR2</td></tr>
+    <tr><th scope="row">Eye tracking</th><td>Yes, without calibration</td><td>Yes, with calibration</td><td>Yes, as a Linux device</td><td>Not stated for PS VR2</td></tr>
+    <tr><th scope="row">Hand tracking</th><td>Yes</td><td>Not stated</td><td>Not stated</td><td>Not stated for PS VR2</td></tr>
+    <tr><th scope="row">Passthrough</th><td>Yes, in SteamVR and on Monado</td><td>Listed as unsupported or unstable on Linux</td><td>Cameras available as a video device</td><td>Not stated for PS VR2</td></tr>
+    <tr><th scope="row">Sony's PlayStation VR2 App</th><td>Optional</td><td>Required</td><td>Not stated</td><td>Not stated</td></tr>
+    <tr><th scope="row">Setup</th><td>App that installs, builds and registers</td><td>Manual steps</td><td>Scripts and a kernel module</td><td>Packages or source</td></tr>
+    <tr><th scope="row">License</th><td>BSL-1.0</td><td>MIT</td><td>GPL-2.0</td><td>BSL-1.0</td></tr>
+  </tbody>
+</table></div>
+
+<h2>What PSVR2-DriverKit does differently</h2>
+<p>One set of native drivers serves both SteamVR and OpenXR, so the headset and controllers behave the same in both. The app
+  takes care of packages, permissions, compiling and registering, and checks your setup each time you start SteamVR.</p>
+
+<h2>Can I have more than one installed?</h2>
+<p>Yes, but only one can use the headset at a time. Registering our driver takes other PS VR2 drivers off SteamVR's list,
+  because two can't run the headset together.</p>
+
+<h2>Project pages</h2>
+<ul>
+  <li><a href="{{repo}}">PSVR2-DriverKit</a></li>
+  <li><a href="https://github.com/BnuuySolutions/PSVR2Toolkit">PSVR2Toolkit</a></li>
+  <li><a href="https://github.com/unterschall/psvr2-linux-adapter">psvr2-linux-adapter</a></li>
+  <li><a href="https://monado.freedesktop.org/">Monado</a></li>
+</ul>

@@ -1,31 +1,41 @@
 <!--
-{"path": "openxr/", "title": "PSVR2 OpenXR on Linux with Monado (Without SteamVR)", "description": "Run native Linux OpenXR apps on the PlayStation VR2 with Monado, without SteamVR: head and controller tracking, eye gaze and how to launch apps.", "breadcrumb": "OpenXR"}
+{"path": "openxr/", "title": "PSVR2 OpenXR on Linux with Monado (Without SteamVR)", "description": "Run native Linux OpenXR apps on the PlayStation VR2 with Monado, without SteamVR: head and controller tracking, eye gaze and how to launch apps.", "breadcrumb": "OpenXR", "link": "OpenXR without SteamVR", "related": ["steamvr/", "passthrough/", "wayland/", "eye-tracking/"]}
 -->
 <h1>PSVR2 with OpenXR on Linux</h1>
-<p class="lead">PSVR2-DriverKit includes a fork of <a href="https://monado.freedesktop.org/">Monado</a>, the
-  open-source OpenXR runtime, with the PS VR2 and Sense controller drivers. Native Linux OpenXR apps run on it
-  directly, without SteamVR.</p>
+<p class="lead">OpenXR is the open standard VR apps use to talk to a headset. PSVR2-DriverKit includes its own version of
+  <a href="https://monado.freedesktop.org/">Monado</a>, the open-source OpenXR runtime, so native Linux OpenXR apps run on the
+  PS VR2 without SteamVR.</p>
 
-<h2>What OpenXR apps get</h2>
+<h2>Run an OpenXR app</h2>
+<ol class="steps">
+  <li><a href="{{root}}installation/">Install and compile the driver</a>, and close SteamVR.</li>
+  <li>Press PS on both Sense controllers.</li>
+  <li>On the Launcher tab, press <strong>Start monado-service</strong>.</li>
+  <li>Choose your app, then press <strong>Launch app</strong>.</li>
+</ol>
+
+<h2>Start an app from a terminal</h2>
+<p>This script starts Monado, runs your app on it and stops Monado when the app closes:</p>
+<pre data-copy><code>~/.local/share/PSVR2-DriverKit/kit/launch-openxr.sh /path/to/openxr-app</code></pre>
+<p>If you start <code>monado-service</code> yourself, point the app at our runtime with the <code>XR_RUNTIME_JSON</code>
+  variable. The file is <code>openxr_monado-dev.json</code> in the driver's build folder.</p>
+
+<h2>What OpenXR apps can use</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>Feature</th><th>Status</th></tr></thead>
+  <thead><tr><th>Feature</th><th>Status</th><th>Good to know</th></tr></thead>
   <tbody>
-    <tr><td>Headset 6DoF, distortion, IPD</td><td><span class="status stable">Stable</span></td></tr>
-    <tr><td>Sense controllers: 6DoF, inputs, haptics</td><td><span class="status stable">Stable</span></td></tr>
-    <tr><td>Eye gaze (<code>XR_EXT_eye_gaze_interaction</code>)</td><td><span class="status part">Works</span> (no per-user calibration)</td></tr>
-    <tr><td>Bare-hand tracking (<a href="{{root}}hand-tracking/">details</a>)</td><td><span class="status stable">Works</span></td></tr>
-    <tr><td><a href="{{root}}passthrough/">Camera passthrough</a></td><td><span class="status stable">Works</span> (off by default)</td></tr>
+    <tr><th scope="row">Headset</th><td><span class="status stable">Stable</span></td><td>6DoF tracking, lens correction and the eye-distance dial.</td></tr>
+    <tr><th scope="row">Sense controllers</th><td><span class="status stable">Stable</span></td><td>6DoF tracking, every input and vibration.</td></tr>
+    <tr><th scope="row">Eye gaze</th><td><span class="status part">No calibration yet</span></td><td><code>XR_EXT_eye_gaze_interaction</code></td></tr>
+    <tr><th scope="row">Hand tracking</th><td><span class="status stable">Works</span></td><td>Needs a driver compiled with hand tracking, which is the default.</td></tr>
+    <tr><th scope="row">Passthrough</th><td><span class="status stable">Works</span></td><td>Off by default. Apps that ask for an alpha-blended background get your room behind them. <code>XR_FB_passthrough</code> isn't supported.</td></tr>
   </tbody>
 </table></div>
 
-<h2>Launch an app</h2>
-<p><strong>In DriverKit:</strong> Launcher → <strong>Start monado-service</strong>, then <strong>Launch app</strong>.</p>
-<p><strong>In a terminal:</strong></p>
-<pre><code>~/.local/share/PSVR2-DriverKit/kit/launch-openxr.sh /path/to/openxr-app</code></pre>
-<p>The script starts monado-service, points the app at it with <code>XR_RUNTIME_JSON</code>, and stops the service
-  when the app exits.</p>
-
 <h2>SteamVR or Monado?</h2>
-<p>Use SteamVR for SteamVR games, Proton games, Room View and room setup. Use Monado for native Linux OpenXR apps
-  without SteamVR. Only one can use the headset at a time.</p>
-<p>Technical details: <a href="{{repo}}/blob/main/docs/psvr2-openxr-linux.md">OpenXR documentation</a>.</p>
+<p>Use <a href="{{root}}steamvr/">SteamVR</a> for games from Steam, for Windows games through Proton, and for Room View. Use
+  Monado for native Linux OpenXR apps and for your desktop in VR without SteamVR running. Only one of them can use the headset
+  at a time, so close one before you start the other.</p>
+
+<h2>When you stop Monado</h2>
+<p>The Sense controllers disconnect and switch off to save their batteries. Press PS to use them again.</p>

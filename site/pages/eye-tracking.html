@@ -1,21 +1,34 @@
 <!--
-{"path": "eye-tracking/", "title": "PSVR2 Eye Tracking on Linux for SteamVR and OpenXR", "description": "PlayStation VR2 eye tracking on Linux: gaze for SteamVR's eye-tracking input and OpenXR's XR_EXT_eye_gaze_interaction. Works today; per-user calibration is planned.", "breadcrumb": "Eye tracking"}
+{"path": "eye-tracking/", "title": "PSVR2 Eye Tracking on Linux for SteamVR and OpenXR", "description": "PlayStation VR2 eye tracking on Linux: gaze for SteamVR's eye-tracking input and OpenXR's XR_EXT_eye_gaze_interaction. Works today; per-user calibration is planned.", "breadcrumb": "Eye tracking", "related": ["features/", "steamvr/", "openxr/"]}
 -->
 <h1>PSVR2 eye tracking on Linux</h1>
-<p class="lead">PSVR2-DriverKit passes the headset's built-in eye tracking on to SteamVR and OpenXR apps. Nothing to
-  set up: it's on whenever the driver runs.</p>
+<p class="lead">The PlayStation VR2 can see where you look. PSVR2-DriverKit passes that on to SteamVR games and OpenXR apps, and
+  it's on whenever the driver runs.</p>
 
+<h2>What you can use it for</h2>
+<ul>
+  <li><strong>Foveated rendering:</strong> a game draws the spot you look at in full detail and the rest with less, which
+    saves work for your graphics card.</li>
+  <li><strong>Looking at things to choose them,</strong> in apps that support it.</li>
+  <li><strong>Eye contact</strong> on your avatar in social VR.</li>
+</ul>
+<p>The game or app has to support eye tracking itself. The driver only provides the direction you look in.</p>
+
+<h2>SteamVR and OpenXR support</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>Runtime</th><th>Interface</th><th>Status</th></tr></thead>
+  <thead><tr><th></th><th>What apps read</th><th>Status</th></tr></thead>
   <tbody>
-    <tr><td>SteamVR</td><td>SteamVR's eye-tracking input on the headset</td><td><span class="status part">Works</span></td></tr>
-    <tr><td>OpenXR (Monado)</td><td><code>XR_EXT_eye_gaze_interaction</code></td><td><span class="status part">Works</span></td></tr>
+    <tr><th scope="row">SteamVR</th><td>SteamVR's eye-tracking input</td><td><span class="status part">No calibration yet</span></td></tr>
+    <tr><th scope="row">OpenXR on Monado</th><td><code>XR_EXT_eye_gaze_interaction</code></td><td><span class="status part">No calibration yet</span></td></tr>
   </tbody>
 </table></div>
 
-<h2>Limitations</h2>
+<h2>How accurate it is</h2>
+<p>There's no personal calibration yet, so the direction comes from the headset's own estimate. For some people it's a few
+  degrees off. That's fine for foveated rendering, but small targets can be hard to hit. Calibration is planned.</p>
+
+<h2>Get a better result</h2>
 <ul>
-  <li><strong>No per-user calibration yet.</strong> Gaze comes from the headset's own estimate and can be a few degrees off for some people. Calibration is planned.</li>
-  <li>Only games and apps that read eye-gaze input use it.</li>
+  <li>Set the eye-distance dial so the picture is sharp in both eyes.</li>
+  <li>Wear the headset straight, with the lenses level in front of your eyes.</li>
 </ul>
-<p>Technical details: <a href="{{repo}}/blob/main/docs/psvr2-eye-tracking.md">eye tracking documentation</a>.</p>

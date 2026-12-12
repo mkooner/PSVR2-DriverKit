@@ -1,38 +1,66 @@
 <!--
-{"path": "troubleshooting/", "title": "PSVR2 Linux Troubleshooting: Controllers, Flicker, Crashes", "description": "Fixes for common PSVR2 Linux problems: controllers not found, another program holding the headset, flicker without reprojection, Intel Arc crashes, compile errors.", "breadcrumb": "Troubleshooting"}
+{"path": "troubleshooting/", "title": "PSVR2 Linux Troubleshooting: First Start and Controller Tracking", "description": "Get started with the PSVR2 on Linux: connect the headset, let the Sense controllers lock on and settle, set up your play area and keep tracking steady.", "breadcrumb": "Troubleshooting", "related": ["installation/", "controllers/", "steamvr/", "faq/"]}
 -->
-<h1>PSVR2 Linux troubleshooting</h1>
-<p class="lead">Start SteamVR from DriverKit → Launcher → <strong>Start SteamVR</strong>: its pre-flight list catches
-  most problems, and it collects logs in <code>~/.local/share/PSVR2-DriverKit/kit/logs/</code> when SteamVR exits.</p>
+<h1>Get your PSVR2 going on Linux</h1>
+<p class="lead">The first minute matters most: connect everything, then give the Sense controllers a moment to lock on. After
+  that you're ready to play.</p>
 
-<h2>Controllers aren't found</h2>
+<h2>Start in this order</h2>
+<ol class="steps">
+  <li><strong>Connect the headset.</strong> Check that Sony's PC adapter has power and that both its cables are plugged in, then
+    turn the headset on.</li>
+  <li><strong>Turn on both controllers.</strong> Press PS on each one and wait until its light stays on.</li>
+  <li><strong>Start SteamVR.</strong> Use Start SteamVR on the app's Launcher tab. It checks your headset, controllers and
+    Bluetooth first, and tells you if something is missing.</li>
+  <li><strong>Put the headset on</strong> and look around slowly for a few seconds, so it can learn your room.</li>
+  <li><strong>Let the controllers lock on</strong> before you start a game.</li>
+</ol>
+
+<h2>Let the controllers lock on</h2>
+<p>The headset's cameras find each controller by the lights on its ring. The driver first has to match its timing to those
+  lights, which takes about 5 seconds.</p>
+<figure>
+  <img src="{{root}}assets/sense-controllers-front.webp" width="1200" height="837" loading="lazy" alt="Both PS VR2 Sense controllers seen from the front, with the white rings facing you">
+  <figcaption>Point the white rings at the headset, like this.
+    <span class="credit">Photo: <a href="https://commons.wikimedia.org/wiki/User:ArlindoPereira">ArlindoPereira</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, <a href="https://commons.wikimedia.org/wiki/File:PlayStation_VR2.jpg">Wikimedia Commons</a>. Cropped and recoloured.</span></figcaption>
+</figure>
+<ol class="steps">
+  <li>Hold both controllers in front of you at chest height, about an arm's length away.</li>
+  <li>Keep them still, with the rings facing the headset.</li>
+  <li>Wait until both controllers appear and stop drifting.</li>
+  <li>Move them slowly from side to side. When they follow your hands smoothly, start your game.</li>
+</ol>
+<p class="note">A controller may float, shake or jump while it locks on. That's normal in the first few seconds, so let it
+  settle before you press Start.</p>
+
+<h2>If a controller doesn't appear</h2>
 <ul>
-  <li><em>No udev rules:</em> press <strong>Install dependencies</strong>, then turn the controllers off and on.</li>
-  <li><em>Paired but not connected:</em> press PS on each controller.</li>
-  <li><em>Never paired:</em> hold Create + PS until the light flashes, and pair it in Bluetooth settings.</li>
+  <li>Press PS on it again. It can connect after SteamVR has started too.</li>
+  <li>Bring it back in front of the headset and hold it still.</li>
+  <li>If it was last used with a PS5, pair it with your PC again: hold Create and PS until the light flashes, then pair it in
+    your Bluetooth settings.</li>
+  <li>If neither controller is found after a fresh install, press Install dependencies on the Compile Driver tab, then turn
+    both controllers off and on.</li>
 </ul>
 
-<h2>"Something already holds the headset"</h2>
-<p>Close SteamVR or a running monado-service. A leftover Sony driver helper from Wine/Proton:
-  <code>pkill -f ignition_server.exe</code>.</p>
-
-<h2>Flicker or judder when frames are late</h2>
+<h2>Keep tracking steady while you play</h2>
 <ul>
-  <li>Press <strong>Allow high priority</strong> (Compile Driver → SteamVR features), so SteamVR can use async reprojection.</li>
-  <li>Intel Arc can't get async reprojection on Linux. Lower the game's settings or the render size.</li>
+  <li>Keep the controllers about 25 cm or more from the headset, where the cameras see most of their lights.</li>
+  <li>If one drifts after you reach behind you or far to the side, hold it in front of you. It locks on again by itself.</li>
+  <li>Play in normal room light, and close the curtains in bright sunlight.</li>
+  <li>Charge the controllers before a long session. The app shows their battery level.</li>
 </ul>
 
-<h2>SteamVR crashes with Room View (Intel Arc)</h2>
-<p>Set Settings → <strong>Headset cameras in SteamVR</strong> to <code>off</code>.</p>
+<h2>Set up your play area</h2>
+<p>Press PS to open the SteamVR dashboard, choose Playspace and draw around the space you have. Do it once the controllers have
+  settled, so the line goes where you point.</p>
 
-<h2>Compile Driver fails</h2>
-<p>Press <strong>Install dependencies</strong> first. For hand tracking, your distribution needs onnxruntime packages.
-  Attach <code>compile.log</code> from the install folder to an issue.</p>
+<h2>Make games run smoother</h2>
+<ul>
+  <li>Lower Render size per eye in the app's Settings. The default is 140%, and 100% is much lighter.</li>
+  <li>Set GPU queue to High Priority on the Compile Driver tab, then restart SteamVR.</li>
+  <li>Start SteamVR first and wait for its home before you start a game.</li>
+</ul>
 
-<h2>A game opens on the desktop</h2>
-<p>Start SteamVR first, then the game. For Windows games, use UMU-Proton, and check that the game supports OpenVR or
-  OpenXR.</p>
-
-<h2>Still stuck?</h2>
-<p><a href="{{repo}}/issues/new/choose">Open an issue</a> with your logs (required; the form says where they are). The complete list is in the
-  <a href="{{repo}}/blob/main/docs/troubleshooting.md">troubleshooting documentation</a>.</p>
+<h2>Get the latest version</h2>
+<p>The driver improves often. Press Compile Driver again to update it, and Check to see whether a newer version is out.</p>

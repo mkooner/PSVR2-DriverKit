@@ -1,46 +1,94 @@
 <!--
-{"path": "installation/", "title": "Install the PSVR2 Driver on Linux: Step-by-Step Guide", "description": "Install PSVR2-DriverKit on Linux: download the AppImage or build from source, install packages, compile the driver, register it with SteamVR and start playing.", "breadcrumb": "Installation"}
+{"path": "installation/", "title": "Install the PSVR2 Driver on Linux: Step-by-Step Guide", "description": "Install PSVR2-DriverKit on Linux: download the AppImage or build from source, install packages, compile the driver, register it with SteamVR and start playing.", "breadcrumb": "Installation", "related": ["steamvr/", "controllers/", "troubleshooting/", "compatibility/"]}
 -->
 <h1>Install the PSVR2 driver on Linux</h1>
-<p class="lead">About 15 minutes, most of it compiling. The PSVR2-DriverKit app does the work; you press four buttons.</p>
+<p class="lead">The PSVR2-DriverKit app installs everything the PlayStation VR2 needs on Linux. Allow about 15 minutes,
+  most of it compiling.</p>
 
 <h2>Before you start</h2>
 <ul>
-  <li><strong>Steam and SteamVR</strong> from your distribution's native Steam package. Flatpak and Snap Steam aren't supported. Start SteamVR once so it creates its settings.</li>
-  <li><strong>The PS VR2 on Sony's PC adapter</strong>, connected to a DisplayPort output and a USB port.</li>
-  <li><strong>Recommended:</strong> Sony's free <em>PlayStation VR2 App</em> from Steam, installed <em>before</em> compiling, so SteamVR shows the real Sense controller models.</li>
-  <li><strong>Pair the controllers</strong> in your Bluetooth settings: hold Create + PS until the light flashes.</li>
+  <li><strong>Steam and SteamVR.</strong> Use your distribution's own Steam package. The Flatpak and Snap versions can't
+    hand the headset's display to SteamVR properly, so they aren't supported. Start SteamVR once and close it again, so
+    it creates its settings.</li>
+  <li><strong>The headset on Sony's PS VR2 PC adapter.</strong> Connect the adapter to its power supply, to a DisplayPort
+    output on your graphics card and to a USB port.</li>
+  <li><strong>The Sense controllers, paired over Bluetooth.</strong> Hold Create and PS together until the light flashes,
+    then pair the controller in your Bluetooth settings. Do the same with the other one.</li>
+  <li><strong>Recommended: Sony's PlayStation VR2 App</strong>, free on Steam. Install it before you compile, and SteamVR
+    shows the real Sense controllers. Without it everything still works, with generic controller models.</li>
 </ul>
 
-<h2>1. Get the app</h2>
-<h3>AppImage (easiest)</h3>
-<p>Download <code>PSVR2-DriverKit-x86_64-&lt;version&gt;.AppImage</code> from the
-  <a href="{{repo}}/releases/latest">latest release</a>, then:</p>
-<pre><code>chmod +x PSVR2-DriverKit-x86_64-*.AppImage
+<h2>Get the PSVR2-DriverKit app</h2>
+<h3>The AppImage</h3>
+<p>This is the easiest way. Download
+  <code>PSVR2-DriverKit-x86_64-&lt;version&gt;.AppImage</code> from the <a href="{{repo}}/releases/latest">latest
+  release</a>, then make it executable and run it:</p>
+<pre data-copy><code>chmod +x PSVR2-DriverKit-x86_64-*.AppImage
 ./PSVR2-DriverKit-x86_64-*.AppImage</code></pre>
-<h3>Or from source</h3>
-<pre><code>git clone https://github.com/mkooner/PSVR2-DriverKit.git
-cd PSVR2-DriverKit &amp;&amp; ./install-deps.sh
-cd launcher-gui &amp;&amp; cargo build --release
+<h3>From source</h3>
+<p>You can also build the app yourself. The install script finds pacman, apt or dnf and asks for your password:</p>
+<pre data-copy><code>git clone https://github.com/mkooner/PSVR2-DriverKit.git
+cd PSVR2-DriverKit
+./install-deps.sh
+cd launcher-gui
+cargo build --release
 ./target/release/PSVR2-DriverKit</code></pre>
 
-<h2>2. In the Compile Driver tab</h2>
+<h2>Compile and register the driver</h2>
+<p>Open the Compile Driver tab and press these buttons in order.</p>
+<figure>
+  <img src="{{root}}assets/driverkit-app.webp" width="1225" height="572" alt="The Compile Driver tab in PSVR2-DriverKit, with the install location and the Compile Driver and Check buttons">
+  <figcaption>The Compile Driver tab. The top row shows whether the headset and controllers are connected.</figcaption>
+</figure>
 <ol class="steps">
-  <li><strong>Install dependencies.</strong> Installs the build packages with pacman, apt or dnf, and the udev rules that let you open the headset and controllers without root. It asks for your password.</li>
-  <li><strong>Compile Driver.</strong> Downloads the latest source and builds the SteamVR driver, monado-service and a fresh DriverKit into <code>~/.local/share/PSVR2-DriverKit</code>. Afterwards DriverKit runs from <code>&lt;install folder&gt;/kit</code>.</li>
+  <li><strong>Install dependencies.</strong> Installs the compiler and libraries for your distribution, and the udev rules
+    that let you open the headset and controllers without root. It asks for your password. If your controllers were on,
+    turn them off and on again afterwards.</li>
+  <li><strong>Compile Driver.</strong> Downloads the latest version and builds the SteamVR driver, the OpenXR service and a
+    new copy of the app into <code>~/.local/share/PSVR2-DriverKit</code>. The output ends with <code>DONE</code>.</li>
   <li><strong>Register our driver.</strong> Steam now starts SteamVR with the PS VR2.</li>
-  <li><strong>Turn on PS VR2 features</strong> (once, SteamVR closed): Room View and the wall camera.</li>
+  <li><strong>Turn on PS VR2 features.</strong> Do this once, with SteamVR closed. It adds Room View and the camera picture
+    near your play-area walls. Undo puts your old SteamVR settings back.</li>
 </ol>
-<div class="note info"><strong>Optional:</strong> <em>Allow high priority</em> (SteamVR features) lets SteamVR's compositor use a high-priority GPU queue, which async reprojection needs. It's your choice and isn't done by default.</div>
-<div class="note"><strong>Hand tracking:</strong> compiled in by default. It needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an Arch-based system; elsewhere the driver is built without it.</div>
+<h3>Optional choices</h3>
+<ul>
+  <li><strong>GPU queue: High Priority.</strong> Lets SteamVR draw ahead of the game and fill in frames the game misses. It
+    asks for your password, and Regular Priority undoes it.</li>
+  <li><strong>Compile Hand Tracking.</strong> Ticked by default. It makes the driver several hundred megabytes larger.</li>
+  <li><strong>Compile Camera Recolor.</strong> Experimental and off by default. It adds colour to the camera picture in
+    mixed reality games, and downloads about 290 MB.</li>
+</ul>
 
-<h2>3. Play</h2>
-<p>Start SteamVR from Steam, or a VR game. On the first start, draw your play area from the SteamVR dashboard's
-  <strong>Playspace</strong> menu, and hold the controllers in front of the headset for a few seconds.</p>
+<h2>Packages for Arch, Debian, Ubuntu and Fedora</h2>
+<p>Install dependencies does this for you. To install the packages by hand, copy the command for your distribution.</p>
+<h3>Arch, CachyOS, Manjaro and EndeavourOS</h3>
+<pre data-copy><code>sudo pacman -S --needed base-devel git cmake ninja python pkgconf eigen vulkan-headers vulkan-icd-loader glslang shaderc libusb systemd-libs libjpeg-turbo ceres-solver suitesparse google-glog gflags jsoncpp libx11 libxcb libxrandr wayland wayland-protocols libdrm zlib patchelf libcap rust</code></pre>
+<p>For hand tracking, add <code>opencv onnxruntime-cpu curl</code>.</p>
+<h3>Debian, Ubuntu, Linux Mint and Pop!_OS</h3>
+<pre data-copy><code>sudo apt install build-essential git cmake ninja-build python3 pkg-config libeigen3-dev libvulkan-dev glslang-tools glslc libusb-1.0-0-dev libudev-dev libjpeg-dev libceres-dev libsuitesparse-dev libgoogle-glog-dev libgflags-dev libjsoncpp-dev libx11-dev libx11-xcb-dev libxcb-randr0-dev libxrandr-dev libwayland-dev wayland-protocols libdrm-dev zlib1g-dev patchelf libcap2-bin cargo</code></pre>
+<p>For hand tracking, add <code>libopencv-dev libonnxruntime-dev curl</code>. These need Debian 13 or Ubuntu 25.04 or newer.</p>
+<h3>Fedora and Nobara</h3>
+<pre data-copy><code>sudo dnf install gcc-c++ git cmake ninja-build python3 pkgconf-pkg-config eigen3-devel vulkan-loader-devel vulkan-headers glslang glslc libusb1-devel systemd-devel libjpeg-turbo-devel ceres-solver-devel suitesparse-devel glog-devel gflags-devel jsoncpp-devel libX11-devel libxcb-devel libXrandr-devel wayland-devel wayland-protocols-devel libdrm-devel zlib-devel patchelf libcap cargo openblas-openmp</code></pre>
+<p>For hand tracking, add <code>opencv-devel onnxruntime-devel curl</code>. These need Fedora 43 or newer.</p>
+<p class="note">These commands install packages only. You still need the udev rules, so press Install dependencies in the app
+  or run <code>./install-deps.sh</code> once.</p>
 
-<h2>Updating and uninstalling</h2>
-<p>To update, press <strong>Compile Driver</strong> again. To uninstall, press <strong>Unregister</strong>, then delete
-  <code>~/.local/share/PSVR2-DriverKit</code> and <code>~/.config/PSVR2-DriverKit</code>.</p>
+<h2>Start playing</h2>
+<ol class="steps">
+  <li>Press PS on both Sense controllers so they connect.</li>
+  <li>Start SteamVR from your Steam Library, or press Start SteamVR on the app's Launcher tab.</li>
+  <li>Put the headset on and hold both controllers in front of you for about 5 seconds while their tracking starts.</li>
+  <li>Open the SteamVR dashboard, choose Playspace and draw your play area on the floor.</li>
+  <li>Start a VR game from your Library.</li>
+</ol>
 
-<p>Stuck? See <a href="{{root}}troubleshooting/">troubleshooting</a>. The full technical guide is in the
-  <a href="{{repo}}/blob/main/docs/psvr2-installation.md">repository docs</a>.</p>
+<h2>Update the driver</h2>
+<p>Press Compile Driver again. It downloads the latest version and rebuilds everything in the same folder. The Check button
+  tells you whether a newer version is available.</p>
+
+<h2>Uninstall it</h2>
+<ol>
+  <li>On the Compile Driver tab, press Unregister. This removes only our driver from SteamVR.</li>
+  <li>Delete <code>~/.local/share/PSVR2-DriverKit</code> and <code>~/.config/PSVR2-DriverKit</code>.</li>
+  <li>If no other VR headset needs them, remove the udev rules: <code>/etc/udev/rules.d/70-xrhardware.rules</code>.</li>
+</ol>

@@ -1,63 +1,63 @@
 <!--
-{"path": "features/", "title": "PSVR2 Linux Features: What Works and What's Experimental", "description": "Every PSVR2-DriverKit feature with its status: SteamVR and OpenXR, 6DoF tracking, Sense controller inputs and haptics, eye tracking, passthrough, hand tracking.", "breadcrumb": "Features"}
+{"path": "features/", "title": "PSVR2 Linux Features: What Works and What's Experimental", "description": "Every PSVR2-DriverKit feature with its status: SteamVR and OpenXR, 6DoF tracking, Sense controller inputs and haptics, eye tracking, passthrough, hand tracking.", "breadcrumb": "Features", "related": ["compatibility/", "comparison/", "installation/", "steamvr/"]}
 -->
-<h1>PSVR2-DriverKit features</h1>
-<p class="lead">What PSVR2-DriverKit does on Linux today. <span class="status stable">Stable</span> means in regular
-  use; <span class="status exp">Experimental</span> means off by default or lightly tested;
-  <span class="status no">Not available</span> means it isn't supported.</p>
+<h1>PSVR2 features on Linux</h1>
+<p class="lead">Everything PSVR2-DriverKit does with your PlayStation VR2 on Linux today, and how far along each part is.</p>
 
 <h2>Headset</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead>
+  <thead><tr><th>Feature</th><th>Status</th><th>What it does</th></tr></thead>
   <tbody>
-    <tr><td>6DoF head tracking</td><td><span class="status stable">Stable</span></td><td>The headset's inside-out tracking, smoothed by the driver's pose filter.</td></tr>
-    <tr><td>Lens distortion correction</td><td><span class="status stable">Stable</span></td><td>Distortion mesh for SteamVR and Monado.</td></tr>
-    <tr><td>IPD from the headset's dial</td><td><span class="status stable">Stable</span></td><td>Eye positions follow the dial.</td></tr>
-    <tr><td>Wear sensor</td><td><span class="status stable">Stable</span></td><td>SteamVR knows when the headset is on your head.</td></tr>
-    <tr><td>Function button</td><td><span class="status stable">Stable</span></td><td>Toggles SteamVR Room View; on Monado with WayVR, camera passthrough.</td></tr>
-    <tr><td>Eye tracking</td><td><span class="status part">Works</span></td><td>SteamVR and OpenXR; no per-user calibration yet. <a href="{{root}}eye-tracking/">More</a></td></tr>
-    <tr><td>Room View passthrough, wall camera</td><td><span class="status stable">Stable</span></td><td>SteamVR only; not on Intel Arc. <a href="{{root}}passthrough/">More</a></td></tr>
+    <tr><th scope="row">6DoF head tracking</th><td><span class="status stable">Stable</span></td><td>Lean, crouch and walk around. No base stations needed.</td></tr>
+    <tr><th scope="row">Lens correction</th><td><span class="status stable">Stable</span></td><td>Straight lines stay straight across the whole picture.</td></tr>
+    <tr><th scope="row">Eye-distance dial</th><td><span class="status stable">Stable</span></td><td>The picture follows the dial on the headset.</td></tr>
+    <tr><th scope="row">Wear sensor</th><td><span class="status stable">Stable</span></td><td>SteamVR knows when you take the headset off.</td></tr>
+    <tr><th scope="row">89.91 and 119.88 Hz</th><td><span class="status stable">Stable</span></td><td>119.88 Hz works best with Direct mode.</td></tr>
+    <tr><th scope="row"><a href="{{root}}passthrough/">Passthrough</a></th><td><span class="status stable">Stable</span></td><td>See your room with the button under the visor.</td></tr>
+    <tr><th scope="row"><a href="{{root}}eye-tracking/">Eye tracking</a></th><td><span class="status part">No calibration yet</span></td><td>Gaze for games and apps that use it.</td></tr>
+    <tr><th scope="row"><a href="{{root}}hand-tracking/">Hand tracking</a></th><td><span class="status stable">Works</span></td><td>Bare hands, when a controller is off. Best in a clear, well-lit space.</td></tr>
   </tbody>
 </table></div>
 
 <h2>Sense controllers</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead>
+  <thead><tr><th>Feature</th><th>Status</th><th>What it does</th></tr></thead>
   <tbody>
-    <tr><td>6DoF tracking</td><td><span class="status stable">Stable</span></td><td>Camera LED tracking fused with motion sensors; drops in bright sunlight.</td></tr>
-    <tr><td>Buttons, sticks, triggers, grip</td><td><span class="status stable">Stable</span></td><td>All of them, including Create, Options and PS.</td></tr>
-    <tr><td>Capacitive touch and finger distance</td><td><span class="status stable">Stable</span></td><td>Trigger, grip, stick and face-button touch.</td></tr>
-    <tr><td>Haptics</td><td><span class="status stable">Stable</span></td><td></td></tr>
-    <tr><td>Hand skeleton from controller sensors</td><td><span class="status stable">Stable</span></td><td>For SteamVR games that animate fingers.</td></tr>
+    <tr><th scope="row">6DoF tracking</th><td><span class="status stable">Stable</span></td><td>The headset's cameras follow the controllers' lights. Bright sunlight interrupts it.</td></tr>
+    <tr><th scope="row">Buttons, sticks and triggers</th><td><span class="status stable">Stable</span></td><td>All of them, including Create, Options and PS.</td></tr>
+    <tr><th scope="row">Touch and finger sensors</th><td><span class="status stable">Stable</span></td><td>Games that show hands move their fingers with yours.</td></tr>
+    <tr><th scope="row">Vibration</th><td><span class="status stable">Stable</span></td><td>In SteamVR games and OpenXR apps.</td></tr>
+    <tr><th scope="row">Layouts for older games</th><td><span class="status stable">Stable</span></td><td>Shown as Touch, Vive, Index or PS VR2 controllers.</td></tr>
   </tbody>
 </table></div>
 
-<h2>Runtimes and integration</h2>
+<h2>SteamVR, OpenXR and your desktop</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead>
+  <thead><tr><th>Feature</th><th>Status</th><th>What it does</th></tr></thead>
   <tbody>
-    <tr><td>Native SteamVR driver</td><td><span class="status stable">Stable</span></td><td>Registered with Steam; runs in Steam's runtime container. <a href="{{root}}steamvr/">More</a></td></tr>
-    <tr><td>OpenXR on Monado</td><td><span class="status stable">Stable</span></td><td>Native Linux OpenXR apps without SteamVR. <a href="{{root}}openxr/">More</a></td></tr>
-    <tr><td>Room setup in the headset</td><td><span class="status stable">Stable</span></td><td>SteamVR's Playspace menu, with the camera picture while you draw and the largest play area inside your drawing. <a href="{{root}}steamvr/">More</a></td></tr>
-    <tr><td>Saved playspace placed in later sessions</td><td><span class="status exp">Experimental</span></td><td>Recognises your room from the headset's own room pictures; best from places it has seen before.</td></tr>
-    <tr><td>Wayland (DRM leasing)</td><td><span class="status stable">Tested on GNOME</span></td><td>Other compositors with leasing expected. <a href="{{root}}wayland/">More</a></td></tr>
-    <tr><td>Bare-hand tracking</td><td><span class="status stable">Works</span></td><td>On by default in SteamVR, while a controller is off; best in a clear area (background clutter and noise reduce reliability). <a href="{{root}}hand-tracking/">More</a></td></tr>
-    <tr><td>Desktop in VR via WayVR</td><td><span class="status stable">Stable</span></td><td>Off by default; WayVR installed separately.</td></tr>
-    <tr><td>Camera passthrough on Monado</td><td><span class="status stable">Works</span></td><td>Off by default; behind WayVR or over a game. <a href="{{root}}passthrough/">More</a></td></tr>
-    <tr><td>Recolor camera</td><td><span class="status exp">Experimental</span></td><td>Off by default. Colour for the camera picture in Mixed Reality games (not the default passthrough), from an AI model on your GPU (WebGPU, any GPU with Vulkan). Compile Camera Recolor on the Compile Driver tab; in SteamVR it needs Direct mode. <a href="{{root}}passthrough/">More</a></td></tr>
-    <tr><td>Windows</td><td><span class="status no">Not available</span></td><td>Linux only.</td></tr>
+    <tr><th scope="row"><a href="{{root}}steamvr/">Native SteamVR driver</a></th><td><span class="status stable">Stable</span></td><td>Steam starts the PS VR2 like any other headset.</td></tr>
+    <tr><th scope="row"><a href="{{root}}openxr/">OpenXR on Monado</a></th><td><span class="status stable">Stable</span></td><td>Native Linux OpenXR apps without SteamVR.</td></tr>
+    <tr><th scope="row">Room setup in the headset</th><td><span class="status stable">Stable</span></td><td>Draw your play area while you see your floor.</td></tr>
+    <tr><th scope="row"><a href="{{root}}wayland/">Desktop in VR</a></th><td><span class="status stable">Stable</span></td><td>Your Wayland or X11 screens, through WayVR.</td></tr>
+    <tr><th scope="row">Finding your saved play area</th><td><span class="status exp">Experimental</span></td><td>Recognises your room the next time you play.</td></tr>
+    <tr><th scope="row"><a href="{{root}}passthrough/">Colour passthrough</a></th><td><span class="status exp">Experimental</span></td><td>Colours the cameras in mixed reality games.</td></tr>
   </tbody>
 </table></div>
 
 <h2>The PSVR2-DriverKit app</h2>
 <figure>
-  <img src="{{root}}assets/driverkit-compile.png" width="1225" height="1350" loading="lazy" alt="The PSVR2-DriverKit app's Compile Driver tab, with buttons to install dependencies, compile the driver and register it with SteamVR">
-  <figcaption>The Compile Driver tab: install dependencies, compile, register with SteamVR, turn on the PS VR2's camera features.</figcaption>
+  <img src="{{root}}assets/driverkit-app.webp" width="1225" height="572" alt="The PSVR2-DriverKit app's Compile Driver tab, with the headset and controller status along the top">
 </figure>
 <ul>
-  <li><strong>Compile Driver:</strong> installs packages and udev rules, builds the driver, registers it with Steam, and turns on SteamVR's camera features.</li>
-  <li><strong>Launcher:</strong> starts SteamVR or monado-service with pre-flight checks and log collection; sets the play area.</li>
-  <li><strong>Settings:</strong> render size, refresh rate, controller layouts for older games, cameras, hand tracking, WayVR.</li>
-  <li><strong>Device status:</strong> headset and controllers.</li>
+  <li><strong>Compile Driver</strong> installs packages, builds the driver, registers it with SteamVR and updates it later.</li>
+  <li><strong>Launcher</strong> starts and stops SteamVR or Monado, checks your setup first, and opens OpenXR apps.</li>
+  <li><strong>Settings</strong> holds render size, refresh rate, controller layouts, cameras, hand tracking and WayVR.</li>
+  <li><strong>Status</strong> shows whether the headset and controllers are connected, with the controllers' battery level.</li>
 </ul>
-<p>Planned: per-user eye calibration and a built-in hidden-area mask. See the <a href="{{repo}}#roadmap">roadmap</a>.</p>
+
+<h2>Planned</h2>
+<ul>
+  <li>Personal calibration for eye tracking.</li>
+  <li>Less work for your graphics card, by skipping the parts of the picture you can't see.</li>
+  <li>A steadier saved play area and hand tracking.</li>
+</ul>

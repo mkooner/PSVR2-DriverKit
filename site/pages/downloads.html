@@ -1,20 +1,26 @@
 <!--
-{"path": "downloads/", "title": "Download PSVR2-DriverKit for Linux (AppImage and Source)", "description": "Download the PSVR2-DriverKit AppImage for Linux from GitHub Releases, or get the source code. The app compiles the latest PS VR2 driver for your system.", "breadcrumb": "Downloads"}
+{"path": "downloads/", "title": "Download PSVR2-DriverKit for Linux (AppImage and Source)", "description": "Download the PSVR2-DriverKit AppImage for Linux from GitHub Releases, or get the source code. The app compiles the latest PS VR2 driver for your system.", "breadcrumb": "Download", "related": ["installation/", "compatibility/", "features/"]}
 -->
 <h1>Download PSVR2-DriverKit</h1>
-<p class="lead">PSVR2-DriverKit is free and open source. The app compiles the driver on your PC, so it always builds
-  the latest version.</p>
+<p class="lead">One free app for 64-bit Linux PCs. It downloads and builds the latest PlayStation VR2 driver for your system.</p>
 
-<h2>AppImage</h2>
-<p>Get <code>PSVR2-DriverKit-x86_64-&lt;version&gt;.AppImage</code> from GitHub Releases:</p>
-<p><a class="btn btn-primary" href="{{repo}}/releases/latest">Latest release</a>
-   <a class="btn btn-ghost" href="{{repo}}/releases">All releases</a></p>
-<p>Make it executable (<code>chmod +x</code>) and run it, then follow the <a href="{{root}}installation/">installation steps</a>.</p>
+<div class="buttons"><a class="btn" href="{{repo}}/releases/latest">Get the latest AppImage</a> <a class="btn quiet" href="{{repo}}/releases">See all versions</a></div>
+<p>The button opens GitHub. Download the file that ends in <code>.AppImage</code>.</p>
 
-<h2>Source code</h2>
-<pre><code>git clone https://github.com/mkooner/PSVR2-DriverKit.git</code></pre>
-<p>Licensed under the <a href="{{repo}}/blob/main/LICENSE">Boost Software License 1.0</a>, like Monado.</p>
+<h2>Run the AppImage</h2>
+<p>Open a terminal in your downloads folder, then make the file executable and run it:</p>
+<pre data-copy><code>chmod +x PSVR2-DriverKit-x86_64-*.AppImage
+./PSVR2-DriverKit-x86_64-*.AppImage</code></pre>
+<p>Next, <a href="{{root}}installation/">follow the installation guide</a>.</p>
+
+<h2>Before you download</h2>
+<p>You need a PlayStation VR2, Sony's PS VR2 PC adapter and a graphics card with a free DisplayPort output. See
+  <a href="{{root}}compatibility/">which PCs work</a>.</p>
+
+<h2>Get the source code</h2>
+<pre data-copy><code>git clone https://github.com/mkooner/PSVR2-DriverKit.git</code></pre>
+<p>It's licensed under the <a href="{{repo}}/blob/main/LICENSE">Boost Software License 1.0</a>, the same license as Monado.</p>
 
 <h2>Updates</h2>
-<p>Press <strong>Compile Driver</strong> in your installed DriverKit to update to the latest version. Release notes
-  are on the <a href="{{repo}}/releases">releases page</a>.</p>
+<p>You don't need to download a new AppImage each time. Press Compile Driver in the app to update the driver and the app
+  together. The <a href="{{repo}}/releases">release notes</a> list what changed.</p>

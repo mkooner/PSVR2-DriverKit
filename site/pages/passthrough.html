@@ -1,55 +1,56 @@
 <!--
-{"path": "passthrough/", "title": "PSVR2 Passthrough on Linux: SteamVR and Monado", "description": "See your room through the PlayStation VR2 on Linux: SteamVR Room View and the wall camera, or camera passthrough on Monado with WayVR.", "breadcrumb": "Passthrough"}
+{"path": "passthrough/", "title": "PSVR2 Passthrough on Linux: SteamVR and Monado", "description": "See your room through the PlayStation VR2 on Linux: SteamVR Room View and the wall camera, or camera passthrough on Monado with WayVR.", "breadcrumb": "Passthrough", "related": ["steamvr/", "wayland/", "hand-tracking/", "troubleshooting/"]}
 -->
 <h1>PSVR2 passthrough on Linux</h1>
-<p class="lead">See your room through the headset's cameras: Room View in SteamVR, or behind WayVR and over games on Monado.</p>
+<p class="lead">Passthrough shows your room through the headset's cameras, so you can find your controllers, a drink or the door
+  without taking the headset off.</p>
 
-<h2>SteamVR <span class="status stable">Stable</span></h2>
-<ul>
-  <li><strong>Room View:</strong> press the headset's function button (under the visor) or use the SteamVR dashboard.</li>
-  <li><strong>The wall camera:</strong> the camera picture appears near your play-area boundary.</li>
-  <li><strong>Camera during room setup.</strong></li>
-</ul>
-<p>Turn it on once: DriverKit → Compile Driver → <strong>Turn on PS VR2 features</strong> (SteamVR closed).
-  <em>Undo</em> restores your previous SteamVR settings.</p>
+<figure>
+  <img src="{{root}}assets/psvr2-headset-cameras.webp" width="1200" height="817" alt="The front of the PlayStation VR2 headset, with a camera near each end of the visor">
+  <figcaption>The two dark circles on the front are cameras. Two more sit underneath.
+    <span class="credit">Photo: <a href="https://commons.wikimedia.org/wiki/User:ArlindoPereira">ArlindoPereira</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, <a href="https://commons.wikimedia.org/wiki/File:PlayStation_VR2.jpg">Wikimedia Commons</a>. Cropped and recoloured.</span></figcaption>
+</figure>
 
-<h3>Settings</h3>
+<h2>Passthrough in SteamVR <span class="status stable">Stable</span></h2>
 <ul>
-  <li><strong>Headset cameras in SteamVR:</strong> <code>on</code>, <code>noimages</code> or <code>off</code>.</li>
-  <li><strong>Lighter camera picture:</strong> half size for PCs where Room View stutters.</li>
+  <li><strong>Room View:</strong> press the button under the visor to see your room. Press it again to go back.</li>
+  <li><strong>The wall camera:</strong> SteamVR shows the camera picture when you get close to the edge of your play area.</li>
+  <li><strong>Room setup:</strong> you see your floor while you draw your play area.</li>
 </ul>
+<p>To turn these on, press <strong>Turn on PS VR2 features</strong> on the Compile Driver tab, once, with SteamVR closed. Undo
+  puts your old SteamVR settings back.</p>
 
-<h2>Monado <span class="status stable">Works</span></h2>
-<p>Off by default. Turn on DriverKit → Settings → <strong>Camera passthrough</strong> under the OpenXR
-  service settings, then start monado-service and WayVR.</p>
-<ul>
-  <li><strong>No game running:</strong> WayVR starts with a sky you pick in DriverKit (four to choose from, or none). The
-    headset's function button switches between the sky and your room.</li>
-  <li><strong>In a game:</strong> the button shows your room over the game, and the game again. The game keeps running
-    and still gets your controllers' input.</li>
-</ul>
+<h2>Passthrough on Monado <span class="status stable">Works</span></h2>
+<p>With OpenXR apps and WayVR, passthrough is off until you turn it on:</p>
+<ol class="steps">
+  <li>In Settings, under OpenXR service settings, turn on <strong>Camera passthrough</strong>.</li>
+  <li>Pick the sky WayVR starts with: Still lake, Ridgeline, Above the weather, Ringed giant, or None for black.</li>
+  <li>Start monado-service, then WayVR.</li>
+</ol>
+<p>With no game running, the button under the visor switches between the sky and your room. In a game it shows your room over
+  the game. The game keeps running and still gets your controllers' input, so pause it first.</p>
 
-<h2>Recolor camera <span class="status exp">Experimental</span></h2>
-<p>The headset's cameras see in black and white. <strong>Recolor</strong> colours their picture with an AI model
-  (DDColor-Tiny, Apache 2.0) running on your graphics card through ONNX Runtime's WebGPU plugin, so it works on AMD,
-  Intel and NVIDIA GPUs with a Vulkan driver (x86_64 PCs). It's meant for <strong>Mixed Reality games</strong>, games
-  that show your room behind or around them; the default passthrough (SteamVR's Room View, the room behind WayVR)
-  stays black and white.</p>
-<ul>
-  <li><strong>Turning it on:</strong> tick <strong>Compile Camera Recolor</strong> on DriverKit's Compile Driver tab, press
-    <strong>Install dependencies</strong> (it also downloads ONNX Runtime, the WebGPU plugin and the model into
-    <code>~/.local/share/PSVR2-DriverKit/recolor</code>, about 290 MB, each checked against its SHA-256), compile,
-    then turn on <strong>Recolor camera</strong> in the Settings tab, for SteamVR and/or Monado.</li>
-  <li><strong>SteamVR:</strong> needs <strong>Direct mode</strong> on: recolor is drawn by Monado's compositor, which
-    shows the picture in direct mode.</li>
-  <li><strong>Experimental:</strong> the colours are the model's guess, learned for each place in your room over the
-    first seconds; it uses some GPU time while a Mixed Reality game runs.</li>
-</ul>
+<h2>Colour passthrough for mixed reality games <span class="status exp">Experimental</span></h2>
+<p>The headset's cameras see in black and white. Recolor camera adds colour with an AI model (DDColor-Tiny) that runs on your
+  own graphics card. It's for mixed reality games, the ones that show your room around you. Room View and WayVR stay black and
+  white.</p>
+<ol class="steps">
+  <li>On the Compile Driver tab, tick <strong>Compile Camera Recolor</strong> and press Install dependencies. This also
+    downloads about 290 MB.</li>
+  <li>Press Compile Driver.</li>
+  <li>In Settings, turn on <strong>Recolor camera</strong> for SteamVR, Monado or both.</li>
+</ol>
+<p>It works on NVIDIA, AMD and Intel cards with Vulkan, and uses some of the card's power while you play. The colours are the
+  model's best guess, and they settle over the first few seconds in each part of your room.</p>
 
-<h2>Limitations</h2>
+<h2>Make it smoother</h2>
+<p>If Room View stutters, turn on <strong>Lighter camera picture</strong> in Settings. The picture is half the size and much
+  less work for your PC.</p>
+
+<h2>Limits</h2>
 <ul>
-  <li>Monado: the room is drawn at a fixed 2 m, so near and far things look slightly off; the top of the view is black.</li>
-  <li>On Intel Arc, SteamVR's compositor can crash building the camera view (a Mesa issue): set the cameras to <code>off</code>.</li>
-  <li>The picture comes from the headset's black-and-white tracking cameras.</li>
+  <li>The cameras look down and outwards, so the top of the view is black on Monado.</li>
+  <li>On Monado, the room is drawn as if it were 2 metres away. Very near or far things look slightly off.</li>
+  <li>On Intel Arc, set Headset cameras in SteamVR to <code>off</code>, which turns Room View off too.</li>
+  <li>Room View isn't available in Direct mode.</li>
 </ul>
-<p>Technical details: <a href="{{repo}}/blob/main/docs/psvr2-passthrough.md">passthrough documentation</a>.</p>

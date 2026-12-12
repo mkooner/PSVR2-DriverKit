@@ -11,13 +11,65 @@
   "google_site_verification": "JqucIGneuSG-VYe8-rhFanRy0RQ246OTexwxUY-nE3g",
   "bing_site_verification": "",
   "nav": [
-    ["Features", "features/"],
-    ["Install", "installation/"],
-    ["SteamVR", "steamvr/"],
-    ["OpenXR", "openxr/"],
-    ["Controllers", "controllers/"],
-    ["Compatibility", "compatibility/"],
-    ["Help", "troubleshooting/"],
-    ["Download", "downloads/"]
+    [
+      "Install",
+      "installation/"
+    ],
+    [
+      "SteamVR",
+      "steamvr/"
+    ],
+    [
+      "OpenXR",
+      "openxr/"
+    ],
+    [
+      "Features",
+      "features/"
+    ],
+    [
+      "Compatibility",
+      "compatibility/"
+    ],
+    [
+      "Troubleshooting",
+      "troubleshooting/"
+    ],
+    [
+      "FAQ",
+      "faq/"
+    ]
+  ],
+  "footer": [
+    [
+      "Set up",
+      [
+        "downloads/",
+        "installation/",
+        "compatibility/",
+        "troubleshooting/",
+        "faq/"
+      ]
+    ],
+    [
+      "Play",
+      [
+        "steamvr/",
+        "openxr/",
+        "controllers/",
+        "hand-tracking/",
+        "eye-tracking/",
+        "passthrough/",
+        "wayland/"
+      ]
+    ],
+    [
+      "Project",
+      [
+        "features/",
+        "comparison/",
+        "about/"
+      ]
+    ]
   ]
 }

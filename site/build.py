@@ -11,7 +11,9 @@ Each page is site/pages/<name>.html: a JSON front matter block in an HTML commen
     <h1>...</h1> ...
 
 Inside pages and the template, {{root}} is the site's root path (for example /PSVR2-DriverKit/), {{repo}} the
-repository URL. The build writes each page to <path>index.html, plus 404.html, sitemap.xml, robots.txt, .nojekyll,
+repository URL. Front matter may also have "related" (paths linked at the end of the page) and "faq": true (its h2
+questions and their answers become FAQPage data). Every h2 gets an id and, on guides, a line in the contents list.
+The build writes each page to <path>index.html, plus 404.html, sitemap.xml, robots.txt, .nojekyll,
 CNAME (when site.json or --cname names a custom domain) and the assets.
 
     python3 site/build.py [--base-url URL] [--cname DOMAIN] [--out DIR]
@@ -65,7 +67,48 @@ def last_modified(paths):
     return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 
-def jsonld_for(page, cfg, canonical, home):
+def plain(fragment):
+    """The text of an HTML fragment, one line."""
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment))).strip()
+
+
+def add_heading_ids(body):
+    """The body with an id on every h2 that has none, and the (id, text) of each h2."""
+    found = []
+
+    def sub(m):
+        attrs, inner = m.group(1), m.group(2)
+        text = plain(re.sub(r'<span class="status.*?</span>', "", inner, flags=re.S))
+        given = re.search(r'\bid="([^"]+)"', attrs)
+        slug = given.group(1) if given else re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+        if slug in [i for i, _ in found]:
+            sys.exit(f"two h2 headings share the id {slug}")
+        found.append((slug, text))
+        return m.group(0) if given else f'<h2 id="{slug}"{attrs}>{inner}</h2>'
+
+    return re.sub(r"<h2([^>]*)>(.*?)</h2>", sub, body, flags=re.S), found
+
+
+def guide(page, body, headings, root, labels):
+    """A guide's layout: breadcrumb, heading and lead, contents list, article, related guides."""
+    m = re.match(r"\s*(<h1>.*?</h1>\s*(?:<p class=\"lead\">.*?</p>)?)", body, re.S)
+    if not m:
+        sys.exit(f"{page['source']}: a guide starts with its h1")
+    crumbs = (f'<nav class="crumbs" aria-label="Breadcrumb"><a href="{root}">Home</a> <span aria-hidden="true">/</span> '
+              f'<span>{html.escape(page.get("breadcrumb", page["title"]))}</span></nav>\n')
+    contents = ""
+    if len(headings) > 2:
+        items = "\n".join(f'<li><a href="#{i}">{html.escape(t)}</a></li>' for i, t in headings)
+        contents = (f'<nav class="contents" aria-label="On this page"><div><p>On this page</p>\n<ul>\n{items}\n</ul></div></nav>\n')
+    related = ""
+    if page.get("related"):
+        items = "\n".join(f'<li><a href="{root}{p}">{html.escape(labels[p])}</a></li>' for p in page["related"])
+        related = f'<nav class="next" aria-label="Related guides"><h2>Related guides</h2>\n<ul>\n{items}\n</ul></nav>\n'
+    return (crumbs + f'<header class="intro article">\n{m.group(1)}</header>\n' + contents +
+            f'<div class="article">\n{body[m.end():]}</div>\n' + related)
+
+
+def jsonld_for(page, cfg, canonical, home, modified):
     graph = []
     if page["path"] == "":
         app = {
@@ -101,8 +144,14 @@ def jsonld_for(page, cfg, canonical, home):
                   {"@type": "ListItem", "position": 2, "name": page.get("breadcrumb", page["title"]),
                    "item": canonical}]
         graph.append({"@type": "BreadcrumbList", "itemListElement": crumbs})
-        graph.append({"@type": "WebPage", "name": page["title"], "description": page["description"],
-                      "url": canonical, "isPartOf": {"@id": home + "#website"}})
+        about = {"name": page["title"], "description": page["description"], "url": canonical, "inLanguage": "en",
+                 "dateModified": modified, "isPartOf": {"@id": home + "#website"}}
+        if page.get("faq"):
+            parts = re.split(r"<h2[^>]*>(.*?)</h2>", page["body"], flags=re.S)[1:]
+            about["mainEntity"] = [{"@type": "Question", "name": plain(q),
+                                    "acceptedAnswer": {"@type": "Answer", "text": plain(re.sub(r"\{\{\w+\}\}", "", a))}}
+                                   for q, a in zip(parts[::2], parts[1::2])]
+        graph.append({"@type": "FAQPage" if page.get("faq") else "WebPage", **about})
     return json.dumps({"@context": "https://schema.org", "@graph": graph}, indent=1, ensure_ascii=False)
 
 
@@ -142,10 +191,16 @@ def main():
         shutil.rmtree(out)
     os.makedirs(out)
     shutil.copytree(os.path.join(HERE, "assets"), os.path.join(out, "assets"))
+    labels = {p["path"]: p.get("link", p.get("breadcrumb", p["title"])) for p in pages}
+    footer = []
+    for group, hrefs in cfg["footer"]:
+        items = "\n".join(f'        <li><a href="{root}{h}">{html.escape(labels[h])}</a></li>' for h in hrefs)
+        if group == "Project":
+            items += (f'\n        <li><a href="{cfg["repo"]}">Source code on GitHub</a></li>'
+                      f'\n        <li><a href="{cfg["repo"]}/issues/new/choose">Report a problem</a></li>')
+        footer.append(f'    <nav aria-label="{group}">\n      <h2>{group}</h2>\n      <ul>\n{items}\n      </ul>\n    </nav>')
     # The social preview (rendered from site/assets/social-preview.svg) doubles as the Open Graph image.
     shutil.copy(os.path.join(REPO_ROOT, "docs", "images", "social-preview.png"), os.path.join(out, "assets", "og.png"))
-    shutil.copy(os.path.join(REPO_ROOT, "docs", "images", "driverkit-compile.png"),
-                os.path.join(out, "assets", "driverkit-compile.png"))
 
     verification = ""
     if cfg.get("google_site_verification"):
@@ -160,11 +215,10 @@ def main():
         for label, href in cfg["nav"]:
             current = ' aria-current="page"' if href == page["path"] else ""
             nav.append(f'        <li><a href="{root}{href}"{current}>{html.escape(label)}</a></li>')
-        crumbs = ""
-        if page["path"] not in ("", "404/"):
-            crumbs = (f'<nav class="crumbs" aria-label="Breadcrumb"><a href="{root}">Home</a> <span aria-hidden="true">›</span> '
-                      f'<span>{html.escape(page.get("breadcrumb", page["title"]))}</span></nav>\n')
         is404 = page["path"] == "404/"
+        modified = last_modified([page["source"]])
+        body, headings = add_heading_ids(render(page["body"], {"root": root, "repo": cfg["repo"]}))
+        home_page = page["path"] == ""
         values = {
             "title": html.escape(page["title"]),
             "description": html.escape(page["description"]),
@@ -180,16 +234,17 @@ def main():
             "license_url": cfg["license_url"],
             "license_name": html.escape(cfg["license_name"]),
             "nav": "\n".join(nav),
-            "breadcrumbs": crumbs,
-            "jsonld": jsonld_for(page, cfg, canonical, base).replace("</", "<\\/"),
-            "content": render(page["body"], {"root": root, "repo": cfg["repo"]}),
+            "footer": "\n".join(footer),
+            "layout": "home" if home_page else "guide",
+            "jsonld": jsonld_for(page, cfg, canonical, base, modified).replace("</", "<\\/"),
+            "content": body if home_page else guide(page, body, headings, root, labels),
         }
         doc = render(template, values)
         if is404:
             target = os.path.join(out, "404.html")
         else:
             target = os.path.join(out, page["path"], "index.html")
-            sitemap.append((canonical, last_modified([page["source"], "site/templates/base.html"])))
+            sitemap.append((canonical, modified))
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with open(target, "w", encoding="utf-8") as f:
             f.write(doc)

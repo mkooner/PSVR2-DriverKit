@@ -1,48 +1,65 @@
 <!--
-{"path": "steamvr/", "title": "PSVR2 SteamVR on Linux: Native Driver Setup and Settings", "description": "Run the PlayStation VR2 in SteamVR on Linux with a native driver: registration, controller bindings, Room View, room setup, Proton games and key settings.", "breadcrumb": "SteamVR"}
+{"path": "steamvr/", "title": "PSVR2 SteamVR on Linux: Native Driver Setup and Settings", "description": "Run the PlayStation VR2 in SteamVR on Linux with a native driver: registration, controller bindings, Room View, room setup, Proton games and key settings.", "breadcrumb": "SteamVR", "link": "PSVR2 with SteamVR", "related": ["controllers/", "passthrough/", "wayland/", "troubleshooting/"]}
 -->
 <h1>PSVR2 with SteamVR on Linux</h1>
-<p class="lead">PSVR2-DriverKit's native SteamVR driver presents the PS VR2 and Sense controllers to SteamVR. Steam
-  starts it like any headset, from the Library or from a VR game.</p>
+<p class="lead">PSVR2-DriverKit adds the PlayStation VR2 to SteamVR with its own native driver. Steam then starts it like any
+  other headset, from your Library or from a game.</p>
 
-<h2>Setup</h2>
+<h2>Set it up</h2>
 <ol class="steps">
-  <li>Install and compile (see <a href="{{root}}installation/">installation</a>).</li>
-  <li>DriverKit → Compile Driver → <strong>Register our driver</strong>.</li>
-  <li><strong>Turn on PS VR2 features</strong> for Room View and the wall camera.</li>
-  <li>Start SteamVR. Or use DriverKit → Launcher → <strong>Start SteamVR</strong> for pre-flight checks (udev rules, controller connections, GPU queue, conflicting programs) and a log summary afterwards.</li>
+  <li><a href="{{root}}installation/">Install and compile the driver</a>.</li>
+  <li>On the Compile Driver tab, press <strong>Register our driver</strong>. This takes any other PS VR2 driver off SteamVR's
+    list, because two can't run the headset together.</li>
+  <li>Press <strong>Turn on PS VR2 features</strong> once, with SteamVR closed, for Room View and the wall camera.</li>
+  <li>Start SteamVR from Steam. You can also use Start SteamVR on the app's Launcher tab, which checks your setup first and
+    saves the logs afterwards.</li>
 </ol>
 
-<h2>What SteamVR gets</h2>
+<h2>Set up your room</h2>
+<p>Open the SteamVR dashboard with the PS button, choose Playspace and draw your play area. The camera picture turns on while
+  you draw, so you can see your floor and furniture. SteamVR uses the largest rectangle that fits inside your drawing.</p>
+<p>The driver saves your playspace and tries to find it again next time from the headset's own pictures of the room. This is
+  experimental, and works best when you start from a spot it has seen before.</p>
+
+<h2>Play Windows VR games with Proton</h2>
+<ol>
+  <li>Start SteamVR and wait for its home.</li>
+  <li>Start the game from your Library. It needs to support SteamVR or OpenXR.</li>
+  <li>If a game doesn't start in the headset, try <a href="https://github.com/Open-Wine-Components/umu-proton">UMU-Proton</a>
+    in the game's Compatibility settings. It works best for VR.</li>
+</ol>
+
+<h2>What works in SteamVR</h2>
 <ul>
-  <li>The headset: 6DoF tracking, distortion, IPD, wear sensor, eye tracking, and the function button for Room View.</li>
-  <li>The Sense controllers: 6DoF, every input including touch and finger distance, haptics, a finger skeleton, and the PS button for the dashboard.</li>
-  <li>PS VR2 bindings for SteamVR, and layouts for older games: Oculus Touch by default, or Vive, Index or native.</li>
-  <li>Room setup from the dashboard's Playspace menu, as on Steam Frame: the camera picture comes on while you draw, so
-    you see your room, the laser and the paint; the play area is the largest rectangle inside what you drew; and the
-    playspace is saved. Placing a saved playspace in a later session from the headset's own room pictures is
-    experimental: it works best when you start from a place it has seen before.</li>
-  <li>Sony's controller models and icons, when the PlayStation VR2 App is installed.</li>
+  <li><strong>The headset:</strong> 6DoF tracking, lens correction, the eye-distance dial, the wear sensor and eye tracking.</li>
+  <li><strong>The Sense controllers:</strong> 6DoF tracking, every input, vibration, and moving fingers in games that show
+    hands.</li>
+  <li><strong>Your bare hands:</strong> switch a controller off and the cameras track that hand instead.</li>
+  <li><strong>Room View:</strong> press the button under the visor to see your room.</li>
 </ul>
 
-<h2>Windows games through Proton</h2>
-<p>Start SteamVR first, then the game. Games need OpenVR or OpenXR support;
-  <a href="https://github.com/Open-Wine-Components/umu-proton">UMU-Proton</a> works best for VR.</p>
+<h2>Controller layouts for older games</h2>
+<p>New games get PS VR2 bindings. Older games that only know other controllers see Oculus Touch controllers by default. If a
+  game's buttons feel wrong, change Legacy games' controllers in Settings to Vive, Index or the PS VR2's own layout. A binding
+  you set in SteamVR for one game always wins.</p>
 
-<h2>Settings</h2>
+<h2>Settings worth knowing</h2>
+<p>These are on the app's Settings tab. They take effect the next time SteamVR starts.</p>
 <div class="table-wrap"><table>
-  <thead><tr><th>Setting (DriverKit → Settings)</th><th>Default</th><th>Use</th></tr></thead>
+  <thead><tr><th>Setting</th><th>Default</th><th>When to change it</th></tr></thead>
   <tbody>
-    <tr><td>Render size per eye</td><td>140%</td><td>Lower it on slower GPUs.</td></tr>
-    <tr><td>Display refresh</td><td>89.91 Hz</td><td>Or 119.88 Hz.</td></tr>
-    <tr><td>Legacy games' controllers</td><td>touch</td><td>vive, knuckles or native for games without SteamVR Input.</td></tr>
-    <tr><td>Headset cameras in SteamVR</td><td>on</td><td><code>off</code> on Intel Arc (see troubleshooting).</td></tr>
+    <tr><th scope="row">Render size per eye</th><td>140%</td><td>Lower it if games stutter.</td></tr>
+    <tr><th scope="row">Display refresh</th><td>89.91 Hz</td><td>Choose 119.88 Hz for smoother motion on a fast graphics card, together with Direct mode.</td></tr>
+    <tr><th scope="row">Direct mode</th><td>Off</td><td>Monado draws to the headset instead of SteamVR. Needed for 119.88 Hz and for mixed reality games. Room View isn't available with it.</td></tr>
+    <tr><th scope="row">Legacy games' controllers</th><td>Touch</td><td>Change it if an older game's buttons feel wrong.</td></tr>
+    <tr><th scope="row">Headset cameras in SteamVR</th><td>On</td><td>Set it to <code>off</code> on Intel Arc.</td></tr>
+    <tr><th scope="row">Lighter camera picture</th><td>Off</td><td>Turn it on if Room View stutters.</td></tr>
+    <tr><th scope="row">Hand tracking</th><td>On</td><td>Turn it off to save processor time.</td></tr>
+    <tr><th scope="row">Start WayVR with SteamVR</th><td>Off</td><td>Turn it on for your desktop in VR.</td></tr>
   </tbody>
 </table></div>
 
-<h2>Limitations</h2>
-<ul>
-  <li>Async reprojection needs SteamVR's high-priority GPU queue (<em>Allow high priority</em>) and isn't available on Intel Arc.</li>
-  <li>SteamVR's own Desktop panel is blank on Wayland (a SteamVR issue). See <a href="{{root}}wayland/">Wayland</a> for WayVR.</li>
-</ul>
-<p>Technical details: <a href="{{repo}}/blob/main/docs/psvr2-steamvr-linux.md">SteamVR documentation</a>.</p>
+<h2>Smoother frames with the GPU queue</h2>
+<p>When a game misses a frame, SteamVR can fill the gap by adjusting the last one to your new head position. This is called
+  async reprojection, and it needs priority over the game. On the Compile Driver tab, set GPU queue to High Priority, enter
+  your password and restart SteamVR. Intel Arc doesn't support this.</p>
