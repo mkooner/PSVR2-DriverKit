@@ -127,6 +127,24 @@ constexpr double kMaxReprojPx = 12.0;
 #endif
 constexpr double kMapRate = OVRN_RELOC_MAP_RATE;
 /*!
+ * Views already dealt with. A head that stays in one place keeps sending the same few pictures, and each one cost its
+ * SIFT and matching all session long, for points the map has or a search that had just failed (2026-12-11: 42% of a
+ * core without a saved map, 66% with one that doesn't match; 97% live on 2026-12-06). A view is a camera place and
+ * direction, the same within kViewM and kViewDeg:
+ * - the map takes kMapPerView pictures of each (points need two pictures 4 cm apart, the neighbouring views give more);
+ * - searched without finding the room kFailsPerView times, it is tried again every kRetryNs (the light changes, or
+ *   somebody moves);
+ * - once the room is recognised, kLocatedPerView pictures of a view refine the answer, more of the same don't.
+ */
+#ifndef OVRN_RELOC_MAP_PER_VIEW
+#define OVRN_RELOC_MAP_PER_VIEW 6
+#endif
+constexpr double kViewM = 0.10, kViewDeg = 10.0;
+constexpr int kMapPerView = OVRN_RELOC_MAP_PER_VIEW;
+constexpr int kFailsPerView = 3;
+constexpr int kLocatedPerView = 10;
+constexpr int64_t kRetryNs = 10LL * 1000 * 1000 * 1000;
+/*!
  * Pose B is the headset's own tracking frame, which restarts when the headset's tracking resets (the driver carries the
  * head pose over those, so games and the pose link's head side don't jump; pose B does). A step of B faster than a head
  * moves is a new frame: this session's map points and the pose link start over, or they mix the two frames. 2026-12-04
@@ -262,6 +280,14 @@ struct Key
 	M3 K;
 	std::vector<cv::Point2f> kp;
 	cv::Mat desc;
+};
+
+//! A camera place and direction this session has had pictures from (see kViewM).
+struct View
+{
+	M4 C; //!< camera -> session (pose B's) frame, of its first picture
+	int mapped = 0, failed = 0, located = 0;
+	int64_t failed_ns = 0; //!< the latest search from here that didn't locate it
 };
 
 //! One located packet: what's needed to refit with all of them.
@@ -425,6 +451,7 @@ private:
 	uint32_t m_prev_ts = 0;
 	int64_t m_last_map_ns = 0;
 	std::deque<Key> m_recent;
+	std::vector<View> m_views; //!< worker thread; this pose B frame's
 	std::vector<cv::Point3f> m_points; //!< this session's map, B frame
 	cv::Mat m_point_desc;              //!< CV_32F, one row a point
 	bool m_S_ok = false;
@@ -518,6 +545,7 @@ private:
 			m_points.clear();
 			m_point_desc.release();
 			m_recent.clear();
+			m_views.clear();
 			m_located.clear();
 			m_S_ok = false;
 			m_S_last_ok = false;
@@ -538,9 +566,14 @@ private:
 		if (!slow) {
 			return;
 		}
-		const bool querying = m_map_loaded && m_located.size() < kMaxLocated;
-		if (!querying && (p.host_ns - m_last_map_ns) < (int64_t)(1e9 / kMapRate)) {
-			return; // a background job: the map grows a couple of times a second
+		const M4 C_B = p.B * mount(p.cam);
+		View &view = view_of(C_B);
+		const bool querying = m_map_loaded && m_located.size() < kMaxLocated &&
+		                      (view.failed < kFailsPerView || p.host_ns - view.failed_ns >= kRetryNs) &&
+		                      (!m_have_answer || view.located < kLocatedPerView);
+		const bool mapping = m_points.size() < kMaxPoints && view.mapped < kMapPerView;
+		if (!querying && (!mapping || (p.host_ns - m_last_map_ns) < (int64_t)(1e9 / kMapRate))) {
+			return; // nothing new to see from here, or mapping only: a background job, a few times a second
 		}
 		m_last_map_ns = p.host_ns;
 		const cv::Mat img(kSide, kSide, CV_8UC1, (void *)p.img.data());
@@ -551,24 +584,62 @@ private:
 			root_sift(k.desc);
 		}
 		if (kps.size() < 20 || k.desc.empty()) {
+			// A bare wall or the dark: counted, or it would be looked at again and again.
+			view.mapped++;
+			view.failed++;
+			view.failed_ns = p.host_ns;
 			return;
 		}
 		for (const cv::KeyPoint &kp : kps) {
 			k.kp.push_back(kp.pt);
 		}
 		k.K = p.K;
-		const M4 C_B = p.B * mount(p.cam);
 		k.C = C_B;
 		if (querying) {
+			const size_t before = m_located.size();
 			locate(k, C_B);
+			if (m_located.size() > before) {
+				view.located++;
+				view.failed = 0;
+			} else {
+				view.failed++;
+				view.failed_ns = p.host_ns;
+			}
 		}
-		if (m_points.size() < kMaxPoints) {
-			triangulate(k);
+		if (!mapping) {
+			return;
 		}
+		view.mapped++;
+		triangulate(k);
 		m_recent.push_back(std::move(k));
 		while ((int)m_recent.size() > kRecent) {
 			m_recent.pop_front();
 		}
+	}
+
+	//! The view this camera pose belongs to: the nearest in direction among those within reach, or a new one.
+	View &
+	view_of(const M4 &C)
+	{
+		View *best = nullptr;
+		double best_deg = kViewDeg;
+		for (View &v : m_views) {
+			if (cv::norm(pos(v.C) - pos(C)) > kViewM) {
+				continue;
+			}
+			const double deg = angle_deg(rot(v.C).t() * rot(C));
+			if (deg <= best_deg) {
+				best_deg = deg;
+				best = &v;
+			}
+		}
+		if (best == nullptr) {
+			View v;
+			v.C = C;
+			m_views.push_back(v);
+			best = &m_views.back();
+		}
+		return *best;
 	}
 
 	//! @p b empty: against the matcher's trained set.
@@ -593,13 +664,15 @@ private:
 	void
 	triangulate(const Key &k)
 	{
+		// One search index of this picture for all the recent ones: it was built again for each (up to kRecent times).
 		cv::FlannBasedMatcher fm;
+		fm.add(std::vector<cv::Mat>{k.desc});
 		const M4 Wj = inv(k.C);
 		for (const Key &o : m_recent) {
 			if (cv::norm(pos(o.C) - pos(k.C)) < 0.04) {
 				continue;
 			}
-			const std::vector<cv::DMatch> ms = ratio_matches(fm, o.desc, k.desc, 0.75);
+			const std::vector<cv::DMatch> ms = ratio_matches(fm, o.desc, cv::Mat(), 0.75);
 			if (ms.size() < 15) {
 				continue;
 			}
