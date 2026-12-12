@@ -1,32 +1,42 @@
 <!--
-{"path": "about/", "title": "About PSVR2-DriverKit: Open-Source PS VR2 Linux Project", "description": "About PSVR2-DriverKit: an independent open-source project bringing the PlayStation VR2 to Linux, built on Monado, with credits, license and how to contribute.", "breadcrumb": "About"}
+{"path": "about/", "title": "About PSVR2-DriverKit: Open-Source PS VR2 Linux Project", "description": "About PSVR2-DriverKit: an independent open-source project bringing the PlayStation VR2 to Linux, built on Monado, with credits, license and how to contribute.", "breadcrumb": "About", "link": "About the project", "related": ["features/", "comparison/", "downloads/"]}
 -->
 <h1>About PSVR2-DriverKit</h1>
-<p class="lead">PSVR2-DriverKit is an independent, open-source project that brings the PlayStation VR2 to Linux as
-  native code, for both SteamVR and OpenXR.</p>
+<p class="lead">PSVR2-DriverKit is an independent open-source project that brings the PlayStation VR2 to Linux, based on
+  <a href="https://monado.freedesktop.org/">Monado</a>. It runs as native Linux code in both SteamVR and OpenXR.</p>
 
-<h2>Built on</h2>
+<h2>Built on the work of others</h2>
 <ul>
-  <li><a href="https://monado.freedesktop.org/">Monado</a> (BSL-1.0): the OpenXR runtime this project is built on, including the PS VR2 headset and Sense controller drivers it extends.</li>
-  <li><a href="https://github.com/alvr-org/ALVR">ALVR</a> (MIT): reference for the SteamVR driver's structure and the controller hand skeleton.</li>
-  <li><a href="https://github.com/BnuuySolutions/PSVR2Toolkit">PSVR2Toolkit</a> (MIT): reference for SteamVR's camera interfaces, the PS VR2 properties SteamVR expects, and eye tracking in SteamVR.</li>
-  <li>Mercury (Moshi Turner and Collabora, part of Monado): the hand tracker.</li>
-  <li><a href="https://github.com/wayvr-org/wayvr">WayVR</a> (GPL-3.0): the separate desktop overlay the driver can start.</li>
+  <li><a href="https://monado.freedesktop.org/">Monado</a> is the OpenXR runtime this project is built on, including the PS VR2
+    and Sense controller drivers it extends.</li>
+  <li><a href="https://github.com/alvr-org/ALVR">ALVR</a> was the reference for the structure of the SteamVR driver and the
+    controllers' hand skeleton.</li>
+  <li><a href="https://github.com/BnuuySolutions/PSVR2Toolkit">PSVR2Toolkit</a> was the reference for SteamVR's camera
+    interfaces, the PS VR2 properties SteamVR expects, and eye tracking in SteamVR.</li>
+  <li>Mercury, by Moshi Turner and Collabora, and Google's MediaPipe provide hand tracking.</li>
+  <li><a href="https://github.com/wayvr-org/wayvr">WayVR</a> is the separate desktop overlay the driver can start.</li>
 </ul>
-<p>How PSVR2-DriverKit relates to other PS VR2 Linux projects:
-  <a href="{{repo}}/blob/main/docs/PROJECT_COMPARISON.md">project comparison</a>.</p>
 
-<h2>Get involved</h2>
+<h2>Take part</h2>
 <ul>
-  <li><a href="{{repo}}/issues/new/choose">Report a bug (with your logs) or request a feature</a>.</li>
-  <li><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contribute</a>: test reports from AMD GPUs, KDE, Sway, Hyprland and X11 are especially welcome.</li>
-  <li><a href="{{repo}}/security/advisories/new">Report a security issue privately</a>.</li>
+  <li><a href="{{repo}}">Read the source code on GitHub</a>.</li>
+  <li><a href="{{repo}}/blob/main/CONTRIBUTING.md">Contribute code or test on your hardware</a>.</li>
+  <li><a href="{{repo}}/security/advisories/new">Report a security problem privately</a>.</li>
+</ul>
+
+<h2>License</h2>
+<p>The Boost Software License 1.0, like Monado. Parts from other projects keep their own licenses.</p>
+
+<h2>Photos</h2>
+<p>The headset and controller photos come from Wikimedia Commons, and we changed them to fit this website:</p>
+<ul>
+  <li><a href="https://commons.wikimedia.org/wiki/File:PSVR2_(Non-Stereoscopic).png">PSVR2 (Non-Stereoscopic)</a> by C.Suthorn,
+    <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>. Our home page picture combines the
+    headset from it with the controllers from the photo below, recoloured, and has the same license.</li>
+  <li><a href="https://commons.wikimedia.org/wiki/File:PlayStation_VR2.jpg">PlayStation VR2</a> by ArlindoPereira,
+    <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. Cropped, cut out and recoloured.</li>
 </ul>
 
 <h2>This website</h2>
-<p>Static pages with no cookies, analytics or tracking scripts. The source is in the repository's
-  <code>site/</code> folder.</p>
-
-<h2>Trademarks</h2>
-<p>PlayStation, PS VR2 and Sense are trademarks of Sony Interactive Entertainment; SteamVR is a trademark of Valve.
-  This project is independent and not affiliated with or endorsed by either.</p>
+<p>There are no cookies, analytics or tracking here. The text is set in Rubik, an open-source typeface under the
+  <a href="{{root}}assets/rubik-LICENSE.txt">SIL Open Font License</a>, and it's served from this site.</p>

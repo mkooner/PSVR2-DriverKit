@@ -1,0 +1,69 @@
+<!--
+{"path": "faq/", "title": "PSVR2 on Linux FAQ: SteamVR, Proton, GPUs and Controllers", "description": "Does PSVR2 work on Linux? Answers on SteamVR, Proton games, the PC adapter, NVIDIA, AMD and Intel GPUs, Wayland, controllers, eye tracking and passthrough.", "breadcrumb": "FAQ", "link": "Questions and answers", "faq": true, "related": ["installation/", "compatibility/", "comparison/", "troubleshooting/"]}
+-->
+<h1>PSVR2 on Linux: questions and answers</h1>
+<p class="lead">Short answers about using the PlayStation VR2 on a Linux PC with PSVR2-DriverKit.</p>
+
+<h2>Does PSVR2 work on Linux?</h2>
+<p>Yes. PSVR2-DriverKit runs the headset and both Sense controllers on Linux, with 6DoF tracking, in SteamVR and in OpenXR
+  apps. It's a native driver based on Monado, so nothing runs through Windows. See <a href="{{root}}features/">everything
+  that works</a>.</p>
+
+<h2>Do I need Sony's PS VR2 PC adapter?</h2>
+<p>Yes. The adapter connects the headset to your PC's DisplayPort and USB, and this driver is made for it.</p>
+
+<h2>Do I need Windows or Sony's app?</h2>
+<p>You don't need Windows. Sony's free PlayStation VR2 App on Steam is optional. If it's installed when you compile,
+  SteamVR shows the real Sense controller models.</p>
+
+<h2>Can I play SteamVR games with PSVR2 on Linux?</h2>
+<p>Yes. Once the driver is registered, Steam starts SteamVR with the PS VR2 like any other headset. See
+  <a href="{{root}}steamvr/">PSVR2 with SteamVR</a>.</p>
+
+<h2>Can I play Windows VR games through Proton?</h2>
+<p>Yes, if the game supports SteamVR or OpenXR. Start SteamVR first, then the game. UMU-Proton works best for VR.</p>
+
+<h2>Can I play PlayStation 5 games?</h2>
+<p>No. PS VR2 games made for the PS5 only run on the console. On a PC you play PC VR games, such as the ones on Steam.</p>
+
+<h2>Which graphics cards work?</h2>
+<p>NVIDIA and AMD cards work. Intel Arc works with limits: SteamVR can't fill in missed frames, and its camera view has to
+  stay off. See <a href="{{root}}compatibility/">compatibility</a>.</p>
+
+<h2>Which Linux distributions work?</h2>
+<p>The app installs its packages on distributions based on Arch, Debian, Ubuntu and Fedora. That includes CachyOS, Manjaro,
+  Linux Mint, Pop!_OS and Nobara.</p>
+
+<h2>Does PSVR2 work on Wayland?</h2>
+<p>Yes, on desktops that can lease the headset's display to SteamVR, such as GNOME, KDE Plasma and niri. See
+  <a href="{{root}}wayland/">Wayland and X11</a>.</p>
+
+<h2>Do the Sense controllers work on Linux?</h2>
+<p>Yes, with full 6DoF tracking, every button and stick, the touch and finger sensors, and vibration. They connect over
+  Bluetooth. See <a href="{{root}}controllers/">Sense controllers</a>.</p>
+
+<h2>Can I use my hands instead of the controllers?</h2>
+<p>Yes. Switch a controller off and the headset's cameras track that hand. A pinch is the trigger and a closed hand is the
+  grip. See <a href="{{root}}hand-tracking/">hand tracking</a>.</p>
+
+<h2>Does PSVR2 eye tracking work on Linux?</h2>
+<p>Yes, for SteamVR games and OpenXR apps that use it. There's no personal calibration yet, so it can be a few degrees off.
+  See <a href="{{root}}eye-tracking/">eye tracking</a>.</p>
+
+<h2>Is there passthrough?</h2>
+<p>Yes. Press the button under the visor to see your room. The cameras are black and white, and an experimental option
+  colours them in mixed reality games. See <a href="{{root}}passthrough/">passthrough</a>.</p>
+
+<h2>Can I run the headset at 120 Hz?</h2>
+<p>Yes. Choose 119.88 Hz under Display refresh in Settings, and turn on Direct mode. The default is 89.91 Hz, which is
+  easier on your graphics card.</p>
+
+<h2>Can I use PSVR2 without SteamVR?</h2>
+<p>Yes. Native Linux OpenXR apps run directly on Monado, which comes with the driver. See
+  <a href="{{root}}openxr/">OpenXR without SteamVR</a>.</p>
+
+<h2>Is PSVR2-DriverKit free?</h2>
+<p>Yes. It's open source under the Boost Software License 1.0, the same license as Monado.</p>
+
+<h2>Is there a Windows version?</h2>
+<p>No. PSVR2-DriverKit is for Linux only.</p>

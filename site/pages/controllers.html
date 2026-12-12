@@ -1,30 +1,51 @@
 <!--
-{"path": "controllers/", "title": "PSVR2 Sense Controllers on Linux: 6DoF, Inputs and Haptics", "description": "PlayStation VR2 Sense controllers on Linux: Bluetooth pairing, 6DoF LED tracking, every button and touch sensor, haptics and SteamVR bindings for older games.", "breadcrumb": "Sense controllers"}
+{"path": "controllers/", "title": "PSVR2 Sense Controllers on Linux: 6DoF, Inputs and Haptics", "description": "PlayStation VR2 Sense controllers on Linux: Bluetooth pairing, 6DoF LED tracking, every button and touch sensor, haptics and SteamVR bindings for older games.", "breadcrumb": "Sense controllers", "related": ["hand-tracking/", "steamvr/", "wayland/", "troubleshooting/"]}
 -->
 <h1>PSVR2 Sense controllers on Linux</h1>
-<p class="lead">Full 6DoF tracking, every input and haptics, in SteamVR and in OpenXR apps.</p>
+<p class="lead">The Sense controllers work with full 6DoF tracking, every input and vibration, in SteamVR games and OpenXR
+  apps.</p>
 
-<h2>Pairing</h2>
+<h2>Pair them over Bluetooth</h2>
 <ol class="steps">
-  <li>Hold <strong>Create + PS</strong> until the light flashes.</li>
-  <li>Pair it in your Bluetooth settings.</li>
-  <li>Repeat with the other controller. Later, pressing PS reconnects it.</li>
+  <li>Hold <strong>Create</strong> and <strong>PS</strong> together on one controller until its light flashes.</li>
+  <li>Open your desktop's Bluetooth settings and pair the controller.</li>
+  <li>Do the same with the other controller.</li>
 </ol>
+<p>You only pair once. After that, press PS to connect a controller, before or after you start SteamVR. If the controllers
+  were paired with a PS5, pair them with your PC again.</p>
 
-<h2>Tracking <span class="status stable">Stable</span></h2>
-<p>The headset's cameras see the controllers' LEDs; the driver identifies each one by its blink pattern and fuses the
-  camera positions with the controllers' motion sensors. Hold the controllers in view for about 5 seconds after
-  starting. Very bright sunlight interrupts tracking.</p>
+<h2>How the tracking works</h2>
+<p>Each controller has a ring of infrared lights. The headset's four cameras look for them, and the driver works out where the
+  controller is from the lights it sees. Motion sensors inside the controller fill in the fast movements between pictures.</p>
+<figure>
+  <div class="dark-panel device">
+    <img src="{{root}}assets/sense-controllers.webp" width="1100" height="516" alt="Both PS VR2 Sense controllers, with dots showing where their tracking lights sit around the rings">
+    <svg class="lights" viewBox="0 0 1100 516" aria-hidden="true"><circle class="led" style="--n:0" cx="50" cy="208" r="8"/><circle class="led" style="--n:1" cx="104" cy="163" r="8"/><circle class="led" style="--n:2" cx="181" cy="139" r="8"/><circle class="led" style="--n:3" cx="267" cy="136" r="8"/><circle class="led" style="--n:4" cx="350" cy="157" r="8"/><circle class="led" style="--n:5" cx="420" cy="200" r="8"/><circle class="led" style="--n:6" cx="474" cy="257" r="8"/><circle class="led" style="--n:7" cx="504" cy="329" r="8"/><circle class="led" style="--n:8" cx="494" cy="399" r="8"/><circle class="led" style="--n:9" cx="598" cy="399" r="8"/><circle class="led" style="--n:10" cx="590" cy="329" r="8"/><circle class="led" style="--n:11" cx="626" cy="257" r="8"/><circle class="led" style="--n:12" cx="682" cy="197" r="8"/><circle class="led" style="--n:13" cx="756" cy="160" r="8"/><circle class="led" style="--n:14" cx="842" cy="141" r="8"/><circle class="led" style="--n:15" cx="927" cy="142" r="8"/><circle class="led" style="--n:16" cx="1004" cy="167" r="8"/><circle class="led" style="--n:17" cx="1051" cy="220" r="8"/></svg>
+  </div>
+  <figcaption>The lights are infrared, so you can't see them. The dots show roughly where they are.
+    <span class="credit">Photo: <a href="https://commons.wikimedia.org/wiki/User:ArlindoPereira">ArlindoPereira</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, <a href="https://commons.wikimedia.org/wiki/File:PlayStation_VR2.jpg">Wikimedia Commons</a>. Cut out and recoloured.</span></figcaption>
+</figure>
 
-<h2>Inputs and haptics <span class="status stable">Stable</span></h2>
+<h2>Get the best tracking</h2>
 <ul>
-  <li>Cross, Circle, Square, Triangle, Create, Options, PS; sticks with click; L1/R1; L2/R2.</li>
-  <li>Capacitive touch on triggers, grips, sticks and face buttons; finger-distance sensors.</li>
-  <li>Vibration.</li>
-  <li>A finger skeleton for SteamVR games that animate hands.</li>
+  <li>Hold both controllers in front of you for about 5 seconds after starting.</li>
+  <li>Keep them about 25 cm or more from the headset, so the cameras see enough lights.</li>
+  <li>Avoid bright sunlight, which hides the lights from the cameras.</li>
+  <li>Keep them charged. The app shows their battery level.</li>
 </ul>
 
-<h2>Bindings</h2>
-<p>SteamVR gets PS VR2 input profiles; the PS button opens the dashboard. Games without SteamVR Input see Oculus
-  Touch controllers by default; DriverKit → Settings switches to Vive, Index or the native PS VR2 layout.</p>
-<p>Technical details: <a href="{{repo}}/blob/main/docs/psvr2-sense-controllers.md">controller documentation</a>.</p>
+<h2>Buttons, sticks and sensors</h2>
+<ul>
+  <li>Cross, Circle, Square and Triangle, Create, Options and PS.</li>
+  <li>Both sticks, including clicking them, and L1, R1, L2 and R2.</li>
+  <li>Touch on the triggers, grips, sticks and face buttons.</li>
+  <li>Finger-distance sensors, which move the fingers in games that show hands.</li>
+  <li>Vibration.</li>
+</ul>
+
+<h2>Which controller do games see?</h2>
+<p>Games with SteamVR Input get PS VR2 bindings, and the PS button opens the dashboard. Older games see Oculus Touch
+  controllers, so their button prompts may show those. In Settings, Legacy games' controllers switches between Touch, Vive,
+  Index and the PS VR2's own layout.</p>
+<p>To see the real Sense controllers in SteamVR, install Sony's free PlayStation VR2 App on Steam before you compile the
+  driver.</p>

@@ -1,54 +1,45 @@
 <!--
-{"path": "hand-tracking/", "title": "PSVR2 Hand Tracking on Linux: Bare Hands in SteamVR", "description": "Bare-hand tracking for the PlayStation VR2 on Linux: the headset's cameras, Mercury and MediaPipe, finger gestures as controller inputs in SteamVR.", "breadcrumb": "Hand tracking"}
+{"path": "hand-tracking/", "title": "PSVR2 Hand Tracking on Linux: Bare Hands in SteamVR", "description": "Bare-hand tracking for the PlayStation VR2 on Linux: the headset's cameras, Mercury and MediaPipe, finger gestures as controller inputs in SteamVR.", "breadcrumb": "Hand tracking", "related": ["controllers/", "steamvr/", "compatibility/"]}
 -->
 <h1>PSVR2 hand tracking on Linux</h1>
-<p class="lead">PSVR2-DriverKit can track your bare hands with the headset's own cameras, no controllers needed.
-  It's on by default in SteamVR whenever a Sense controller is off, and works best in a clear area without background clutter or noise.</p>
+<p class="lead">Put a Sense controller down and the headset's cameras track your bare hand instead. It's on by default in
+  SteamVR.</p>
 
+<h2>Use your hands in SteamVR</h2>
+<ol class="steps">
+  <li>Start SteamVR without turning the controllers on, or switch one off while you play.</li>
+  <li>Hold your hands in front of the headset until they appear.</li>
+  <li>Press the button under the visor to open the dashboard, and pinch to click.</li>
+</ol>
+<p>Turn a controller on and it takes over from that hand.</p>
+
+<h2>Gestures</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>Runtime</th><th>What you get</th><th>Status</th></tr></thead>
+  <thead><tr><th>Your hand</th><th>What the game gets</th></tr></thead>
   <tbody>
-    <tr><td>SteamVR</td><td>A tracked hand with fingers, and finger gestures as controller inputs</td><td><span class="status stable">Works, on by default</span></td></tr>
-    <tr><td>OpenXR (Monado)</td><td>Bare-hand tracking in a driver compiled with it</td><td><span class="status stable">Works</span></td></tr>
+    <tr><th scope="row">Pinch thumb and index finger</th><td>Trigger</td></tr>
+    <tr><th scope="row">Thumb on the middle, ring or little finger</th><td>Trigger</td></tr>
+    <tr><th scope="row">Close your hand</th><td>Grip</td></tr>
   </tbody>
 </table></div>
+<p>Hands have no sticks, so games that need a stick to walk still need the controllers.</p>
+
+<h2>Get the best tracking</h2>
+<ul>
+  <li>Stand in a clear, well-lit space with a plain background. Shelves, cables and plants can look like fingers to the
+    cameras.</li>
+  <li>Keep other people and moving things out of view.</li>
+  <li>Keep your hands apart, and move them steadily. Very fast movements can lose them.</li>
+</ul>
+
+<h2>What you need</h2>
+<p>A driver compiled with hand tracking, which is the default. It needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an
+  Arch-based system. On older systems the driver is built without it.</p>
+
+<h2>Turn it off</h2>
+<p>Hand tracking uses several processor cores while it runs. If your PC struggles, or you only use the controllers, turn off
+  <strong>Hand tracking</strong> in Settings.</p>
 
 <h2>How it works</h2>
-<p>The headset's tracking cameras see your hands. Monado's <strong>Mercury</strong> hand tracker finds them, and
-  <strong>MediaPipe's hand model</strong> (Google, Apache 2.0) estimates the joints of each finger. A hand is tracked
-  while its Sense controller is switched off; turn the controller on and it takes over again.</p>
-
-<h2>Gestures in SteamVR games</h2>
-<ul>
-  <li><strong>Pinch</strong> (thumb and index finger): the trigger.</li>
-  <li><strong>Closed hand</strong>: the grip.</li>
-  <li><strong>Thumb on the middle, ring or little finger</strong>: the trigger too.</li>
-  <li><strong>The headset's button</strong> opens the SteamVR dashboard; there, the index pinch clicks.</li>
-</ul>
-
-<h2>Turning it on or off</h2>
-<p>It's on by default in SteamVR. DriverKit's <strong>Settings</strong> tab has a <strong>Hand tracking</strong>
-  switch to turn it off. Hand tracking uses several CPU cores while it runs.</p>
-
-<h2>Requirements</h2>
-<ul>
-  <li>A driver <strong>compiled with hand tracking</strong>: the default on DriverKit's Compile Driver tab
-    (<strong>Compile Hand Tracking</strong>).</li>
-  <li><strong>OpenCV and onnxruntime</strong>, which <strong>Install dependencies</strong> adds. Distributions with an
-    onnxruntime package: Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an Arch-based system. Without it (Ubuntu
-    24.04, for example) the driver is built without hand tracking, and Compile Driver's output says so.</li>
-</ul>
-<p>See the <a href="{{root}}installation/">installation guide</a> for compiling, and
-  <a href="{{root}}compatibility/">compatibility</a> for distributions.</p>
-
-<h2>Limitations</h2>
-<ul>
-  <li><strong>Background clutter and noise:</strong> clutter (shelves, cables, plants, busy patterns) behind or around
-    your hands can be mistaken for fingers or hide where a hand ends, and noise (people or things moving behind you,
-    flickering lights, a dim room's grainy camera picture) confuses it too. Use a clear, well-lit area with a plain
-    background for the best results.</li>
-  <li>Hands can be lost in fast movements, at the edges of the cameras' view, or when they overlap.</li>
-  <li>Not tested together with camera passthrough on Monado.</li>
-</ul>
-<p>Related: <a href="{{root}}controllers/">Sense controllers</a> (including the finger skeleton from the controllers'
-  own touch sensors), <a href="{{root}}steamvr/">SteamVR</a>, <a href="{{root}}openxr/">OpenXR</a>.</p>
+<p>Monado's Mercury tracker finds your hands in the camera pictures, and Google's MediaPipe hand model works out where each
+  finger joint is. Everything runs on your own PC, and no pictures leave it.</p>

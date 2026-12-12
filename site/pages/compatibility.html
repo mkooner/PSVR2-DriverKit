@@ -1,47 +1,77 @@
 <!--
-{"path": "compatibility/", "title": "PSVR2 Linux Compatibility: GPUs, Desktops and Distributions", "description": "Which GPUs, desktops and Linux distributions work with PSVR2-DriverKit, what has been tested, and which features work in SteamVR and OpenXR.", "breadcrumb": "Compatibility"}
+{"path": "compatibility/", "title": "PSVR2 Linux Compatibility: GPUs, Desktops and Distributions", "description": "Which graphics cards, desktops and Linux distributions work with the PSVR2: NVIDIA, AMD and Intel Arc, GNOME, KDE Plasma and niri, Arch, Ubuntu and Fedora.", "breadcrumb": "Compatibility", "related": ["installation/", "features/", "wayland/", "troubleshooting/"]}
 -->
 <h1>PSVR2 Linux compatibility</h1>
-<p class="lead">"Tested" means someone ran it and sent logs. "Expected" means it should work, but nobody has reported
-  it yet. Reports are welcome.</p>
+<p class="lead">What you need to use the PlayStation VR2 on Linux, and which graphics cards, desktops and distributions work
+  with PSVR2-DriverKit.</p>
 
-<h2>Hardware</h2>
+<h2>What you need</h2>
 <ul>
-  <li>PlayStation VR2 headset with <strong>Sony's PS VR2 PC adapter</strong> (required).</li>
-  <li>PS VR2 Sense controllers over Bluetooth.</li>
+  <li>A PlayStation VR2 headset with its two Sense controllers.</li>
+  <li>Sony's PS VR2 PC adapter.</li>
+  <li>A 64-bit (x86_64) Linux PC with a free DisplayPort output on the graphics card, and a free USB port.</li>
+  <li>Bluetooth, built in or from a USB adapter.</li>
+  <li>Steam from your distribution's own packages, with SteamVR installed. OpenXR apps can also run without SteamVR.</li>
 </ul>
 
-<h2>GPUs</h2>
+<h2>Graphics cards</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>GPU</th><th>Status</th><th>Notes</th></tr></thead>
+  <thead><tr><th>Graphics card</th><th>Status</th><th>Good to know</th></tr></thead>
   <tbody>
-    <tr><td>NVIDIA</td><td><span class="status stable">Tested</span></td><td>RTX 5080, proprietary driver.</td></tr>
-    <tr><td>AMD</td><td><span class="status part">Expected</span></td><td>No session reported yet.</td></tr>
-    <tr><td>Intel Arc</td><td><span class="status exp">Runs, with limits</span></td><td>A750 (xe and i915): no async reprojection; Room View can crash SteamVR's compositor.</td></tr>
+    <tr><th scope="row">NVIDIA GeForce</th><td><span class="status stable">Works</span></td><td>RTX 4070 and RTX 5080 tested, with NVIDIA's open kernel module.</td></tr>
+    <tr><th scope="row">AMD Radeon</th><td><span class="status stable">Works</span></td><td>RX 6800 and RX 9070 XT, with Mesa.</td></tr>
+    <tr><th scope="row">Intel Arc</th><td><span class="status exp">Works, with limits</span></td><td>A750 and A770. SteamVR can't fill in missed frames, and Headset cameras in SteamVR has to be <code>off</code>.</td></tr>
+  </tbody>
+</table></div>
+<p>The PS VR2 has a 2000 × 2040 panel for each eye, so VR games are demanding. On a slower card, lower Render size per eye in
+  Settings from its default of 140%.</p>
+
+<h2>Desktops</h2>
+<p>SteamVR borrows the headset's display from your desktop. On Wayland, the desktop has to support DRM leasing.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Desktop</th><th>Status</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">GNOME on Wayland</th><td><span class="status stable">Works</span></td></tr>
+    <tr><th scope="row">KDE Plasma on Wayland</th><td><span class="status stable">Works</span></td></tr>
+    <tr><th scope="row">niri</th><td><span class="status stable">Works</span></td></tr>
+    <tr><th scope="row">Sway, Hyprland and other wlroots desktops</th><td><span class="status part">Should work, untested</span></td></tr>
+    <tr><th scope="row">X11</th><td><span class="status part">Should work, untested</span></td></tr>
+    <tr><th scope="row">Wayland desktops without DRM leasing</th><td><span class="status no">Can't work</span></td></tr>
   </tbody>
 </table></div>
 
-<h2>Desktops and distributions</h2>
+<h2>Distributions</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th></th><th>Status</th></tr></thead>
+  <thead><tr><th>Distribution</th><th>Packages</th><th>Hand tracking</th></tr></thead>
   <tbody>
-    <tr><td>GNOME Wayland</td><td><span class="status stable">Tested</span></td></tr>
-    <tr><td>KDE Plasma, Sway, Hyprland, X11</td><td><span class="status part">Expected</span></td></tr>
-    <tr><td>Arch-, Debian-, Fedora-based (automatic package install)</td><td>CachyOS tested</td></tr>
-    <tr><td>Steam from Flatpak or Snap</td><td><span class="status no">Not supported</span></td></tr>
+    <tr><th scope="row">Arch, CachyOS, Manjaro, EndeavourOS</th><td>Installed for you with pacman</td><td>Yes</td></tr>
+    <tr><th scope="row">Fedora, Nobara</th><td>Installed for you with dnf</td><td>Fedora 43 or newer</td></tr>
+    <tr><th scope="row">Ubuntu, Linux Mint, Pop!_OS</th><td>Installed for you with apt</td><td>Ubuntu 25.04 or newer</td></tr>
+    <tr><th scope="row">Debian</th><td>Installed for you with apt</td><td>Debian 13 or newer</td></tr>
+    <tr><th scope="row">Other distributions</th><td>Install them yourself</td><td>Needs OpenCV and onnxruntime</td></tr>
+  </tbody>
+</table></div>
+<p>CachyOS, Fedora and Bazzite have been used. On older releases the driver is built without hand tracking, and everything
+  else works.</p>
+
+<h2>SteamVR and OpenXR features</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Feature</th><th>SteamVR</th><th>OpenXR on Monado</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Headset and controller 6DoF</th><td>Yes</td><td>Yes</td></tr>
+    <tr><th scope="row">All inputs and vibration</th><td>Yes</td><td>Yes</td></tr>
+    <tr><th scope="row">Eye tracking</th><td>Yes</td><td>Yes</td></tr>
+    <tr><th scope="row">Hand tracking</th><td>Yes</td><td>Yes</td></tr>
+    <tr><th scope="row">Passthrough</th><td>Room View and wall camera</td><td>Behind WayVR or over a game</td></tr>
+    <tr><th scope="row">Room setup in the headset</th><td>Yes</td><td>No</td></tr>
+    <tr><th scope="row">Desktop in VR with WayVR</th><td>Yes</td><td>Yes</td></tr>
+    <tr><th scope="row">Windows games through Proton</th><td>Yes</td><td>No</td></tr>
   </tbody>
 </table></div>
 
-<h2>Features by runtime</h2>
-<div class="table-wrap"><table>
-  <thead><tr><th>Feature</th><th>SteamVR</th><th>OpenXR (Monado)</th></tr></thead>
-  <tbody>
-    <tr><td>Headset and controller 6DoF, inputs, haptics</td><td>Yes</td><td>Yes</td></tr>
-    <tr><td>Eye tracking</td><td>Yes</td><td>Yes</td></tr>
-    <tr><td>Room View, room setup</td><td>Yes</td><td>No</td></tr>
-    <tr><td>Camera passthrough with WayVR</td><td>No</td><td>Yes</td></tr>
-    <tr><td>Bare-hand tracking</td><td>Yes</td><td>Yes</td></tr>
-    <tr><td>Desktop in VR via WayVR</td><td>Yes</td><td>Yes</td></tr>
-  </tbody>
-</table></div>
-<p>Doesn't work on your setup? <a href="{{repo}}/issues/new?template=bug_report.yml">Send a bug report</a> with your logs.</p>
+<h2>What isn't supported</h2>
+<ul>
+  <li>Steam from Flatpak or Snap.</li>
+  <li>Windows.</li>
+  <li>The first PlayStation VR for the PS4.</li>
+</ul>
