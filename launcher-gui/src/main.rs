@@ -3102,28 +3102,39 @@ impl Launcher {
             });
             ui.label(egui::RichText::new(format!("Settings file: {}", file.display())).color(theme::SLATE).size(12.0));
             ui.add_space(8.0);
-            // SteamVR's high-priority GPU queue: only granted when the user presses the button (never by default).
+            // The GPU queue SteamVR's compositor may use: CAP_SYS_NICE on its launcher, changed only when the user presses
+            // a button (never by default). Games aren't affected.
             let launcher = compositor_launcher(&self.cfg.steam_root, &self.cfg.steamvr_dir);
             if self.high_priority.is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(5)) {
                 self.high_priority = Some((Instant::now(), high_priority_state(&launcher)));
             }
             let state = self.high_priority.map(|(_, s)| s).unwrap_or(None);
-            let (text, color) = match state {
-                Some(true) => ("High-priority GPU queue: allowed (async reprojection works)", theme::LIT),
-                Some(false) => ("High-priority GPU queue: not allowed (no reprojection: missed frames flicker)", theme::FAULT),
-                None => ("High-priority GPU queue: unknown (getcap isn't installed, or SteamVR wasn't found)", theme::SLATE),
-            };
-            ui.label(egui::RichText::new(text).font(theme::bold(14.0)).color(color));
-            if ui
-                .add_enabled(state == Some(false), egui::Button::new("Allow high priority"))
-                .on_hover_text("SteamVR's own setup step: gives its compositor launcher the CAP_SYS_NICE capability, so SteamVR can render on a high-priority GPU queue and reproject frames a game misses (without it they show as a bright/dark flicker). Asks for your password. A SteamVR update can undo it; press it again then.")
-                .on_disabled_hover_text(if state == Some(true) { "Already allowed." } else { "Can't check: install getcap (Install dependencies) or set SteamVR's folder in Settings." })
-                .clicked()
-            {
-                self.message = match Command::new("pkexec").args(["setcap", "CAP_SYS_NICE=eip"]).arg(&launcher).status() {
+            let mut wanted = None;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("GPU queue:").font(theme::bold(14.0)));
+                for (high, name, about) in [
+                    (true, "High Priority", "SteamVR's own setup step: gives its compositor launcher the CAP_SYS_NICE capability, so SteamVR can render ahead of the game and reproject frames a game misses (without it they can show as a bright/dark flicker). Only SteamVR's compositor gets it, not games. Asks for your password. A SteamVR update can undo it; press it again then."),
+                    (false, "Regular Priority", "Takes the CAP_SYS_NICE capability away from SteamVR's compositor launcher again: SteamVR renders at the same priority as games, without reprojection, so frames a game misses can flicker. Asks for your password."),
+                ] {
+                    if ui
+                        .add_enabled(state == Some(!high), egui::Button::new(name).selected(state == Some(high)))
+                        .on_hover_text(about)
+                        .on_disabled_hover_text(if state.is_some() { "In use now." } else { "Can't check: install getcap (Install dependencies) or set SteamVR's folder in Settings." })
+                        .clicked()
+                    {
+                        wanted = Some(high);
+                    }
+                }
+                if state.is_none() {
+                    ui.label(egui::RichText::new("unknown").color(theme::SLATE));
+                }
+            });
+            if let Some(high) = wanted {
+                let change = if high { "CAP_SYS_NICE=eip" } else { "-r" };
+                self.message = match Command::new("pkexec").args(["setcap", change]).arg(&launcher).status() {
                     Ok(s) if s.success() => {
                         self.high_priority = None; // check again now
-                        "SteamVR may now use a high-priority GPU queue. Restart SteamVR.".to_string()
+                        format!("GPU queue: {} for SteamVR's compositor. Restart SteamVR.", if high { "High Priority" } else { "Regular Priority" })
                     }
                     Ok(s) if matches!(s.code(), Some(126) | Some(127)) => "Not changed: the password wasn't given.".to_string(),
                     Ok(s) => format!("setcap failed ({s}): is libcap installed (Install dependencies)?"),
