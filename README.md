@@ -108,8 +108,8 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 
 ### PSVR2-DriverKit app
 - **Compile Driver tab:** installs the build packages, downloads this repository and builds everything into one
-  folder. It can also register the driver with SteamVR, turn on SteamVR's camera features, and allow SteamVR's
-  high-priority GPU queue.
+  folder. It can also register the driver with SteamVR, turn on SteamVR's camera features, and set SteamVR's
+  GPU queue priority.
 - **Launcher tab:** start and stop SteamVR with the driver; set the play area; start monado-service and launch
   OpenXR apps.
 - **Settings tab:** driver options.
@@ -207,7 +207,7 @@ the [SteamVR page](docs/psvr2-steamvr-linux.md#settings-worth-knowing).
 - **Headset's function button:** Room View.
 - **Windows games through Proton:** start SteamVR first; [UMU-Proton](https://github.com/Open-Wine-Components/umu-proton)
   works best for VR.
-- **Async reprojection:** DriverKit → Compile Driver → SteamVR features → **Allow high priority** (your choice; not
+- **Async reprojection:** DriverKit → Compile Driver → SteamVR features → **GPU queue: High Priority** (your choice; not
   done by default).
 
 Details: [docs/psvr2-steamvr-linux.md](docs/psvr2-steamvr-linux.md).
