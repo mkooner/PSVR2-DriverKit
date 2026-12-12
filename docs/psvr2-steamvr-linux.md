@@ -51,8 +51,8 @@ Proton games that support OpenVR or OpenXR through SteamVR run as usual. For the
 
 ## Limitations
 
-- **Async reprojection** needs SteamVR's compositor to get a high-priority GPU queue: use DriverKit's Allow high
-  priority. It isn't available on Intel Arc GPUs, so late frames there are shown again unreprojected.
+- **Async reprojection** needs SteamVR's compositor to get a high-priority GPU queue: set DriverKit's
+  GPU queue to High Priority. It isn't available on Intel Arc GPUs, so late frames there are shown again unreprojected.
 - **SteamVR's own Desktop panel** in the dashboard is blank on Wayland
   ([SteamVR bug](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/693)); see [Wayland](psvr2-wayland.md).
 - The headset's own tracking resets once in the first 10–30 s, and the controllers take about 5 s to start tracking.

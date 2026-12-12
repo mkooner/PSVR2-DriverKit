@@ -4,8 +4,8 @@ Thank you for helping bring the PlayStation VR2 to Linux. You can help in many w
 
 ## Test reports
 
-The most valuable contribution right now is a test session on hardware we haven't seen yet: AMD GPUs, KDE Plasma,
-Sway, Hyprland, X11, other distributions.
+The most valuable contribution right now is a test session on a setup we haven't seen yet: Sway, Hyprland, X11 and
+other graphics cards and distributions.
 
 1. Start SteamVR from DriverKit → Launcher → **Start SteamVR** (or `kit/launch-steamvr.sh`).
 2. Use the headset for a few minutes, then quit SteamVR.

@@ -1,7 +1,6 @@
 # PSVR2 Linux compatibility: hardware, GPUs, distributions and features
 
-What PSVR2-DriverKit supports and what has actually been tested. "Tested" means a session by the maintainer or a
-player who sent logs; "expected" means it should work but nobody has confirmed it yet.
+What PSVR2-DriverKit supports. "Works" means people use it; "expected" means it should work but hasn't been tried yet.
 
 Repository: <https://github.com/mkooner/PSVR2-DriverKit> · Doesn't work on yours?
 [Bug report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml)
@@ -19,24 +18,26 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit> · Doesn't work on your
 
 | GPU | Status |
 |---|---|
-| NVIDIA (proprietary driver) | Tested (RTX 5080): everything works |
-| AMD (Mesa RADV) | Expected; no session reported to us yet |
-| Intel Arc (Mesa ANV) | Tested (A750, xe and i915): runs; **no async reprojection**; Room View can crash SteamVR's compositor, so set Headset cameras to `off` |
+| NVIDIA | Works (RTX 4070 and RTX 5080, open kernel module) |
+| AMD (Mesa RADV) | Works (RX 6800 and RX 9070 XT) |
+| Intel Arc (Mesa ANV) | Works with limits (A750 and A770): **no async reprojection**; Room View can crash SteamVR's compositor, so set Headset cameras to `off` |
 
 ## Desktops
 
 | Desktop | Status |
 |---|---|
-| GNOME Wayland (Shell 51) | Tested |
-| KDE Plasma Wayland, Sway, Hyprland | Expected (DRM leasing); untested by us |
-| X11 | Expected; untested by us |
+| GNOME Wayland | Works |
+| KDE Plasma Wayland | Works |
+| niri | Works |
+| Sway, Hyprland | Expected (DRM leasing); untested |
+| X11 | Expected; untested |
 
 See [Wayland](psvr2-wayland.md).
 
 ## Distributions
 
 `install-deps.sh` installs packages on Arch-based (pacman), Debian-based (apt) and Fedora-based (dnf) systems.
-Tested: CachyOS (Arch-based). Hand tracking needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an
+Used on CachyOS, Fedora and Bazzite. Hand tracking needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an
 Arch-based system (onnxruntime packages).
 
 ## Features

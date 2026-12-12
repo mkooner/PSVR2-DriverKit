@@ -32,7 +32,7 @@ The pre-flight list stops with one of these:
 
 - SteamVR needs a **high-priority GPU queue** for async reprojection. In the pre-flight list,
   `[??] SteamVR may not use a high-priority GPU queue` means it's missing. Press DriverKit → Compile Driver tab →
-  SteamVR features → **Allow high priority**.
+  SteamVR features → **GPU queue: High Priority**.
 - **Intel Arc:** SteamVR can't get async reprojection with Intel's Linux drivers. With `xe` the priority is refused;
   with `i915` there's no separate compute queue. Lower the game's settings or the render size, so frames arrive on
   time.
