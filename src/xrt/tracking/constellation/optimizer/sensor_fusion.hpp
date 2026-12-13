@@ -55,11 +55,13 @@ static constexpr uint32_t kSlidingWindowSize = 3;
 static constexpr uint32_t kImuBufferSize = 5000;
 
 /*!
- * The most IMU samples we ever expect to find between two keyframes. At a 1KHz IMU and a keyframe every few tens of
- * milliseconds the real count is well under a hundred, so this is generous headroom rather than a tight bound. Sizing
- * the staging buffer off this instead of `kImuBufferSize` keeps it small enough to sit on the stack.
+ * The most IMU samples between two keyframes. Usually well under a hundred, but a device out of the cameras' sight has
+ * none: up to kMaxTimeBetweenKeyframesSeconds (5 s) the window goes on across such a gap, so this has to cover it. A PS
+ * VR2 controller sends about 370 a second. With 512 a gap over 1.4 s was left out of the solve: the keyframe after it
+ * had nothing to hold its velocity and IMU biases, and the fused rotation went from 2 to 46 deg off within a second
+ * with every camera pose within 3 deg (replay, 2026-12-13). Well below `kImuBufferSize`, as it sits on the stack.
  */
-static constexpr uint32_t kMaxImuSamplesPerKeyframe = 512;
+static constexpr uint32_t kMaxImuSamplesPerKeyframe = 2048;
 
 /*!
  * How many newer keyframes have to pile up before a keyframe gets sealed and marginalized.
