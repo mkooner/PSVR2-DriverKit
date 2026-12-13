@@ -523,11 +523,14 @@ correspondence_search_judge_pose(struct correspondence_search *cs,
 	}
 
 	/*
-	 * Keep a candidate off the predicted position that fits well and has the LEDs a with-prior match needs, turned
-	 * down only for the without-prior count: the search's end may still take it (cs_unique_rotation).
+	 * Keep a candidate off the prediction that fits well and has the LEDs a with-prior match needs, turned down only
+	 * for the without-prior count: the search's end may still take it (cs_unique_rotation, cs_pick_clear_fit).
 	 */
+	const int off_prior_flags = debug_get_bool_option_constellation_fit_by_angle()
+	                                ? (POSE_MATCH_POSITION | POSE_MATCH_ORIENT)
+	                                : POSE_MATCH_POSITION;
 	if ((mi->search_flags & CS_FLAG_HAVE_POSE_PRIOR) && POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD) &&
-	    POSE_HAS_FLAGS(&score, POSE_MATCH_DEGENERATE) && !POSE_HAS_FLAGS(&score, POSE_MATCH_POSITION) &&
+	    POSE_HAS_FLAGS(&score, POSE_MATCH_DEGENERATE) && !POSE_HAS_FLAGS(&score, off_prior_flags) &&
 	    score.matched_blobs >= leds->match_parameters.min_leds_for_correspondence_search_with_prior) {
 		if (mi->num_rot_cands < CS_MAX_ROT_CANDS) {
 			mi->rot_cands[mi->num_rot_cands++] =
@@ -1038,6 +1041,15 @@ generate_led_match_candidates(struct correspondence_search *cs,
 #define CS_UNIQUE_DISTINCT_DEG 5.0f
 #define CS_UNIQUE_DISTINCT_M 0.05f
 
+static bool
+cs_poses_distinct(const struct xrt_pose *a, const struct xrt_pose *b)
+{
+	struct xrt_quat d;
+	math_quat_unrotate(&a->orientation, &b->orientation, &d);
+	const float ang = 2.0f * acosf(fminf(1.0f, fabsf(d.w))) * (float)(180.0 / M_PI);
+	return ang > CS_UNIQUE_DISTINCT_DEG || m_vec3_len(m_vec3_sub(a->position, b->position)) > CS_UNIQUE_DISTINCT_M;
+}
+
 //! The candidate nearest the predicted rotation, or -1: none near enough, or another distinct one within @p margin_deg.
 static int
 cs_pick_by_rotation(struct correspondence_search *cs, const struct cs_rot_cand *cands, int num, float margin_deg)
@@ -1057,12 +1069,51 @@ cs_pick_by_rotation(struct correspondence_search *cs, const struct cs_rot_cand *
 			continue;
 		}
 		const struct xrt_pose *o = &cands[i].pose;
-		struct xrt_quat d;
-		math_quat_unrotate(&o->orientation, &b->orientation, &d);
-		const float ang = 2.0f * acosf(fminf(1.0f, fabsf(d.w))) * (float)(180.0 / M_PI);
-		const struct xrt_vec3 dp = m_vec3_sub(o->position, b->position);
-		if (ang > CS_UNIQUE_DISTINCT_DEG || m_vec3_len(dp) > CS_UNIQUE_DISTINCT_M) {
+		if (cs_poses_distinct(o, b)) {
 			cs->diag.unique_ambiguous++;
+			return -1;
+		}
+	}
+	return best;
+}
+
+/*!
+ * A candidate whose LEDs all sit almost exactly where they should, whatever the predicted rotation: in fast swings the
+ * prediction was 12 to 45 deg off, and poses with 6 LEDs fitting to a fraction of a pixel were turned down for it
+ * (2026-12-13). In the replays with hidden lights all 559 best refused candidates with 5 or 6 LEDs and a fit under 1.5
+ * px^2/LED were right. One step around the LED ring leaves 4 mm and more.
+ *
+ * -1 if there is none, or another distinct one has as many LEDs and under 3x its error.
+ */
+#define CS_CLEAR_MIN_LEDS 6
+#define CS_CLEAR_MAX_DIST_M 0.001
+#define CS_CLEAR_MARGIN 3.0
+
+static int
+cs_pick_clear_fit(const struct cs_model_info *mi)
+{
+	int best = -1;
+	for (int i = 0; i < mi->num_rot_cands; i++) {
+		const struct pose_metrics *s = &mi->rot_cands[i].score;
+		if (s->matched_blobs < CS_CLEAR_MIN_LEDS ||
+		    s->dist_error > CS_CLEAR_MAX_DIST_M * CS_CLEAR_MAX_DIST_M * s->matched_blobs) {
+			continue;
+		}
+		const struct pose_metrics *b = best < 0 ? NULL : &mi->rot_cands[best].score;
+		if (b == NULL || s->matched_blobs > b->matched_blobs ||
+		    (s->matched_blobs == b->matched_blobs && s->dist_error < b->dist_error)) {
+			best = i;
+		}
+	}
+	if (best < 0) {
+		return -1;
+	}
+	const struct cs_rot_cand *b = &mi->rot_cands[best];
+	for (int i = 0; i < mi->num_rot_cands; i++) {
+		const struct cs_rot_cand *o = &mi->rot_cands[i];
+		if (i != best && o->score.matched_blobs >= b->score.matched_blobs &&
+		    o->score.dist_error < CS_CLEAR_MARGIN * CS_CLEAR_MARGIN * b->score.dist_error &&
+		    cs_poses_distinct(&o->pose, &b->pose)) {
 			return -1;
 		}
 	}
@@ -1078,8 +1129,11 @@ cs_unique_rotation(struct correspondence_search *cs, struct cs_model_info *mi)
 	// Four LEDs only when no candidate had more.
 	const bool four = mi->num_rot_cands == 0;
 	const struct cs_rot_cand *cands = four ? mi->four_cands : mi->rot_cands;
-	const int best = cs_pick_by_rotation(cs, cands, four ? mi->num_four_cands : mi->num_rot_cands,
+	int best = cs_pick_by_rotation(cs, cands, four ? mi->num_four_cands : mi->num_rot_cands,
 	                                     four ? CS_FOUR_LIGHT_MARGIN_DEG : CS_UNIQUE_MARGIN_DEG);
+	if (best < 0 && !four && debug_get_bool_option_constellation_fit_by_angle()) {
+		best = cs_pick_clear_fit(mi);
+	}
 	if (best < 0) {
 		return;
 	}
