@@ -504,6 +504,7 @@ public: // Fields
 		uint64_t rej_range{0}, rej_gravity{0}, rej_imu_up{0}, rej_no_leds{0};
 		uint64_t refine_tried{0}, refine_good{0}; //!< Search candidates refined and judged again, and passed.
 		uint64_t unique_accepted{0}, unique_ambiguous{0}; //!< Searches answered by the gyro's rotation / ambiguous.
+		uint64_t four_accepted{0}; //!< Of unique_accepted, those from 4 LEDs.
 		uint64_t miss[CS_MISS_COUNT]{};
 		bool have_best{false};
 		cs_miss_reason best_reason{CS_MISS_OTHER};

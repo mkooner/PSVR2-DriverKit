@@ -41,6 +41,43 @@ expand_rect(struct pose_rect *bounds, double x, double y, double w, double h)
 	bounds->bottom = MAX(bounds->bottom, y + h);
 }
 
+/*
+ * The fit by angle (POSE_FIT_BY_ANGLE).
+ *
+ * Undistorted pixels grow towards the picture's edge: the same angle is 4x the pixels 60 deg off the axis, 8x at 70 deg.
+ * On 14045 single-camera views of a tracked controller the 3 px^2/LED limit refused 81 % of the right poses beyond 75
+ * deg. By angle those views are off by 0.02 px^2 (median, p99.9 under 0.4), matches one step around the LED ring by
+ * more, so the angle is held 12x tighter than the pixels: 3 px^2 become 0.25.
+ *
+ * Close up the LEDs themselves are off: by 0.6 mm in a user's losses (2026-12-13), 2 px at 12 cm. Below about
+ * FIT_NEAR_M the limit opens with the distance, staying at 0.6 to 1 mm on the controller.
+ */
+#define FIT_ANGLE_WEIGHT 12.0
+#define FIT_NEAR_M 0.30
+//! Further than this from the predicted rotation the pixels decide.
+#define FIT_MAX_TURN_DEG 12.0
+
+//! One LED's squared error by angle, in pixels at the picture's centre, weighted for the limits made for pixels.
+static double
+get_angle_sqerror(const struct pose_metrics_visible_led_info *led, const struct t_blob *blob, double sqerror)
+{
+	const double ex = (double)led->pos_px_undistorted.x - blob->center_undistorted.x;
+	const double ey = (double)led->pos_px_undistorted.y - blob->center_undistorted.y;
+	const double x = led->pos_m.x / led->pos_m.z;
+	const double y = led->pos_m.y / led->pos_m.z;
+	const double r2 = x * x + y * y;
+	const double s2 = 1.0 + r2; // 1/cos^2 of the angle off the axis
+
+	// Along the radius the picture is stretched by 1/cos^2, across it by 1/cos.
+	const double dot = ex * x + ey * y;
+	const double along = r2 > 1e-9 ? dot * dot / r2 : 0.0;
+	const double angle_sq = along / (s2 * s2) + (sqerror - along) / s2;
+
+	const double near_sq = FIT_NEAR_M * FIT_NEAR_M / m_vec3_len_sqrd(led->pos_m);
+	const double weighted = FIT_ANGLE_WEIGHT * angle_sq / (1.0 + near_sq * near_sq);
+	return MIN(weighted, sqerror);
+}
+
 static int
 find_best_matching_led(struct pose_metrics_visible_led_info *led_points,
                        int num_leds,
@@ -333,6 +370,7 @@ pose_metrics_match_pose_to_blobs_ranked(const struct xrt_pose *pose,
 {
 
 	match_info->reprojection_error = 0.0;
+	match_info->angle_error = 0.0;
 	match_info->matched_blobs = 0;
 	match_info->unmatched_blobs = 0;
 	match_info->degenerate_solution = false;
@@ -392,6 +430,7 @@ pose_metrics_match_pose_to_blobs_ranked(const struct xrt_pose *pose,
 		match_info->matched_blobs++;
 
 		struct pose_metrics_visible_led_info *led_info = match_info->visible_leds + match_led_index;
+		match_info->angle_error += get_angle_sqerror(led_info, b, sqerror);
 		led_info->matched_blob = b;
 
 		if (b->matched_device_led_id != XRT_CONSTELLATION_INVALID_LED_ID) {
@@ -428,7 +467,8 @@ pose_metrics_evaluate_pose(struct pose_metrics *score,
                            struct pose_rect *out_bounds)
 {
 	return pose_metrics_evaluate_pose_with_prior_ranked(score, pose, false, NULL, NULL, NULL, blobs, num_blobs,
-	                                                    led_model, device_id, NULL, calib, out_bounds);
+	                                                    led_model, device_id, NULL, calib, POSE_FIT_BY_PIXELS,
+	                                                    out_bounds);
 }
 
 bool
@@ -443,7 +483,8 @@ pose_metrics_evaluate_pose_ranked(struct pose_metrics *score,
                                   struct pose_rect *out_bounds)
 {
 	return pose_metrics_evaluate_pose_with_prior_ranked(score, pose, false, NULL, NULL, NULL, blobs, num_blobs,
-	                                                    led_model, device_id, by_distance, calib, out_bounds);
+	                                                    led_model, device_id, by_distance, calib, POSE_FIT_BY_PIXELS,
+	                                                    out_bounds);
 }
 
 bool
@@ -462,7 +503,7 @@ pose_metrics_evaluate_pose_with_prior(struct pose_metrics *score,
 {
 	return pose_metrics_evaluate_pose_with_prior_ranked(score, pose, prior_must_match, pose_prior,
 	                                                    pos_error_thresh, rot_error_thresh, blobs, num_blobs,
-	                                                    led_model, device_id, NULL, calib, out_bounds);
+	                                                    led_model, device_id, NULL, calib, POSE_FIT_BY_PIXELS, out_bounds);
 }
 
 bool
@@ -478,6 +519,7 @@ pose_metrics_evaluate_pose_with_prior_ranked(struct pose_metrics *score,
                                              t_constellation_device_id_t device_id,
                                              const t_constellation_device_id_t *by_distance,
                                              struct camera_model *calib,
+                                             enum pose_fit_mode fit_mode,
                                              struct pose_rect *out_bounds)
 {
 	/*
@@ -499,6 +541,7 @@ pose_metrics_evaluate_pose_with_prior_ranked(struct pose_metrics *score,
 
 	score->match_flags = 0;
 	score->reprojection_error = blob_match_info.reprojection_error;
+	score->fit_error = blob_match_info.reprojection_error;
 	score->matched_blobs = blob_match_info.matched_blobs;
 	score->unmatched_blobs = blob_match_info.unmatched_blobs;
 	score->visible_leds = blob_match_info.num_visible_leds;
@@ -511,8 +554,6 @@ pose_metrics_evaluate_pose_with_prior_ranked(struct pose_metrics *score,
 		POSE_SET_FLAGS(score, POSE_MATCH_LED_IDS);
 	}
 
-	double error_per_led = score->reprojection_error / score->matched_blobs;
-
 	// If we have a pose prior, calculate the rotation and translation error and match flags as needed
 	if (pose_prior) {
 		// We can't validate a prior without error bounds
@@ -520,6 +561,11 @@ pose_metrics_evaluate_pose_with_prior_ranked(struct pose_metrics *score,
 		assert(rot_error_thresh != NULL);
 
 		check_pose_prior(score, pose, pose_prior, pos_error_thresh, rot_error_thresh);
+
+		const double turn_deg = RAD_TO_DEG((double)m_vec3_len(score->orient_error));
+		if (fit_mode == POSE_FIT_BY_ANGLE && MIN(turn_deg, 360.0 - turn_deg) <= FIT_MAX_TURN_DEG) { // q and -q
+			score->fit_error = blob_match_info.angle_error;
+		}
 
 		if (POSE_HAS_FLAGS(score, POSE_MATCH_POSITION | POSE_MATCH_ORIENT)) {
 			if (score->matched_blobs <
@@ -539,6 +585,8 @@ pose_metrics_evaluate_pose_with_prior_ranked(struct pose_metrics *score,
 		// Pose had too few LEDs for a without-prior match
 		POSE_SET_FLAGS(score, POSE_MATCH_DEGENERATE);
 	}
+
+	const double error_per_led = score->matched_blobs > 0 ? score->fit_error / score->matched_blobs : 0.0;
 
 	// Don't add GOOD/STRONG flags if matched fewer than 3 blobs
 	if (score->matched_blobs < 3) {

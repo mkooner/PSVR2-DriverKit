@@ -69,6 +69,19 @@ enum pose_match_flags
 	POSE_MATCH_DEGENERATE = 1 << 6,
 };
 
+//! How a pose's fit is judged.
+enum pose_fit_mode
+{
+	//! By undistorted pixels.
+	POSE_FIT_BY_PIXELS = 0,
+	/*!
+	 * By the angle the LEDs are off by and the controller's distance, for a pose turned as the prior is; by pixels for
+	 * any other. Only for finding a lost device against a prediction from its IMU: with its last pose as the prior a
+	 * wrong lock would agree with itself.
+	 */
+	POSE_FIT_BY_ANGLE,
+};
+
 #define POSE_SET_FLAGS(score, f) ((score)->match_flags |= (f))
 #define POSE_CLEAR_FLAGS(score, f) ((score)->match_flags &= ~(f))
 #define POSE_HAS_FLAGS(score, f) (((score)->match_flags & (f)) == (f))
@@ -83,7 +96,11 @@ struct pose_metrics
 	uint32_t unmatched_blobs;
 	uint32_t visible_leds;
 
+	//! Sum of the squared errors, undistorted pixels.
 	double reprojection_error;
+
+	//! The same as the limits judged them: reprojection_error, or less where @ref POSE_FIT_BY_ANGLE applied.
+	double fit_error;
 
 	//! Rotation error (compared to a prior)
 	struct xrt_vec3 orient_error;
@@ -111,6 +128,8 @@ struct pose_metrics_blob_match_info
 	uint32_t unmatched_blobs;
 
 	double reprojection_error;
+	//! The sum of the squared errors by angle and distance (see get_angle_sqerror), at most reprojection_error.
+	double angle_error;
 	struct pose_rect bounds;
 
 	bool degenerate_solution;
@@ -175,6 +194,7 @@ pose_metrics_evaluate_pose_with_prior_ranked(struct pose_metrics *score,
                                              t_constellation_device_id_t device_id,
                                              const t_constellation_device_id_t *by_distance,
                                              struct camera_model *calib,
+                                             enum pose_fit_mode fit_mode,
                                              struct pose_rect *out_bounds);
 
 XRT_CHECK_RESULT
