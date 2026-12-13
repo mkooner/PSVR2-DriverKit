@@ -792,12 +792,36 @@ main(int argc, char **argv)
 			if (g_cap_t0 == 0)
 				g_cap_t0 = s.timestamp_ns;
 			const int64_t cap_t0 = g_cap_t0;
-			const int capn = atoi(getenv("CT_CAP_LEDS"));
+			int capn = atoi(getenv("CT_CAP_LEDS"));
+			// CT_CAP_AFTER_LEDS for CT_CAP_AFTER_S after the hidden stretch: it comes back a few lights at a time.
+			const int after_n = getenv("CT_CAP_AFTER_LEDS") ? atoi(getenv("CT_CAP_AFTER_LEDS")) : 0;
+			const double after_s = getenv("CT_CAP_AFTER_S") ? atof(getenv("CT_CAP_AFTER_S")) : 0;
 			const int capdev = getenv("CT_CAP_DEVICE") ? atoi(getenv("CT_CAP_DEVICE")) : 0;
 			const double on = getenv("CT_CAP_ON_S") ? atof(getenv("CT_CAP_ON_S")) : 1.5;
 			const double off = getenv("CT_CAP_OFF_S") ? atof(getenv("CT_CAP_OFF_S")) : 1.5;
-			const double t = (s.timestamp_ns - cap_t0) / 1e9 - 3.0;
-			if (t >= 0 && fmod(t, on + off) < on) {
+			const double t = (s.timestamp_ns - cap_t0) / 1e9 - (getenv("CT_CAP_START_S") ? atof(getenv("CT_CAP_START_S")) : 3.0);
+			const double ph = t >= 0 ? fmod(t, on + off) : 1e9;
+			if (ph >= on) {
+				capn = after_n;
+				if (getenv("CT_CAP_AFTER_ONE_CAM")) {
+					// Only the camera that saw most of its lights at the end of the hidden stretch sees any.
+					static std::map<long, uint32_t> cam_of;
+					const long w = (long)(t / (on + off));
+					if (!cam_of.count(w)) {
+						const int64_t e = cap_t0 + (int64_t)((getenv("CT_CAP_START_S") ? atof(getenv("CT_CAP_START_S")) : 3.0) * 1e9 + (w * (on + off) + on) * 1e9);
+						std::map<uint32_t, int> cnt;
+						for (auto &o : samples)
+							if (o.timestamp_ns >= e && o.timestamp_ns < e + 200000000)
+								for (uint32_t i = 0; i < o.blob_count; i++)
+									cnt[o.camera_index] += o.blobs[i].matched_device_id == capdev;
+						uint32_t bc = 0; int bn = -1;
+						for (auto &[c, n] : cnt) if (n > bn) bn = n, bc = c;
+						cam_of[w] = bc;
+					}
+					if (s.camera_index != cam_of[w]) capn = 0;
+				}
+			}
+			if (ph < on + after_s) {
 				int kept[XRT_CONSTELLATION_MAX_DEVICES] = {};
 				size_t w = 0;
 				for (size_t i = 0; i < blobs.size(); i++) {
