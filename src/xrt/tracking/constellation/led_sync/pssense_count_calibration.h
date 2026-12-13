@@ -400,6 +400,12 @@ count_calib_accumulate(struct t_led_sync_refinement *refinement, uint32_t needed
 			cc->on_from_seq = cc->count_sequence_id;
 		}
 		cc->on_to_seq = cc->count_sequence_id;
+		if (cc->rec_active && cc->rec_x_ns == cc->hold_centre_ns) {
+			if (cc->count_sequence_id > cc->rec_centre_to + 1) {
+				cc->rec_centre_from = cc->count_sequence_id;
+			}
+			cc->rec_centre_to = cc->count_sequence_id;
+		}
 	}
 
 	if (cc->frames < needed) {
@@ -414,6 +420,11 @@ static void
 count_calib_push_sample(struct t_led_sync_refinement *refinement, const struct t_constellation_tracker_sample *sample)
 {
 	__typeof__(refinement->count_calib) *cc = &refinement->count_calib;
+	if (sample->has_world_pose && cc->rec_active && cc->rec_centre_to != 0 &&
+	    sample->sequence_id >= cc->rec_centre_from && sample->sequence_id <= cc->rec_centre_to &&
+	    sample->metrics.matched_blob_count > cc->rec_centre_leds) {
+		cc->rec_centre_leds = sample->metrics.matched_blob_count;
+	}
 	if (!sample->has_world_pose || cc->on_from_seq == 0 || sample->sequence_id < cc->on_from_seq ||
 	    sample->sequence_id > cc->on_to_seq) {
 		return;
@@ -1511,6 +1522,18 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 #define COUNT_HOLD_REC_OFF_EVERY 6
 //! A step whose LEDs-off counts disagree (the background changed across it) is read again this often, then skipped.
 #define COUNT_HOLD_REC_UNSTEADY_RETRIES 2
+/*!
+ * Blobs showing at the held timing mean the controller is most likely back: the LEDs stay on there this many frames for
+ * the tracker to find it, and only then go off for the confirming count. They went off at once, so the tracker lost
+ * the pictures it needed right when the controller came back. And any pose the tracker gets from a stay at the held
+ * timing ends the search, also one that arrives during the next step. calib_sim, controller hidden for a random time
+ * (1000 runs each), returns that took over 0.3 s: hidden 0.5-1.5 s 57 -> 40%, 3-6 s 31 -> 21%, 6-12 s 61 -> 45%;
+ * timings that slipped meanwhile were found as fast as before. Testing the held timing every second step instead of
+ * every third took fewer still, but 4 ms slips 0.2-0.6 s longer.
+ */
+#define COUNT_HOLD_REC_LINGER_FRAMES 12
+//! Off: the LEDs go off for the confirming count at once, and a late pose doesn't end the search, as before.
+DEBUG_GET_ONCE_BOOL_OPTION(led_sync_stay_lit, "T_LED_SYNC_STAY_LIT", true)
 //! Recovery moves the same way this close together are drift (see count_hold_rec_found).
 #define COUNT_HOLD_REC_REPEAT_NS (U_TIME_1S_IN_NS * 60)
 
@@ -1567,6 +1590,7 @@ count_hold_rec_end(struct t_led_sync_refinement *refinement, timepoint_ns now_ns
 	cc->rec_confirm = false;
 	cc->rec_verify = false;
 	cc->rec_recheck = false;
+	cc->rec_linger = false;
 	cc->rec_attempt++;
 	cc->rec_backoff_ns = cc->rec_backoff_ns <= 0 ? COUNT_HOLD_REC_BACKOFF_NS
 	                                             : MIN(cc->rec_backoff_ns * 2, COUNT_HOLD_REC_BACKOFF_MAX_NS);
@@ -1633,6 +1657,10 @@ count_hold_rec_maybe_start(struct t_led_sync_refinement *refinement, timepoint_n
 	cc->rec_confirm = false;
 	cc->rec_verify = false;
 	cc->rec_recheck = false;
+	cc->rec_linger = false;
+	cc->rec_centre_from = 0;
+	cc->rec_centre_to = 0;
+	cc->rec_centre_leds = 0;
 	cc->rec_step = 0;
 	cc->rec_tests = 0;
 	cc->rec_best_d = -1e9f;
@@ -1793,9 +1821,26 @@ handle_count_hold_recover(struct t_led_sync_refinement *refinement)
 		return;
 	}
 
-	const uint32_t frames = cc->phase_frames > COUNT_FRAMES_PER_STEP ? cc->phase_frames : COUNT_FRAMES_PER_STEP;
+	// The tracker found it in a picture taken at the held timing, see COUNT_HOLD_REC_LINGER_FRAMES.
+	if (cc->rec_centre_leds >= COUNT_TRACKER_MIN_LEDS && debug_get_bool_option_led_sync_stay_lit()) {
+		count_hold_rec_found(refinement, now_ns, 0, "tracker");
+		return;
+	}
+
+	uint32_t frames = cc->phase_frames > COUNT_FRAMES_PER_STEP ? cc->phase_frames : COUNT_FRAMES_PER_STEP;
+	if (cc->rec_linger) {
+		frames = COUNT_HOLD_REC_LINGER_FRAMES;
+	}
 	float mean = 0;
 	if (!count_calib_accumulate(refinement, frames, &mean)) {
+		return;
+	}
+	if (cc->rec_linger) {
+		// The tracker didn't find it: confirm the count with the LEDs off.
+		cc->rec_linger = false;
+		cc->rec_on_mean = mean;
+		cc->rec_confirm = true;
+		count_hold_rec_measure_off(refinement);
 		return;
 	}
 	const float threshold = count_hold_rec_threshold(refinement);
@@ -1896,6 +1941,14 @@ handle_count_hold_recover(struct t_led_sync_refinement *refinement)
 	count_hold_rec_k(refinement, cc->rec_step, &k);
 	if (tracker) {
 		count_hold_rec_positive(refinement, now_ns, k, "tracker");
+		return;
+	}
+	if (d > threshold && k == 0 && debug_get_bool_option_led_sync_stay_lit()) {
+		// Lit as they are, counted afresh.
+		cc->rec_linger = true;
+		cc->frames = 0;
+		cc->sum = 0;
+		cc->sum_sq = 0;
 		return;
 	}
 	if (d > threshold) {

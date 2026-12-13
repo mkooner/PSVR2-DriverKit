@@ -493,6 +493,11 @@ struct t_led_sync_refinement
 		uint32_t rec_unsteady;
 		//! The confirm under way is for moving the timing to rec_pos_k on the count (after a dark nearer step).
 		bool rec_confirm_move;
+		//! LEDs seen at the held timing: staying lit there for the tracker before they go off for the confirm.
+		bool rec_linger;
+		//! Exposures of the latest stay at the held timing, and the most LEDs the tracker matched in one of them.
+		uint64_t rec_centre_from, rec_centre_to;
+		uint32_t rec_centre_leds;
 		timepoint_ns rec_started_ns, rec_next_ns;
 		time_duration_ns rec_backoff_ns;
 		uint32_t rec_tests;
