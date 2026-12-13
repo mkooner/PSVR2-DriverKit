@@ -200,7 +200,13 @@ main(int argc, char **argv)
 
 	const double drop_at = getenv("SIM_DROP_AT") ? atof(getenv("SIM_DROP_AT")) : -1;
 	const double drop_for = getenv("SIM_DROP_FOR") ? atof(getenv("SIM_DROP_FOR")) : 3;
-	const double outage_for = getenv("SIM_OUTAGE_FOR") ? atof(getenv("SIM_OUTAGE_FOR")) : 0;
+	// SIM_OUTAGE_JITTER=<s>: each run's outage lasts up to that much longer (uniform), so returns hit the searches at any
+	// point. SIM_OUTAGE_SLIP_US=<us>: the left controller's window moves by that much while it's out of view.
+	double outage_for = getenv("SIM_OUTAGE_FOR") ? atof(getenv("SIM_OUTAGE_FOR")) : 0;
+	const double outage_base = outage_for;
+	const double outage_jitter = getenv("SIM_OUTAGE_JITTER") ? atof(getenv("SIM_OUTAGE_JITTER")) : 0;
+	const double outage_slip_us = getenv("SIM_OUTAGE_SLIP_US") ? atof(getenv("SIM_OUTAGE_SLIP_US")) : 0;
+	static double recs[4000];
 	const double shift_us = getenv("SIM_SHIFT_US") ? atof(getenv("SIM_SHIFT_US")) : 0;
 	const double shift_s = getenv("SIM_SHIFT_S") ? atof(getenv("SIM_SHIFT_S")) : 0;
 	const double bterr_us = getenv("SIM_BTERR_US") ? atof(getenv("SIM_BTERR_US")) : 0;
@@ -225,6 +231,7 @@ main(int argc, char **argv)
 		// SIM_PER_RUN=1: a marker on stderr (between the runs' logs) and each run's result on stdout.
 		if (getenv("SIM_PER_RUN"))
 			fprintf(stderr, "=== run %d\n", run);
+		outage_for = outage_base + urand() * outage_jitter;
 		struct sim_ctrl c[2];
 		memset(c, 0, sizeof(c));
 		struct t_led_sync_refinement_options opts = {
@@ -273,6 +280,7 @@ main(int argc, char **argv)
 					c[0].visible = proc >= out_start + (int64_t)(outage_for * 1e9);
 					if (c[0].visible) {
 						out_end = proc;
+						c[0].window_left_ns += outage_slip_us * 1000.0;
 					}
 				}
 			}
@@ -573,6 +581,7 @@ main(int argc, char **argv)
 			max_recal = recal > max_recal ? recal : max_recal;
 			if (recovered >= 0) {
 				const double r = (recovered - out_end) / 1e9;
+				recs[n_rec] = r;
 				sum_rec += r;
 				worst_rec = fmax(worst_rec, r);
 				n_rec++;
@@ -658,6 +667,19 @@ main(int argc, char **argv)
 		       "never within 60s %d; recalibrations mean %.2f max %d\n",
 		       outage_for, n_rec ? sum_rec / n_rec : 0, worst_rec, n_rec, n_never,
 		       (n_rec + n_never) ? sum_recal / (n_rec + n_never) : 0, max_recal);
+		for (int i = 0; i < n_rec; i++)
+			for (int j = i + 1; j < n_rec; j++)
+				if (recs[j] < recs[i]) {
+					double t = recs[i];
+					recs[i] = recs[j];
+					recs[j] = t;
+				}
+		int o3 = 0, o10 = 0;
+		for (int i = 0; i < n_rec; i++)
+			o3 += recs[i] > 0.3, o10 += recs[i] > 1.0;
+		printf("RET mean %.3f p50 %.2f p90 %.2f p99 %.2f worst %.2f over0.3 %.1f%% over1 %.1f%% never %d n %d\n", sum_rec / n_rec,
+		       recs[n_rec / 2], recs[n_rec * 9 / 10], recs[n_rec * 99 / 100], worst_rec, 100.0 * o3 / n_rec, 100.0 * o10 / n_rec,
+		       n_never, n_rec);
 	}
 	if (drop_at >= 0 && n_ok > 0) {
 		printf("left drops at %.1fs for %.1fs: right holding after mean %.1fs worst %.1fs; left holding again "
