@@ -56,6 +56,16 @@ struct cs_image_point
 	struct cs_image_point *neighbours[MAX_BLOB_SEARCH_DEPTH];
 };
 
+#define CS_MAX_ROT_CANDS 16
+
+//! A candidate pose kept for the search's last word, see cs_unique_rotation.
+struct cs_rot_cand
+{
+	struct xrt_pose pose;
+	struct pose_metrics score;
+	float rot_deg; //!< Its rotation from the predicted one.
+};
+
 struct cs_model_info
 {
 	t_constellation_device_id_t id;
@@ -100,13 +110,12 @@ struct cs_model_info
 	 * Candidates off the predicted position that fit well and have the LEDs a with-prior match needs, turned down
 	 * only for the without-prior count (see cs_unique_rotation): their poses and rotation from the predicted one.
 	 */
-	struct
-	{
-		struct xrt_pose pose;
-		struct pose_metrics score;
-		float rot_deg;
-	} rot_cands[16];
+	struct cs_rot_cand rot_cands[CS_MAX_ROT_CANDS];
 	int num_rot_cands;
+
+	//! The same with one LED fewer, asked only when nothing with more LEDs was there (see CS_FOUR_LIGHT_MAX_ERROR).
+	struct cs_rot_cand four_cands[CS_MAX_ROT_CANDS];
+	int num_four_cands;
 };
 
 /*!
@@ -135,6 +144,7 @@ struct cs_search_diag
 	uint32_t refine_good;     //!< ... whose refined pose passed.
 	uint32_t unique_accepted; //!< Searches answered by the one candidate agreeing with the predicted rotation.
 	uint32_t unique_ambiguous; //!< ... turned down: another candidate agreed nearly as well.
+	uint32_t four_accepted;    //!< Of unique_accepted, those from 4 LEDs.
 	uint32_t miss[CS_MISS_COUNT];
 	bool have_best_miss;
 	enum cs_miss_reason best_miss_reason;
