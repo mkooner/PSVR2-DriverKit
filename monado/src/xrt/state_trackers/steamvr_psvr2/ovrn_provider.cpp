@@ -364,6 +364,10 @@ private:
 	void
 	applyKeptSettings()
 	{
+		const std::string switches = apply_tracking_switches();
+		if (!switches.empty()) {
+			log("ovrn: controller tracking switches from DriverKit's settings: %s\n", switches.c_str());
+		}
 		const std::string path = driverkit_kept_settings_path();
 		std::string skipped;
 		const std::string applied = apply_kept_settings(path, &skipped);

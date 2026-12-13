@@ -117,6 +117,25 @@ driverkit_setting(const char *key)
 }
 
 /*!
+ * DriverKit's controller tracking switches, kept in its settings file under the names the drivers read: put into this
+ * process's environment, where it doesn't have them. Before the kept settings (apply_kept_settings): those are from
+ * DriverKit's last start, so a switch changed since wouldn't reach a start from Steam alone. Returns what was applied.
+ */
+inline std::string
+apply_tracking_switches()
+{
+	std::string applied;
+	for (const char *key : {"T_CONSTELLATION_FOUR_LIGHT_RELOCK", "T_CONSTELLATION_FIT_BY_ANGLE", "T_LED_SYNC_STAY_LIT",
+	                        "PSSENSE_HIDDEN_HAND"}) {
+		const std::string v = driverkit_setting(key);
+		if ((v == "0" || v == "1") && getenv(key) == NULL && setenv(key, v.c_str(), 0) == 0) {
+			applied += (applied.empty() ? "" : " ") + std::string(key) + "=" + v;
+		}
+	}
+	return applied;
+}
+
+/*!
  * What the headset's cameras do in SteamVR (DriverKit's "Headset cameras in SteamVR"):
  *  - on: as always: SteamVR's camera switched on for the session (see-through on the headset button, Room View)
  *    and the picture streamed while SteamVR reads it.
