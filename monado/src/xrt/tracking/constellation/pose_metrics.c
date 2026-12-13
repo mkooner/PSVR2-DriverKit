@@ -57,9 +57,16 @@ expand_rect(struct pose_rect *bounds, double x, double y, double w, double h)
 //! Further than this from the predicted rotation the pixels decide.
 #define FIT_MAX_TURN_DEG 12.0
 
-//! One LED's squared error by angle, in pixels at the picture's centre, weighted for the limits made for pixels.
+/*!
+ * One LED's squared error by angle, in pixels at the picture's centre, weighted for the limits made for pixels.
+ * @p out_dist_sq gets it as a squared distance at the LED (m^2).
+ */
 static double
-get_angle_sqerror(const struct pose_metrics_visible_led_info *led, const struct t_blob *blob, double sqerror)
+get_angle_sqerror(const struct pose_metrics_visible_led_info *led,
+                  const struct t_blob *blob,
+                  const struct camera_model *calib,
+                  double sqerror,
+                  double *out_dist_sq)
 {
 	const double ex = (double)led->pos_px_undistorted.x - blob->center_undistorted.x;
 	const double ey = (double)led->pos_px_undistorted.y - blob->center_undistorted.y;
@@ -73,7 +80,11 @@ get_angle_sqerror(const struct pose_metrics_visible_led_info *led, const struct 
 	const double along = r2 > 1e-9 ? dot * dot / r2 : 0.0;
 	const double angle_sq = along / (s2 * s2) + (sqerror - along) / s2;
 
-	const double near_sq = FIT_NEAR_M * FIT_NEAR_M / m_vec3_len_sqrd(led->pos_m);
+	const double led_dist_sq = m_vec3_len_sqrd(led->pos_m);
+	const double f = calib->calib_pinhole.fx;
+	*out_dist_sq = angle_sq * led_dist_sq / (f * f);
+
+	const double near_sq = FIT_NEAR_M * FIT_NEAR_M / led_dist_sq;
 	const double weighted = FIT_ANGLE_WEIGHT * angle_sq / (1.0 + near_sq * near_sq);
 	return MIN(weighted, sqerror);
 }
@@ -163,6 +174,11 @@ check_pose_prior(struct pose_metrics *score,
 
 	math_quat_unrotate(&pose->orientation, &pose_prior->orientation, &orient_diff);
 	math_quat_normalize(&orient_diff);
+	// q and -q are the same rotation, but the log of the one with a negative w is the long way around: a pose a few
+	// degrees off read as nearly 360 and never matched the prior's rotation.
+	if (orient_diff.w < 0.0f) {
+		orient_diff = (struct xrt_quat){-orient_diff.x, -orient_diff.y, -orient_diff.z, -orient_diff.w};
+	}
 	math_quat_ln_so3(&orient_diff, &score->orient_error);
 
 	// Check each component of position and rotation are within the passed error bound and
@@ -371,6 +387,7 @@ pose_metrics_match_pose_to_blobs_ranked(const struct xrt_pose *pose,
 
 	match_info->reprojection_error = 0.0;
 	match_info->angle_error = 0.0;
+	match_info->dist_error = 0.0;
 	match_info->matched_blobs = 0;
 	match_info->unmatched_blobs = 0;
 	match_info->degenerate_solution = false;
@@ -430,7 +447,9 @@ pose_metrics_match_pose_to_blobs_ranked(const struct xrt_pose *pose,
 		match_info->matched_blobs++;
 
 		struct pose_metrics_visible_led_info *led_info = match_info->visible_leds + match_led_index;
-		match_info->angle_error += get_angle_sqerror(led_info, b, sqerror);
+		double dist_sq = 0.0;
+		match_info->angle_error += get_angle_sqerror(led_info, b, calib, sqerror, &dist_sq);
+		match_info->dist_error += dist_sq;
 		led_info->matched_blob = b;
 
 		if (b->matched_device_led_id != XRT_CONSTELLATION_INVALID_LED_ID) {
@@ -542,6 +561,7 @@ pose_metrics_evaluate_pose_with_prior_ranked(struct pose_metrics *score,
 	score->match_flags = 0;
 	score->reprojection_error = blob_match_info.reprojection_error;
 	score->fit_error = blob_match_info.reprojection_error;
+	score->dist_error = blob_match_info.dist_error;
 	score->matched_blobs = blob_match_info.matched_blobs;
 	score->unmatched_blobs = blob_match_info.unmatched_blobs;
 	score->visible_leds = blob_match_info.num_visible_leds;

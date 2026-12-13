@@ -102,6 +102,9 @@ struct pose_metrics
 	//! The same as the limits judged them: reprojection_error, or less where @ref POSE_FIT_BY_ANGLE applied.
 	double fit_error;
 
+	//! Sum of the squared distances the LEDs are off by on the device (m^2): their angles at their distances.
+	double dist_error;
+
 	//! Rotation error (compared to a prior)
 	struct xrt_vec3 orient_error;
 	//! Translation error (compared to a prior)
@@ -130,6 +133,8 @@ struct pose_metrics_blob_match_info
 	double reprojection_error;
 	//! The sum of the squared errors by angle and distance (see get_angle_sqerror), at most reprojection_error.
 	double angle_error;
+	//! See @ref pose_metrics::dist_error.
+	double dist_error;
 	struct pose_rect bounds;
 
 	bool degenerate_solution;
