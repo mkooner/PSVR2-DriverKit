@@ -128,6 +128,14 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
                  "Off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.", false)),
         t(toggle("RECOLOR_CAMERA", "Recolor camera (experimental)",
                  "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View, the room behind WayVR). Needs a driver compiled with Compile Camera Recolor (Compile Driver tab).", false)),
+        t(toggle("T_CONSTELLATION_FOUR_LIGHT_RELOCK", "Controller: find again on 4 lights",
+                 "On by default. A controller that was out of the cameras' sight is tracked again once a camera sees 4 of its lights. Off: it takes 5 or more.", true)),
+        t(toggle("T_CONSTELLATION_FIT_BY_ANGLE", "Controller: find again close up",
+                 "On by default. Finds a lost controller again close to the headset and at the edge of the cameras' view, where the old check was too strict. Off: the old check.", true)),
+        t(toggle("T_LED_SYNC_STAY_LIT", "Controller: keep lights on when it comes back",
+                 "On by default. When a lost controller's lights show up again they stay on while the tracker finds it. Off: they first blink off for a check, which can delay it.", true)),
+        t(toggle("PSSENSE_HIDDEN_HAND", "Controller: move a hidden hand",
+                 "On by default. While no camera sees a controller (behind your head or shoulder), its hand follows the motion sensor for a moment, then swings with your wrist around where it was last seen. Off: it drifts on briefly and then stands still.", true)),
         t(toggle("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "Recalibrate cameras",
                  "For better controller tracking. Each headset's cameras sit slightly differently, so the driver measures yours once by itself, during your first session (needs about 10 minutes of gameplay with the controllers in view), saves it and uses it from then on. Turn this on only to measure again (for example after the headset was dropped): play about 10 minutes, then turn it off again. It only needs to run once.", false)),
         t(toggle("PSVR2_BASALT", "Basalt referee",
@@ -442,14 +450,18 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nT_CONSTELLATION_FOUR_LIGHT_RELOCK={}\nT_CONSTELLATION_FIT_BY_ANGLE={}\nT_LED_SYNC_STAY_LIT={}\nPSSENSE_HIDDEN_HAND={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
         value_of("OVRN_CAMERA_MODE"),
         if on("OVRN_DIRECT_MODE") { 1 } else { 0 },
         if on("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") { 1 } else { 0 },
-        if on("RECOLOR_CAMERA") { 1 } else { 0 }
+        if on("RECOLOR_CAMERA") { 1 } else { 0 },
+        if on("T_CONSTELLATION_FOUR_LIGHT_RELOCK") { 1 } else { 0 },
+        if on("T_CONSTELLATION_FIT_BY_ANGLE") { 1 } else { 0 },
+        if on("T_LED_SYNC_STAY_LIT") { 1 } else { 0 },
+        if on("PSSENSE_HIDDEN_HAND") { 1 } else { 0 }
     );
     let path = config_dir().join("settings.conf");
     if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
@@ -702,6 +714,24 @@ mod compile_tests {
         let on = |t: Target| all.iter().find(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == t).unwrap().enabled;
         assert!(on(Target::SteamVR) && !on(Target::Monado));
         assert!(Config::default().compile_hand_tracking);
+    }
+
+    /// Each controller tracking change has its own switch, on by default, for both runtimes.
+    #[test]
+    fn controller_switches_are_separate() {
+        const KEYS: [&str; 4] =
+            ["T_CONSTELLATION_FOUR_LIGHT_RELOCK", "T_CONSTELLATION_FIT_BY_ANGLE", "T_LED_SYNC_STAY_LIT", "PSSENSE_HIDDEN_HAND"];
+        for target in [Target::SteamVR, Target::Monado] {
+            let value = |c: &Config, key: &str| c.env(target).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+            for off in KEYS {
+                let mut c = Config::default();
+                assert!(KEYS.iter().all(|k| value(&c, k).as_deref() == Some("1")), "on by default");
+                c.settings.iter_mut().filter(|s| s.key == off && s.target == target).for_each(|s| s.enabled = false);
+                for k in KEYS {
+                    assert_eq!(value(&c, k).as_deref(), Some(if k == off { "0" } else { "1" }), "{off} off, {k}");
+                }
+            }
+        }
     }
 
     /// Monado's camera passthrough is a switch of its own, off for everyone until turned on, and not SteamVR's.
