@@ -14,6 +14,8 @@
 
 #include "os/os_time.h"
 
+#include "util/u_debug.h"
+
 #include "constellation/pose_metrics.h"
 
 #include "lambdatwist/lambdatwist_p3p.h"
@@ -177,7 +179,7 @@ cs_note_miss(struct correspondence_search *cs,
 	const bool on_prior = with_prior && POSE_HAS_FLAGS(score, POSE_MATCH_POSITION | POSE_MATCH_ORIENT);
 	const uint32_t min_leds = on_prior ? leds->match_parameters.min_leds_for_correspondence_search_with_prior
 	                                   : leds->match_parameters.min_leds_for_correspondence_search_without_prior;
-	const float err = score->matched_blobs > 0 ? (float)(score->reprojection_error / score->matched_blobs) : 0.0f;
+	const float err = score->matched_blobs > 0 ? (float)(score->fit_error / score->matched_blobs) : 0.0f;
 	const bool few_extra = score->unmatched_blobs * 4 <= score->matched_blobs ||
 	                       2 * score->visible_leds <= 3 * score->matched_blobs;
 	enum cs_miss_reason reason;
@@ -354,6 +356,81 @@ cs_refine_pose(struct correspondence_search *cs,
 	return true;
 }
 
+/*
+ * Four LEDs. A controller coming back into view often shows one camera only a few LEDs, and with four it stayed lost
+ * until more came out: replaying the 2026-11-19 recordings with one controller hidden for 1-6 s and then 4 of its LEDs
+ * shown to one camera for 1.5 s, 107 of 181 returns took over 0.3 s (0.77 s on average; with 5 LEDs 0.15 s). Three
+ * LEDs give up to four poses and the fourth picks among them, so four alone don't prove one: a candidate also has to
+ * fit this closely (px^2 per LED), have the area to itself, agree with the rotation the controller's gyro carried
+ * since its last pose, and have no other within CS_FOUR_LIGHT_MARGIN_DEG of that (cs_unique_rotation). With that 37 of
+ * 181 returns, 0.23 s, and fewer wrong poses than before (18 against 27 of ~40000).
+ *
+ * Only off the predicted position: near it too, 26 of 181, but one return locked onto a pose 8 cm and 9-15 deg off.
+ */
+#define CS_FOUR_LIGHT_MAX_ERROR 1.0f
+#define CS_FOUR_LIGHT_MARGIN_DEG 8.0f
+
+//! Find a lost controller again on 4 LEDs. Off: it needs 5 or more, as before.
+DEBUG_GET_ONCE_BOOL_OPTION(constellation_four_light_relock, "T_CONSTELLATION_FOUR_LIGHT_RELOCK", true)
+
+/*!
+ * Find a lost controller close to the cameras and at the picture's edge: the fit judged by angle (POSE_FIT_BY_ANGLE),
+ * and candidates with 4 to 6 LEDs refined before they are judged, as those with more are. Off: as before.
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(constellation_fit_by_angle, "T_CONSTELLATION_FIT_BY_ANGLE", true)
+
+//! Candidates with few LEDs are refined only this near the predicted rotation: a little over what may be taken.
+#define CS_REFINE_FEW_MAX_ROT_DEG 15.0f
+
+//! A judged candidate's rotation from the predicted one.
+static float
+cs_rot_from_prior_deg(const struct pose_metrics *score)
+{
+	const struct xrt_vec3 *e = &score->orient_error;
+	const float rot = sqrtf(e->x * e->x + e->y * e->y + e->z * e->z) * (float)(180.0 / M_PI);
+	return fminf(rot, 360.0f - rot); // q and -q
+}
+
+//! Whether to refine a candidate with fewer LEDs than a pose without the prediction needs: cs_unique_rotation may take it.
+static bool
+cs_refine_few(const struct cs_model_info *mi,
+              const struct t_constellation_tracker_led_model *leds,
+              const struct pose_metrics *score)
+{
+	if (!debug_get_bool_option_constellation_fit_by_angle() || !(mi->search_flags & CS_FLAG_HAVE_POSE_PRIOR) ||
+	    cs_rot_from_prior_deg(score) >= CS_REFINE_FEW_MAX_ROT_DEG) {
+		return false;
+	}
+	if (score->matched_blobs >= leds->match_parameters.min_leds_for_correspondence_search_with_prior) {
+		return !POSE_HAS_FLAGS(score, POSE_MATCH_GOOD);
+	}
+	return score->matched_blobs == 4 && debug_get_bool_option_constellation_four_light_relock() &&
+	       !POSE_HAS_FLAGS(score, POSE_MATCH_POSITION) && score->fit_error >= CS_FOUR_LIGHT_MAX_ERROR * 4;
+}
+
+//! Keeps a four-LED candidate; once full, in place of the one furthest from the predicted rotation.
+static void
+cs_keep_four_light(struct cs_model_info *mi, const struct xrt_pose *pose, const struct pose_metrics *score)
+{
+	const float rot = cs_rot_from_prior_deg(score);
+	int at = mi->num_four_cands;
+	if (at < CS_MAX_ROT_CANDS) {
+		mi->num_four_cands++;
+	} else {
+		at = 0;
+		for (int i = 1; i < CS_MAX_ROT_CANDS; i++) {
+			if (mi->four_cands[i].rot_deg > mi->four_cands[at].rot_deg) {
+				at = i;
+			}
+		}
+		if (mi->four_cands[at].rot_deg <= rot) {
+			return;
+		}
+	}
+	mi->four_cands[at] = (struct cs_rot_cand){.pose = *pose, .score = *score, .rot_deg = rot};
+}
+
+
 /*!
  * Judge one candidate pose. @p refined: @p pose is already a refined candidate (cs_refine_pose), don't refine again.
  */
@@ -432,7 +509,8 @@ correspondence_search_judge_pose(struct correspondence_search *cs,
 	if (mi->search_flags & CS_FLAG_HAVE_POSE_PRIOR) {
 		success = pose_metrics_evaluate_pose_with_prior_ranked(
 		    &score, pose, false, &mi->pose_prior, mi->pos_error_thresh, mi->rot_error_thresh, cs->blobs,
-		    cs->num_points, leds, model->device_id, cs->ranking_valid ? cs->device_ids_by_distance : NULL, cs->calib, NULL);
+		    cs->num_points, leds, model->device_id, cs->ranking_valid ? cs->device_ids_by_distance : NULL, cs->calib,
+		    debug_get_bool_option_constellation_fit_by_angle() ? POSE_FIT_BY_ANGLE : POSE_FIT_BY_PIXELS, NULL);
 	} else {
 		success = pose_metrics_evaluate_pose_ranked(&score, pose, cs->blobs, cs->num_points, leds, model->device_id, cs->ranking_valid ? cs->device_ids_by_distance : NULL,
 		                                     cs->calib, NULL);
@@ -451,16 +529,16 @@ correspondence_search_judge_pose(struct correspondence_search *cs,
 	if ((mi->search_flags & CS_FLAG_HAVE_POSE_PRIOR) && POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD) &&
 	    POSE_HAS_FLAGS(&score, POSE_MATCH_DEGENERATE) && !POSE_HAS_FLAGS(&score, POSE_MATCH_POSITION) &&
 	    score.matched_blobs >= leds->match_parameters.min_leds_for_correspondence_search_with_prior) {
-		float rot = sqrtf(score.orient_error.x * score.orient_error.x + score.orient_error.y * score.orient_error.y +
-		                  score.orient_error.z * score.orient_error.z) *
-		            (float)(180.0 / M_PI);
-		rot = fminf(rot, 360.0f - rot); // q and -q
-		if (mi->num_rot_cands < (int)ARRAY_SIZE(mi->rot_cands)) {
-			mi->rot_cands[mi->num_rot_cands].pose = *pose;
-			mi->rot_cands[mi->num_rot_cands].score = score;
-			mi->rot_cands[mi->num_rot_cands].rot_deg = rot;
-			mi->num_rot_cands++;
+		if (mi->num_rot_cands < CS_MAX_ROT_CANDS) {
+			mi->rot_cands[mi->num_rot_cands++] =
+			    (struct cs_rot_cand){.pose = *pose, .score = score, .rot_deg = cs_rot_from_prior_deg(&score)};
 		}
+	} else if (score.matched_blobs == 4 && debug_get_bool_option_constellation_four_light_relock() &&
+	           (mi->search_flags & CS_FLAG_HAVE_POSE_PRIOR) &&
+	           !POSE_HAS_FLAGS(&score, POSE_MATCH_POSITION) &&
+	           score.fit_error < CS_FOUR_LIGHT_MAX_ERROR * 4 &&
+	           (score.unmatched_blobs == 0 || 2 * score.visible_leds <= 3 * score.matched_blobs)) {
+		cs_keep_four_light(mi, pose, &score);
 	}
 
 	/*
@@ -539,9 +617,10 @@ correspondence_search_judge_pose(struct correspondence_search *cs,
 
 	/*
 	 * Refine a candidate that matched enough LEDs and judge the refined pose by the same checks (range, gravity, IMU
-	 * up, LEDs, error, prior). Degenerate solves are left out, as above.
+	 * up, LEDs, error, prior). Degenerate solves are left out, as above, but for those cs_unique_rotation may take.
 	 */
-	if (!refined && score.matched_blobs >= CS_REFINE_MIN_MATCHED && !POSE_HAS_FLAGS(&score, POSE_MATCH_DEGENERATE)) {
+	if (!refined && score.matched_blobs >= CS_REFINE_MIN_MATCHED &&
+	    (!POSE_HAS_FLAGS(&score, POSE_MATCH_DEGENERATE) || cs_refine_few(mi, leds, &score))) {
 		// The counters describe the candidates as found: a refined pose that fails leaves them as they were.
 		struct cs_search_diag before = cs->diag;
 		struct xrt_pose better;
@@ -959,41 +1038,58 @@ generate_led_match_candidates(struct correspondence_search *cs,
 #define CS_UNIQUE_DISTINCT_DEG 5.0f
 #define CS_UNIQUE_DISTINCT_M 0.05f
 
-static void
-cs_unique_rotation(struct correspondence_search *cs, struct cs_model_info *mi)
+//! The candidate nearest the predicted rotation, or -1: none near enough, or another distinct one within @p margin_deg.
+static int
+cs_pick_by_rotation(struct correspondence_search *cs, const struct cs_rot_cand *cands, int num, float margin_deg)
 {
-	if ((mi->match_flags & POSE_MATCH_GOOD) || mi->num_rot_cands == 0) {
-		return;
-	}
 	int best = 0;
-	for (int i = 1; i < mi->num_rot_cands; i++) {
-		if (mi->rot_cands[i].rot_deg < mi->rot_cands[best].rot_deg) {
+	for (int i = 1; i < num; i++) {
+		if (cands[i].rot_deg < cands[best].rot_deg) {
 			best = i;
 		}
 	}
-	if (mi->rot_cands[best].rot_deg > CS_UNIQUE_MAX_ROT_DEG) {
-		return;
+	if (num == 0 || cands[best].rot_deg > CS_UNIQUE_MAX_ROT_DEG) {
+		return -1;
 	}
-	const struct xrt_pose *b = &mi->rot_cands[best].pose;
-	for (int i = 0; i < mi->num_rot_cands; i++) {
-		if (i == best || mi->rot_cands[i].rot_deg - mi->rot_cands[best].rot_deg >= CS_UNIQUE_MARGIN_DEG) {
+	const struct xrt_pose *b = &cands[best].pose;
+	for (int i = 0; i < num; i++) {
+		if (i == best || cands[i].rot_deg - cands[best].rot_deg >= margin_deg) {
 			continue;
 		}
-		const struct xrt_pose *o = &mi->rot_cands[i].pose;
+		const struct xrt_pose *o = &cands[i].pose;
 		struct xrt_quat d;
 		math_quat_unrotate(&o->orientation, &b->orientation, &d);
 		const float ang = 2.0f * acosf(fminf(1.0f, fabsf(d.w))) * (float)(180.0 / M_PI);
 		const struct xrt_vec3 dp = m_vec3_sub(o->position, b->position);
 		if (ang > CS_UNIQUE_DISTINCT_DEG || m_vec3_len(dp) > CS_UNIQUE_DISTINCT_M) {
 			cs->diag.unique_ambiguous++;
-			return;
+			return -1;
 		}
 	}
-	mi->best_pose = *b;
-	mi->best_score = mi->rot_cands[best].score;
+	return best;
+}
+
+static void
+cs_unique_rotation(struct correspondence_search *cs, struct cs_model_info *mi)
+{
+	if (mi->match_flags & POSE_MATCH_GOOD) {
+		return;
+	}
+	// Four LEDs only when no candidate had more.
+	const bool four = mi->num_rot_cands == 0;
+	const struct cs_rot_cand *cands = four ? mi->four_cands : mi->rot_cands;
+	const int best = cs_pick_by_rotation(cs, cands, four ? mi->num_four_cands : mi->num_rot_cands,
+	                                     four ? CS_FOUR_LIGHT_MARGIN_DEG : CS_UNIQUE_MARGIN_DEG);
+	if (best < 0) {
+		return;
+	}
+	mi->best_pose = cands[best].pose;
+	mi->best_score = cands[best].score;
 	mi->best_score.match_flags &= ~POSE_MATCH_DEGENERATE;
+	mi->best_score.match_flags |= POSE_MATCH_GOOD;
 	mi->match_flags = mi->best_score.match_flags;
 	cs->diag.unique_accepted++;
+	cs->diag.four_accepted += four ? 1 : 0;
 }
 
 static bool
@@ -1006,6 +1102,7 @@ search_pose_for_model(struct correspondence_search *cs, struct cs_model_info *mi
 	memset(&mi->best_score, 0, sizeof(struct pose_metrics));
 	mi->match_flags = 0;
 	mi->num_rot_cands = 0;
+	mi->num_four_cands = 0;
 
 	// Clear stats
 	cs->num_trials = cs->num_pose_checks = 0;

@@ -418,11 +418,12 @@ loss_log_progress(ConstellationTracker *tracker, Device *device, int64_t now_ns,
 	        ", no LEDs in view %" PRIu64 ", too few LEDs %" PRIu64 ", poor fit %" PRIu64
 	        ", extra blobs in its area %" PRIu64 ", off the prediction %" PRIu64 ", other %" PRIu64
 	        " (refined and judged again %" PRIu64 ", passed %" PRIu64 "; taken by the gyro's rotation %" PRIu64
-	        ", ambiguous %" PRIu64 "); closest: %s",
+	        " (%" PRIu64 " from 4 LEDs), ambiguous %" PRIu64 "); closest: %s",
 	        device->id, what, (double)(now_ns - l.since_ns) / (double)U_TIME_1S_IN_NS, n > 0 ? cams : "none",
 	        l.unsynced_skips, l.no_prior, l.rej_range, l.rej_gravity, l.rej_imu_up, l.rej_no_leds,
 	        l.miss[CS_MISS_FEW_LEDS], l.miss[CS_MISS_ERROR], l.miss[CS_MISS_EXTRA_BLOBS], l.miss[CS_MISS_OFF_PRIOR],
-	        l.miss[CS_MISS_OTHER], l.refine_tried, l.refine_good, l.unique_accepted, l.unique_ambiguous, best);
+	        l.miss[CS_MISS_OTHER], l.refine_tried, l.refine_good, l.unique_accepted, l.four_accepted,
+	        l.unique_ambiguous, best);
 	l.last_log_ns = now_ns;
 }
 
@@ -534,6 +535,7 @@ loss_note_search(ConstellationTracker *tracker,
 	l.refine_good += d.refine_good;
 	l.unique_accepted += d.unique_accepted;
 	l.unique_ambiguous += d.unique_ambiguous;
+	l.four_accepted += d.four_accepted;
 	for (int i = 0; i < CS_MISS_COUNT; i++) {
 		l.miss[i] += d.miss[i];
 	}
@@ -571,7 +573,7 @@ loss_note_accepted(ConstellationTracker *tracker, Device *device, uint32_t cam, 
 		loss_log_progress(tracker, device, ts_ns, "found again");
 		l.active = false;
 	}
-	const float err = score.matched_blobs > 0 ? (float)(score.reprojection_error / score.matched_blobs) : 0.0f;
+	const float err = score.matched_blobs > 0 ? (float)(score.fit_error / score.matched_blobs) : 0.0f;
 	const float a = l.have_good ? 0.2f : 1.0f;
 	l.good_matched += a * ((float)score.matched_blobs - l.good_matched);
 	l.good_visible += a * ((float)score.visible_leds - l.good_visible);
@@ -1012,7 +1014,7 @@ Camera::tryDevicePose(Device *device,
 		    &device->params.led_model,                   //
 		    device->id, sample.nearRanking(),                                  //
 		    &this->model,                                //
-		    NULL);                                       //
+		    POSE_FIT_BY_PIXELS, NULL);                                       //
 	} else {
 		success = pose_metrics_evaluate_pose_ranked( //
 		    &score,                           //
@@ -1188,7 +1190,7 @@ Camera::tryDevicePriorSnap(Device *device, CameraSample &sample, DeviceState &de
 			                                                &device->prior_pos_error, &device->prior_rot_error,
 			                                                sample.blobs, sample.blob_count,
 			                                                &device->params.led_model, device->id, sample.nearRanking(), &this->model,
-			                                                NULL);
+			                                                POSE_FIT_BY_PIXELS, NULL);
 			if (ok && (score.matched_blobs > 4 || POSE_HAS_FLAGS(&score, POSE_MATCH_GOOD)) &&
 			    m_vec3_len(d) <= debug_get_float_option_constellation_tracker_prior_snap_max_m() &&
 			    rot_deg <= debug_get_float_option_constellation_tracker_prior_snap_max_deg()) {
@@ -1323,7 +1325,7 @@ Camera::tryDeviceBlobRecovery(Device *device,
 		    &device->params.led_model,                   //
 		    device->id, sample.nearRanking(),                                  //
 		    &this->model,                                //
-		    NULL);
+		    POSE_FIT_BY_PIXELS, NULL);
 	} else {
 		success = pose_metrics_evaluate_pose_ranked(&score, &Tcv_cam_device, sample.blobs, sample.blob_count,
 		                                     &device->params.led_model, device->id, sample.nearRanking(), &this->model, NULL);
@@ -3745,6 +3747,7 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 		score.matched_blobs = (uint32_t)nleds;
 		score.visible_leds = (uint32_t)nleds;
 		score.reprojection_error = sq;
+		score.fit_error = sq;
 		loss_note_accepted(this, device, slot.entries[primary].camera_index, score, true, ts);
 		diag_dev_inc(this, device->id, &TrackerDiag::Dev::accepted);
 		diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera);

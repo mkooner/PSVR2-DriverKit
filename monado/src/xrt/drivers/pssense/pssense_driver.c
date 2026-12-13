@@ -46,6 +46,7 @@
 #include "pssense_optical_tilt.h"
 #include "pssense_interface.h"
 #include "pssense_led_model.h"
+#include "pssense_hold.h"
 #include "pssense_pose_check.h"
 #include "pssense_vibration.h"
 #include "pssense_protocol.h"
@@ -95,6 +96,12 @@ DEBUG_GET_ONCE_FLOAT_OPTION(pssense_test_host_slew_ppm, "PSSENSE_TEST_HOST_SLEW_
  * controller run away quadratically ("flies off into the distance"). Orientation keeps coming from the tracker.
  */
 DEBUG_GET_ONCE_NUM_OPTION(pssense_max_prediction_ms, "PSSENSE_MAX_PREDICTION_MS", 150)
+
+/*!
+ * Hidden hand: while no camera sees a controller, hand its shown position over from the integrated motion to a hand
+ * model (pssense_hold.h). Off: it coasts on its last velocity and stops, as before.
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(pssense_hidden_hand, "PSSENSE_HIDDEN_HAND", true)
 
 /*!
  * Largest distance (cm) the tracker's fused pose may be from the latest fresh optical fix before it is considered
@@ -150,17 +157,14 @@ DEBUG_GET_ONCE_BOOL_OPTION(pssense_clock_long, "PSSENSE_CLOCK_LONG", true)
 #define PSSENSE_ALIGN_RATE 0.02f
 #define PSSENSE_ALIGN_STALE_NS (U_TIME_1S_IN_NS)
 
-//! Display smoothing around optical loss/return, see pssense_tracking::last_tracked_vel.
-/*
- * Coast through a lost optical fix on the last tracked velocity, decaying with this time constant. 150 ms: replayed
- * on 189 optical gaps from 4 runs (psvr2-test/analysis/jitter/ctrl_gap_coast.py), the reappearance jump for 150-300 ms
- * gaps fell from 7.6 to 6.3 cm median (under 1 m/s) and 12.4 to 10.5 cm (1-2 m/s) against the previous 80 ms; longer
- * coasting overshot on gaps over 300 ms (hands turn around).
- */
-#define PSSENSE_SMOOTH_COAST_TAU_S 0.15f
+//! Display smoothing around optical loss/return, see pssense_tracking::last_tracked_vel and pssense_hold.h.
 #define PSSENSE_SMOOTH_BLEND_TAU_S 0.12f
+//! Shorter holds than this get no log line when they end.
+#define PSSENSE_RETURN_LOG_MIN_NS (U_TIME_1MS_IN_NS * 300)
+//! Longer between two IMU samples is a gap (they come every 2.5 ms).
+#define PSSENSE_IMU_GAP_NS (U_TIME_1MS_IN_NS * 5)
 /*
- * Faster than this the tracked velocity is taken as a glitch and not coasted on. Was 2 m/s, which zeroed the coast
+ * Faster than this the tracked velocity is taken as a glitch and not carried on. Was 2 m/s, which zeroed the coast
  * exactly in fast swings, where optical fixes drop out most (gyro gate rejections at 2.4/s above 250 deg/s, 19:17 run),
  * so the controller froze; hands don't reach 6 m/s.
  */
@@ -445,15 +449,16 @@ struct pssense_device
 		bool holding_position;
 
 		/*!
-		 * Smoothing around optical loss and return (display only): on loss the position keeps moving on the last
-		 * tracked velocity, decaying, instead of freezing; on return the shown position slides to the tracked one
+		 * Smoothing around optical loss and return (display only): on loss the position settles and swings with the
+		 * controller's rotation (pssense_hold.h); on return the shown position slides to the tracked one
 		 * instead of jumping.
 		 */
 		struct xrt_vec3 last_tracked_vel;
 		struct xrt_vec3 last_shown_pos;
 		bool have_last_shown;
-		timepoint_ns hold_start_ns;
-		struct xrt_vec3 hold_base_pos;
+		struct xrt_quat last_shown_rot;
+		timepoint_ns last_shown_ns;
+		struct pssense_hold hold;
 		bool blend_active;
 		struct xrt_vec3 blend_offset;
 		timepoint_ns blend_start_ns;
@@ -478,6 +483,14 @@ struct pssense_device
 	} tracking;
 
 	enum xrt_hand hand;
+
+	//! The current minute's IMU samples and gaps, see pssense_note_imu_gap.
+	struct
+	{
+		timepoint_ns last_ns;
+		time_duration_ns time_ns, gap_time_ns, longest_ns;
+		uint32_t samples, gaps;
+	} imu_gaps;
 
 	enum u_logging_level log_level;
 
@@ -934,6 +947,44 @@ pssense_imu_ref_correction(void)
 	return corr;
 }
 
+/*!
+ * Once a minute: how many IMU samples arrive and how long the stretches without any are, on the controller's own clock.
+ * The position between camera fixes is integrated from them, and the fast 2026-11-19 recording spent 37% / 68% of its
+ * time (right / left) in gaps over 5 ms, the longest 42 ms.
+ */
+static void
+pssense_note_imu_gap(struct pssense_device *pssense)
+{
+	const timepoint_ns now_ns = pssense->timing.latest_imu_time_ns;
+	const time_duration_ns dt_ns = now_ns - pssense->imu_gaps.last_ns;
+	const bool first = pssense->imu_gaps.last_ns == 0 || dt_ns < 0 || dt_ns > U_TIME_1S_IN_NS;
+	pssense->imu_gaps.last_ns = now_ns;
+	if (first) {
+		// The first sample, or the controller was away: start over.
+		pssense->imu_gaps.time_ns = pssense->imu_gaps.gap_time_ns = pssense->imu_gaps.longest_ns = 0;
+		pssense->imu_gaps.samples = pssense->imu_gaps.gaps = 0;
+		return;
+	}
+	pssense->imu_gaps.samples++;
+	pssense->imu_gaps.time_ns += dt_ns;
+	if (dt_ns > PSSENSE_IMU_GAP_NS) {
+		pssense->imu_gaps.gaps++;
+		pssense->imu_gaps.gap_time_ns += dt_ns;
+		pssense->imu_gaps.longest_ns = MAX(pssense->imu_gaps.longest_ns, dt_ns);
+	}
+	if (pssense->imu_gaps.time_ns < 60 * (time_duration_ns)U_TIME_1S_IN_NS) {
+		return;
+	}
+	const double s = time_ns_to_s(pssense->imu_gaps.time_ns);
+	PSSENSE_INFO(pssense, "[%s] Motion sensor: %.0f samples/s, %u gaps over %d ms (%.0f%% of the time, longest %.0f ms)",
+	             pssense->hand == XRT_HAND_LEFT ? "left" : "right", pssense->imu_gaps.samples / s,
+	             pssense->imu_gaps.gaps, (int)(PSSENSE_IMU_GAP_NS / U_TIME_1MS_IN_NS),
+	             100.0 * time_ns_to_s(pssense->imu_gaps.gap_time_ns) / s,
+	             time_ns_to_s(pssense->imu_gaps.longest_ns) * 1000.0);
+	pssense->imu_gaps.time_ns = pssense->imu_gaps.gap_time_ns = pssense->imu_gaps.longest_ns = 0;
+	pssense->imu_gaps.samples = pssense->imu_gaps.gaps = 0;
+}
+
 static void
 pssense_update_fusion(struct pssense_device *pssense)
 {
@@ -941,6 +992,7 @@ pssense_update_fusion(struct pssense_device *pssense)
 	if (!pssense->has_calibration) {
 		return;
 	}
+	pssense_note_imu_gap(pssense);
 
 	struct xrt_vec3 gyro = {
 	    .x = (pssense->state.gyro_raw.x - pssense->calibration.gyro_bias.x) * pssense->calibration.gyro_scale.x,
@@ -1863,13 +1915,14 @@ pssense_learn_alignment_locked(struct pssense_device *pssense, timepoint_ns ts, 
 }
 
 //! Replace the orientation of @p rel with the controller's own IMU fusion (3DoF), if it has one.
-static void
+//! False without an IMU orientation, @p rel keeps its own then.
+static bool
 pssense_use_imu_orientation(struct pssense_device *pssense, int64_t at_timestamp_ns, struct xrt_space_relation *rel)
 {
 	struct xrt_space_relation imu_rel = {0};
 	pssense_get_imu_fusion_pose(pssense, at_timestamp_ns, &imu_rel);
 	if ((imu_rel.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) == 0) {
-		return;
+		return false;
 	}
 	pssense_align_imu_relation(pssense, &imu_rel);
 	rel->pose.orientation = imu_rel.pose.orientation;
@@ -1877,6 +1930,7 @@ pssense_use_imu_orientation(struct pssense_device *pssense, int64_t at_timestamp
 	rel->relation_flags = (enum xrt_space_relation_flags)(
 	    rel->relation_flags | XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
 	    XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT);
+	return true;
 }
 
 /*!
@@ -1936,6 +1990,62 @@ pssense_check_pose(struct pssense_device *pssense, int64_t at_timestamp_ns, stru
 	             event == PSSENSE_POSE_CHECK_WRONG ? "looks wrong" : "is right again",
 	             time_ns_to_s(at_timestamp_ns - c->wrong_since_ns), a.fused_vs_optical, a.fused_vs_gravity,
 	             a.optical_vs_gravity, a.imu_tilt);
+}
+
+/*!
+ * The controller is tracked again after a hold: how long it was shown without the cameras and how far off that was, with
+ * the time of day (the log's lines have none). Short holds aren't worth a line.
+ */
+static void
+pssense_log_return(struct pssense_device *pssense, int64_t at_timestamp_ns, const struct xrt_pose *tracked)
+{
+	const time_duration_ns held_ns = at_timestamp_ns - pssense->tracking.hold.start_ns;
+	if (held_ns < PSSENSE_RETURN_LOG_MIN_NS || !pssense->tracking.have_last_shown) {
+		return;
+	}
+	const time_t now = time(NULL);
+	struct tm tm_now;
+	char clock[16] = "";
+	if (localtime_r(&now, &tm_now) != NULL) {
+		strftime(clock, sizeof(clock), "%H:%M:%S", &tm_now);
+	}
+	struct xrt_quat d;
+	math_quat_unrotate(&pssense->tracking.last_shown_rot, &tracked->orientation, &d);
+	const float turn_rad = 2.0f * acosf(fminf(1.0f, fabsf(d.w)));
+	PSSENSE_INFO(pssense, "[%s] %s: tracked again, shown without the cameras for %.1fs: %.0f cm and %.0f deg off",
+	             pssense->hand == XRT_HAND_LEFT ? "left" : "right", clock, time_ns_to_s(held_ns),
+	             m_vec3_len(m_vec3_sub(pssense->tracking.last_shown_pos, tracked->position)) * 100.0f,
+	             turn_rad * 180.0f / (float)M_PI);
+}
+
+//! The position while holding, @p imu_pos is the fusion's. Starts the hold where the controller was last shown.
+static void
+pssense_show_held_position(struct pssense_device *pssense,
+                           int64_t at_timestamp_ns,
+                           const struct xrt_quat *imu_rot,
+                           const struct xrt_vec3 *imu_pos,
+                           struct xrt_space_relation *out_relation)
+{
+	if (!pssense->tracking.holding_position) {
+		pssense->tracking.holding_position = true;
+		pssense_hold_start(&pssense->tracking.hold, debug_get_bool_option_pssense_hidden_hand(), at_timestamp_ns,
+		                   pssense->tracking.have_last_shown ? pssense->tracking.last_shown_pos
+		                                                     : pssense->tracking.last_optical_position,
+		                   pssense->tracking.last_tracked_vel);
+		pssense->tracking.blend_active = false;
+		pssense->tracking.holds_started++;
+		PSSENSE_DEBUG(pssense, "No optical fix for %" PRId64 "ms, holding position (hold #%u)",
+		              (int64_t)((at_timestamp_ns - pssense->tracking.last_optical_fix_ns) / U_TIME_1MS_IN_NS),
+		              pssense->tracking.holds_started);
+	}
+	if (pssense->tracking.have_last_optical_position) {
+		out_relation->pose.position =
+		    pssense_hold_position(&pssense->tracking.hold, at_timestamp_ns, imu_rot, imu_pos);
+		pssense->tracking.last_shown_pos = out_relation->pose.position;
+		pssense->tracking.last_shown_rot = out_relation->pose.orientation;
+		pssense->tracking.last_shown_ns = at_timestamp_ns;
+		pssense->tracking.have_last_shown = true;
+	}
 }
 
 static void
@@ -1999,6 +2109,24 @@ pssense_get_constellation_pose(struct pssense_device *pssense,
 			}
 		}
 
+		/*
+		 * The handover starts before the fused pose counts as stale. Until then only the position is handed over:
+		 * rotation, velocity and tracked flags stay the fusion's, so a missed camera frame or two changes nothing
+		 * else. Not the integrated position once the fusion has diverged from the cameras.
+		 */
+		const bool handover = debug_get_bool_option_pssense_hidden_hand() && max_prediction_ns > 0;
+		const struct xrt_vec3 fused_pos = out_relation->pose.position;
+		const struct xrt_vec3 *imu_pos = pssense->tracking.overriding_fusion ? NULL : &fused_pos;
+		if (handover && fresh && pssense->tracking.have_last_optical_position &&
+		    at_timestamp_ns - pssense->tracking.last_optical_fix_ns > PSSENSE_HOLD_AFTER_MS * U_TIME_1MS_IN_NS) {
+			// The same rotation as once it is stale, or the swing would jump there.
+			struct xrt_space_relation imu_rel = *out_relation;
+			const bool have_imu_rot = pssense_use_imu_orientation(pssense, at_timestamp_ns, &imu_rel);
+			pssense_show_held_position(pssense, at_timestamp_ns, have_imu_rot ? &imu_rel.pose.orientation : NULL,
+			                           imu_pos, out_relation);
+			return;
+		}
+
 		if (fresh || max_prediction_ns <= 0) {
 			// Recent optical fix: the (fused or optical) pose is trustworthy, remember where it was.
 			pssense->tracking.have_last_optical_position = true;
@@ -2012,6 +2140,7 @@ pssense_get_constellation_pose(struct pssense_device *pssense,
 			if (pssense->tracking.holding_position) {
 				pssense->tracking.holding_position = false;
 				PSSENSE_DEBUG(pssense, "Optical fix again, releasing held position");
+				pssense_log_return(pssense, at_timestamp_ns, &out_relation->pose);
 				/*
 				 * Slide from where the controller was shown to the tracked position instead of jumping: on
 				 * hardware the catch-up on return was a median 5.7-7.2cm, p90 ~26cm, max 60cm, in one frame
@@ -2020,6 +2149,18 @@ pssense_get_constellation_pose(struct pssense_device *pssense,
 				if (pssense->tracking.have_last_shown && PSSENSE_SMOOTH_BLEND_TAU_S > 0.0f) {
 					pssense->tracking.blend_offset =
 					    m_vec3_sub(pssense->tracking.last_shown_pos, out_relation->pose.position);
+					if (handover) {
+						/*
+						 * Not what it moved since it was last shown: after a hold of a few frames that is
+						 * all there is, and sliding it in would hold a moving controller back.
+						 */
+						const double dt =
+						    time_ns_to_s(at_timestamp_ns - pssense->tracking.last_shown_ns);
+						pssense->tracking.blend_offset = m_vec3_add(
+						    pssense->tracking.blend_offset,
+						    m_vec3_mul_scalar(pssense->tracking.last_tracked_vel,
+						                      (float)fmin(fmax(dt, 0.0), 0.05)));
+					}
 					pssense->tracking.blend_start_ns = at_timestamp_ns;
 					pssense->tracking.blend_active = true;
 				}
@@ -2035,42 +2176,21 @@ pssense_get_constellation_pose(struct pssense_device *pssense,
 				}
 			}
 			pssense->tracking.last_shown_pos = out_relation->pose.position;
+			pssense->tracking.last_shown_rot = out_relation->pose.orientation;
+			pssense->tracking.last_shown_ns = at_timestamp_ns;
 			pssense->tracking.have_last_shown = true;
 			return;
 		}
 
-		// Stale: keep the tracker's orientation, hold position where it was last backed by an optical fix.
-		if (!pssense->tracking.holding_position) {
-			pssense->tracking.holding_position = true;
-			pssense->tracking.hold_start_ns = at_timestamp_ns;
-			pssense->tracking.hold_base_pos = pssense->tracking.have_last_shown
-			                                      ? pssense->tracking.last_shown_pos
-			                                      : pssense->tracking.last_optical_position;
-			pssense->tracking.blend_active = false;
-			pssense->tracking.holds_started++;
-			PSSENSE_DEBUG(pssense, "No optical fix for %" PRId64 "ms, holding position (hold #%u)",
-			              (int64_t)((at_timestamp_ns - pssense->tracking.last_optical_fix_ns) / U_TIME_1MS_IN_NS),
-			              pssense->tracking.holds_started);
-		}
-		if (pssense->tracking.have_last_optical_position) {
-			/*
-			 * Keep moving on the last tracked velocity, decaying with an 80ms time constant (at most 16cm at the
-			 * 2m/s cap), instead of freezing: 18-42% of holds on hardware were under 150ms.
-			 */
-			double t = time_ns_to_s(at_timestamp_ns - pssense->tracking.hold_start_ns);
-			float travel = t > 0.0 ? (float)(PSSENSE_SMOOTH_COAST_TAU_S * (1.0 - exp(-t / PSSENSE_SMOOTH_COAST_TAU_S)))
-			                       : 0.0f;
-			out_relation->pose.position = m_vec3_add(
-			    pssense->tracking.hold_base_pos, m_vec3_mul_scalar(pssense->tracking.last_tracked_vel, travel));
-			pssense->tracking.last_shown_pos = out_relation->pose.position;
-			pssense->tracking.have_last_shown = true;
-		}
+		// Stale: the IMU's orientation, and the position from where it was last backed by an optical fix.
 		/*
 		 * Without fresh fixes the tracker keeps predicting its fused state, orientation included, and a diverged
 		 * fusion froze or spun it: 3DoF stopped working once any optical fix had arrived. Use the plain IMU
 		 * orientation, as when there's no optical lock at all.
 		 */
-		pssense_use_imu_orientation(pssense, at_timestamp_ns, out_relation);
+		const bool have_imu_rot = pssense_use_imu_orientation(pssense, at_timestamp_ns, out_relation);
+		pssense_show_held_position(pssense, at_timestamp_ns, have_imu_rot ? &out_relation->pose.orientation : NULL,
+		                           imu_pos, out_relation);
 		out_relation->linear_velocity = (struct xrt_vec3)XRT_VEC3_ZERO;
 		out_relation->relation_flags = (enum xrt_space_relation_flags)(
 		    (out_relation->relation_flags & ~(XRT_SPACE_RELATION_POSITION_TRACKED_BIT |
