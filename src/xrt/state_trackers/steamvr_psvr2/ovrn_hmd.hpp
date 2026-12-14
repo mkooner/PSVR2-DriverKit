@@ -637,6 +637,14 @@ protected:
 	{
 		vr::CVRPropertyHelpers *props = vr::VRProperties();
 		setIdentity(m_info, m_backend->universe());
+		if (m_info.controller_type == "playstation_vr2_hmd") {
+			/*
+			 * SteamVR's controller settings open on the device type with the most devices, and this one when two have
+			 * as many: the tracked hands stay listed while the Sense controllers are on, came first, and got the
+			 * bindings meant for the controllers (2026-12-13).
+			 */
+			props->SetStringProperty(m_container, vr::Prop_ExpectedControllerType_String, "playstation_vr2_sense");
+		}
 		// The driver's own chaperone file (rooms drawn in Room Setup are kept there), as Sony's driver does.
 		const std::string chaperone_path = m_backend->chaperonePath();
 		if (!chaperone_path.empty()) {
