@@ -1,0 +1,835 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  One motion model per device, carried by its IMU and corrected by the LEDs of every camera together.
+ * @ingroup constellation
+ *
+ * The per-camera tracker has every picture prove a pose by itself, from enough LEDs in one camera. Here the IMU carries
+ * the device's position, velocity and rotation (with their uncertainty) from exposure to exposure, and all cameras'
+ * blobs of an exposure are one measurement. Where the prediction doesn't explain them, positions that put two expected
+ * LEDs on two blobs are tried, at the predicted rotation. Each is scored by its likelihood (an expected LED has a blob
+ * near it, or was missed; a blob can be something else) and one is taken when it is clearly better than "the device
+ * isn't seen" and than the next different one. What "clearly" takes grows with the space searched, since a few LEDs fit
+ * somewhere by chance. There are no LED counts.
+ *
+ * State errors: position, velocity, rotation (device frame), gyro bias, accelerometer bias, and the camera clock's
+ * shift against the IMU's. OpenXR axes throughout.
+ *
+ * Replays through the tracker (2026-12-13): lights hidden 0.4 to 2 s, then all, 4, 3 or 2 per camera, returns over 0.3 s
+ * late 43 -> 3 of 696 against the per-camera tracker; three sessions of fast swings close to the headset, 53 to 65 ->
+ * 70 to 81 % of the time tracked.
+ */
+#pragma once
+
+#include "xrt/xrt_defines.h"
+
+#include <Eigen/Dense>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <tuple>
+#include <vector>
+
+namespace xrt::tracking::constellation::joint {
+
+using Eigen::Matrix;
+using Eigen::Matrix3d;
+using Eigen::MatrixXd;
+using Eigen::Quaterniond;
+using Eigen::Vector3d;
+using Eigen::VectorXd;
+
+struct Led
+{
+	Vector3d position, normal;
+};
+
+//! One camera's view of an exposure: its pose and the unit rays to its blobs, in its own frame.
+struct View
+{
+	Vector3d p;
+	Matrix3d R;
+	std::vector<Vector3d> rays;
+	std::vector<bool> used; //!< Taken by a device (or never to be used).
+};
+
+struct Match
+{
+	int view, blob, led;
+};
+
+struct Result
+{
+	Vector3d position;
+	Quaterniond orientation;
+	std::vector<Match> matches;
+	int expected = 0;
+};
+
+// Blob positions are good to this much of the picture (px at the centre), and the LEDs to this much on the device.
+constexpr double kFocalPx = 381.0;
+constexpr double kBlobSigma = 0.45 / kFocalPx;
+constexpr double kLedSigmaM = 0.0008;
+//! How far off the optical axis a camera sees.
+constexpr double kFovRad = 78.0 * M_PI / 180.0;
+//! Cosine of how far from its normal an LED is seen.
+constexpr double kLedConeCos = 0.2079; // 78 deg
+//! log-likelihood of not seeing an expected LED, the chance to see it, other blobs per steradian.
+constexpr double kMissCost = 1.2, kSeenChance = 0.75, kClutterPerSr = 3.3;
+//! Evidence needed (log-likelihood) over "not seen" in no space at all, and over the next different pose.
+constexpr double kNeedBase = 6.0, kNeedOverNext = 10.0;
+//! The space searched counts in cells of this size.
+constexpr double kSearchCellM = 0.01;
+//! With this much for the prediction itself nothing else is tried.
+constexpr double kSureEvidence = 60.0, kSureMaxPriorCost = 8.0, kSureMaxMoveM = 0.03;
+constexpr double kSearchMaxM = 0.7;
+constexpr size_t kMaxCandidates = 400, kMaxRefined = 14;
+//! Without a correction for this long the model is given up.
+constexpr double kGiveUpS = 5.0;
+//! From here on the per-camera tracker searches as well, and may start the model again.
+constexpr double kHelpAfterS = 0.5;
+constexpr double kGravity = 9.81;
+//! Two devices' centres are never this close: a pose there is on the other one's LEDs.
+constexpr double kMinApartM = 0.06;
+//! Blobs this close to any LED of a device that was found are its own, matched or not.
+constexpr double kOwnBlobM = 0.008;
+/*!
+ * A pose to start from can be wrong: on the other device's LEDs, or a step around the LED ring. The first exposures have to
+ * show this part of the expected LEDs, or it is dropped again.
+ */
+constexpr int kProbation = 3;
+constexpr double kProbationSeen = 0.5;
+
+inline Matrix3d
+skew(const Vector3d &v)
+{
+	Matrix3d m;
+	m << 0, -v.z(), v.y(), v.z(), 0, -v.x(), -v.y(), v.x(), 0;
+	return m;
+}
+
+inline Quaterniond
+exp_q(const Vector3d &w)
+{
+	const double a = w.norm();
+	if (a < 1e-12) {
+		return Quaterniond(1, w.x() / 2, w.y() / 2, w.z() / 2).normalized();
+	}
+	return Quaterniond(Eigen::AngleAxisd(a, w / a));
+}
+
+inline Vector3d
+log_q(Quaterniond q)
+{
+	if (q.w() < 0) {
+		q.coeffs() *= -1;
+	}
+	const Eigen::AngleAxisd a(q);
+	return a.axis() * a.angle();
+}
+
+//! Squared angular error (rad) to expect of an LED at this distance.
+inline double
+led_variance(double distance)
+{
+	return kBlobSigma * kBlobSigma + kLedSigmaM * kLedSigmaM / (distance * distance);
+}
+
+class Estimator
+{
+	using Matrix15 = Matrix<double, 15, 15>;
+	using Matrix16 = Matrix<double, 16, 16>;
+	using Matrix6 = Matrix<double, 6, 6>;
+	using Vector6 = Matrix<double, 6, 1>;
+
+	struct Imu
+	{
+		int64_t t;
+		Vector3d gyro, accel;
+	};
+
+	struct Hypothesis
+	{
+		Vector3d p;
+		Quaterniond q;
+		std::vector<Match> m;
+		double score = -1e18;
+		int expected = 0;
+	};
+
+	/*!
+	 * update() and start() take a while, and the thread that hands every device's pose (the headset's too) to SteamVR
+	 * asks for poses a thousand times a second: it must never wait for them. So they work on the state below under
+	 * @ref work, and what is asked from other threads is a copy of it under @ref lock, held for moments only.
+	 */
+	std::mutex work;
+	std::vector<Led> leds;
+	std::deque<Imu> imu; //!< Not yet in the state; what is, is dropped.
+
+	//! What other threads see (lock): the state after the last exposure, and the samples since.
+	struct Shown
+	{
+		bool running = false;
+		int64_t t = 0, seen_ns = 0;
+		Vector3d p = Vector3d::Zero(), v = Vector3d::Zero(), bg = Vector3d::Zero(), ba = Vector3d::Zero();
+		Quaterniond q = Quaterniond::Identity();
+		Vector3d last_gyro = Vector3d::Zero(), last_accel = Vector3d::Zero();
+		double td = 0.0, uncertainty = 1e9;
+	};
+	mutable std::mutex lock;
+	Shown shown;
+	std::deque<Imu> recent; //!< Newer than the shown state.
+	std::deque<Imu> fresh;  //!< Not yet taken by update() or start().
+	bool stop_wanted = false;
+
+	bool running_ = false;
+	int64_t t = 0;      //!< The state's time, on the IMU's clock.
+	int64_t seen_ns = 0; //!< The last correction's exposure.
+	Vector3d p = Vector3d::Zero(), v = Vector3d::Zero(), bg = Vector3d::Zero(), ba = Vector3d::Zero();
+	Quaterniond q = Quaterniond::Identity();
+	Matrix15 P = Matrix15::Zero();
+	double td = 0.0, Ptd = 0.0; //!< The camera clock's shift (s): an exposure at T shows the device at T + td.
+	Matrix<double, 15, 1> Pxt = Matrix<double, 15, 1>::Zero();
+	Vector3d last_gyro = Vector3d::Zero(), last_accel = Vector3d::Zero();
+	bool have_last = false;
+	bool have_td = false;
+	int probation = 0; //!< Exposures left in which a pose it was started from has to prove itself.
+
+	//! The samples that came since (work held).
+	void
+	take_imu()
+	{
+		std::lock_guard<std::mutex> g(lock);
+		imu.insert(imu.end(), fresh.begin(), fresh.end());
+		fresh.clear();
+		if (stop_wanted) {
+			stop_wanted = false;
+			running_ = false;
+		}
+		while (imu.size() > 4000 || (!running_ && !imu.empty() && imu.back().t - imu.front().t > 300000000)) {
+			imu.pop_front();
+		}
+	}
+
+	//! What was worked out, for the other threads (work held).
+	void
+	show()
+	{
+		std::lock_guard<std::mutex> g(lock);
+		shown.running = running_ && !stop_wanted;
+		shown.t = t;
+		shown.seen_ns = seen_ns;
+		shown.p = p;
+		shown.v = v;
+		shown.bg = bg;
+		shown.ba = ba;
+		shown.q = q;
+		shown.last_gyro = last_gyro;
+		shown.last_accel = last_accel;
+		shown.td = td;
+		shown.uncertainty = running_ ? P.block<3, 3>(0, 0).trace() : 1e9;
+		while (!recent.empty() && recent.front().t <= t) {
+			recent.pop_front();
+		}
+	}
+
+	static void
+	integrate(Vector3d &p, Vector3d &v, Quaterniond &q, const Vector3d &gyro, const Vector3d &accel, double dt)
+	{
+		const Vector3d acc = q * accel - Vector3d(0, kGravity, 0);
+		p += v * dt + 0.5 * acc * dt * dt;
+		v += acc * dt;
+		q = (q * exp_q(gyro * dt)).normalized();
+	}
+
+	void
+	step(const Vector3d &gyro, const Vector3d &accel, double dt)
+	{
+		const Vector3d w = gyro - bg, f = accel - ba;
+		const Matrix3d R = q.toRotationMatrix();
+		integrate(p, v, q, w, f, dt);
+
+		Matrix15 A = Matrix15::Identity();
+		A.block<3, 3>(0, 3) = Matrix3d::Identity() * dt;
+		A.block<3, 3>(3, 6) = -R * skew(f) * dt;
+		A.block<3, 3>(3, 12) = -R * dt;
+		A.block<3, 3>(6, 6) = exp_q(-w * dt).toRotationMatrix();
+		A.block<3, 3>(6, 9) = -Matrix3d::Identity() * dt;
+		P = A * P * A.transpose();
+		Pxt = A * Pxt;
+		// 1 m/s^2 and 0.03 rad/s a sample at 400 Hz, 1 % of the turn (scale), slow biases.
+		const double k = 0.0025, turn = 0.01 * w.norm() * dt;
+		for (int i = 0; i < 3; i++) {
+			P(i, i) += 1e-7 * dt;
+			P(3 + i, 3 + i) += 1.0 * k * dt;
+			P(6 + i, 6 + i) += 0.03 * 0.03 * k * dt + turn * turn;
+			P(9 + i, 9 + i) += 1e-9 * dt;
+			P(12 + i, 12 + i) += 1e-4 * dt;
+		}
+	}
+
+	//! Brings the state to @p to with the samples there are.
+	void
+	advance(int64_t to)
+	{
+		while (!imu.empty() && imu.front().t <= to) {
+			const Imu s = imu.front();
+			imu.pop_front();
+			if (!have_last) {
+				last_gyro = s.gyro;
+				last_accel = s.accel;
+				have_last = true;
+			}
+			const double dt = (double)(s.t - t) / 1e9;
+			if (dt > 0) {
+				step((s.gyro + last_gyro) / 2, (s.accel + last_accel) / 2, dt);
+				t = s.t;
+				// Samples missing in between: how far off the straight line between its ends can be.
+				const double eg = 0.3 * (s.gyro - last_gyro).norm() * dt;
+				const double ea = 0.3 * (s.accel - last_accel).norm() * dt;
+				for (int i = 0; i < 3; i++) {
+					P(i, i) += ea * ea * dt * dt / 4;
+					P(3 + i, 3 + i) += ea * ea;
+					P(6 + i, 6 + i) += eg * eg;
+				}
+			}
+			last_gyro = s.gyro;
+			last_accel = s.accel;
+		}
+		if (to > t && have_last) {
+			step(last_gyro, last_accel, (double)(to - t) / 1e9);
+			t = to;
+		}
+	}
+
+	static bool
+	expected(const View &view, const Vector3d &p, const Matrix3d &R, const Led &led, Vector3d &in_view)
+	{
+		in_view = view.R.transpose() * (p + R * led.position - view.p);
+		const double d = in_view.norm();
+		if (d < 0.03 || in_view.z() > 0 || std::acos(std::clamp(-in_view.z() / d, -1.0, 1.0)) > kFovRad) {
+			return false;
+		}
+		return (in_view / d).dot(view.R.transpose() * R * led.normal) < -kLedConeCos;
+	}
+
+	//! The log-likelihood of the device there, over all cameras, and which blob is which LED.
+	void
+	score(const std::vector<View> &views, const Matrix3d &R, double rot_sigma, double gate, Hypothesis &h) const
+	{
+		struct Pair
+		{
+			double r2, gain;
+			int blob, led;
+		};
+		static thread_local std::vector<Pair> pairs;
+		h.m.clear();
+		h.expected = 0;
+		double s = 0;
+		for (size_t vi = 0; vi < views.size(); vi++) {
+			const View &view = views[vi];
+			pairs.clear();
+			int n = 0;
+			for (size_t l = 0; l < leds.size(); l++) {
+				Vector3d X;
+				if (!expected(view, h.p, R, leds[l], X)) {
+					continue;
+				}
+				n++;
+				const double d = X.norm(), turn = rot_sigma * 0.06 / d;
+				const Vector3d u = X / d;
+				const double s2 = led_variance(d) + turn * turn;
+				const double gain = std::max(0.5, std::log(kSeenChance / (2 * M_PI * s2 * kClutterPerSr)));
+				for (size_t b = 0; b < view.rays.size(); b++) {
+					const double r2 = (view.rays[b] - u).squaredNorm() / s2;
+					if (r2 < gate && !view.used[b]) {
+						pairs.push_back({r2, gain - r2 / 2 + kMissCost, (int)b, (int)l});
+					}
+				}
+			}
+			std::sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) { return a.r2 < b.r2; });
+			uint64_t blobs[4] = {0, 0, 0, 0}, taken = 0;
+			for (const Pair &k : pairs) {
+				const uint64_t bb = 1ull << (k.blob & 63), lb = 1ull << (k.led & 63);
+				if ((blobs[(k.blob >> 6) & 3] & bb) != 0 || (taken & lb) != 0 || k.gain <= 0) {
+					continue;
+				}
+				blobs[(k.blob >> 6) & 3] |= bb;
+				taken |= lb;
+				s += k.gain;
+				h.m.push_back({(int)vi, k.blob, k.led});
+			}
+			s -= kMissCost * n;
+			h.expected += n;
+		}
+		h.score = s;
+	}
+
+	//! The best pose for the matches, with the prediction as one more measurement. Returns what it costs against that.
+	double
+	refine(const std::vector<View> &views, const Matrix6 &information, Hypothesis &h) const
+	{
+		double cost = 0;
+		for (int it = 0; it < 4; it++) {
+			Vector6 x;
+			x << h.p - p, log_q(q.conjugate() * h.q);
+			Matrix6 A = information;
+			Vector6 b = -information * x;
+			cost = -x.dot(b);
+			const Matrix3d R = h.q.toRotationMatrix();
+			for (const Match &m : h.m) {
+				const View &view = views[m.view];
+				const Matrix3d Rt = view.R.transpose();
+				const Vector3d X = Rt * (h.p + R * leds[m.led].position - view.p);
+				const double d = X.norm();
+				const Vector3d u = X / d;
+				const Matrix3d T = (Matrix3d::Identity() - u * u.transpose()) / d;
+				Matrix<double, 3, 6> J;
+				J.leftCols<3>() = T * Rt;
+				J.rightCols<3>() = -T * Rt * R * skew(leds[m.led].position);
+				const Vector3d r = view.rays[m.blob] - u;
+				const double s2 = led_variance(d), k = r.squaredNorm() / s2;
+				const double w = (k > 9 ? 3 / std::sqrt(k) : 1) / s2;
+				A += w * J.transpose() * J;
+				b += w * J.transpose() * r;
+			}
+			const Vector6 dx = A.ldlt().solve(b);
+			h.p += dx.head<3>();
+			h.q = (h.q * exp_q(dx.tail<3>())).normalized();
+			if (dx.norm() < 1e-6) {
+				break;
+			}
+		}
+		return cost;
+	}
+
+	//! Refine, match again, three times over: the score then holds the prediction's cost too.
+	double
+	settle(const std::vector<View> &views, const Matrix6 &information, double rot_sigma, Hypothesis &h) const
+	{
+		double cost = 0;
+		for (int r = 0; r < 3 && !h.m.empty(); r++) {
+			cost = refine(views, information, h);
+			score(views, h.q.toRotationMatrix(), r < 1 ? rot_sigma * 0.3 : 0, r < 2 ? 16 : 12, h);
+		}
+		h.score -= cost / 2;
+		return cost;
+	}
+
+	//! Positions within @p radius that put two expected LEDs on two blobs, at the predicted rotation.
+	void
+	propose(const std::vector<View> &views,
+	        double radius,
+	        double rot_sigma,
+	        const Matrix3d &pos_information,
+	        std::vector<Hypothesis> &out) const
+	{
+		struct Line
+		{
+			int view, blob, led;
+			Vector3d a, dir;
+		};
+		const Matrix3d R = q.toRotationMatrix();
+		std::vector<Line> lines;
+		for (size_t vi = 0; vi < views.size(); vi++) {
+			const View &view = views[vi];
+			for (size_t l = 0; l < leds.size(); l++) {
+				const Vector3d a = view.p - R * leds[l].position, n = R * leds[l].normal;
+				for (size_t b = 0; b < view.rays.size(); b++) {
+					if (view.used[b]) {
+						continue;
+					}
+					const Vector3d dir = view.R * view.rays[b];
+					const double s = std::max(0.05, (p - a).dot(dir));
+					if ((a + s * dir - p).norm() <= radius && dir.dot(n) < -0.15) {
+						lines.push_back({(int)vi, (int)b, (int)l, a, dir});
+					}
+				}
+			}
+		}
+		std::vector<std::pair<double, Vector3d>> points;
+		for (size_t i = 0; i < lines.size(); i++) {
+			for (size_t j = i + 1; j < lines.size(); j++) {
+				const Line &x = lines[i], &y = lines[j];
+				if (x.view == y.view && (x.blob == y.blob || x.led == y.led)) {
+					continue;
+				}
+				const Vector3d w = x.a - y.a;
+				const double bb = x.dir.dot(y.dir), dd = x.dir.dot(w), ee = y.dir.dot(w), den = 1 - bb * bb;
+				if (den < 1e-5) {
+					continue;
+				}
+				const double s = (bb * ee - dd) / den, u = (ee - bb * dd) / den;
+				if (s < 0.05 || u < 0.05 || s > 2 || u > 2) {
+					continue;
+				}
+				const Vector3d a = x.a + s * x.dir, b = y.a + u * y.dir, m = (a + b) / 2;
+				const double tolerance = 3 * std::sqrt(led_variance(s)) * s + 2.5 * rot_sigma * 0.08;
+				if ((a - b).norm() <= tolerance && (m - p).norm() <= radius) {
+					points.push_back({(m - p).dot(pos_information * (m - p)), m});
+				}
+			}
+		}
+		std::sort(points.begin(), points.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+		std::vector<Hypothesis> tried;
+		std::map<std::tuple<int, int, int>, bool> cells;
+		for (const auto &k : points) {
+			if (tried.size() >= kMaxCandidates) {
+				break;
+			}
+			const double c = 0.006;
+			bool &known = cells[{(int)std::floor(k.second.x() / c), (int)std::floor(k.second.y() / c),
+			                     (int)std::floor(k.second.z() / c)}];
+			if (known) {
+				continue;
+			}
+			known = true;
+			Hypothesis h;
+			h.p = k.second;
+			h.q = q;
+			score(views, R, rot_sigma, 12, h);
+			if (h.m.size() >= 2) {
+				h.score -= k.first / 2;
+				tried.push_back(std::move(h));
+			}
+		}
+		std::sort(tried.begin(), tried.end(),
+		          [](const Hypothesis &a, const Hypothesis &b) { return a.score > b.score; });
+		for (size_t i = 0; i < tried.size() && i < kMaxRefined; i++) {
+			out.push_back(std::move(tried[i]));
+		}
+	}
+
+	//! The full state's update with the chosen matches (iterated at the refined pose).
+	void
+	correct(const std::vector<View> &views, const Hypothesis &h)
+	{
+		const int n = (int)h.m.size();
+		MatrixXd H = MatrixXd::Zero(2 * n, 16);
+		VectorXd r(2 * n), W(2 * n);
+		const Matrix3d R = h.q.toRotationMatrix();
+		for (int i = 0; i < n; i++) {
+			const Match &m = h.m[i];
+			const View &view = views[m.view];
+			const Matrix3d Rt = view.R.transpose();
+			const Vector3d X = Rt * (h.p + R * leds[m.led].position - view.p);
+			const double d = X.norm();
+			const Vector3d u = X / d, b1 = u.unitOrthogonal(), b2 = u.cross(b1);
+			Matrix<double, 2, 3> B;
+			B << b1.transpose(), b2.transpose();
+			const Matrix<double, 2, 3> T = B * Rt / d;
+			H.block<2, 3>(2 * i, 0) = T;
+			H.block<2, 3>(2 * i, 6) = -T * R * skew(leds[m.led].position);
+			r.segment<2>(2 * i) = B * (view.rays[m.blob] - u);
+			W.segment<2>(2 * i).setConstant(led_variance(d));
+		}
+		// A later exposure sees the device further along its motion.
+		H.col(15) = H.leftCols<3>() * v + H.block(0, 6, 2 * n, 3) * (last_gyro - bg);
+
+		Matrix16 P6;
+		P6 << P, Pxt, Pxt.transpose(), Ptd;
+		Matrix<double, 16, 1> x0 = Matrix<double, 16, 1>::Zero();
+		x0.head<3>() = h.p - p;
+		x0.segment<3>(6) = log_q(q.conjugate() * h.q);
+		const MatrixXd S = H * P6 * H.transpose() + MatrixXd(W.asDiagonal());
+		const MatrixXd K = S.ldlt().solve(H * P6).transpose();
+		const Matrix<double, 16, 1> dx = K * (r + H * x0);
+		if (!dx.allFinite()) {
+			running_ = false;
+			return;
+		}
+		p += dx.head<3>();
+		v += dx.segment<3>(3);
+		q = (q * exp_q(dx.segment<3>(6))).normalized();
+		bg = (bg + dx.segment<3>(9)).cwiseMax(-0.05).cwiseMin(0.05);
+		ba = (ba + dx.segment<3>(12)).cwiseMax(-0.5).cwiseMin(0.5);
+		td = std::clamp(td + dx(15), -0.02, 0.02);
+		const Matrix16 IK = Matrix16::Identity() - K * H;
+		P6 = IK * P6 * IK.transpose() + K * W.asDiagonal() * K.transpose();
+		P6 = ((P6 + P6.transpose()) / 2).eval();
+		P = P6.topLeftCorner<15, 15>();
+		Pxt = P6.topRightCorner<15, 1>();
+		Ptd = P6(15, 15);
+	}
+
+public:
+	void
+	set_leds(std::vector<Led> l)
+	{
+		std::lock_guard<std::mutex> g(work);
+		leds = std::move(l);
+	}
+
+	//! Set once, before any other use.
+	const Led &
+	led(int i) const
+	{
+		return leds[i];
+	}
+
+	void
+	push_imu(int64_t ts, const Vector3d &gyro, const Vector3d &accel)
+	{
+		std::lock_guard<std::mutex> g(lock);
+		if (!recent.empty() && ts <= recent.back().t) {
+			return;
+		}
+		recent.push_back({ts, gyro, accel});
+		fresh.push_back({ts, gyro, accel});
+		// Not running, only the last moments are of use: an exposure's pose comes a little after it.
+		for (auto *d : {&recent, &fresh}) {
+			while (d->size() > 4000 || (!shown.running && ts - d->front().t > 300000000)) {
+				d->pop_front();
+			}
+		}
+	}
+
+	//! Has the IMU covered this exposure yet?
+	bool
+	imu_covers(int64_t ts) const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return !recent.empty() && recent.back().t >= ts + (int64_t)(shown.td * 1e9);
+	}
+
+	bool
+	running() const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return shown.running;
+	}
+
+	//! Drop what it has: the rotation was found to be wrong. The per-camera tracker starts it again.
+	void
+	stop()
+	{
+		std::lock_guard<std::mutex> g(lock);
+		stop_wanted = true;
+		shown.running = false;
+	}
+
+	//! Running and corrected lately: the per-camera tracker has nothing to do for it.
+	bool
+	holds(int64_t ts) const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return shown.running && (double)(ts - shown.seen_ns) / 1e9 < kHelpAfterS;
+	}
+
+	//! Running, and its last correction isn't older than @p other_ns (the last pose something else found).
+	bool
+	leads(int64_t other_ns) const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return shown.running && shown.seen_ns >= other_ns;
+	}
+
+	double
+	clock_shift() const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return shown.td;
+	}
+
+	//! Start (over) from a pose the per-camera tracker found.
+	void
+	start(int64_t ts, const Vector3d &position, const Quaterniond &orientation)
+	{
+		std::lock_guard<std::mutex> g(work);
+		take_imu();
+		if (running_ && (double)(ts - seen_ns) / 1e9 < kHelpAfterS) {
+			return;
+		}
+		running_ = true;
+		probation = kProbation;
+		seen_ns = ts;
+		// The state's time is the IMU's: the exposure shows the device that much later.
+		t = ts + (int64_t)(td * 1e9);
+		p = position;
+		q = orientation.normalized();
+		v.setZero();
+		P.setZero();
+		Pxt.setZero();
+		for (int i = 0; i < 3; i++) {
+			P(i, i) = 1e-4;
+			P(3 + i, 3 + i) = 1.0;
+			P(6 + i, 6 + i) = 1e-3;
+			P(9 + i, 9 + i) = 4e-5;
+			P(12 + i, 12 + i) = 1e-2;
+		}
+		// The clocks stay what they are: what was learned is kept.
+		Ptd = have_td ? 1e-6 : 3.6e-5;
+		have_td = true;
+		while (!imu.empty() && imu.front().t <= t) {
+			last_gyro = imu.front().gyro;
+			last_accel = imu.front().accel;
+			have_last = true;
+			imu.pop_front();
+		}
+		show();
+	}
+
+	//! One exposure, every camera. True with @p out when the device was found; its blobs are marked used then.
+	bool
+	update(int64_t ts, std::vector<View> &views, const std::vector<Vector3d> &others, Result &out)
+	{
+		std::lock_guard<std::mutex> g(work);
+		take_imu();
+		const bool found = find(ts, views, others, out);
+		show();
+		return found;
+	}
+
+private:
+	bool
+	find(int64_t ts, std::vector<View> &views, const std::vector<Vector3d> &others, Result &out)
+	{
+		if (!running_) {
+			return false;
+		}
+		advance(ts + (int64_t)(td * 1e9));
+		Ptd += 1e-12;
+		const double since = (double)(ts - seen_ns) / 1e9;
+		if (since > kGiveUpS || !p.allFinite() || !P.allFinite()) {
+			running_ = false;
+			return false;
+		}
+
+		// The prediction's uncertainty, with a little for what the model doesn't hold.
+		Matrix6 Pp;
+		Pp << P.block<3, 3>(0, 0), P.block<3, 3>(0, 6), P.block<3, 3>(6, 0), P.block<3, 3>(6, 6);
+		for (int i = 0; i < 3; i++) {
+			Pp(i, i) += 0.01 * 0.01;
+			Pp(3 + i, 3 + i) += 0.02 * 0.02;
+		}
+		const Matrix6 information = Pp.inverse();
+		const double pos_sigma =
+		    std::sqrt(Eigen::SelfAdjointEigenSolver<Matrix3d>(Pp.block<3, 3>(0, 0)).eigenvalues().maxCoeff());
+		const double rot_sigma = std::min(0.2, std::sqrt(Pp.block<3, 3>(3, 3).trace() / 3));
+		const double radius = std::min(kSearchMaxM, 0.04 + 5 * pos_sigma + 0.3 * std::max(0.0, since - 0.05));
+
+		std::vector<Hypothesis> all(1);
+		all[0].p = p;
+		all[0].q = q;
+		score(views, q.toRotationMatrix(), rot_sigma, 12, all[0]);
+		Hypothesis predicted = all[0];
+		const double cost = settle(views, information, rot_sigma, predicted);
+		const bool sure = predicted.score + kMissCost * predicted.expected > kSureEvidence &&
+		                  cost < kSureMaxPriorCost && (predicted.p - p).norm() < kSureMaxMoveM;
+		if (!sure) {
+			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all);
+		}
+		for (Hypothesis &h : all) {
+			settle(views, information, rot_sigma, h);
+			for (const Vector3d &o : others) {
+				if ((h.p - o).norm() < kMinApartM) {
+					h.score = -1e17;
+				}
+			}
+		}
+		std::sort(all.begin(), all.end(),
+		          [](const Hypothesis &a, const Hypothesis &b) { return a.score > b.score; });
+		const Hypothesis &best = all[0];
+		if (best.m.size() < 2 || best.score < -1e16) {
+			return false;
+		}
+		const double unseen = -kMissCost * best.expected;
+		double next = unseen;
+		for (size_t i = 1; i < all.size(); i++) {
+			if ((all[i].p - best.p).norm() > 0.02 || best.q.angularDistance(all[i].q) > 0.12) {
+				next = std::max(next, all[i].score);
+				break;
+			}
+		}
+		const double need = kNeedBase + 3 * std::log(1 + 2 * radius / kSearchCellM);
+		if (!sure && (best.score - unseen <= need || best.score - next <= kNeedOverNext)) {
+			return false;
+		}
+
+		if (probation > 0) {
+			if ((double)best.m.size() < kProbationSeen * best.expected) {
+				running_ = false;
+				return false;
+			}
+			probation--;
+		}
+
+		correct(views, best);
+		if (!running_) {
+			return false;
+		}
+		seen_ns = ts;
+		for (const Match &m : best.m) {
+			views[m.view].used[m.blob] = true;
+		}
+		const Matrix3d R = q.toRotationMatrix();
+		for (View &view : views) {
+			for (const Led &l : leds) {
+				const Vector3d X = view.R.transpose() * (p + R * l.position - view.p);
+				const double d = X.norm();
+				for (size_t b = 0; b < view.rays.size() && d > 0.03; b++) {
+					if ((view.rays[b] - X / d).norm() * d < kOwnBlobM) {
+						view.used[b] = true;
+					}
+				}
+			}
+		}
+		out.position = p;
+		out.orientation = q;
+		out.matches = best.m;
+		out.expected = best.expected;
+		return true;
+	}
+
+public:
+	//! Where the device is at @p ts (the cameras' and display's clock): the state carried on by the samples since.
+	bool
+	pose_at(int64_t ts, Vector3d &op, Vector3d &ov, Quaterniond &oq, Vector3d &ow) const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		if (!shown.running) {
+			return false;
+		}
+		const Vector3d &bg = shown.bg, &ba = shown.ba;
+		const int64_t to = ts + (int64_t)(shown.td * 1e9);
+		op = shown.p;
+		ov = shown.v;
+		oq = shown.q;
+		int64_t at = shown.t;
+		Vector3d lg = shown.last_gyro, la = shown.last_accel;
+		for (const Imu &s : recent) {
+			if (s.t > to) {
+				break;
+			}
+			const double dt = (double)(s.t - at) / 1e9;
+			if (dt > 0) {
+				integrate(op, ov, oq, (s.gyro + lg) / 2 - bg, (s.accel + la) / 2 - ba, dt);
+				at = s.t;
+			}
+			lg = s.gyro;
+			la = s.accel;
+		}
+		// Past the newest sample (or a little before the state): straight on.
+		const double dt = std::clamp((double)(to - at) / 1e9, -0.1, 0.1);
+		const Vector3d w = lg - bg;
+		op += ov * dt;
+		oq = (oq * exp_q(w * dt)).normalized();
+		ow = oq * w;
+		return op.allFinite() && ov.allFinite();
+	}
+
+	//! The device with the surer position goes first when two want the same blobs.
+	double
+	uncertainty() const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return shown.running ? shown.uncertainty : 1e9;
+	}
+};
+
+} // namespace xrt::tracking::constellation::joint

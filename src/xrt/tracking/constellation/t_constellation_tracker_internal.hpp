@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "joint_estimator.hpp"
 #include "xrt/xrt_config_build.h"
 #include "xrt/xrt_frame.h"
 #include "xrt/xrt_tracking.h"
@@ -42,6 +43,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <deque>
 #include <optional>
 #include <shared_mutex>
 #include <stdexcept>
@@ -145,6 +147,7 @@ public: // Fields
 	int64_t timestamp_ns{};
 	t_blob blobs[XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME]{};
 	uint32_t blob_count{};
+	uint32_t exposure_cameras{}; //!< t_blob_observation::exposure_cameras
 
 	//! The camera's position in the constellation tracker's tracking origin
 	std::optional<xrt_pose> Txr_world_cam{std::nullopt};
@@ -457,6 +460,17 @@ public: // Fields
 
 	std::unique_ptr<sensor_fusion::SensorFusion> sensor_fusion{};
 
+	//! The one model of this device over all cameras (joint_estimator.hpp), if on.
+	std::unique_ptr<joint::Estimator> joint{};
+	//! The newest exposure another solve (one camera's, or the multi-camera one) found the device in.
+	std::atomic<int64_t> other_fix_ns{0};
+	//! For its log lines: exposures since the last one, those it was found in, and the last one found.
+	struct JointLog
+	{
+		int64_t since_ns{0}, found_ns{0};
+		uint32_t exposures{0}, found{0}, losses{0};
+	} joint_log{};
+
 	// @todo remove when clang-format is updated in CI
 	// clang-format off
 	t_constellation_search_model *search_model{nullptr};
@@ -656,6 +670,7 @@ struct MultiCameraEntry
 	uint32_t mosaic_index{};
 	uint32_t camera_index{};
 	xrt_pose Txr_world_cam{};
+	float lens_scale{1.0f}; //!< What the blobs were divided by (CameraSample::lens_scale).
 	std::vector<t_blob> blobs;
 	struct DeviceInfo
 	{
@@ -725,6 +740,15 @@ public: // Fields
 	};
 	std::array<FewLightSeen, XRT_CONSTELLATION_MAX_DEVICES> few_light_seen;
 	std::vector<MultiCameraSlot> multi_camera_slots;
+
+	//! Whole exposures waiting for the IMU to cover them, oldest first (joint_lock).
+	std::mutex joint_lock;
+	std::deque<MultiCameraSlot> joint_queue;
+	int64_t joint_done_ns{0}; //!< The newest exposure done: an older one is dropped (joint_lock).
+	void
+	jointPush(const MultiCameraSlot &slot);
+	void
+	jointProcess(MultiCameraSlot &slot);
 	std::vector<std::pair<uint32_t, int64_t>> multi_camera_solved; //!< (mosaic, exposure) recently solved
 
 	mutable os::Mutex rig_calibration_lock{};
