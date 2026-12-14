@@ -4,6 +4,7 @@
  * @file
  * @brief  Tests for the Sense controllers' wrong rotation log (pssense_pose_check.h).
  */
+#include "pssense/pssense_imu_rest.h"
 #include "pssense/pssense_pose_check.h"
 
 #include "catch_amalgamated.hpp"
@@ -251,4 +252,81 @@ TEST_CASE("pose fix: the rotation shown is the cameras', turned on with the hand
 	const xrt_quat now = mul(then, turned);
 	const xrt_quat e = pssense_pose_check_expected(&optical, &then, &now), want = mul(optical, turned);
 	CHECK(pssense_pose_check_quat_deg(&e, &want) < 0.1f);
+}
+
+namespace {
+
+//! A moving hand from an unknown attitude; @p slide is an acceleration that doesn't average out (m/s^2).
+struct Start
+{
+	xrt_quat fusion = mul(turn(70.0f, {1, 0, 0}), turn(40.0f, {0, 0, 1}));
+	pssense_start_level level = {};
+	float off_deg = -1;
+	double at_s = -1;
+
+	void
+	run(double seconds, float slide, double gap_at_s = -1)
+	{
+		const xrt_quat tilt = fusion; // the fusion's world against the level one
+		for (int i = 1; i < seconds * 400 && at_s < 0; i++) {
+			const double t = i / 400.0;
+			if (gap_at_s >= 0 && t > gap_at_s && t < gap_at_s + 0.3) {
+				continue;
+			}
+			const auto pose = [](double s) {
+				return mul(turn((float)(80 * s), {0, 1, 0}), turn(50.0f * (float)sin(5 * s), {1, 0, 0}));
+			};
+			const xrt_quat q = pose(t), p = pose(t - 1 / 400.0);
+			xrt_quat inv, d;
+			math_quat_invert(&p, &inv);
+			d = mul(inv, q);
+			const float s = d.w < 0 ? -800.0f : 800.0f;
+			const xrt_vec3 gyro = {d.x * s, d.y * s, d.z * s};
+			const xrt_vec3 f = {slide * (t > 1 ? 1.0f : 0.0f) + 7.0f * (float)sin(13 * t), 9.81f + 6.0f * (float)cos(17 * t),
+			                    6.0f * (float)cos(15 * t)};
+			math_quat_invert(&q, &inv);
+			xrt_vec3 accel, up;
+			math_quat_rotate_vec3(&inv, &f, &accel);
+			if (!pssense_start_level_push(&level, (int64_t)(t * 1e9) + 1000, &gyro, &accel, &up)) {
+				continue;
+			}
+			at_s = t;
+			m_imu_3dof imu = {};
+			imu.rot = mul(tilt, q);
+			pssense_imu_rest_level(&imu, &up);
+			// The level fusion's up, in the body, against the true one.
+			const xrt_vec3 y = {0, 1, 0};
+			xrt_vec3 a, b;
+			math_quat_rotate_vec3(&inv, &y, &a);
+			math_quat_invert(&imu.rot, &inv);
+			math_quat_rotate_vec3(&inv, &y, &b);
+			off_deg = pssense_pose_check_vec_deg(&a, &b);
+		}
+	}
+};
+
+} // namespace
+
+TEST_CASE("pssense_start_level: up from a hand that doesn't rest")
+{
+	Start s;
+	s.run(6, 0);
+	REQUIRE(s.at_s > 1.9);
+	CHECK(s.at_s < 4);
+	CHECK(s.off_deg < 8);
+}
+
+TEST_CASE("pssense_start_level: not while the readings disagree")
+{
+	Start s;
+	s.run(2.4, 9);
+	CHECK(s.at_s < 0);
+}
+
+TEST_CASE("pssense_start_level: samples missing start it over")
+{
+	Start s;
+	s.run(6, 0, 1.5);
+	REQUIRE(s.at_s > 3.7);
+	CHECK(s.off_deg < 8);
 }
