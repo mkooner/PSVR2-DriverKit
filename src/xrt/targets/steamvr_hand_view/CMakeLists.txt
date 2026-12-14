@@ -31,5 +31,20 @@ if(NOT XRT_HAVE_SYSTEM_CJSON)
 	target_sources(psvr2-xr-models PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
 endif()
 
+# The optional eye tracking calibration (DriverKit: Settings, "Calibrate eyes"), on SteamVR or monado-service.
+if(XRT_BUILD_DRIVER_PSVR2)
+	add_executable(psvr2-eye-calibration eye_calibration.cpp ec_fit.hpp hv_gpu.cpp hv_gpu.hpp ${HV_SHADERS})
+	target_include_directories(psvr2-eye-calibration PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+	target_link_libraries(
+		psvr2-eye-calibration PRIVATE drv_includes aux_math xrt-external-openxr xrt-external-cjson Vulkan::Vulkan
+					      Threads::Threads ${CMAKE_DL_LIBS}
+		)
+	if(NOT XRT_HAVE_SYSTEM_CJSON)
+		target_sources(
+			psvr2-eye-calibration PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c
+			)
+	endif()
+endif()
+
 # Makes hv_hand_mesh.inc; only when asked for (the result is kept in the sources).
 add_executable(psvr2-hand-make EXCLUDE_FROM_ALL hand_make.cpp hv_hand_make.hpp)
