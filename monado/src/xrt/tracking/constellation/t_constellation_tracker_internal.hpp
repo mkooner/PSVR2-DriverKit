@@ -717,6 +717,13 @@ public: // Fields
 	std::mutex multi_search_lock;
 	std::array<std::vector<std::vector<xrt_vec2>>, XRT_CONSTELLATION_MAX_DEVICES> multi_search_blobs{};
 	std::array<int64_t, XRT_CONSTELLATION_MAX_DEVICES> multi_search_ns{};
+	//! The far few-light search's last 4-LED position per device, to be confirmed by the next exposure (same lock).
+	struct FewLightSeen
+	{
+		int64_t timestamp_ns{0};
+		xrt_vec3 Tcv_world_device{};
+	};
+	std::array<FewLightSeen, XRT_CONSTELLATION_MAX_DEVICES> few_light_seen;
 	std::vector<MultiCameraSlot> multi_camera_slots;
 	std::vector<std::pair<uint32_t, int64_t>> multi_camera_solved; //!< (mosaic, exposure) recently solved
 
