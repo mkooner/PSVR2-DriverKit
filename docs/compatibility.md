@@ -50,7 +50,7 @@ Arch-based system (onnxruntime packages).
 | Buttons, sticks, triggers, touch, finger distance | ✓ | ✓ | Stable |
 | Haptics | ✓ | ✓ | Stable |
 | Finger skeleton from controller sensors | ✓ | – | Stable |
-| Eye tracking | ✓ | ✓ | Works; no per-user calibration |
+| Eye tracking | ✓ | ✓ | Stable |
 | Room View passthrough, wall camera | ✓ | – | Stable (not on Intel Arc) |
 | Camera passthrough on Monado (WayVR, over games) | – | ✓ | Works, off by default |
 | Room setup in the headset | ✓ | – | Stable |

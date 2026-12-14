@@ -16,8 +16,8 @@ Yes. The headset's cameras track the controllers' LEDs, fused with their motion 
 sensors and haptics work too. See [Sense controllers](psvr2-sense-controllers.md).
 
 ### Does eye tracking work?
-Yes, in SteamVR (its eye-tracking input) and in OpenXR (`XR_EXT_eye_gaze_interaction`). There's no per-user
-calibration yet. See [eye tracking](psvr2-eye-tracking.md).
+Yes, in SteamVR (its eye-tracking input) and in OpenXR (`XR_EXT_eye_gaze_interaction`). Calibrate eyes
+in DriverKit's Settings tab fits it to your own eyes. See [eye tracking](psvr2-eye-tracking.md).
 
 ### Is there passthrough?
 In SteamVR: Room View and the camera near your play-area walls. On Monado: your room behind WayVR or over a game
