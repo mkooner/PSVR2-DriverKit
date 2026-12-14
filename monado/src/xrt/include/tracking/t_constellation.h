@@ -126,6 +126,12 @@ struct t_blob_observation
 	uint32_t num_blobs;
 
 	/*!
+	 * How many cameras of the mosaic have an observation of this exposure, when the source knows (it leaves out the
+	 * ones that see nothing), or 0: the exposure is whole once that many have come.
+	 */
+	uint32_t exposure_cameras;
+
+	/*!
 	 * Optional reference to the frame the blobs were extracted from, may be NULL.
 	 *
 	 * The reference is owned by the observation: the blob sink receiving it takes ownership and must release it

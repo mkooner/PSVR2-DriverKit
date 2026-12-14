@@ -109,6 +109,10 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_psvr2_hand_glide)
 endif()
 
+if(XRT_MODULE_CONSTELLATION_TRACKING)
+	list(APPEND tests tests_joint_estimator)
+endif()
+
 if(XRT_BUILD_DRIVER_PSSENSE)
 	list(APPEND tests tests_pssense_hold tests_pssense_late tests_pssense_pose_check tests_pssense_vibration)
 endif()
@@ -176,6 +180,13 @@ if(XRT_BUILD_DRIVER_PSVR2)
 			)
 	endif()
 endif()
+if(TARGET tests_joint_estimator)
+	target_include_directories(
+		tests_joint_estimator PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/constellation
+		)
+	target_link_libraries(tests_joint_estimator PRIVATE xrt-interfaces Eigen3::Eigen)
+endif()
+
 if(XRT_BUILD_DRIVER_PSSENSE)
 	target_include_directories(tests_pssense_late PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking)
 	target_link_libraries(tests_pssense_late PRIVATE drv_pssense drv_includes aux_hid aux_os aux_util)

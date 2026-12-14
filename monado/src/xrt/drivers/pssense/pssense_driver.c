@@ -2028,7 +2028,9 @@ pssense_show_held_position(struct pssense_device *pssense,
 {
 	if (!pssense->tracking.holding_position) {
 		pssense->tracking.holding_position = true;
-		pssense_hold_start(&pssense->tracking.hold, debug_get_bool_option_pssense_hidden_hand(), at_timestamp_ns,
+		const bool model = t_constellation_tracker_pose_is_model(pssense->tracking.constellation_tracker,
+		                                                         pssense->tracking.constellation_device_id);
+		pssense_hold_start(&pssense->tracking.hold, debug_get_bool_option_pssense_hidden_hand(), model, at_timestamp_ns,
 		                   pssense->tracking.have_last_shown ? pssense->tracking.last_shown_pos
 		                                                     : pssense->tracking.last_optical_position,
 		                   pssense->tracking.last_tracked_vel);
@@ -2083,8 +2085,19 @@ pssense_get_constellation_pose(struct pssense_device *pssense,
 			pssense_check_pose(pssense, at_timestamp_ns, &out_relation->pose.orientation);
 		}
 
+		/*
+		 * Not for the model over all cameras: it is corrected by the fixes themselves, so what it is away from the
+		 * last one is what the hand moved since. In fast swings that is over 20 cm within 0.1 s, and its motion was
+		 * thrown away just as the cameras lost the controller: shown a median of 20 cm off when found again, 10
+		 * without this (2026-12-13 22:04 session).
+		 */
+		const bool model = t_constellation_tracker_pose_is_model(pssense->tracking.constellation_tracker,
+		                                                         pssense->tracking.constellation_device_id);
+		if (model) {
+			pssense->tracking.overriding_fusion = false;
+		}
 		const float max_error_m = (float)debug_get_num_option_pssense_fusion_max_error_cm() / 100.0f;
-		if (fresh && max_error_m > 0.0f) {
+		if (fresh && !model && max_error_m > 0.0f) {
 			struct xrt_vec3 d = m_vec3_sub(out_relation->pose.position,
 			                               pssense->tracking.last_optical_fix_pose.position);
 			if (m_vec3_len(d) > max_error_m) {
