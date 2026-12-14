@@ -780,6 +780,7 @@ struct xrt_vec3
 psvr2_slam_carry_push(struct psvr2_slam_carry *c,
                       timepoint_ns ts,
                       const struct xrt_vec3 *raw,
+                      bool lying,
                       enum psvr2_slam_carry_event *out_event,
                       float *out_jump_m)
 {
@@ -795,6 +796,8 @@ psvr2_slam_carry_push(struct psvr2_slam_carry *c,
 	c->have_raw = true;
 	if (c->first_ts == 0) {
 		c->first_ts = ts;
+		c->reset_pos = *raw;
+		c->reset_ts = ts;
 	}
 
 	if (reset) {
@@ -805,7 +808,12 @@ psvr2_slam_carry_push(struct psvr2_slam_carry *c,
 		 * (cm) accumulating while the headset settles, which a later room capture absorbs.
 		 */
 		bool spaced = c->last_reset_ts == 0 || ts - c->last_reset_ts >= U_TIME_1S_IN_NS;
-		if (c->enabled && c->count >= 2) {
+		if (c->enabled && lying && ts - c->reset_ts < 10 * (time_duration_ns)U_TIME_1S_IN_NS) {
+			c->rebase = m_vec3_sub(c->reset_pos, *raw);
+			c->pos[0] = c->reset_pos; // no speed from the step back
+			c->undone++;
+			event = PSVR2_SLAM_CARRY_SLIDE_UNDONE;
+		} else if (c->enabled && c->count >= 2) {
 			float dt_prev = (float)time_ns_to_s(c->ts[0] - c->ts[1]);
 			struct xrt_vec3 v = {0, 0, 0};
 			if (dt_prev > 0.0f) {
@@ -834,6 +842,10 @@ psvr2_slam_carry_push(struct psvr2_slam_carry *c,
 	}
 
 	struct xrt_vec3 out = m_vec3_add(*raw, c->rebase);
+	if (reset) {
+		c->reset_pos = out;
+		c->reset_ts = ts;
+	}
 	c->pos[1] = c->pos[0];
 	c->ts[1] = c->ts[0];
 	c->pos[0] = out;
