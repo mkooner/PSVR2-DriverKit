@@ -6,6 +6,7 @@
 
 mod background;
 mod battery;
+mod eye_calibration;
 mod theme;
 mod wayvr_bindings;
 mod wayvr_watch;
@@ -1051,6 +1052,8 @@ struct Launcher {
     screenshot: Option<(PathBuf, Instant, bool)>,
     /// The device pictures (assets/): headset, left and right Sense controller.
     pictures: [Option<egui::TextureHandle>; 3],
+    /// The optional eye tracking calibration (Settings tab, at the bottom).
+    eyes: eye_calibration::Shared,
     /// The question shown when the window is closed and there is no tray.
     close_prompt: bool,
     /// DriverKit ends with the window.
@@ -1211,6 +1214,7 @@ impl Launcher {
             screenshot: None,
             reg_cache: None,
             pictures: [None, None, None],
+            eyes: eye_calibration::Shared::default(),
             close_prompt: false,
             quit: false,
             reload_ask: None,
@@ -2441,7 +2445,7 @@ impl Launcher {
             .show_inside(ui, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
                     Tab::Launcher => self.launcher_tab(ui, &st),
-                    Tab::Settings => self.settings_tab(ui),
+                    Tab::Settings => self.settings_tab(ui, &st),
                     Tab::Compile => self.compile_tab(ui, &st),
                 });
             });
@@ -3195,7 +3199,7 @@ impl Launcher {
         });
     }
 
-    fn settings_tab(&mut self, ui: &mut egui::Ui) {
+    fn settings_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         theme::section(ui, "Window", |ui| {
             ui.checkbox(&mut self.cfg.keep_running, "Keep running when the window is closed").on_hover_text(
                 "DriverKit stays in the tray (KDE, Hyprland and Sway bars, Cinnamon, XFCE, GNOME with the AppIndicator extension). Without a tray, start it again to get the window back. What it started keeps running either way only while DriverKit does: monado-service ends with it.",
@@ -3286,6 +3290,60 @@ impl Launcher {
                 let d = Config::default();
                 self.cfg.settings = d.settings;
                 self.message = "Defaults restored. Save settings to keep them.".into();
+            }
+        });
+        ui.add_space(12.0);
+        self.eye_calibration(ui, st);
+    }
+
+    /// Optional, so last on the page.
+    fn eye_calibration(&mut self, ui: &mut egui::Ui, st: &Status) {
+        let state = self.eyes.lock().unwrap().clone();
+        theme::section(ui, "Eye tracking", |ui| {
+            theme::note(
+                ui,
+                "Optional, not needed: eye tracking works without it. Calibrating fits it to your own eyes.",
+            );
+            theme::note(
+                ui,
+                "With the headset on, look at each dot until it moves (about 30 seconds). Kept only if it makes your eye tracking better.",
+            );
+            ui.add_space(4.0);
+            let program = eye_calibration::program(&self.cfg.monado_build);
+            let steamxr = compositor_launcher(&self.cfg.steam_root, &self.cfg.steamvr_dir);
+            let steamxr = steamxr.ancestors().nth(3).unwrap_or(Path::new("")).join("steamxr_linux64.json");
+            let runtime = eye_calibration::runtime(st.steamvr, st.service, &steamxr, &self.cfg.manifest());
+            let why = if !program.exists() {
+                Some("Compile the driver first (Compile Driver tab): this build has no calibration yet.")
+            } else {
+                runtime.as_ref().err().copied()
+            };
+            ui.horizontal(|ui| {
+                if state.running {
+                    if ui.button("Stop").clicked() {
+                        eye_calibration::stop(&self.eyes);
+                    }
+                } else if ui.add_enabled(why.is_none(), egui::Button::new("Calibrate eyes")).clicked() {
+                    if let Ok(r) = &runtime {
+                        eye_calibration::start(&self.eyes, &program, r);
+                    }
+                }
+                let file = eye_calibration::file();
+                if !state.running && file.exists() && ui.button("Remove calibration").clicked() {
+                    let line = match fs::remove_file(&file) {
+                        Ok(()) => "Calibration removed: eye tracking is as it comes from the headset.".into(),
+                        Err(e) => format!("Couldn't remove {}: {e}", file.display()),
+                    };
+                    self.eyes.lock().unwrap().line = line;
+                }
+            });
+            if state.running {
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+            }
+            match why {
+                _ if !state.line.is_empty() => theme::note(ui, &state.line),
+                Some(w) => theme::note(ui, w),
+                None => {}
             }
         });
     }
