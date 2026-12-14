@@ -230,6 +230,8 @@ struct psvr2_hmd
 
 	//! Carries the position across mid-session SLAM resets; its world_changes are psvr2_get_slam_reset_count.
 	struct psvr2_slam_carry slam_carry;
+	//! The fastest turn (rad/s) since its last reset: whether the headset lay still.
+	float slam_reset_max_gyro;
 
 	//! The LED detector's gain and exposure the headset last echoed (LD header), to log changes. LD thread.
 	float ld_echo_gain, ld_echo_exposure;
