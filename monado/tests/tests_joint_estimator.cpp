@@ -151,3 +151,34 @@ TEST_CASE("joint estimator doesn't find a device that isn't there")
 	e.update(6000000000, views, {}, r);
 	CHECK_FALSE(e.running());
 }
+
+TEST_CASE("joint estimator doesn't take the other device's spare LEDs after a loss")
+{
+	Sim sim;
+	Estimator e;
+	e.set_leds(sim.leds);
+	sim.imu(e, 0.1);
+	e.start(100000000, Sim::position(0.1), Sim::orientation(0.1));
+	for (int i = 1; i < 240; i++) {
+		const double t = 0.1 + i / 60.0;
+		sim.imu(e, t + 0.005);
+		const bool hidden = t > 2.0 && t < 3.0;
+		const bool few = t >= 3.0 && t < 3.5;
+		// Back with two LEDs a camera while another device is said to be 10 cm away: too few to tell them apart there.
+		std::vector<View> views = sim.see(t, hidden ? 0 : few ? 2 : 99);
+		std::vector<Vector3d> others;
+		if (t > 2.0) {
+			others.push_back(Sim::position(t) + Vector3d(0.10, 0, 0));
+		}
+		Result r;
+		const bool found = e.update((int64_t)(t * 1e9), views, others, r);
+		if (hidden || few) {
+			CHECK_FALSE(found);
+		}
+		// With all its LEDs it is found next to the other one too.
+		if (t > 3.7) {
+			CHECK(found);
+			CHECK((r.position - Sim::position(t)).norm() < 0.02);
+		}
+	}
+}

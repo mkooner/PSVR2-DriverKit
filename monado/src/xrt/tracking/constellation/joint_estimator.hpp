@@ -104,6 +104,15 @@ constexpr double kShiftStart = 0.008, kShiftSigma = 0.002;
 constexpr double kShiftCreep = 5e-5, kShiftMaxVelSigma = 0.15, kShiftMaxImuAgeS = 0.01, kShiftMaxSigmas = 2.0;
 //! Two devices' centres are never this close: a pose there is on the other one's LEDs.
 constexpr double kMinApartM = 0.06;
+/*!
+ * Two controllers held together are 6 to 9 cm apart, so closer than this to the other one a device that was lost could
+ * also be the other one's LEDs, the ring's spare ones matched by chance. There it has to show this part of the LEDs
+ * expected, when it is found again and for this many exposures after. Replays of three sessions with both controllers
+ * hidden and one back earlier: pictures with a controller in the wrong place 258 -> 22 of 58000, returns over 0.3 s late
+ * 8 -> 4 of 563, with nothing hidden 5 of 15231 pictures fewer. A larger kMinApartM instead (10 cm) made all of it worse.
+ */
+constexpr double kNearOtherM = 0.20, kNearOtherSeen = 0.5, kLostS = 0.05;
+constexpr int kNearOtherExposures = 10;
 //! Blobs this close to any LED of a device that was found are its own, matched or not.
 constexpr double kOwnBlobM = 0.008;
 /*!
@@ -207,6 +216,7 @@ class Estimator
 	Vector3d last_gyro = Vector3d::Zero(), last_accel = Vector3d::Zero();
 	bool have_last = false;
 	int probation = 0; //!< Exposures left in which a pose it was started from has to prove itself.
+	int since_lost = 0; //!< Exposures it was found in since it was started or last lost.
 
 	//! The samples that came since (work held).
 	void
@@ -662,6 +672,7 @@ public:
 		}
 		running_ = true;
 		probation = kProbation;
+		since_lost = 0;
 		seen_ns = ts;
 		// The state's time is the IMU's: the exposure shows the device that much later.
 		t = ts + (int64_t)(td * 1e9);
@@ -737,10 +748,13 @@ private:
 		if (!sure) {
 			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all);
 		}
+		const bool unsure = since > kLostS || since_lost < kNearOtherExposures;
 		for (Hypothesis &h : all) {
 			settle(views, information, rot_sigma, h);
 			for (const Vector3d &o : others) {
-				if ((h.p - o).norm() < kMinApartM) {
+				const double apart = (h.p - o).norm();
+				if (apart < kMinApartM || (unsure && apart < kNearOtherM &&
+				                           (double)h.m.size() < kNearOtherSeen * h.expected)) {
 					h.score = -1e17;
 				}
 			}
@@ -776,6 +790,7 @@ private:
 		if (!running_) {
 			return false;
 		}
+		since_lost = since > kLostS ? 1 : std::min(since_lost + 1, kNearOtherExposures);
 		seen_ns = ts;
 		for (const Match &m : best.m) {
 			views[m.view].used[m.blob] = true;
