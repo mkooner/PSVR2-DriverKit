@@ -20,6 +20,7 @@
 
 #include "psvr2.h"
 
+#include <sys/stat.h>
 
 
 /*!
@@ -166,7 +167,9 @@ process_gaze_packet(struct psvr2_hmd *hmd, uint8_t *buf, size_t bytes_read)
 
 	// update the gaze direction
 	struct xrt_space_relation gaze_relation = {0};
-	gaze_quat_from_dir(&hmd->et_data.combined.filtered_gaze_direction, &gaze_relation.pose.orientation);
+	hmd->et_data.combined.calibrated_gaze_direction =
+	    psvr2_eye_calib_dir(&hmd->et_data.calib, hmd->et_data.combined.filtered_gaze_direction);
+	gaze_quat_from_dir(&hmd->et_data.combined.calibrated_gaze_direction, &gaze_relation.pose.orientation);
 	gaze_relation.pose.position = (struct xrt_vec3){0};
 
 	if (hmd->et_data.combined.gaze_direction_valid) {
@@ -206,6 +209,50 @@ gaze_xfer_cb(struct libusb_transfer *xfer)
 	libusb_submit_transfer(xfer);
 }
 
+/*!
+ * The person's calibration, if they made one (psvr2_eye_calib.h): read when its file appears, changes or goes, so a new
+ * one is in use a second later. Without it the headset's gaze is used as it is.
+ */
+static void
+eye_calib_check_file(struct psvr2_hmd *hmd)
+{
+	char path[1024];
+	struct stat st;
+	int64_t mtime_ns = 0, size = 0;
+	if (u_file_get_path_in_config_dir(PSVR2_EYE_CALIB_FILE, path, sizeof(path)) <= 0) {
+		return;
+	}
+	if (stat(path, &st) == 0) {
+		mtime_ns = (int64_t)st.st_mtim.tv_sec * U_TIME_1S_IN_NS + st.st_mtim.tv_nsec;
+		size = (int64_t)st.st_size;
+	}
+	if (mtime_ns == hmd->et_data.calib_mtime_ns && size == hmd->et_data.calib_size) {
+		return;
+	}
+	hmd->et_data.calib_mtime_ns = mtime_ns;
+	hmd->et_data.calib_size = size;
+
+	struct psvr2_eye_calib calib = psvr2_eye_calib_none();
+	bool read = false;
+	FILE *f = mtime_ns != 0 ? fopen(path, "r") : NULL;
+	if (f != NULL) {
+		read = psvr2_eye_calib_read(f, &calib);
+		fclose(f);
+	}
+	os_mutex_lock(&hmd->et_data.data_mutex);
+	hmd->et_data.calib = calib;
+	os_mutex_unlock(&hmd->et_data.data_mutex);
+
+	if (read) {
+		PSVR2_INFO(hmd, "Eye tracking: using your calibration (yaw %+.1f deg x%.2f, pitch %+.1f deg x%.2f)", calib.yaw[0],
+		           calib.yaw[1], calib.pitch[0], calib.pitch[2]);
+	} else if (mtime_ns != 0) {
+		PSVR2_WARN(hmd, "Eye tracking: %s isn't a calibration, not used", path);
+	} else {
+		PSVR2_INFO(hmd, "Eye tracking: calibration removed, using the headset's gaze as it is");
+	}
+}
+
 static void *
 psvr2_eye_tracking_control_thread(void *usrptr)
 {
@@ -235,6 +282,8 @@ psvr2_eye_tracking_control_thread(void *usrptr)
 
 	while (os_thread_helper_is_running_locked(&hmd->et_data.eye_tracking_thread) && result >= 0) {
 		os_thread_helper_unlock(&hmd->et_data.eye_tracking_thread);
+
+		eye_calib_check_file(hmd);
 
 		bool enable = hmd->et_data.want_enabled || hmd->et_data.force_enable;
 
@@ -275,7 +324,7 @@ psvr2_get_combined_gaze(struct xrt_device *xdev,
 
 	os_mutex_lock(&hmd->et_data.data_mutex);
 	const timepoint_ns packet_ns = hmd->et_data.last_packet_host_ns;
-	const struct xrt_vec3 d = hmd->et_data.combined.filtered_gaze_direction;
+	const struct xrt_vec3 d = hmd->et_data.combined.calibrated_gaze_direction;
 	const bool valid = hmd->et_data.combined.gaze_direction_valid;
 	const timepoint_ns sample_ns = hmd->et_data.last_remote_report_sample_time_ns + hmd->hw2mono_vts;
 	os_mutex_unlock(&hmd->et_data.data_mutex);
@@ -328,6 +377,7 @@ psvr2_start_gaze_tracking(struct psvr2_hmd *hmd)
 		return ret;
 	}
 	hmd->et_data.data_mutex_created = true;
+	hmd->et_data.calib = psvr2_eye_calib_none(); // before the first gaze packet
 
 	// Gaze endpoint
 	hmd->gaze_xfer = libusb_alloc_transfer(0);

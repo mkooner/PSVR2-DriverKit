@@ -18,6 +18,7 @@
  */
 #pragma once
 
+#include "psvr2_eye_calib.h"
 #include "psvr2_imu_time.h"
 #include "tracking/t_constellation.h"
 #include "tracking/t_time_sync.h"
@@ -139,6 +140,8 @@ struct psvr2_et_combined_data
 
 	struct m_filter_euro_vec3 gaze_direction_filter;
 	struct xrt_vec3 filtered_gaze_direction;
+	//! The filtered one with the person's calibration (psvr2_eye_calib.h), what apps get.
+	struct xrt_vec3 calibrated_gaze_direction;
 
 	bool is_valid;
 
@@ -166,6 +169,11 @@ struct psvr2_et_data
 
 	struct os_mutex data_mutex;
 	bool data_mutex_created;
+
+	//! The person's calibration, none unless they made one; under data_mutex.
+	struct psvr2_eye_calib calib;
+	//! The calibration file as last read, for changes (the eye tracking thread's).
+	int64_t calib_mtime_ns, calib_size;
 
 	struct psvr2_et_eye_data eyes[2];
 	struct psvr2_et_combined_data combined;

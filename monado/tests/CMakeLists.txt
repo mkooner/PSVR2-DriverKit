@@ -113,6 +113,10 @@ if(XRT_MODULE_CONSTELLATION_TRACKING)
 	list(APPEND tests tests_joint_estimator)
 endif()
 
+if(XRT_BUILD_DRIVER_PSVR2)
+	list(APPEND tests tests_psvr2_eye_calib)
+endif()
+
 if(XRT_BUILD_DRIVER_PSSENSE)
 	list(APPEND tests tests_pssense_hold tests_pssense_late tests_pssense_pose_check tests_pssense_vibration)
 endif()
@@ -185,6 +189,13 @@ if(TARGET tests_joint_estimator)
 		tests_joint_estimator PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/constellation
 		)
 	target_link_libraries(tests_joint_estimator PRIVATE xrt-interfaces Eigen3::Eigen)
+endif()
+
+if(TARGET tests_psvr2_eye_calib)
+	target_include_directories(
+		tests_psvr2_eye_calib PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_hand_view
+		)
+	target_link_libraries(tests_psvr2_eye_calib PRIVATE drv_includes aux_math)
 endif()
 
 if(XRT_BUILD_DRIVER_PSSENSE)
