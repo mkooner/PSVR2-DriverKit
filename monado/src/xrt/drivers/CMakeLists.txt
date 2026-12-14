@@ -249,6 +249,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		psvr2/psvr2_protocol.h
 		psvr2/psvr2_distortion.c
 		psvr2/psvr2_eye.c
+		psvr2/psvr2_eye_calib.h
 		psvr2/psvr2_blobwatch.c
 		psvr2/psvr2_blobwatch.h
 		psvr2/psvr2_constellation_tracking.h
