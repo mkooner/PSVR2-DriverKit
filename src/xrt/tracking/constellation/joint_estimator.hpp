@@ -94,6 +94,14 @@ constexpr double kGiveUpS = 5.0;
 //! From here on the per-camera tracker searches as well, and may start the model again.
 constexpr double kHelpAfterS = 0.5;
 constexpr double kGravity = 9.81;
+/*!
+ * The camera clock's shift is a property of the two clocks: it only creeps (this much, s per square root of a second). A
+ * wrong speed looks just like a wrong shift, so it isn't learned until the speed is known this well, with motion samples
+ * this recent, and one exposure moves it by no more than this many of its standard deviations. Before anything is learned
+ * it is what the Sense controllers' were (seven sessions, two headsets: 6.5 to 11 ms), give or take kShiftSigma.
+ */
+constexpr double kShiftStart = 0.008, kShiftSigma = 0.002;
+constexpr double kShiftCreep = 5e-5, kShiftMaxVelSigma = 0.15, kShiftMaxImuAgeS = 0.01, kShiftMaxSigmas = 2.0;
 //! Two devices' centres are never this close: a pose there is on the other one's LEDs.
 constexpr double kMinApartM = 0.06;
 //! Blobs this close to any LED of a device that was found are its own, matched or not.
@@ -179,7 +187,7 @@ class Estimator
 		Vector3d p = Vector3d::Zero(), v = Vector3d::Zero(), bg = Vector3d::Zero(), ba = Vector3d::Zero();
 		Quaterniond q = Quaterniond::Identity();
 		Vector3d last_gyro = Vector3d::Zero(), last_accel = Vector3d::Zero();
-		double td = 0.0, uncertainty = 1e9;
+		double td = kShiftStart, uncertainty = 1e9;
 	};
 	mutable std::mutex lock;
 	Shown shown;
@@ -190,14 +198,14 @@ class Estimator
 	bool running_ = false;
 	int64_t t = 0;      //!< The state's time, on the IMU's clock.
 	int64_t seen_ns = 0; //!< The last correction's exposure.
+	int64_t imu_ns = 0;  //!< The newest motion sample in the state.
 	Vector3d p = Vector3d::Zero(), v = Vector3d::Zero(), bg = Vector3d::Zero(), ba = Vector3d::Zero();
 	Quaterniond q = Quaterniond::Identity();
 	Matrix15 P = Matrix15::Zero();
-	double td = 0.0, Ptd = 0.0; //!< The camera clock's shift (s): an exposure at T shows the device at T + td.
+	double td = kShiftStart, Ptd = kShiftSigma * kShiftSigma; //!< The camera clock's shift (s): an exposure at T shows the device at T + td.
 	Matrix<double, 15, 1> Pxt = Matrix<double, 15, 1>::Zero();
 	Vector3d last_gyro = Vector3d::Zero(), last_accel = Vector3d::Zero();
 	bool have_last = false;
-	bool have_td = false;
 	int probation = 0; //!< Exposures left in which a pose it was started from has to prove itself.
 
 	//! The samples that came since (work held).
@@ -300,6 +308,7 @@ class Estimator
 			}
 			last_gyro = s.gyro;
 			last_accel = s.accel;
+			imu_ns = s.t;
 		}
 		if (to > t && have_last) {
 			step(last_gyro, last_accel, (double)(to - t) / 1e9);
@@ -537,8 +546,14 @@ class Estimator
 		x0.head<3>() = h.p - p;
 		x0.segment<3>(6) = log_q(q.conjugate() * h.q);
 		const MatrixXd S = H * P6 * H.transpose() + MatrixXd(W.asDiagonal());
-		const MatrixXd K = S.ldlt().solve(H * P6).transpose();
-		const Matrix<double, 16, 1> dx = K * (r + H * x0);
+		MatrixXd K = S.ldlt().solve(H * P6).transpose();
+		const VectorXd innovation = r + H * x0;
+		const bool shift_known = std::sqrt(P.block<3, 3>(3, 3).trace()) < kShiftMaxVelSigma &&
+		                         (double)(t - imu_ns) / 1e9 < kShiftMaxImuAgeS;
+		const double shift = K.row(15).dot(innovation), most = kShiftMaxSigmas * std::sqrt(Ptd);
+		// Less than the optimal gain: the covariance below is right for any.
+		K.row(15) *= !shift_known ? 0.0 : std::abs(shift) > most ? most / std::abs(shift) : 1.0;
+		const Matrix<double, 16, 1> dx = K * innovation;
 		if (!dx.allFinite()) {
 			running_ = false;
 			return;
@@ -662,12 +677,10 @@ public:
 			P(9 + i, 9 + i) = 4e-5;
 			P(12 + i, 12 + i) = 1e-2;
 		}
-		// The clocks stay what they are: what was learned is kept.
-		Ptd = have_td ? 1e-6 : 3.6e-5;
-		have_td = true;
 		while (!imu.empty() && imu.front().t <= t) {
 			last_gyro = imu.front().gyro;
 			last_accel = imu.front().accel;
+			imu_ns = imu.front().t;
 			have_last = true;
 			imu.pop_front();
 		}
@@ -693,7 +706,7 @@ private:
 			return false;
 		}
 		advance(ts + (int64_t)(td * 1e9));
-		Ptd += 1e-12;
+		Ptd = std::min(Ptd + kShiftCreep * kShiftCreep / 60.0, kShiftSigma * kShiftSigma);
 		const double since = (double)(ts - seen_ns) / 1e9;
 		if (since > kGiveUpS || !p.allFinite() || !P.allFinite()) {
 			running_ = false;
