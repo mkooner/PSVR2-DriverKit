@@ -76,6 +76,11 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_deep_delay_ms, "T_CONSTELLATION_
  * snap) still runs every sample, and the first T_CONSTELLATION_LOST_MS of a gap are searched every sample. The
  * 2026-11-19 normal-light real-time replay that lost fixes with 2 (left 91-92% -> 86-88%) is no longer on disk.
  */
+/*
+ * Find a lost device again with 2 LEDs in each of two cameras, see kFarFewLightMinLeds. Off: after 100 ms it takes 3 LEDs
+ * in one camera and 5 in all.
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(constellation_far_few_light, "T_CONSTELLATION_FAR_FEW_LIGHT", true)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_search_every, "T_CONSTELLATION_LOST_SEARCH_EVERY", 4)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_ms, "T_CONSTELLATION_LOST_MS", 300)
 /*
@@ -2921,6 +2926,24 @@ constexpr int kTwoLightLedNeighbours = 4;
  */
 constexpr time_duration_ns kTwoLightMaxLostNs = 100 * U_TIME_1MS_IN_NS;
 
+/*
+ * The same search after that, around where the device was last seen instead of the prediction, which has run away by
+ * then; the rotation is still the prediction's. With so little to go on it needs two cameras with 2 LEDs each, no other
+ * position with as many, and with 4 LEDs the next exposure to find it again within what a hand moves meanwhile.
+ *
+ * Replays with hidden lights, then 2 LEDs per camera: returns over 0.3 s late 114 -> 32 of 177. Of the positions it
+ * found 204 were right and 18 over 5 cm or 15 deg off; without the confirmation 263 and 53, with 5 LEDs only 133 and 4
+ * (59 late). 0.25 ms an exposure, only while a device is lost.
+ */
+constexpr size_t kFarFewLightMinLeds = 4;
+//! From this many on at once, without the next exposure.
+constexpr size_t kFarFewLightSureLeds = 5;
+constexpr float kFarFewLightMaxFromLastM = 0.5f;
+constexpr time_duration_ns kFarFewLightMaxLostNs = 5 * (time_duration_ns)U_TIME_1S_IN_NS;
+constexpr time_duration_ns kFarFewLightConfirmNs = 40 * U_TIME_1MS_IN_NS;
+constexpr float kFarFewLightConfirmMps = 2.0f;
+constexpr float kFarFewLightConfirmSlackM = 0.01f;
+
 struct TwoLightResult
 {
 	xrt_pose Tcv_world_device;
@@ -3625,6 +3648,52 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 				         device->id, ts, candidates, results.size(), ambiguous ? ", ambiguous" : "",
 				         (os_monotonic_get_ns() - start_ns) / 1000);
 				if (!results.empty() && !ambiguous) {
+					TwoLightResult &r = results[0];
+					best.ok = true;
+					best.Tcv_world_device = r.Tcv_world_device;
+					best.matches = std::move(r.matches);
+					best.leds = r.leds;
+					best.cams_used = r.cams_used;
+					best.sq = r.sq;
+					best.rms = r.rms;
+					best.rot_deg = 0.0f;
+					from_two_light = true;
+				}
+			}
+		}
+		if (!best.ok && search_now && debug_get_bool_option_constellation_far_few_light()) {
+			// Lost for longer: 2 LEDs each in two cameras, around where it was last seen (kFarFewLightMinLeds).
+			std::optional<DeviceLastPose> last;
+			{
+				std::lock_guard<os::Mutex> lock(device->data_lock);
+				last = device->locked_data.last_known_pose;
+			}
+			const int64_t since = last.has_value() ? ts - last->timestamp_ns : 0;
+			if (since > kTwoLightMaxLostNs && since < kFarFewLightMaxLostNs) {
+				xrt_pose Tcv_last;
+				math_pose_convert_from_opencv(&last->Txr_world_device, &Tcv_last);
+				std::vector<TwoLightResult> results;
+				uint32_t candidates = 0;
+				two_light_search(slot.entries, Tcv_cam_world, device, Tcv_world_device_prior.orientation,
+				                 Tcv_last.position, kFarFewLightMaxFromLastM, results, candidates);
+				std::erase_if(results, [](const TwoLightResult &r) {
+					return r.cams_used < 2 || r.leds < kFarFewLightMinLeds;
+				});
+				// Sorted by LEDs: none other with as many.
+				bool sure = !results.empty() && !(results.size() > 1 && results[1].leds >= results[0].leds);
+				if (sure && results[0].leds < kFarFewLightSureLeds) {
+					std::lock_guard<std::mutex> g(this->multi_search_lock);
+					auto &seen = this->few_light_seen[(size_t)device->id % this->few_light_seen.size()];
+					const xrt_vec3 now = results[0].Tcv_world_device.position;
+					const int64_t dt = ts - seen.timestamp_ns;
+					sure = dt > 0 && dt < kFarFewLightConfirmNs &&
+					       m_vec3_len(m_vec3_sub(now, seen.Tcv_world_device)) <
+					           kFarFewLightConfirmSlackM + kFarFewLightConfirmMps * (float)time_ns_to_s(dt);
+					seen = {ts, now};
+				}
+				CT_DEBUG(this, "Far few-light search for device %d at %" PRId64 ": %u candidates, %zu passed%s",
+				         device->id, ts, candidates, results.size(), sure ? ", taken" : "");
+				if (sure) {
 					TwoLightResult &r = results[0];
 					best.ok = true;
 					best.Tcv_world_device = r.Tcv_world_device;
