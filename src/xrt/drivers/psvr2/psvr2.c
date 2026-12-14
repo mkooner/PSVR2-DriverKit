@@ -485,6 +485,8 @@ process_imu_record(struct psvr2_hmd *hmd, size_t index, struct imu_usb_record *i
 	hmd->last_accel.y = imu_data.accel[2] * ACCEL_SCALE;
 	hmd->last_accel.z = -imu_data.accel[0] * ACCEL_SCALE;
 
+	hmd->slam_reset_max_gyro = fmaxf(hmd->slam_reset_max_gyro, m_vec3_len(hmd->last_gyro));
+
 	// @note Overflow expected and fine, since this is an unsigned subtraction
 	uint32_t imu_vts_delta_us = imu_data.vts_us - last_imu_vts_us;
 	uint16_t imu_delta_us = imu_data.imu_ts_us - last_imu_ts;
@@ -1001,13 +1003,18 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	{
 		enum psvr2_slam_carry_event event;
 		float jump_m;
+		// Not worn and at most bumped: in somebody's hands it turns faster.
+		const float max_dps = hmd->slam_reset_max_gyro * 180.0f / (float)M_PI;
+		const bool lying = hmd->proximity_sensor == 0 && max_dps < 60.0f;
 		hmd->last_slam_pose.position =
-		    psvr2_slam_carry_push(&hmd->slam_carry, vts_ns, &hmd->last_slam_pose.position, &event, &jump_m);
+		    psvr2_slam_carry_push(&hmd->slam_carry, vts_ns, &hmd->last_slam_pose.position, lying, &event, &jump_m);
 		if (event != PSVR2_SLAM_CARRY_NONE) {
+			hmd->slam_reset_max_gyro = 0.0f;
 			static const char *what[] = {
 			    "", "position carried over", "position carried over (reset loop, counted as a world change)",
 			    "not carried (PSVR2_SLAM_CARRY=0), tracking world replaced",
-			    "not carried (SLAM still settling), tracking world replaced"}; // (no longer happens: carried)
+			    "not carried (SLAM still settling), tracking world replaced", // (no longer happens: carried)
+			    "lying still, the slide since the last one taken back"};
 			/*
 			 * With what the headset was doing: in 9 of 50 sessions (11-19/20) its own tracking reset again and
 			 * again for 10-32 s after starting, often every ~2 s, which looks like the 10-30 s "no positional
@@ -1018,10 +1025,11 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 			const float gyro_dps =
 			    m_vec3_len(hmd->last_gyro) * 180.0f / (float)M_PI;
 			PSVR2_INFO(hmd,
-			           "SLAM reset (%.3f m jump, %.1f s in): %s; headset %s, %s (gyro %.1f deg/s); mono %.1f ms",
+			           "SLAM reset (%.3f m jump, %.1f s in): %s; headset %s, %s (gyro %.1f deg/s, at most %.0f since "
+			           "the last); mono %.1f ms",
 			           jump_m, time_ns_to_s(vts_ns - hmd->slam_carry.first_ts), what[event],
 			           hmd->proximity_sensor != 0 ? "worn" : "not worn", gyro_dps > 5.0f ? "moving" : "still",
-			           gyro_dps, (double)os_monotonic_get_ns() / 1e6);
+			           gyro_dps, max_dps, (double)os_monotonic_get_ns() / 1e6);
 		}
 	}
 

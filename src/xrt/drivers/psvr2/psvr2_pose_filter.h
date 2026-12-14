@@ -284,9 +284,13 @@ struct psvr2_slam_carry
 	struct xrt_vec3 pos[2];
 	timepoint_ns ts[2];
 	uint32_t count;
+	//! The output at the last reset (or the first position), and when that was.
+	struct xrt_vec3 reset_pos;
+	timepoint_ns reset_ts;
 	//! Resets that replaced the tracking world (not carried), and carried ones.
 	uint32_t world_changes;
 	uint32_t carried;
+	uint32_t undone; //!< Resets that ended a slide of a headset lying still.
 };
 
 enum psvr2_slam_carry_event
@@ -297,6 +301,8 @@ enum psvr2_slam_carry_event
 	PSVR2_SLAM_CARRY_CARRIED_LOOP,
 	PSVR2_SLAM_CARRY_NOT_CARRIED_DISABLED,
 	PSVR2_SLAM_CARRY_NOT_CARRIED_SETTLING,
+	//! The headset lay still: what the position moved since the last reset is taken back.
+	PSVR2_SLAM_CARRY_SLIDE_UNDONE,
 };
 
 void
@@ -307,12 +313,17 @@ psvr2_slam_carry_init(struct psvr2_slam_carry *c, bool enabled);
  * session's tracking started (the headset re-originates there; orientation carries on). It is carried over, from the
  * session's start: the output continues from where the position was heading (last two outputs, speed clamped to
  * 2 m/s). Loops (under 1 s after the previous reset, carried anyway) count as world changes.
+ *
+ * @p lying: the headset isn't worn and has hardly turned since the last reset. Its tracking can then slide away and
+ * re-originate over and over (2026-12-13 22:18: 0.36 m every 2 s for 45 s), and carrying that put the head 7.4 m from
+ * the play area. A reset within 10 s of the last one takes such a slide back instead: the position where it began.
  * Returns the position to use, @p out_event says what happened.
  */
 struct xrt_vec3
 psvr2_slam_carry_push(struct psvr2_slam_carry *c,
                       timepoint_ns ts,
                       const struct xrt_vec3 *raw,
+                      bool lying,
                       enum psvr2_slam_carry_event *out_event,
                       float *out_jump_m);
 

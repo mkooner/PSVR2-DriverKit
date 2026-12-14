@@ -50,7 +50,7 @@ struct Run
 			}
 			xrt_vec3 raw = {(float)(x - origin) + start.x, start.y, start.z}; // resets land back at the start
 			psvr2_slam_carry_event ev;
-			xrt_vec3 out = psvr2_slam_carry_push(&carry, t, &raw, &ev, nullptr);
+			xrt_vec3 out = psvr2_slam_carry_push(&carry, t, &raw, false, &ev, nullptr);
 			if (ev != PSVR2_SLAM_CARRY_NONE) {
 				events.push_back(ev);
 			}
@@ -137,9 +137,55 @@ TEST_CASE("psvr2_slam_carry: a fast real move near the origin isn't a reset")
 	for (int64_t t = kStep; t < 30LL * 1000000000; t += kStep) {
 		double x = 2.0 * (t * 1e-9 - 25.0);
 		xrt_vec3 raw = {(float)x, 0, 0};
-		psvr2_slam_carry_push(&c, t, &raw, nullptr, nullptr);
+		psvr2_slam_carry_push(&c, t, &raw, false, nullptr, nullptr);
 	}
 	CHECK(c.world_changes + c.carried == 0);
+}
+
+// The 2026-12-13 22:18 start: a headset lying still slides at 0.19 m/s and re-originates every 1.9 s, for 45 s.
+static xrt_vec3
+slide(psvr2_slam_carry &c, bool lying, int64_t &t, double seconds, xrt_vec3 from = {9.676f, 4.278f, 9.368f})
+{
+	xrt_vec3 out{};
+	for (const int64_t t0 = t; t - t0 < (int64_t)(seconds * 1e9); t += kStep) {
+		const double s = std::fmod((t - t0) * 1e-9, 1.9);
+		xrt_vec3 raw = {from.x - (float)(0.19 * s), from.y, from.z};
+		out = psvr2_slam_carry_push(&c, t, &raw, lying, nullptr, nullptr);
+	}
+	return m_vec3_sub(out, from);
+}
+
+TEST_CASE("psvr2_slam_carry: a headset lying still doesn't wander off")
+{
+	psvr2_slam_carry c;
+	int64_t t = kStep;
+	psvr2_slam_carry_init(&c, true);
+	CHECK(m_vec3_len(slide(c, false, t, 45)) > 7.0f); // carried: what SteamVR was given
+
+	psvr2_slam_carry_init(&c, true);
+	t = kStep;
+	CHECK(m_vec3_len(slide(c, true, t, 45)) < 0.4f); // one slide at most
+	CHECK(c.undone == 23);
+	CHECK(c.world_changes == 0);
+	CHECK(c.carried == 0);
+}
+
+TEST_CASE("psvr2_slam_carry: lying still, a reset long after the last one is carried")
+{
+	// What it moved in that time can be real.
+	psvr2_slam_carry c;
+	psvr2_slam_carry_init(&c, true);
+	xrt_vec3 out{};
+	int64_t t = kStep;
+	for (; t < 30LL * 1000000000; t += kStep) {
+		xrt_vec3 raw = {(float)(0.05 * t * 1e-9), 0, 0};
+		out = psvr2_slam_carry_push(&c, t, &raw, true, nullptr, nullptr);
+	}
+	xrt_vec3 raw = {0, 0, 0};
+	psvr2_slam_carry_event ev;
+	xrt_vec3 after = psvr2_slam_carry_push(&c, t, &raw, true, &ev, nullptr);
+	CHECK(ev == PSVR2_SLAM_CARRY_CARRIED);
+	CHECK(m_vec3_len(m_vec3_sub(after, out)) < 0.01f);
 }
 
 TEST_CASE("psvr2_pose_filter: a position correction is blended in, not stepped")
