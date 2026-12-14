@@ -139,6 +139,13 @@ t_constellation_tracker_get_tracked_pose(struct t_constellation_tracker *tracker
                                          struct xrt_space_relation *out_relation);
 
 /*!
+ * Whether the poses of this device (t_constellation_tracker_get_tracked_pose) are the model's over all cameras now, not
+ * the sensor fusion's. Its motion stays good for longer while no camera sees the device.
+ */
+bool
+t_constellation_tracker_pose_is_model(struct t_constellation_tracker *tracker, t_constellation_device_id_t device);
+
+/*!
  * Has a device's pose fusion start over from the cameras, on its own thread at its next turn (any thread, doesn't wait):
  * for a fused pose known to be wrong.
  */

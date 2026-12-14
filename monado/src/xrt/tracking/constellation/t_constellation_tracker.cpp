@@ -81,6 +81,11 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_deep_delay_ms, "T_CONSTELLATION_
  * in one camera and 5 in all.
  */
 DEBUG_GET_ONCE_BOOL_OPTION(constellation_far_few_light, "T_CONSTELLATION_FAR_FEW_LIGHT", true)
+/*!
+ * One model per device over all cameras (joint_estimator.hpp): 1 = once the headset's cameras are calibrated against each
+ * other (it relies on that), 2 = always, 0 = the per-camera tracker alone, as before.
+ */
+DEBUG_GET_ONCE_NUM_OPTION(constellation_joint, "T_CONSTELLATION_JOINT", 1)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_search_every, "T_CONSTELLATION_LOST_SEARCH_EVERY", 4)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_ms, "T_CONSTELLATION_LOST_MS", 300)
 /*
@@ -634,6 +639,100 @@ device_state_camera_distance_sqrd(const DeviceState *device_state)
 	return m_vec3_len_sqrd(device_state->Tcv_cam_device_predicted->pose.position);
 }
 
+//! The model's pose at @p ts as a relation; false while it isn't running.
+static bool
+joint_relation(const joint::Estimator &e, int64_t ts, xrt_space_relation &out)
+{
+	Eigen::Vector3d p, v, w;
+	Eigen::Quaterniond q;
+	if (!e.pose_at(ts, p, v, q, w)) {
+		return false;
+	}
+	out.pose.position = {(float)p.x(), (float)p.y(), (float)p.z()};
+	out.pose.orientation = {(float)q.x(), (float)q.y(), (float)q.z(), (float)q.w()};
+	out.linear_velocity = {(float)v.x(), (float)v.y(), (float)v.z()};
+	out.angular_velocity = {(float)w.x(), (float)w.y(), (float)w.z()};
+	out.relation_flags = (xrt_space_relation_flags)(
+	    XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_POSITION_VALID_BIT |
+	    XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT | XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT |
+	    XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT);
+	return true;
+}
+
+/*!
+ * Whether the model is the one to ask where the device is: not once another solve has found it since the model last did
+ * (with too few LEDs to start it again). The model's guess is then older than what the sensor fusion has.
+ */
+static bool
+joint_leads(const Device &device)
+{
+	return device.joint && device.joint->leads(device.other_fix_ns.load(std::memory_order_relaxed));
+}
+
+//! Another solve found the device at @p ts.
+static void
+joint_note_other_fix(Device &device, int64_t ts)
+{
+	int64_t known = device.other_fix_ns.load(std::memory_order_relaxed);
+	while (known < ts && !device.other_fix_ns.compare_exchange_weak(known, ts, std::memory_order_relaxed)) {
+	}
+}
+
+//! Is the model to be used: it needs the headset's cameras calibrated against each other (T_CONSTELLATION_JOINT).
+static bool
+joint_wanted(const ConstellationTracker *tracker)
+{
+	const int64_t option = debug_get_num_option_constellation_joint();
+	return option >= 2 || (option == 1 && tracker->head_rig && tracker->head_rig->current().valid);
+}
+
+//! A pose of the per-camera tracker: the model starts from it, or over if it hasn't found the device for a while.
+static void
+joint_start(ConstellationTracker *tracker, Device &device, int64_t ts, const xrt_pose &Txr_world_device)
+{
+	if (device.joint->holds(ts) || !joint_wanted(tracker)) {
+		return;
+	}
+	const xrt_pose &T = Txr_world_device;
+	for (const auto &o : tracker->devices) {
+		Eigen::Vector3d at, v, w;
+		Eigen::Quaterniond q;
+		if (o.get() != &device && o->joint && o->joint->holds(ts) && o->joint->pose_at(ts, at, v, q, w) &&
+		    (at - Eigen::Vector3d(T.position.x, T.position.y, T.position.z)).norm() < joint::kMinApartM) {
+			return; // on the other device's LEDs
+		}
+	}
+	device.joint->start(ts, {T.position.x, T.position.y, T.position.z},
+	                    {T.orientation.w, T.orientation.x, T.orientation.y, T.orientation.z});
+}
+
+//! Per exposure: what the model's log lines count (joint_lock held).
+static void
+joint_log_exposure(ConstellationTracker *tracker, Device &device, int64_t ts, bool found)
+{
+	Device::JointLog &l = device.joint_log;
+	if (l.since_ns == 0) {
+		l.since_ns = ts;
+	}
+	l.exposures++;
+	if (found) {
+		const double gap = (double)(ts - l.found_ns) / 1e9;
+		if (l.found_ns != 0 && gap > 0.3) {
+			l.losses++;
+			CT_INFO(tracker, "Joint tracker: device %d found again after %.2f s", device.id, gap);
+		}
+		l.found++;
+		l.found_ns = ts;
+	}
+	if (ts - l.since_ns > 60 * (int64_t)U_TIME_1S_IN_NS) {
+		CT_INFO(tracker,
+		        "Joint tracker: device %d found in %.1f %% of %u exposures, %u losses over 0.3 s, camera clock %+.1f ms "
+		        "from its IMU's",
+		        device.id, 100.0 * l.found / l.exposures, l.exposures, l.losses, device.joint->clock_shift() * 1e3);
+		l = {.since_ns = ts, .found_ns = l.found_ns};
+	}
+}
+
 /*!
  * Collects the tracker's devices into @p out_devices, ordered nearest-camera-first for @p sample.
  *
@@ -772,6 +871,7 @@ CameraSample::CameraSample(t_blob_observation &blobservation, Camera *camera)
 	this->id = blobservation.id;
 	this->sequence_id = blobservation.sequence_id;
 	this->timestamp_ns = blobservation.timestamp_ns;
+	this->exposure_cameras = blobservation.exposure_cameras;
 	/*
 	 * The only place blobs enter the tracker, so the bound holds for every array sized by
 	 * XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME behind it (the correspondence search's among them).
@@ -1778,7 +1878,11 @@ Camera::processSampleFast(CameraSample &sample)
 	// Figure out where all the devices are first, so we can then sort it.
 	for (std::unique_ptr<Device> &device : tracker->devices) {
 		xrt_space_relation device_predicted_relation = XRT_SPACE_RELATION_ZERO; //< AKA "the prior"
-		device->sensor_fusion->getKeyframeTrackedPose(sample.timestamp_ns, device_predicted_relation);
+		const bool from_model =
+		    joint_leads(*device) && joint_relation(*device->joint, sample.timestamp_ns, device_predicted_relation);
+		if (!from_model) {
+			device->sensor_fusion->getKeyframeTrackedPose(sample.timestamp_ns, device_predicted_relation);
+		}
 
 		bool prior_pose_valid =
 		    (device_predicted_relation.relation_flags &
@@ -1793,7 +1897,7 @@ Camera::processSampleFast(CameraSample &sample)
 		 * check candidates against this rotation (the multi-camera search's turn limit, the prior in the single-camera
 		 * ones), so a wandered one turned down right poses and let wrong ones through.
 		 */
-		if (prior_pose_valid && device->device->get_imu_orientation != NULL) {
+		if (prior_pose_valid && device->device->get_imu_orientation != NULL && !from_model) {
 			std::optional<DeviceLastPose> last;
 			{
 				std::lock_guard<os::Mutex> lock(device->data_lock);
@@ -1846,6 +1950,24 @@ Camera::processSampleFast(CameraSample &sample)
 	std::array<Device *, XRT_CONSTELLATION_MAX_DEVICES> devices{};
 	const uint32_t device_count = collect_devices_nearest_first(tracker, sample, devices);
 
+	/*
+	 * The devices the model over all cameras has: their blobs, around where it expects the LEDs, are theirs before
+	 * another device is looked for, or a hidden one is found on the LEDs of the one that isn't.
+	 */
+	for (uint32_t i = 0; i < device_count; i++) {
+		Device *device = devices[i];
+		if (!device->enabled.load() || !device->joint || !device->joint->holds(sample.timestamp_ns)) {
+			continue;
+		}
+		const auto &predicted = sample.getDeviceState(device->id).value()->Tcv_cam_device_predicted;
+		pose_metrics_blob_match_info info;
+		if (predicted.has_value() &&
+		    pose_metrics_match_pose_to_blobs(&predicted->pose, sample.blobs, sample.blob_count,
+		                                     &device->params.led_model, device->id, &this->model, &info)) {
+			sample.markMatchingBlobs(tracker, device->params.led_model, device->id, info);
+		}
+	}
+
 	bool need_slow_search = false;
 	for (uint32_t device_iter = 0; device_iter < device_count; device_iter++) {
 		Device *device = devices[device_iter];
@@ -1857,6 +1979,11 @@ Camera::processSampleFast(CameraSample &sample)
 
 		// The first pass above put a state in the sample for every device we are about to walk.
 		DeviceState &device_state = *sample.getDeviceState(device->id).value();
+
+		// The model over all cameras has it: the exposure goes there once every camera's view is in.
+		if (device->joint && device->joint->holds(sample.timestamp_ns)) {
+			continue;
+		}
 
 		const auto Tcv_cam_device_predicted = device_state.Tcv_cam_device_predicted; //< AKA "the prior"
 
@@ -2253,6 +2380,10 @@ Camera::pushPose(CameraSample &camera_sample,
 
 		device->locked_data.last_known_pose =
 		    DeviceLastPose(Txr_world_device.value(), Tcv_cam_device, camera_sample.timestamp_ns);
+		if (device->joint && score.matched_blobs >= 5) {
+			joint_start(tracker, *device, camera_sample.timestamp_ns, Txr_world_device.value());
+		}
+		joint_note_other_fix(*device, camera_sample.timestamp_ns);
 		loss_note_accepted(tracker, device, this->index, score,
 		                   solve_type != CONSTELLATION_SOLVE_TYPE_SHALLOW_CORRESPONDENCE_SEARCH &&
 		                       solve_type != CONSTELLATION_SOLVE_TYPE_DEEP_CORRESPONDENCE_SEARCH,
@@ -3256,6 +3387,7 @@ ConstellationTracker::multiCameraDeposit(Camera *camera, const CameraSample &sam
 	e.mosaic_index = sample.mosaic_index;
 	e.camera_index = sample.camera_index;
 	e.Txr_world_cam = sample.Txr_world_cam.value();
+	e.lens_scale = sample.lens_scale;
 	e.blobs.assign(sample.blobs, sample.blobs + sample.blob_count);
 	for (uint32_t i = 0; i < sample.device_count; i++) {
 		const DeviceState &ds = sample.device_states[i];
@@ -3269,6 +3401,14 @@ ConstellationTracker::multiCameraDeposit(Camera *camera, const CameraSample &sam
 		e.devices.push_back({ds.device_id, ds.found_pose.has_value(), ds.Txr_world_device_prior, found_world});
 	}
 
+	/*
+	 * For the model every exposure counts, at once and in order: the cameras that saw nothing aren't waited for, one
+	 * camera alone is an exposure too, and one that misses a picture goes before the next whole one.
+	 */
+	const bool for_model = joint_wanted(this);
+	const size_t expected = for_model && sample.exposure_cameras > 0
+	                            ? std::min<size_t>(sample.exposure_cameras, mosaic->cameras.size())
+	                            : mosaic->cameras.size();
 	std::vector<MultiCameraSlot> ready;
 	{
 		std::lock_guard<std::mutex> g(this->multi_camera_lock);
@@ -3282,17 +3422,24 @@ ConstellationTracker::multiCameraDeposit(Camera *camera, const CameraSample &sam
 		if (!already) {
 			auto it = std::find_if(slots.begin(), slots.end(), same);
 			if (it == slots.end()) {
-				slots.push_back({sample.timestamp_ns, mosaic->cameras.size(), {}});
+				slots.push_back({sample.timestamp_ns, expected, {}});
 				it = slots.end() - 1;
 			}
 			it->entries.push_back(std::move(e));
 		}
 		// Complete exposures, and older ones whose missing cameras won't come any more.
+		int64_t newest_whole = INT64_MIN;
+		for (const auto &s : slots) {
+			if (for_model && s.entries.size() >= s.expected) {
+				newest_whole = std::max(newest_whole, s.timestamp_ns);
+			}
+		}
 		for (auto it = slots.begin(); it != slots.end();) {
 			const bool complete = it->entries.size() >= it->expected;
-			const bool waited = it->timestamp_ns < sample.timestamp_ns - kMultiCameraWaitNs;
+			const bool waited = it->timestamp_ns < sample.timestamp_ns - kMultiCameraWaitNs ||
+			                    it->timestamp_ns < newest_whole;
 			if (complete || waited) {
-				if (it->entries.size() >= 2) {
+				if (it->entries.size() >= 2 || for_model) {
 					solved.push_back({it->entries.front().mosaic_index, it->timestamp_ns});
 					if (solved.size() > kMultiCameraSolvedHistory) {
 						solved.erase(solved.begin());
@@ -3305,8 +3452,224 @@ ConstellationTracker::multiCameraDeposit(Camera *camera, const CameraSample &sam
 			}
 		}
 	}
+	if (for_model) {
+		std::stable_sort(ready.begin(), ready.end(), [](const MultiCameraSlot &a, const MultiCameraSlot &b) {
+			return a.timestamp_ns < b.timestamp_ns;
+		});
+	}
 	for (auto &slot : ready) {
-		this->multiCameraSolve(slot);
+		this->jointPush(slot);
+		if (slot.entries.size() >= 2) {
+			this->multiCameraSolve(slot);
+		}
+	}
+}
+
+/*
+ *
+ * The model over all cameras (joint_estimator.hpp)
+ *
+ */
+
+void
+ConstellationTracker::jointPush(const MultiCameraSlot &slot)
+{
+	if (debug_get_num_option_constellation_joint() <= 0) {
+		return;
+	}
+	std::lock_guard<std::mutex> g(this->joint_lock);
+	/*
+	 * Two cameras' threads can finish two exposures the wrong way round, and one that waited for a missing picture comes
+	 * after newer ones. Older than the last done it is too late: the state is past it.
+	 */
+	if (slot.timestamp_ns < this->joint_done_ns) {
+		return;
+	}
+	auto at = std::find_if(this->joint_queue.begin(), this->joint_queue.end(),
+	                       [&](const MultiCameraSlot &s) { return s.timestamp_ns > slot.timestamp_ns; });
+	this->joint_queue.insert(at, slot);
+	while (!this->joint_queue.empty()) {
+		MultiCameraSlot &front = this->joint_queue.front();
+		bool covered = true;
+		for (const auto &device : this->devices) {
+			if (device->joint && device->joint->running()) {
+				covered = covered && device->joint->imu_covers(front.timestamp_ns);
+			}
+		}
+		// The IMU's samples usually arrive first. At the latest the next exposure does this one.
+		if (!covered && this->joint_queue.size() < 2) {
+			break;
+		}
+		this->jointProcess(front);
+		this->joint_done_ns = front.timestamp_ns;
+		this->joint_queue.pop_front();
+	}
+}
+
+void
+ConstellationTracker::jointProcess(MultiCameraSlot &slot)
+{
+	const int64_t ts = slot.timestamp_ns;
+	std::vector<Device *> order;
+	for (const auto &device : this->devices) {
+		if (device->enabled.load() && device->joint && device->joint->running()) {
+			order.push_back(device.get());
+		}
+	}
+	if (order.empty()) {
+		return;
+	}
+	std::stable_sort(order.begin(), order.end(), [](const Device *a, const Device *b) {
+		return a->joint->uncertainty() < b->joint->uncertainty();
+	});
+
+	std::vector<joint::View> views(slot.entries.size());
+	for (size_t c = 0; c < slot.entries.size(); c++) {
+		const MultiCameraEntry &e = slot.entries[c];
+		const xrt_pose &T = e.Txr_world_cam;
+		views[c].p = {T.position.x, T.position.y, T.position.z};
+		views[c].R = Eigen::Quaterniond(T.orientation.w, T.orientation.x, T.orientation.y, T.orientation.z)
+		                 .normalized()
+		                 .toRotationMatrix();
+		for (const t_blob &b : e.blobs) {
+			views[c].rays.push_back(
+			    Eigen::Vector3d(b.center_homogenized.x, -b.center_homogenized.y, -b.center_homogenized.z).normalized());
+		}
+		views[c].used.assign(e.blobs.size(), false);
+	}
+
+	for (Device *device : order) {
+		joint::Result r;
+		std::vector<Eigen::Vector3d> others;
+		for (Device *o : order) {
+			Eigen::Vector3d at, v, w;
+			Eigen::Quaterniond q;
+			if (o != device && o->joint->holds(ts) && o->joint->pose_at(ts, at, v, q, w)) {
+				others.push_back(at);
+			}
+		}
+		xrt_space_relation before = XRT_SPACE_RELATION_ZERO;
+		std::optional<xrt_pose> prior;
+		if (joint_relation(*device->joint, ts, before)) {
+			prior = before.pose;
+		}
+		const bool found = device->joint->update(ts, views, others, r);
+		joint_log_exposure(this, *device, ts, found);
+		if (!found) {
+			continue;
+		}
+
+		const Eigen::Vector3f at = r.position.cast<float>();
+		const Eigen::Quaternionf turned = r.orientation.cast<float>();
+		xrt_pose Txr_world_device = {{turned.x(), turned.y(), turned.z(), turned.w()}, {at.x(), at.y(), at.z()}};
+
+		std::vector<int> count(slot.entries.size(), 0);
+		for (const auto &m : r.matches) {
+			count[m.view]++;
+		}
+		const size_t primary = (size_t)(std::max_element(count.begin(), count.end()) - count.begin());
+
+		t_constellation_tracker_sample out = {};
+		out.timestamp_ns = ts;
+		out.sequence_id = slot.entries[primary].sequence_id;
+		out.has_world_pose = true;
+		out.world_pose = Txr_world_device;
+		out.mosaic_index = slot.entries[primary].mosaic_index;
+		out.camera_index = slot.entries[primary].camera_index;
+		float brightness = 0.0f, sq = 0.0f;
+		for (size_t c = 0; c < slot.entries.size(); c++) {
+			MultiCameraEntry &e = slot.entries[c];
+			auto sample = std::make_unique<CameraSample>();
+			CameraSample &cs = *sample;
+			cs.source = e.source;
+			cs.id = e.id;
+			cs.sequence_id = e.sequence_id;
+			cs.timestamp_ns = ts;
+			cs.mosaic_index = e.mosaic_index;
+			cs.camera_index = e.camera_index;
+			cs.Txr_world_cam = e.Txr_world_cam;
+			cs.lens_scale = e.lens_scale;
+			float cam_bright = 0.0f;
+			cs.blob_count = (uint32_t)std::min<size_t>(e.blobs.size(), XRT_CONSTELLATION_MAX_BLOBS_PER_FRAME);
+			for (t_blob &b : e.blobs) {
+				if (b.matched_device_id == device->id) {
+					b.matched_device_id = XRT_CONSTELLATION_INVALID_DEVICE_ID;
+					b.matched_device_led_id = XRT_CONSTELLATION_INVALID_LED_ID;
+				}
+			}
+			for (const auto &m : r.matches) {
+				if (m.view != (int)c) {
+					continue;
+				}
+				t_blob &b = e.blobs[m.blob];
+				const t_constellation_tracker_led &led = device->params.led_model.leds[m.led];
+				b.matched_device_id = device->id;
+				b.matched_device_led_id = led.id;
+				brightness += b.brightness;
+				cam_bright += b.brightness;
+				const Eigen::Matrix3d R = r.orientation.toRotationMatrix();
+				const auto &v = views[c];
+				const Eigen::Vector3d ray =
+				    (v.R.transpose() * (r.position + R * device->joint->led(m.led).position - v.p)).normalized();
+				sq += (float)((ray - v.rays[m.blob]).squaredNorm() * joint::kFocalPx * joint::kFocalPx);
+				if (led.id >= 0 && (size_t)led.id < ARRAY_SIZE(out.leds)) {
+					const Eigen::Vector3d n = R * device->joint->led(m.led).normal;
+					out.leds[led.id].observed = true;
+					out.leds[led.id].brightness = b.brightness;
+					out.leds[led.id].greysum = b.greysum;
+					out.leds[led.id].facing_dot = (float)(v.R * ray).dot(n);
+				}
+			}
+			std::copy(e.blobs.begin(), e.blobs.begin() + cs.blob_count, cs.blobs);
+			/*
+			 * The sensor fusion goes on with what is found here, as with the other solves' poses: it is what the device
+			 * is shown and searched by when the model has given up, and went stale without (2026-12-13).
+			 */
+			if (count[c] > 0) {
+				xrt_pose Txr_cam_world, Txr_cam_device, Tcv_cam_device;
+				math_pose_invert(&e.Txr_world_cam, &Txr_cam_world);
+				math_pose_transform(&Txr_cam_world, &Txr_world_device, &Txr_cam_device);
+				math_pose_convert_from_opencv(&Txr_cam_device, &Tcv_cam_device);
+				DeviceState &ds = cs.putDeviceState(device->id);
+				ds.Txr_world_device_prior = prior;
+				ds.found_pose = FoundDevicePose{
+				    .Tcv_cam_device = Tcv_cam_device,
+				    .average_blob_brightness = cam_bright / (float)count[c],
+				};
+				ds.solve_type = CONSTELLATION_SOLVE_TYPE_MULTI_CAMERA;
+				// The head cameras' calibration and its check see this device's LEDs here, as from a camera's own pose.
+				this->headRigCollect(cs);
+				device->sensor_fusion->pushCameraSample(this, cs);
+			}
+			// The labels for the per-camera tracker's next pictures: what is taken, and by which LED.
+			auto tbo = cs.toBlobObservation();
+			t_blobwatch_mark_blob_device(e.source, &tbo, device->id);
+		}
+		const float n = (float)r.matches.size();
+		out.average_brightness = brightness / n;
+		out.metrics = {
+		    .matched_blob_count = (uint32_t)r.matches.size(),
+		    .visible_led_count = (uint32_t)r.expected,
+		    .reprojection_error = sqrtf(sq / n),
+		};
+		t_constellation_tracker_device_push_sample(device->device, &out);
+
+		xrt_pose Txr_cam_world, Txr_cam_device, Tcv_cam_device;
+		math_pose_invert(&slot.entries[primary].Txr_world_cam, &Txr_cam_world);
+		math_pose_transform(&Txr_cam_world, &Txr_world_device, &Txr_cam_device);
+		math_pose_convert_from_opencv(&Txr_cam_device, &Tcv_cam_device);
+		{
+			std::unique_lock<os::Mutex> lock(device->data_lock);
+			device->locked_data.last_known_pose = DeviceLastPose(Txr_world_device, Tcv_cam_device, ts);
+			pose_metrics score = {};
+			score.matched_blobs = (uint32_t)r.matches.size();
+			score.visible_leds = (uint32_t)r.expected;
+			score.reprojection_error = sq;
+			score.fit_error = sq;
+			loss_note_accepted(this, device, slot.entries[primary].camera_index, score, true, ts);
+		}
+		diag_dev_inc(this, device->id, &TrackerDiag::Dev::accepted);
+		diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera);
 	}
 }
 
@@ -3383,7 +3746,7 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 				}
 			}
 		}
-		if (found) {
+		if (found || (device->joint && device->joint->holds(ts))) {
 			continue;
 		}
 		xrt_pose Tcv_world_device = XRT_POSE_IDENTITY;
@@ -3812,6 +4175,10 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 			std::unique_lock<os::Mutex> lock(device->data_lock);
 			device->locked_data.last_known_pose = DeviceLastPose(Txr_world_device, Tcv_cam_device_primary, ts);
 		}
+		if (device->joint && nleds >= 5) {
+			joint_start(this, *device, ts, Txr_world_device);
+		}
+		joint_note_other_fix(*device, ts);
 		pose_metrics score = {};
 		score.matched_blobs = (uint32_t)nleds;
 		score.visible_leds = (uint32_t)nleds;
@@ -3899,6 +4266,19 @@ Device::Device(ConstellationTracker *tracker,
 	}
 
 	this->search_model = t_constellation_search_model_new(this->id, &this->params.led_model);
+
+	if (debug_get_num_option_constellation_joint() > 0) {
+		this->joint = std::make_unique<joint::Estimator>();
+		std::vector<joint::Led> leds;
+		for (size_t i = 0; i < this->params.led_model.led_count; i++) {
+			// The model's LEDs were turned to OpenCV axes; the estimator works in OpenXR's.
+			xrt_vec3 at, normal;
+			math_vec3_convert_from_opencv(&this->params.led_model.leds[i].position, &at);
+			math_vec3_convert_from_opencv(&this->params.led_model.leds[i].normal, &normal);
+			leds.push_back({{at.x, at.y, at.z}, {normal.x, normal.y, normal.z}});
+		}
+		this->joint->set_leds(std::move(leds));
+	}
 }
 
 Device::~Device()
@@ -3921,6 +4301,12 @@ void
 Device::pushImuSample(xrt_imu_sample &sample)
 {
 	this->tracker->rig_calibration->pushImuSample(this->id, sample);
+
+	if (this->joint) {
+		this->joint->push_imu(sample.timestamp_ns,
+		                      {sample.gyro_rad_secs.x, sample.gyro_rad_secs.y, sample.gyro_rad_secs.z},
+		                      {sample.accel_m_s2.x, sample.accel_m_s2.y, sample.accel_m_s2.z});
+	}
 
 	this->sensor_fusion->pushImuSample(sample);
 
@@ -4514,7 +4900,9 @@ ConstellationTracker::getTrackedPose(t_constellation_device_id_t device_id,
 			continue;
 		}
 
-		device->sensor_fusion->getTrackedPose(when_ns, out_relation);
+		if (!(joint_leads(*device) && joint_relation(*device->joint, when_ns, out_relation))) {
+			device->sensor_fusion->getTrackedPose(when_ns, out_relation);
+		}
 
 		return;
 	}
@@ -4798,8 +5186,28 @@ t_constellation_tracker_restart_fusion(struct t_constellation_tracker *raw_track
 	for (auto &d : tracker->devices) {
 		if (d->id == device) {
 			d->sensor_fusion->requestRestart();
+			if (d->joint) {
+				d->joint->stop();
+			}
 		}
 	}
+}
+
+bool
+t_constellation_tracker_pose_is_model(struct t_constellation_tracker *raw_tracker, t_constellation_device_id_t device)
+{
+	if (raw_tracker == nullptr) {
+		return false;
+	}
+	ConstellationTracker *tracker = ConstellationTracker::Get(raw_tracker);
+
+	std::shared_lock lock(tracker->device_lock);
+	for (const auto &d : tracker->devices) {
+		if (d->id == device) {
+			return joint_leads(*d);
+		}
+	}
+	return false;
 }
 
 int

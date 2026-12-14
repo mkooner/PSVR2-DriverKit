@@ -9,6 +9,7 @@ add_library(
 	constellation_debug_scribble.cpp
 	correspondence_search.c
 	correspondence_search.h
+	joint_estimator.hpp
 	image_point_sort.cpp
 	image_point_sort.h
 	led_search_model.c

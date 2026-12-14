@@ -157,6 +157,11 @@ psvr2_blobwatch_push_ld_payload(struct psvr2_blobwatch *bw,
 	if (bw == NULL) {
 		return;
 	}
+	// The payload holds every camera's LEDs of the exposure: the ones without any are left out below.
+	uint32_t exposure_cameras = 0;
+	for (size_t i = 0; i < ARRAY_SIZE(payload->cameras) && i < PSVR2_MOSAIC_COUNT; i++) {
+		exposure_cameras += payload->cameras[i].num_leds != 0 ? 1 : 0;
+	}
 	for (size_t i = 0; i < ARRAY_SIZE(payload->cameras) && i < PSVR2_MOSAIC_COUNT; i++) {
 
 		struct ld_camera *camera = &payload->cameras[i];
@@ -241,6 +246,7 @@ psvr2_blobwatch_push_ld_payload(struct psvr2_blobwatch *bw,
 		    .timestamp_ns = timestamp_ns,
 		    .blobs = bw->swapbuffer[i].scratch,
 		    .num_blobs = camera->num_leds,
+		    .exposure_cameras = exposure_cameras,
 		};
 		// The sink copies the blobs, so release the lock before pushing: the tracker may call back into
 		// mark_blob_device from the same thread.
