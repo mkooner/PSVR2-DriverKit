@@ -128,6 +128,8 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
                  "Off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.", false)),
         t(toggle("RECOLOR_CAMERA", "Recolor camera (experimental)",
                  "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View, the room behind WayVR). Needs a driver compiled with Compile Camera Recolor (Compile Driver tab).", false)),
+        t(toggle("T_CONSTELLATION_JOINT", "Controller: new tracking",
+                 "On by default. Follows each controller with one model of its movement, corrected by the lights all cameras see together, instead of finding it again in every picture. Starts once your headset's cameras are calibrated (see Recalibrate cameras). Off: the tracking before this.", true)),
         t(toggle("T_CONSTELLATION_FOUR_LIGHT_RELOCK", "Controller: find again on 4 lights",
                  "On by default. A controller that was out of the cameras' sight is tracked again once a camera sees 4 of its lights. Off: it takes 5 or more.", true)),
         t(toggle("T_CONSTELLATION_FIT_BY_ANGLE", "Controller: find again close up",
@@ -190,7 +192,7 @@ fn default_settings() -> Vec<Setting> {
                "Off (default). On: Start SteamVR also starts WayVR (a separate desktop overlay program you install yourself). Close SteamVR's dashboard (PS button) to use it. Sense controllers: press Options (right controller) to show or hide it.", false).steamvr(),
         toggle("OVRN_DIRECT_MODE", "Direct mode",
                "Off (default): SteamVR's compositor drives the headset's display. On: SteamVR hands its finished frames to the driver and Monado's compositor shows them on the headset, the way the OpenXR (monado-service) path does.", false).steamvr(),
-        toggle("RECORD_DATASET", "Record controller dataset", "Record LED tracking data (logs/).", false).steamvr(),
+        toggle("RECORD_DATASET", "Record controller dataset", "Records the lights the cameras see and the controllers' motion sensors, no pictures (about 12 MB a minute, logs/). For finding out why tracking was lost.", false).steamvr(),
         toggle("RECORD_SLAM", "Record headset SLAM", "Record the headset's raw SLAM stream (logs/).", false).steamvr(),
         toggle("RECORD_CAMERA", "Record camera images", "Record camera transfers (~2 GB/min, logs/).", false).steamvr(),
     ];
@@ -452,7 +454,7 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nT_CONSTELLATION_FOUR_LIGHT_RELOCK={}\nT_CONSTELLATION_FIT_BY_ANGLE={}\nT_CONSTELLATION_FAR_FEW_LIGHT={}\nT_LED_SYNC_STAY_LIT={}\nPSSENSE_HIDDEN_HAND={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nT_CONSTELLATION_JOINT={}\nT_CONSTELLATION_FOUR_LIGHT_RELOCK={}\nT_CONSTELLATION_FIT_BY_ANGLE={}\nT_CONSTELLATION_FAR_FEW_LIGHT={}\nT_LED_SYNC_STAY_LIT={}\nPSSENSE_HIDDEN_HAND={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
@@ -460,6 +462,7 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
         if on("OVRN_DIRECT_MODE") { 1 } else { 0 },
         if on("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") { 1 } else { 0 },
         if on("RECOLOR_CAMERA") { 1 } else { 0 },
+        if on("T_CONSTELLATION_JOINT") { 1 } else { 0 },
         if on("T_CONSTELLATION_FOUR_LIGHT_RELOCK") { 1 } else { 0 },
         if on("T_CONSTELLATION_FIT_BY_ANGLE") { 1 } else { 0 },
         if on("T_CONSTELLATION_FAR_FEW_LIGHT") { 1 } else { 0 },
@@ -722,7 +725,8 @@ mod compile_tests {
     /// Each controller tracking change has its own switch, on by default, for both runtimes.
     #[test]
     fn controller_switches_are_separate() {
-        const KEYS: [&str; 5] = [
+        const KEYS: [&str; 6] = [
+            "T_CONSTELLATION_JOINT",
             "T_CONSTELLATION_FOUR_LIGHT_RELOCK",
             "T_CONSTELLATION_FIT_BY_ANGLE",
             "T_CONSTELLATION_FAR_FEW_LIGHT",
