@@ -35,7 +35,7 @@ main(int argc, char **argv)
 		xrt_vec3 pr{}, po{};
 		for (size_t i = 0; i < s.size(); i++) {
 			enum psvr2_slam_carry_event ev;
-			xrt_vec3 out = psvr2_slam_carry_push(&c, s[i].first, &s[i].second, &ev, nullptr);
+			xrt_vec3 out = psvr2_slam_carry_push(&c, s[i].first, &s[i].second, false, &ev, nullptr);
 			if (i > 0 && s[i].first - s[0].first > 10000000000LL) {
 				double dr = m_vec3_len(m_vec3_sub(s[i].second, pr)), dout = m_vec3_len(m_vec3_sub(out, po));
 				max_raw = fmax(max_raw, dr), max_out = fmax(max_out, dout);

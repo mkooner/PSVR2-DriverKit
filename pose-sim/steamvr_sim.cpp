@@ -285,7 +285,7 @@ main(int argc, char **argv)
 			psvr2_pose_filter_push_ref(&filt, ref[e.idx].first, &ref[e.idx].second);
 		} else {
 			xrt_pose sp = slam[e.idx].second;
-			sp.position = psvr2_slam_carry_push(&carry, slam[e.idx].first, &sp.position, nullptr, nullptr);
+			sp.position = psvr2_slam_carry_push(&carry, slam[e.idx].first, &sp.position, false, nullptr, nullptr);
 			psvr2_pose_filter_update upd{};
 			psvr2_pose_filter_push_slam(&filt, slam[e.idx].first, &sp, &upd);
 			if (resid_csv) {
