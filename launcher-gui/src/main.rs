@@ -132,6 +132,8 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
                  "On by default. A controller that was out of the cameras' sight is tracked again once a camera sees 4 of its lights. Off: it takes 5 or more.", true)),
         t(toggle("T_CONSTELLATION_FIT_BY_ANGLE", "Controller: find again close up",
                  "On by default. Finds a lost controller again close to the headset and at the edge of the cameras' view, where the old check was too strict. Off: the old check.", true)),
+        t(toggle("T_CONSTELLATION_FAR_FEW_LIGHT", "Controller: find again on 2 + 2 lights",
+                 "On by default. Finds a lost controller again when two cameras see only 2 of its lights each. Off: one camera has to see 3 or more.", true)),
         t(toggle("T_LED_SYNC_STAY_LIT", "Controller: keep lights on when it comes back",
                  "On by default. When a lost controller's lights show up again they stay on while the tracker finds it. Off: they first blink off for a check, which can delay it.", true)),
         t(toggle("PSSENSE_HIDDEN_HAND", "Controller: move a hidden hand",
@@ -450,7 +452,7 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nT_CONSTELLATION_FOUR_LIGHT_RELOCK={}\nT_CONSTELLATION_FIT_BY_ANGLE={}\nT_LED_SYNC_STAY_LIT={}\nPSSENSE_HIDDEN_HAND={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nT_CONSTELLATION_FOUR_LIGHT_RELOCK={}\nT_CONSTELLATION_FIT_BY_ANGLE={}\nT_CONSTELLATION_FAR_FEW_LIGHT={}\nT_LED_SYNC_STAY_LIT={}\nPSSENSE_HIDDEN_HAND={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
@@ -460,6 +462,7 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
         if on("RECOLOR_CAMERA") { 1 } else { 0 },
         if on("T_CONSTELLATION_FOUR_LIGHT_RELOCK") { 1 } else { 0 },
         if on("T_CONSTELLATION_FIT_BY_ANGLE") { 1 } else { 0 },
+        if on("T_CONSTELLATION_FAR_FEW_LIGHT") { 1 } else { 0 },
         if on("T_LED_SYNC_STAY_LIT") { 1 } else { 0 },
         if on("PSSENSE_HIDDEN_HAND") { 1 } else { 0 }
     );
@@ -719,8 +722,13 @@ mod compile_tests {
     /// Each controller tracking change has its own switch, on by default, for both runtimes.
     #[test]
     fn controller_switches_are_separate() {
-        const KEYS: [&str; 4] =
-            ["T_CONSTELLATION_FOUR_LIGHT_RELOCK", "T_CONSTELLATION_FIT_BY_ANGLE", "T_LED_SYNC_STAY_LIT", "PSSENSE_HIDDEN_HAND"];
+        const KEYS: [&str; 5] = [
+            "T_CONSTELLATION_FOUR_LIGHT_RELOCK",
+            "T_CONSTELLATION_FIT_BY_ANGLE",
+            "T_CONSTELLATION_FAR_FEW_LIGHT",
+            "T_LED_SYNC_STAY_LIT",
+            "PSSENSE_HIDDEN_HAND",
+        ];
         for target in [Target::SteamVR, Target::Monado] {
             let value = |c: &Config, key: &str| c.env(target).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
             for off in KEYS {
