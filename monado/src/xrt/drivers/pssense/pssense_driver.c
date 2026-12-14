@@ -348,6 +348,8 @@ struct pssense_device
 		struct m_imu_3dof fusion;
 		//! Rest detection for the gyro bias and initial leveling.
 		struct pssense_imu_rest rest;
+		//! Leveling while the hand moves, until the cameras have found the controller.
+		struct pssense_start_level start_level;
 		//! Keeps the fusion's tilt in line with the optical poses (pssense_optical_tilt.h).
 		struct pssense_optical_tilt optical_tilt;
 		//! When its stats were last logged (host time).
@@ -1027,6 +1029,22 @@ pssense_update_fusion(struct pssense_device *pssense)
 	}
 
 	m_imu_3dof_update(&pssense->tracking.fusion, pssense->timing.latest_imu_time_ns, &accel, &gyro);
+
+	/*
+	 * Not once the cameras have found the controller: from then on its poses correct the tilt (pssense_optical_tilt.h), and
+	 * the alignment to the tracking world is learned from the fusion's.
+	 */
+	struct xrt_vec3 start_up;
+	if (!pssense->tracking.rest.leveled && pssense->tracking.last_optical_fix_ns == 0 &&
+	    pssense_start_level_push(&pssense->tracking.start_level, (int64_t)pssense->timing.latest_imu_time_ns, &gyro,
+	                             &accel, &start_up)) {
+		const struct xrt_quat before = pssense->tracking.fusion.rot;
+		pssense_imu_rest_level(&pssense->tracking.fusion, &start_up);
+		pssense_pose_check_restart_gravity(&pssense->tracking.pose_check);
+		PSSENSE_INFO(pssense, "[%s] Up found while moving: orientation leveled by %.0f deg",
+		             pssense->hand == XRT_HAND_LEFT ? "left" : "right",
+		             pssense_pose_check_quat_deg(&before, &pssense->tracking.fusion.rot));
+	}
 	pssense_pose_check_push_accel(&pssense->tracking.pose_check, (int64_t)pssense->timing.latest_imu_time_ns,
 	                              &pssense->tracking.fusion.rot, &accel);
 	pssense->tracking.pose.orientation = pssense->tracking.fusion.rot;

@@ -115,6 +115,8 @@
 //! Hold: how far inside each window edge the probes go, and the correction step.
 #define COUNT_HOLD_PROBE_MARGIN_NS (U_TIME_1US_IN_NS * 100)
 #define COUNT_HOLD_STEP_NS (U_TIME_1US_IN_NS * 100)
+//! Largest move back to the middle of the window (see count_hold_recentre_ns).
+#define COUNT_HOLD_RECENTRE_MAX_NS (U_TIME_1US_IN_NS * 700)
 //! Hold: how often the drift estimate moves the centre.
 #define COUNT_HOLD_APPLY_NS (U_TIME_1MS_IN_NS * 500)
 //! Exposure to assume when the source doesn't report one.
@@ -473,9 +475,9 @@ count_calib_finish(struct t_led_sync_refinement *refinement)
 	cc->hold_start_ns = cc->hold_last_probe_ns;
 	cc->hold_empty_side = 0;
 	cc->hold_trim_last_ns = cc->hold_last_probe_ns;
-	cc->hold_corrections_sum_ns = 0;
 	cc->hold_trim_integral_ns = 0;
 	cc->hold_moves_sum_ns = 0;
+	cc->hold_phase_count = 0;
 	cc->hold_seg_start_ns = 0;
 	cc->hold_have_seg_rate = false;
 	cc->hold_unseen_probes = 0;
@@ -930,6 +932,13 @@ handle_count_calibrate(struct t_led_sync_refinement *refinement)
  */
 #define COUNT_HOLD_EDGE_MARGIN_NS (U_TIME_1US_IN_NS * 150)
 #define COUNT_HOLD_DRIFT_MIN_T_NS (U_TIME_1S_IN_NS * 10)
+//! The drift is what it was over this long (see count_hold_drift_rate).
+#ifndef COUNT_HOLD_DRIFT_WINDOW_NS
+#define COUNT_HOLD_DRIFT_WINDOW_NS (U_TIME_1S_IN_NS * 120)
+#endif
+#ifndef COUNT_HOLD_DRIFT_SURE_NS
+#define COUNT_HOLD_DRIFT_SURE_NS (U_TIME_1S_IN_NS * 60)
+#endif
 #define COUNT_HOLD_DRIFT_MAX (50e-6)
 #ifndef COUNT_HOLD_DRIFT_FAST_MAX
 #define COUNT_HOLD_DRIFT_FAST_MAX (500e-6)
@@ -1006,12 +1015,40 @@ count_hold_push_clock_offset(struct t_led_sync_refinement *refinement, time_dura
 	cc->bt_smooth_ns += COUNT_HOLD_BT_ALPHA * ((double)offset_ns - cc->bt_smooth_ns);
 }
 
-//! The Bluetooth offset's change since the last centred probe, 0 without a reference.
+/*!
+ * The Bluetooth offset's change since the last centred probe that the trim hasn't already moved the LEDs by, 0 without a
+ * reference. A steady drift shows in the Bluetooth clock too: with the trim left in, a drift that was trimmed perfectly
+ * still asked for a probe every COUNT_HOLD_BT_TRIGGER_NS of it (15 s at 20 ppm) and was then followed a second time.
+ */
 static double
-count_hold_bt_change_ns(const struct t_led_sync_refinement *refinement)
+count_hold_bt_change_ns(const struct t_led_sync_refinement *refinement, timepoint_ns now_ns)
 {
 	const __typeof__(refinement->count_calib) *cc = &refinement->count_calib;
-	return COUNT_HOLD_BT_FOLLOW && cc->bt_have_ref ? cc->bt_smooth_ns - cc->bt_ref_ns : 0.0;
+	if (!COUNT_HOLD_BT_FOLLOW || !cc->bt_have_ref) {
+		return 0.0;
+	}
+	const double trim_ns = cc->hold_trim_integral_ns + cc->skew * (double)(now_ns - cc->hold_trim_last_ns);
+	return cc->bt_smooth_ns - cc->bt_ref_ns - (trim_ns - cc->bt_trim_ref_ns);
+}
+
+/*!
+ * How far to move the centre when the probe COUNT_HOLD_NUDGE_NS to one side is dimmer, @p ratio (0 to 1) of the other.
+ *
+ * The blink (1.5 ms) is far longer than the exposure (0.3-0.5 ms with the headset's LED detector settings), so the
+ * brightness stays the same over most of the window and a side only dims next to the edge: there the blink has the
+ * window's edge that far outside, and half the window less that brings it back to the middle. With 100us steps instead
+ * the hold stayed beside the edge for good: in a user's session (2026-12-14, 28 min) 289 of 349 logged probes had the
+ * same side dark, one every few seconds, and each cost the tracker the controller for a third of a second.
+ */
+static time_duration_ns
+count_hold_recentre_ns(const struct t_led_sync_refinement *refinement, double ratio, time_duration_ns nudge_ns)
+{
+	const __typeof__(refinement->count_calib) *cc = &refinement->count_calib;
+	const double window_ns = (double)cc->hold_window_ns;
+	const double exposure_ns = fmax(window_ns - (double)refinement->current_blink_duration_ns, 0.0);
+	const double move_ns = window_ns / 2.0 - (double)nudge_ns - fmin(fmax(ratio, 0.0), 1.0) * exposure_ns;
+	// Never past the middle by a window that was measured too wide.
+	return (time_duration_ns)fmin(fmax(move_ns, (double)COUNT_HOLD_STEP_NS), (double)COUNT_HOLD_RECENTRE_MAX_NS);
 }
 
 static void
@@ -1022,12 +1059,53 @@ count_hold_integrate_trim(struct t_led_sync_refinement *refinement, timepoint_ns
 	cc->hold_trim_last_ns = now_ns;
 }
 
-//! The result of a hold probe, whichever kind: correction, drift estimate, probe interval, loss.
+/*!
+ * The drift over the last COUNT_HOLD_DRIFT_WINDOW_NS of the hold from the phase applied so far, @p phase_ns. The phase is
+ * only known to within where the blink may sit without a probe telling, so over less than COUNT_HOLD_DRIFT_SURE_NS it is
+ * taken for less (high drift excepted: there it has to follow at once).
+ */
+static double
+count_hold_drift_rate(struct t_led_sync_refinement *refinement, timepoint_ns now_ns, double phase_ns)
+{
+	__typeof__(refinement->count_calib) *cc = &refinement->count_calib;
+	const int max = (int)ARRAY_SIZE(cc->hold_phases);
+
+	// The newest entry at least a window old is where it starts, the ones before it aren't needed again.
+	int from = 0;
+	while (from + 1 < cc->hold_phase_count &&
+	       now_ns - cc->hold_phases[from + 1].ts_ns >= COUNT_HOLD_DRIFT_WINDOW_NS) {
+		from++;
+	}
+	for (int i = from; from > 0 && i < cc->hold_phase_count; i++) {
+		cc->hold_phases[i - from] = cc->hold_phases[i];
+	}
+	cc->hold_phase_count -= from;
+
+	// Without entries the hold's start, where the phase was 0.
+	const timepoint_ns t0_ns = cc->hold_phase_count > 0 ? cc->hold_phases[0].ts_ns : cc->hold_start_ns;
+	const double phase0_ns = cc->hold_phase_count > 0 ? cc->hold_phases[0].phase_ns : 0.0;
+	const time_duration_ns over_ns = cc->high_drift ? now_ns - t0_ns : MAX(now_ns - t0_ns, COUNT_HOLD_DRIFT_SURE_NS);
+
+	if (cc->hold_phase_count == 0) {
+		cc->hold_phases[cc->hold_phase_count++] = (__typeof__(cc->hold_phases[0])){cc->hold_start_ns, 0.0};
+	}
+	if (!cc->bt_jump_pending && cc->hold_phase_count < max &&
+	    now_ns - cc->hold_phases[cc->hold_phase_count - 1].ts_ns >= COUNT_HOLD_DRIFT_WINDOW_NS / (max - 4)) {
+		cc->hold_phases[cc->hold_phase_count++] = (__typeof__(cc->hold_phases[0])){now_ns, phase_ns};
+	}
+	return (phase_ns - phase0_ns) / (double)MAX(over_ns, 1);
+}
+
+/*!
+ * The result of a hold probe, whichever kind: correction, drift estimate, probe interval, loss. @p e is the way the
+ * centre has to move (0: centred), @p recentre_ns how far that is, if the probe can tell (else 0: a step).
+ */
 static void
 count_hold_apply(struct t_led_sync_refinement *refinement,
                  timepoint_ns now_ns,
                  bool in_view,
                  int e,
+                 time_duration_ns recentre_ns,
                  const char *verdict,
                  const char *detail)
 {
@@ -1035,9 +1113,9 @@ count_hold_apply(struct t_led_sync_refinement *refinement,
 
 	count_hold_integrate_trim(refinement, now_ns);
 	/*
-	 * Normal drift runs the hold as it was before 2026-11-22. Only once high drift is detected (see
-	 * COUNT_HOLD_FAST_*) does it also count the Bluetooth moves in the drift estimate, measure each Bluetooth move from
-	 * the last confirmed one, take the trim already applied off it, and use drift rates over COUNT_HOLD_DRIFT_MAX.
+	 * Only once high drift is detected (see COUNT_HOLD_FAST_*) does it measure each Bluetooth move from the last
+	 * confirmed one and use drift rates over COUNT_HOLD_DRIFT_MAX. Counting the Bluetooth moves in the drift estimate and
+	 * taking the trim off them was for high drift only too until 2026-12-14; see below.
 	 */
 	const bool fast = cc->high_drift;
 	const time_duration_ns centre_before_ns = cc->hold_centre_ns;
@@ -1073,9 +1151,7 @@ count_hold_apply(struct t_led_sync_refinement *refinement,
 		}
 	}
 	if (in_view && e != 0 && cc->bt_have_ref) {
-		// High drift: the trim applied since the reference already moved the LEDs that far with the clock.
-		const double trimmed_ns = fast ? cc->hold_trim_integral_ns - cc->bt_trim_ref_ns : 0.0;
-		const double bt_ns = count_hold_bt_change_ns(refinement) - trimmed_ns;
+		const double bt_ns = count_hold_bt_change_ns(refinement, now_ns);
 		const double done_ns = (double)(cc->hold_centre_ns - cc->bt_centre_ref_ns);
 		// The blink sits off centre the way the clock moved (the window moves later as the offset grows).
 		if ((bt_ns > 0) == (e > 0) && fabs(bt_ns) >= (double)COUNT_HOLD_BT_TRIGGER_NS &&
@@ -1104,12 +1180,11 @@ count_hold_apply(struct t_led_sync_refinement *refinement,
 	if (e != 0 && !bt_moved) {
 		const int run = abs(cc->hold_dir_streak);
 		const int steps = run >= COUNT_HOLD_CHASE_AFTER ? MIN(run - COUNT_HOLD_CHASE_AFTER + 2, COUNT_HOLD_CHASE_MAX_STEPS) : 1;
-		const time_duration_ns step_ns = (time_duration_ns)steps * COUNT_HOLD_STEP_NS;
+		const time_duration_ns step_ns = MAX((time_duration_ns)steps * COUNT_HOLD_STEP_NS, recentre_ns);
 		cc->hold_centre_ns += e * step_ns;
-		cc->hold_corrections_sum_ns += e * (double)step_ns;
 		cc->hold_corrections++;
 	}
-	// Every move of the centre (step, Bluetooth move, undo): what high drift is detected and estimated from.
+	// Every move of the centre (step, Bluetooth move, undo): what the drift is estimated and high drift detected from.
 	cc->hold_moves_sum_ns += (double)(cc->hold_centre_ns - centre_before_ns);
 	if (in_view && e == 0 && !cc->bt_jump_pending && cc->bt_valid) {
 		// Centred: the clock offset now belongs to this centre.
@@ -1122,11 +1197,15 @@ count_hold_apply(struct t_led_sync_refinement *refinement,
 	time_duration_ns t_ns = now_ns - cc->hold_start_ns;
 	if (in_view && t_ns >= COUNT_HOLD_DRIFT_MIN_T_NS) {
 		/*
-		 * Normal drift counts the probe steps, high drift also the Bluetooth moves that carry most of it (before
-		 * 2026-11-22 only the steps were counted and the estimate stayed near 0 while the hold chased the drift).
+		 * Every move counts, the Bluetooth ones too: they carry a good part of a drift (one to be checked by the next
+		 * probe not yet, it may be undone). And only the last COUNT_HOLD_DRIFT_WINDOW_NS: the drift changes. In a user's
+		 * session (2026-12-14) both controllers' was about 0 for 12 minutes and then -25 ppm for the next 15. Averaged
+		 * from the start of the hold, as before, the trim had only reached -8 ppm at the end, so the probes never found
+		 * the blink centred and kept running every few seconds.
 		 */
-		double rate = ((fast ? cc->hold_moves_sum_ns : cc->hold_corrections_sum_ns) + cc->hold_trim_integral_ns) /
-		              (double)t_ns;
+		const double pending_ns = cc->bt_jump_pending ? (double)(cc->hold_centre_ns - centre_before_ns) : 0.0;
+		double rate = count_hold_drift_rate(
+		    refinement, now_ns, cc->hold_moves_sum_ns + cc->hold_trim_integral_ns - pending_ns);
 		const double fast_tol = fmax(COUNT_HOLD_DRIFT_FAST_TOL, 0.25 * fabs(rate));
 		/*
 		 * Over COUNT_HOLD_DRIFT_MAX only when an estimate COUNT_HOLD_DRIFT_FAST_AGREE_NS older agrees, whether high
@@ -1248,7 +1327,7 @@ handle_count_hold_edges(struct t_led_sync_refinement *refinement)
 		bool unseen = refinement->frames_since_last_visually_seen > 60;
 		time_duration_ns since_probe_ns = now_ns - cc->hold_last_probe_ns;
 		// The clock moved by Bluetooth: check now whether the LEDs moved with it.
-		bool bt_trigger = fabs(count_hold_bt_change_ns(refinement)) >= (double)COUNT_HOLD_BT_TRIGGER_NS;
+		bool bt_trigger = fabs(count_hold_bt_change_ns(refinement, now_ns)) >= (double)COUNT_HOLD_BT_TRIGGER_NS;
 		if (since_probe_ns >= cc->hold_interval_ns || (unseen && since_probe_ns >= COUNT_HOLD_PROBE_UNSEEN_NS) ||
 		    (bt_trigger && since_probe_ns >= COUNT_HOLD_BT_VERIFY_NS)) {
 			if (!count_calib_take_token(refinement)) {
@@ -1322,7 +1401,7 @@ handle_count_hold_edges(struct t_led_sync_refinement *refinement)
 
 	char detail[128];
 	snprintf(detail, sizeof(detail), "centre %+.1f left %+.1f right %+.1f blobs over %.1f off", c, l, r, off);
-	count_hold_apply(refinement, now_ns, in_view, e, verdict, detail);
+	count_hold_apply(refinement, now_ns, in_view, e, 0, verdict, detail);
 }
 
 /*!
@@ -1373,7 +1452,7 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 		bool unseen = refinement->frames_since_last_visually_seen > 60;
 		time_duration_ns since_probe_ns = now_ns - cc->hold_last_probe_ns;
 		// The clock moved by Bluetooth: check now whether the LEDs moved with it.
-		bool bt_trigger = fabs(count_hold_bt_change_ns(refinement)) >= (double)COUNT_HOLD_BT_TRIGGER_NS;
+		bool bt_trigger = fabs(count_hold_bt_change_ns(refinement, now_ns)) >= (double)COUNT_HOLD_BT_TRIGGER_NS;
 		if (since_probe_ns >= cc->hold_interval_ns || (unseen && since_probe_ns >= COUNT_HOLD_PROBE_UNSEEN_NS) ||
 		    (bt_trigger && since_probe_ns >= COUNT_HOLD_BT_VERIFY_NS)) {
 			cc->hold_sub = 1;
@@ -1458,7 +1537,10 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 	snprintf(detail, sizeof(detail), "brightness -%dus %.3f (%u) +%dus %.3f (%u)",
 	         (int)(COUNT_HOLD_NUDGE_NS / U_TIME_1US_IN_NS), bm, cc->hold_minus_n,
 	         (int)(COUNT_HOLD_NUDGE_NS / U_TIME_1US_IN_NS), bp, n);
-	count_hold_apply(refinement, now_ns, in_view, e, verdict, detail);
+	const float bright = MAX(bm, bp);
+	const double ratio = bright > 0.0f ? (double)(MIN(bm, bp) / bright) : 1.0;
+	const time_duration_ns recentre_ns = e != 0 ? count_hold_recentre_ns(refinement, ratio, COUNT_HOLD_NUDGE_NS) : 0;
+	count_hold_apply(refinement, now_ns, in_view, e, recentre_ns, verdict, detail);
 }
 
 /*!
@@ -1685,7 +1767,7 @@ count_hold_rec_maybe_start(struct t_led_sync_refinement *refinement, timepoint_n
 	         (double)unseen_ns / U_TIME_1S_IN_NS, cc->rec_searches,
 	         cc->rec_attempt == 0 ? "+-2 steps" : cc->rec_attempt == 1 ? "+-4 steps" : "whole frame",
 	         (int64_t)(cc->hold_centre_ns / U_TIME_1US_IN_NS), (int64_t)(cc->rec_step_ns / U_TIME_1US_IN_NS),
-	         count_hold_bt_change_ns(refinement) / 1e3, cc->bt_have_ref ? "" : ", no reference");
+	         count_hold_bt_change_ns(refinement, now_ns) / 1e3, cc->bt_have_ref ? "" : ", no reference");
 	count_hold_rec_measure_off(refinement);
 	return true;
 }
@@ -1728,7 +1810,6 @@ count_hold_rec_found(struct t_led_sync_refinement *refinement, timepoint_ns now_
 		if (repeat) {
 			count_hold_integrate_trim(refinement, now_ns);
 			const time_duration_ns add_ns = move_ns + (cc->rec_last_move_counted ? 0 : cc->rec_last_move_ns);
-			cc->hold_corrections_sum_ns += (double)add_ns;
 			cc->hold_moves_sum_ns += (double)add_ns;
 			LOG_INFO(refinement, "Second move the same way within %.0fs: the LEDs drift, %+" PRId64
 			                     "us counted in the drift estimate",
