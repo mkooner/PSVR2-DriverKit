@@ -9,16 +9,16 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
 | Runtime | Interface | Status |
 |---|---|---|
-| SteamVR | SteamVR's eye-tracking input on the headset | Works |
-| OpenXR (Monado) | `XR_EXT_eye_gaze_interaction` | Works |
+| SteamVR | SteamVR's eye-tracking input on the headset | Stable |
+| OpenXR (Monado) | `XR_EXT_eye_gaze_interaction` | Stable |
 
 No setup is needed: it's on whenever the driver runs. Apps and games have to support eye tracking themselves, for
 example for foveated rendering or eye contact on avatars.
 
+To fit it to your own eyes, use **Calibrate eyes** in DriverKit's Settings tab. It's optional and takes about 30 seconds.
+
 ## Limitations
 
-- **No per-user calibration yet.** The gaze direction comes from the headset's own estimate, so it may be off by a
-  few degrees for some people. Per-user calibration is planned.
 - Only apps that read SteamVR's or OpenXR's eye-gaze input use it.
 
 [SteamVR](psvr2-steamvr-linux.md) · [OpenXR](psvr2-openxr-linux.md) · [Compatibility](compatibility.md)

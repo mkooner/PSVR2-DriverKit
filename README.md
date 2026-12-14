@@ -32,7 +32,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | Camera passthrough on Monado: your room behind WayVR or over a game | Works, off by default |
 | Recolor camera: colour for the camera picture in Mixed Reality games | Experimental, off by default |
 | Room setup in the headset (SteamVR Playspace menu) | Stable |
-| Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Works, no per-user calibration yet |
+| Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Stable |
 | Bare-hand tracking (Monado's Mercury tracker, MediaPipe's hand model) | Works, on by default; best in a clear area |
 | Your desktop in VR through [WayVR](https://github.com/wayvr-org/wayvr) | Stable, off by default |
 | PSVR2-DriverKit app: install, compile, register, launch, settings, device status | Stable |
@@ -44,7 +44,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **Function button** (under the visor): opens Room View in SteamVR; on Monado with WayVR, switches camera passthrough.
 - **Passthrough cameras:** Room View in SteamVR, the full camera picture; the camera view near your play-area walls.
 - **Eye tracking:** for OpenXR apps (`XR_EXT_eye_gaze_interaction`) and for SteamVR games (SteamVR's eye-tracking
-  input). No per-user calibration yet. See [eye tracking](docs/psvr2-eye-tracking.md).
+  input). Calibrate eyes in DriverKit's Settings tab fits it to your own eyes. See [eye tracking](docs/psvr2-eye-tracking.md).
 
 ### Sense controllers
 - **6DoF tracking:** the controllers' LEDs, tracked by the headset's cameras, fused with their motion sensors.
@@ -257,7 +257,6 @@ logs to issues (required; the form says where they are).
 - No async reprojection on Intel Arc GPUs; Room View can crash SteamVR's compositor on Intel Arc.
 - Camera passthrough on Monado / OpenXR is off by default
   ([limits](docs/psvr2-passthrough.md#limitations)).
-- Eye tracking has no per-user calibration yet.
 - SteamVR's own Desktop panel in the dashboard stays blank on Wayland
   ([a SteamVR bug](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/693)); use WayVR (Desktop in VR above).
 - For the best results with Proton in VR, use [UMU-Proton](https://github.com/Open-Wine-Components/umu-proton).
@@ -265,7 +264,6 @@ logs to issues (required; the form says where they are).
 ## Roadmap
 
 Planned, not available yet:
-- per-user eye-tracking calibration;
 - a built-in hidden-area mask (less GPU work per frame);
 - steadier room anchoring;
 - more robust bare-hand tracking.

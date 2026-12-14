@@ -1,5 +1,5 @@
 <!--
-{"path": "eye-tracking/", "title": "PSVR2 Eye Tracking on Linux for SteamVR and OpenXR", "description": "PlayStation VR2 eye tracking on Linux: gaze for SteamVR's eye-tracking input and OpenXR's XR_EXT_eye_gaze_interaction. Works today; per-user calibration is planned.", "breadcrumb": "Eye tracking", "related": ["features/", "steamvr/", "openxr/"]}
+{"path": "eye-tracking/", "title": "PSVR2 Eye Tracking on Linux for SteamVR and OpenXR", "description": "PlayStation VR2 eye tracking on Linux: gaze for SteamVR's eye-tracking input and OpenXR's XR_EXT_eye_gaze_interaction, on whenever the driver runs.", "breadcrumb": "Eye tracking", "related": ["features/", "steamvr/", "openxr/"]}
 -->
 <h1>PSVR2 eye tracking on Linux</h1>
 <p class="lead">The PlayStation VR2 can see where you look. PSVR2-DriverKit passes that on to SteamVR games and OpenXR apps, and
@@ -18,17 +18,15 @@
 <div class="table-wrap"><table>
   <thead><tr><th></th><th>What apps read</th><th>Status</th></tr></thead>
   <tbody>
-    <tr><th scope="row">SteamVR</th><td>SteamVR's eye-tracking input</td><td><span class="status part">No calibration yet</span></td></tr>
-    <tr><th scope="row">OpenXR on Monado</th><td><code>XR_EXT_eye_gaze_interaction</code></td><td><span class="status part">No calibration yet</span></td></tr>
+    <tr><th scope="row">SteamVR</th><td>SteamVR's eye-tracking input</td><td><span class="status stable">Stable</span></td></tr>
+    <tr><th scope="row">OpenXR on Monado</th><td><code>XR_EXT_eye_gaze_interaction</code></td><td><span class="status stable">Stable</span></td></tr>
   </tbody>
 </table></div>
 
-<h2>How accurate it is</h2>
-<p>There's no personal calibration yet, so the direction comes from the headset's own estimate. For some people it's a few
-  degrees off. That's fine for foveated rendering, but small targets can be hard to hit. Calibration is planned.</p>
-
-<h2>Get a better result</h2>
+<h2>Get the best tracking</h2>
 <ul>
   <li>Set the eye-distance dial so the picture is sharp in both eyes.</li>
   <li>Wear the headset straight, with the lenses level in front of your eyes.</li>
+  <li>To fit it to your own eyes, use <strong>Calibrate eyes</strong> in Settings. It's optional and takes about 30
+    seconds.</li>
 </ul>
