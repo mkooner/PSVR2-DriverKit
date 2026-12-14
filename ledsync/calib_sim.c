@@ -26,7 +26,7 @@
  * controller's clock relation shifts by that much, as a ramp over SIM_SHIFT_S (0: a step); its LED window moves with
  * it and so does the Bluetooth clock offset the driver reports (with noise). SIM_BTERR_US=<us> [SIM_BTERR_S=<s>]:
  * instead (or as well) a Bluetooth-only error of that size, ramped over SIM_BTERR_S, held 10 s, then gone, while the
- * LEDs don't move. Reported for the left controller over the 90 s from the event: frames tracked (>= 4 LEDs in the
+ * LEDs don't move. Reported for the left controller over the 90 s (SIM_EV_FOR_S) from the event: frames tracked (>= 4 LEDs in the
  * pictures), recalibrations, held centre error, and Bluetooth follow moves (made, undone).
  *
  * SIM_OUTAGE_FOR=<s> (with SIM_TRACKER=1): once both hold, the left controller holds 5 s more, then leaves every
@@ -211,6 +211,10 @@ main(int argc, char **argv)
 	const double shift_s = getenv("SIM_SHIFT_S") ? atof(getenv("SIM_SHIFT_S")) : 0;
 	const double bterr_us = getenv("SIM_BTERR_US") ? atof(getenv("SIM_BTERR_US")) : 0;
 	const double bterr_s = getenv("SIM_BTERR_S") ? atof(getenv("SIM_BTERR_S")) : 0;
+	const int64_t ev_for_ns = (int64_t)((getenv("SIM_EV_FOR_S") ? atof(getenv("SIM_EV_FOR_S")) : 90) * 1e9);
+	const int64_t drift_late_ns =
+	    (int64_t)((getenv("SIM_DRIFT_LATE_S") ? atof(getenv("SIM_DRIFT_LATE_S")) : 0) * 1e9);
+	int ev_probes = 0, ev_gaps = 0, prev_sub = 0;
 	const bool shift_mode = shift_us != 0 || bterr_us != 0 || getenv("SIM_SHIFT_BASE") != NULL;
 	const double acquire_s = getenv("SIM_ACQUIRE_S") ? atof(getenv("SIM_ACQUIRE_S")) : 0;
 	double acq_sum = 0, acq_worst = 0, acq_cal_sum = 0;
@@ -259,11 +263,13 @@ main(int argc, char **argv)
 		int64_t out_start = -1, out_end = -1, recovered = -1;
 		int recal = 0, streak = 0, prev_phase = -1;
 		int64_t ev_start = -1;
+		prev_sub = 0;
 		double applied_shift = 0, bt_walk = 0, run_err_worst = 0;
 		long ev_frames = 0, ev_tracked = 0, dark_run = 0, dark_max = 0;
 		for (int i = 0; i < 2; i++)
 			c[i].bt_ns = 3e6 + urand() * 1e6;
-		const int64_t run_limit = (outage_for > 0 || shift_mode || acquire_s > 0 ? 220LL : 60LL) * 1000000000LL;
+		const int64_t run_limit = (outage_for > 0 || shift_mode || acquire_s > 0 ? 220LL : 60LL) * 1000000000LL +
+		                          (shift_mode ? ev_for_ns - 90LL * 1000000000LL : 0);
 		while (g_now_ns - start_ns < run_limit) {
 			// Advance to this frame's processing time, applying LED commands due before it.
 			exposure_start += FRAME_NS;
@@ -347,6 +353,9 @@ main(int argc, char **argv)
 				double drift = g_drift;
 				if (g_flip_s > 0 && ((int64_t)((proc - start_ns) / (g_flip_s * 1e9))) % 2 == 1)
 					drift = -drift;
+				// SIM_DRIFT_LATE_S: no drift until that long into the run (a user's 2026-12-14 session: 12 min).
+				if (exposure_start - start_ns < drift_late_ns)
+					drift = 0;
 				s->window_left_ns += drift * FRAME_NS; // SIM_DRIFT_PPM, 15 as measured
 				// A real drift shows in the Bluetooth clock too; SIM_DRIFT_NO_BT=1: it doesn't (a host clock slew taken
 				// out of one path only, as PSSENSE_TEST_HOST_SLEW_PPM fakes it)
@@ -495,6 +504,7 @@ main(int argc, char **argv)
 				ev_tracked += vis[0] >= 4;
 				{
 					bool trk = vis[0] >= 4 && (acquire_s <= 0 || c[0].acquired);
+					ev_gaps += trk && dark_run >= 3;
 					dark_run = trk ? 0 : dark_run + 1;
 					dark_max = dark_run > dark_max ? dark_run : dark_max;
 				}
@@ -509,7 +519,12 @@ main(int argc, char **argv)
 						d += FRAME_NS;
 					run_err_worst = fmax(run_err_worst, fabs(d) / 1000.0);
 				}
-				if (proc - ev_start > 90LL * 1000000000LL)
+				{
+					const int sub = c[0].r.count_calib.hold_sub;
+					ev_probes += ph == T_LED_SYNC_PHASE_COUNT_HOLD && sub != 0 && prev_sub == 0;
+					prev_sub = sub;
+				}
+				if (proc - ev_start > ev_for_ns)
 					break;
 				continue;
 			}
@@ -659,6 +674,8 @@ main(int argc, char **argv)
 		       shift_us, shift_s, bterr_us, bterr_s, 100 * sh_tracked / sh_runs, 100 * sh_worst_tracked,
 		       (double)sh_recal / sh_runs, sh_recal_max, sh_err_sum / sh_runs, sh_err_worst,
 		       (double)sh_jumps / sh_runs, sh_undone, sh_runs);
+		printf("  probes %.1f/min, %.1f/min left it dark for 50 ms or more\n",
+		       ev_probes / (sh_runs * ev_for_ns / 60e9), ev_gaps / (sh_runs * ev_for_ns / 60e9));
 		printf("  longest blackout of the left controller after the shift: mean %.2fs worst %.2fs\n",
 		       sh_dark_sum / sh_dark_runs, sh_dark_worst);
 	}

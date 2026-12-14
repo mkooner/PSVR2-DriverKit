@@ -107,6 +107,8 @@ if [ "${TRACKING:-0}" = 1 ]; then
 	echo "  tracking: $XRT_COMPOSITOR_FRAME_LOG"
 fi
 export PSVR2_LOG="${PSVR2_LOG:-info}"
+# How much of the time the cameras had each controller, once a minute, as in SteamVR's log.
+export CONSTELLATION_TRACKER_LOG="${CONSTELLATION_TRACKER_LOG:-info}"
 
 # JITTER_CHECK=1: Monado's app pacer decisions in the log (U_PACING_APP_LOG=debug: when the app is woken from
 # xrWaitFrame and why) and per-thread CPU use / CPU wait of the app and monado-service (tools/cpusample.py).
