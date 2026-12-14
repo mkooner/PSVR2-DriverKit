@@ -834,6 +834,9 @@ main(int argc, char **argv)
 		          sprop(2, Prop_ControllerType_String) == "playstation_vr2_hand" &&
 		          sprop(1, Prop_InputProfilePath_String) == "{monado_psvr2}/input/playstation_vr2_hand_profile.json",
 		      "hands: their own device type and input profile (not another controller's)");
+		check(sprop(0, Prop_ControllerType_String) != "playstation_vr2_hmd" ||
+		          sprop(0, Prop_ExpectedControllerType_String) == "playstation_vr2_sense",
+		      "hands: SteamVR's controller settings prefer the Sense controllers");
 		check(added[1].serial != added[2].serial && added[1].serial.find("-hand-left") != std::string::npos,
 		      "hands: their own serials");
 		check(sprop(1, Prop_NamedIconPathDeviceReady_String) == "{vrlink}/icons/left_handtracking_ready.png" &&

@@ -63,7 +63,7 @@ struct psvr2_builder
 	enum u_logging_level log_level;
 	//! Sense controllers were connected at the start (Monado's clients then get no hands).
 	bool have_sense;
-	//! Hands and controllers take turns (PSVR2_CONTROLLER_MODELS): the hand tracker and both hands, or NULL.
+	//! Hands and controllers take turns (hand tracking on monado-service): the hand tracker and both hands, or NULL.
 	struct xrt_device *ht, *swap_hand[2];
 };
 
@@ -82,8 +82,6 @@ psvr2_builder(struct xrt_builder *xb)
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
 //! monado-service: the headset's cameras as OpenXR apps' background. Off: nothing of it is made, no alpha blending.
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_passthrough, "PSVR2_PASSTHROUGH", false)
-//! monado-service: hands and controllers shown over WayVR, and a hand takes its side when the controller is off.
-DEBUG_GET_ONCE_BOOL_OPTION(psvr2_controller_models, "PSVR2_CONTROLLER_MODELS", false)
 
 #undef PSVR2_ERROR
 #undef PSVR2_DEBUG
@@ -245,8 +243,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			        !right ? "Sense right (054c:0e46)" : "",
 			        !service_hotplug || !psvr2_hand_tracking_enabled()
 			            ? "one connected later is picked up"
-			            : "with hand tracking on, turn controllers on before starting Monado (one connected later is "
-			              "not picked up)");
+			            : "until one connects, the bare hand is used on its side");
 		}
 	}
 
@@ -306,11 +303,10 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			                                                     psvr2_hand_tracking_get_gestures, oxr_hands)) {
 				two_hands[0] = oxr_hands[0];
 				two_hands[1] = oxr_hands[1];
-				if (debug_get_bool_option_psvr2_controller_models()) {
-					pb->ht = ht;
-					pb->swap_hand[0] = oxr_hands[0];
-					pb->swap_hand[1] = oxr_hands[1];
-				}
+				// The Sense controllers are what is expected: one that connects later takes its hand's place.
+				pb->ht = ht;
+				pb->swap_hand[0] = oxr_hands[0];
+				pb->swap_hand[1] = oxr_hands[1];
 			}
 			left_ht = two_hands[0];
 			right_ht = two_hands[1];
@@ -326,7 +322,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 #endif
 	tbo->hand_tracking.unobstructed.left = left_ht;
 	tbo->hand_tracking.unobstructed.right = right_ht;
-	// Hands take the controller roles when no Sense controller is there.
+	// Hands take the controller roles while no Sense controller is there (swap_get_roles).
 	tbo->left = left_ht;
 	tbo->right = right_ht;
 
@@ -367,7 +363,7 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 	/*
 	 * monado-service: a side that isn't connected yet is created without a connection, and psvr2_hotplug_run gives it
 	 * one when it turns up (a user's 2026-11-28 run: WayVR with no controllers at all, as both came after the start).
-	 * Not with hand tracking, whose hands have the controller roles then, unless they take turns.
+	 * With hand tracking, the hands have the controller roles until then.
 	 */
 	const bool hotplug = service_hotplug && head_xdev != NULL;
 	for (int i = 0; hotplug && (left_ht == NULL || pb->ht != NULL) && i < 2; i++) {
