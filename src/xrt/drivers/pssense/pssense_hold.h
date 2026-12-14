@@ -19,6 +19,12 @@
  *   the handover                                       2.3   7.1   8.6  11.0  11.8
  *
  * After a large turn it still is a guess, 10 cm or more off.
+ *
+ * Those are the sensor fusion's motion. The model over all cameras (joint_estimator.hpp) knows its speed and the
+ * accelerometer's error better, so its motion leads for longer (pssense_hold_start's good_motion). Two sessions of
+ * 2026-12-13, fast swings close to the headset, mean cm off when the cameras found the controller again after 0.2-0.3 /
+ * 0.3-0.45 / 0.45-0.7 s: 8.1 17.7 15.6 and 11.5 16.8 20.5 with the fusion's errors below, 2.8 7.7 9.9 and 5.2 9.1 12.4
+ * with the model's. The fusion's motion with the model's errors was worse in one recording of three (4 to 5 cm).
  */
 #pragma once
 
@@ -52,12 +58,16 @@ extern "C" {
 #define PSSENSE_HOLD_HAND_ERR_TAU_S 0.15f
 #endif
 #define PSSENSE_HOLD_HAND_ERR_FULL_SPEED 1.1f
+//! The same for the motion of the model over all cameras.
+#define PSSENSE_HOLD_MODEL_VEL_ERR 0.1f
+#define PSSENSE_HOLD_MODEL_ACCEL_ERR 1.5f
 //! Further than this speed would take it, the integrated motion has run away.
 #define PSSENSE_HOLD_IMU_MAX_SPEED 6.0f
 
 struct pssense_hold
 {
-	bool handover; //!< Integrated motion to hand model; else coasting on the last velocity.
+	bool handover;    //!< Integrated motion to hand model; else coasting on the last velocity.
+	bool good_motion; //!< The integrated motion is the model's over all cameras, not the sensor fusion's.
 	timepoint_ns start_ns;
 	struct xrt_vec3 base_pos; //!< Shown position when the hold started.
 	struct xrt_vec3 vel;      //!< Last tracked velocity.
@@ -68,10 +78,15 @@ struct pssense_hold
 };
 
 static inline void
-pssense_hold_start(
-    struct pssense_hold *h, bool handover, timepoint_ns at_ns, struct xrt_vec3 pos, struct xrt_vec3 vel)
+pssense_hold_start(struct pssense_hold *h,
+                   bool handover,
+                   bool good_motion,
+                   timepoint_ns at_ns,
+                   struct xrt_vec3 pos,
+                   struct xrt_vec3 vel)
 {
 	h->handover = handover;
+	h->good_motion = good_motion;
 	h->start_ns = at_ns;
 	h->base_pos = pos;
 	h->vel = vel;
@@ -81,12 +96,14 @@ pssense_hold_start(
 
 //! The integrated motion's share of the shown position, @p t seconds into the hold (1 at its start).
 static inline float
-pssense_hold_imu_weight(float t, float speed)
+pssense_hold_imu_weight(float t, float speed, bool good_motion)
 {
+	const float vel_err = good_motion ? PSSENSE_HOLD_MODEL_VEL_ERR : PSSENSE_HOLD_IMU_VEL_ERR;
+	const float accel_err = good_motion ? PSSENSE_HOLD_MODEL_ACCEL_ERR : PSSENSE_HOLD_IMU_ACCEL_ERR;
 	const float moving = fminf(1.0f, (speed + 0.1f) / (PSSENSE_HOLD_HAND_ERR_FULL_SPEED + 0.1f));
 	const float grown = PSSENSE_HOLD_HAND_ERR_MAX_M * moving * (1.0f - expf(-t / PSSENSE_HOLD_HAND_ERR_TAU_S));
 	const float hand2 = PSSENSE_HOLD_HAND_ERR_MIN_M * PSSENSE_HOLD_HAND_ERR_MIN_M + grown * grown;
-	const float v = PSSENSE_HOLD_IMU_VEL_ERR * t, a = 0.5f * PSSENSE_HOLD_IMU_ACCEL_ERR * t * t;
+	const float v = vel_err * t, a = 0.5f * accel_err * t * t;
 	return hand2 / (hand2 + v * v + a * a);
 }
 
@@ -131,7 +148,7 @@ pssense_hold_position(struct pssense_hold *h,
 	if (!(len <= most)) {
 		moved = len > 0.0f && isfinite(len) ? m_vec3_mul_scalar(moved, most / len) : hand;
 	}
-	const float w = pssense_hold_imu_weight(t, m_vec3_len(h->vel));
+	const float w = pssense_hold_imu_weight(t, m_vec3_len(h->vel), h->good_motion);
 	return m_vec3_add(h->base_pos, m_vec3_add(m_vec3_mul_scalar(moved, w), m_vec3_mul_scalar(hand, 1.0f - w)));
 }
 

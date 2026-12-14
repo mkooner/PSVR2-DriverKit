@@ -125,7 +125,7 @@ inline std::string
 apply_tracking_switches()
 {
 	std::string applied;
-	for (const char *key : {"T_CONSTELLATION_FOUR_LIGHT_RELOCK", "T_CONSTELLATION_FIT_BY_ANGLE", "T_CONSTELLATION_FAR_FEW_LIGHT",
+	for (const char *key : {"T_CONSTELLATION_JOINT", "T_CONSTELLATION_FOUR_LIGHT_RELOCK", "T_CONSTELLATION_FIT_BY_ANGLE", "T_CONSTELLATION_FAR_FEW_LIGHT",
 	                        "T_LED_SYNC_STAY_LIT", "PSSENSE_HIDDEN_HAND"}) {
 		const std::string v = driverkit_setting(key);
 		if ((v == "0" || v == "1") && getenv(key) == NULL && setenv(key, v.c_str(), 0) == 0) {
