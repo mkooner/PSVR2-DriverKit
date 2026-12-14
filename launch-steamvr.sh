@@ -523,6 +523,10 @@ if [ "${TRACKING:-0}" = 1 ]; then
 	export PSSENSE_RECORD_FILE="$LOGDIR/sense-$STAMP"
 else
 	unset PSVR2_RECORD_FILE PSSENSE_RECORD_FILE
+	# A replay of the tracker's dataset needs the controllers' motion sensors too.
+	if [ "${RECORD_DATASET:-0}" = 1 ]; then
+		export PSSENSE_RECORD_FILE="${CONSTELLATION_TRACKER_DATA_RECORDER_OUTPUT/dataset-/sense-}"
+	fi
 	echo "  TRACKING=0: all recordings and frame logs off"
 	# POSELOG=1 (below) needs the headset's own recording (raw gyro), and only that one.
 	if [ "${POSELOG:-0}" = 1 ]; then
@@ -711,7 +715,7 @@ write_kept_settings() {
 		env | LC_ALL=C sort | grep -E '^(PSVR2_|PSSENSE_|OVRN_|OVRD_|XRT_|OXR_|T_CONSTELLATION_|T_LED_|CONSTELLATION_|MERCURY_|VIT_|RECOLOR_)[A-Z0-9_]*=' |
 			grep -vE '^[A-Z0-9_]*(RECORD|RECORDER)[A-Z0-9_]*=|^OVRN_(PLAYSPACE_TRACE|GESTURE_DEBUG|BACKEND)=' |
 			grep -vE '^[A-Z0-9_]*_LOG=([^i]|i[^n]|in[^f]|inf[^o]|info.)' |
-			grep -vE '^(OVRN_CAMERA_MODE|OVRN_CAMERA|OVRN_DIRECT_MODE|PSVR2_HAND_TRACKING|OVRN_LEGACY_CONTROLLER|OVRN_CAMERA_HALF|RECOLOR_CAMERA|T_CONSTELLATION_HEAD_CALIB_RECALIBRATE|T_CONSTELLATION_FOUR_LIGHT_RELOCK|T_CONSTELLATION_FIT_BY_ANGLE|T_CONSTELLATION_FAR_FEW_LIGHT|T_LED_SYNC_STAY_LIT|PSSENSE_HIDDEN_HAND|PSVR2_DRIVER_LOG_DIR)='
+			grep -vE '^(OVRN_CAMERA_MODE|OVRN_CAMERA|OVRN_DIRECT_MODE|PSVR2_HAND_TRACKING|OVRN_LEGACY_CONTROLLER|OVRN_CAMERA_HALF|RECOLOR_CAMERA|T_CONSTELLATION_HEAD_CALIB_RECALIBRATE|T_CONSTELLATION_JOINT|T_CONSTELLATION_FOUR_LIGHT_RELOCK|T_CONSTELLATION_FIT_BY_ANGLE|T_CONSTELLATION_FAR_FEW_LIGHT|T_LED_SYNC_STAY_LIT|PSSENSE_HIDDEN_HAND|PSVR2_DRIVER_LOG_DIR)='
 		# The driver's own log file goes here (ovrn_driver_log.hpp): Steam's start doesn't pass this script's output on.
 		echo "PSVR2_DRIVER_LOG_DIR=$LOGDIR"
 	} >"$file.tmp" && mv -f "$file.tmp" "$file" && echo "  driver settings kept in $file (used by starts from Steam too)"
@@ -847,7 +851,14 @@ else
 	# 2026-11-16 comparison with Sony's driver; analysis/jitter/logjitter.py), with the headset's own recording.
 	POSELOG_PID=""
 	if [ "${POSELOG:-0}" = 1 ] && [ -x "$HERE/tools/vrposelog" ]; then
-		( sleep 15; "$HERE/tools/vrposelog" 36000 "$LOGDIR/vrposelog-$STAMP.csv" 2>"$LOGDIR/vrposelog-$STAMP.txt" ) &
+		# From SteamVR's start on: it only connects to a running SteamVR, and ends with 1 while there is none.
+		(
+			for _ in $(seq 120); do
+				"$HERE/tools/vrposelog" 36000 "$LOGDIR/vrposelog-$STAMP.csv" 2>"$LOGDIR/vrposelog-$STAMP.txt"
+				[ $? -eq 1 ] || break
+				sleep 0.5
+			done
+		) &
 		POSELOG_PID=$!
 		echo "  POSELOG=1: SteamVR's head pose per refresh to $LOGDIR/vrposelog-$STAMP.csv"
 	fi
