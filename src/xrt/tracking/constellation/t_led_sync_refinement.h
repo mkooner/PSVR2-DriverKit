@@ -402,10 +402,17 @@ struct t_led_sync_refinement
 		float hold_left_mean, hold_centre_mean, hold_off_mean, hold_right_mean_tmp;
 		/*!
 		 * Drift estimate over the hold: the phase applied since it started is the probe corrections plus the
-		 * integral of the cycle trim, and the rate is that over the elapsed time (see handle_count_hold).
+		 * integral of the cycle trim, and the rate is its change over the last minutes (see count_hold_drift_rate).
 		 */
 		timepoint_ns hold_start_ns, hold_trim_last_ns;
-		double hold_corrections_sum_ns, hold_trim_integral_ns;
+		double hold_trim_integral_ns;
+		//! The phase applied at times over the last while, the oldest first (see count_hold_drift_rate).
+		struct
+		{
+			timepoint_ns ts_ns;
+			double phase_ns;
+		} hold_phases[16];
+		int hold_phase_count;
 		uint32_t hold_unseen_probes;
 		//! The hold has seen this controller since its calibration (the window is confirmed by the tracker).
 		bool hold_seen_since_calib;
