@@ -214,7 +214,7 @@ main(int argc, char **argv)
 	const int64_t ev_for_ns = (int64_t)((getenv("SIM_EV_FOR_S") ? atof(getenv("SIM_EV_FOR_S")) : 90) * 1e9);
 	const int64_t drift_late_ns =
 	    (int64_t)((getenv("SIM_DRIFT_LATE_S") ? atof(getenv("SIM_DRIFT_LATE_S")) : 0) * 1e9);
-	int ev_probes = 0, ev_gaps = 0, prev_sub = 0;
+	int ev_probes = 0, ev_gaps = 0, ev_losses = 0, prev_sub = 0;
 	const bool shift_mode = shift_us != 0 || bterr_us != 0 || getenv("SIM_SHIFT_BASE") != NULL;
 	const double acquire_s = getenv("SIM_ACQUIRE_S") ? atof(getenv("SIM_ACQUIRE_S")) : 0;
 	double acq_sum = 0, acq_worst = 0, acq_cal_sum = 0;
@@ -505,6 +505,7 @@ main(int argc, char **argv)
 				{
 					bool trk = vis[0] >= 4 && (acquire_s <= 0 || c[0].acquired);
 					ev_gaps += trk && dark_run >= 3;
+					ev_losses += trk && dark_run >= 18; // a third of a second or more: lost by the tracker
 					dark_run = trk ? 0 : dark_run + 1;
 					dark_max = dark_run > dark_max ? dark_run : dark_max;
 				}
@@ -674,8 +675,8 @@ main(int argc, char **argv)
 		       shift_us, shift_s, bterr_us, bterr_s, 100 * sh_tracked / sh_runs, 100 * sh_worst_tracked,
 		       (double)sh_recal / sh_runs, sh_recal_max, sh_err_sum / sh_runs, sh_err_worst,
 		       (double)sh_jumps / sh_runs, sh_undone, sh_runs);
-		printf("  probes %.1f/min, %.1f/min left it dark for 50 ms or more\n",
-		       ev_probes / (sh_runs * ev_for_ns / 60e9), ev_gaps / (sh_runs * ev_for_ns / 60e9));
+		printf("  probes %.1f/min, %.1f/min left it dark for 50 ms or more, %.2f/run for a third of a second or more\n",
+		       ev_probes / (sh_runs * ev_for_ns / 60e9), ev_gaps / (sh_runs * ev_for_ns / 60e9), (double)ev_losses / sh_runs);
 		printf("  longest blackout of the left controller after the shift: mean %.2fs worst %.2fs\n",
 		       sh_dark_sum / sh_dark_runs, sh_dark_worst);
 	}
