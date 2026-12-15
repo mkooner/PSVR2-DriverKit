@@ -469,6 +469,11 @@ public: // Fields
 	{
 		int64_t since_ns{0}, found_ns{0};
 		uint32_t exposures{0}, found{0}, losses{0};
+		//! Stray lights (see joint::Estimator::StrayNote): exposures with a position beyond reach turned down, with
+		//! stray blobs in the best position's outline when found and when not; over the minute and since last found.
+		uint32_t beyond_reach{0}, stray_found{0}, stray_lost{0};
+		uint32_t gap_beyond_reach{0}, gap_stray{0};
+		double stray_density_max{0};
 	} joint_log{};
 
 	// @todo remove when clang-format is updated in CI
