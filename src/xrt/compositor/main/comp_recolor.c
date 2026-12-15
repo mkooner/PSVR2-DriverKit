@@ -181,6 +181,10 @@ struct comp_recolor
 	uint32_t sent;
 	double light, over;
 	double prepare_ms, gpu_ms, model_ms, worst_ms;
+	//! What the GPU itself took for the coloured pictures (timestamps), without waiting for its turn; 0: not measured.
+	double work_ms;
+	uint32_t worked;
+	VkQueryPool timer;
 };
 
 static bool
@@ -622,6 +626,10 @@ draw(struct comp_recolor *rc,
 		vk_cmd_pool_unlock(pool);
 		return false;
 	}
+	if (rc->timer != VK_NULL_HANDLE) {
+		vk->vkCmdResetQueryPool(cmd, rc->timer, 0, 2);
+		vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, rc->timer, 0);
+	}
 	vk_cmd_image_barrier_locked(vk, cmd, o->image, 0, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
 	                            VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
 	                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, r);
@@ -686,8 +694,19 @@ draw(struct comp_recolor *rc,
 	vk_cmd_image_barrier_locked(vk, cmd, o->image, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
 	                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
 	                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, r);
+	if (rc->timer != VK_NULL_HANDLE) {
+		vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, rc->timer, 1);
+	}
 	ret = vk_cmd_pool_end_submit_wait_and_free_cmd_buffer_locked(vk, pool, cmd);
 	vk_cmd_pool_unlock(pool);
+	uint64_t ticks[2] = {0, 0};
+	if (ret == VK_SUCCESS && rc->timer != VK_NULL_HANDLE &&
+	    vk->vkGetQueryPoolResults(vk->device, rc->timer, 0, 2, sizeof(ticks), ticks, sizeof(ticks[0]),
+	                              VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
+	    ticks[1] > ticks[0]) {
+		rc->work_ms += (double)(ticks[1] - ticks[0]) * vk->features.timestamp_period * 1e-6;
+		rc->worked++;
+	}
 	if (ret == VK_SUCCESS) {
 		rc->clean_there = true;
 		rc->clean_last = next;
@@ -770,10 +789,14 @@ log_numbers(struct comp_recolor *rc, int64_t now)
 	rc->sent = 0;
 	rc->light = rc->over = 0;
 	U_LOG_I("Recolor: %.1f pictures/s, %.1f coloured/s; the model ran %.1f times/s, %.0f%% of what's in view is locked, %.1f%% new; "
-	        "added to a picture: small copy %.2f ms, GPU %.2f ms, at worst %.2f ms; a round of the program %.1f ms",
+	        "added to a picture: small copy %.2f ms, GPU %.2f ms (the GPU itself working %.2f ms, the rest waiting for it and its answer), at worst "
+	        "%.2f ms; a round of the program %.1f ms; pictures %ux%u",
 	        rc->pictures / s, rc->coloured / s, (runs - rc->runs) / s, rc->learned * 100, rc->unknown * 100,
 	        rc->pictures > 0 ? rc->prepare_ms / rc->pictures : 0, rc->coloured > 0 ? rc->gpu_ms / rc->coloured : 0,
-	        rc->worst_ms, rc->maps > 0 ? rc->model_ms / rc->maps : 0);
+	        rc->worked > 0 ? rc->work_ms / rc->worked : 0, rc->worst_ms, rc->maps > 0 ? rc->model_ms / rc->maps : 0,
+	        rc->w, rc->h);
+	rc->work_ms = 0;
+	rc->worked = 0;
 	U_LOG_I("Recolor: colour shown %.0f ms old on average, at worst %.0f ms, %u pictures older than 150 ms; %u pictures "
 	        "while the program was down (the last colour kept); grey while wanted: %u (no colour yet, or fading)",
 	        rc->coloured > 0 ? rc->age_ms / rc->coloured : 0, rc->age_worst_ms, rc->aged, rc->program_down,
@@ -794,6 +817,11 @@ comp_recolor_create(struct vk_bundle *vk)
 	}
 	struct comp_recolor *rc = U_TYPED_CALLOC(struct comp_recolor);
 	rc->vk = vk;
+	const VkQueryPoolCreateInfo qi = {
+	    .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = 2};
+	if (vk->features.timestamp_period > 0 && vk->vkCreateQueryPool(vk->device, &qi, NULL, &rc->timer) != VK_SUCCESS) {
+		rc->timer = VK_NULL_HANDLE; // only the time with the wait is said
+	}
 	rc->shm_fd = memfd_create("psvr2-recolor", MFD_CLOEXEC);
 	rc->event_fd = eventfd(0, EFD_CLOEXEC);
 	bool ok = rc->shm_fd >= 0 && rc->event_fd >= 0 && ftruncate(rc->shm_fd, sizeof(struct recolor_shm)) == 0;
@@ -963,6 +991,9 @@ comp_recolor_destroy(struct comp_recolor **rc_ptr)
 	}
 	*rc_ptr = NULL;
 	struct vk_bundle *vk = rc->vk;
+	if (rc->timer != VK_NULL_HANDLE) {
+		vk->vkDestroyQueryPool(vk->device, rc->timer, NULL);
+	}
 	stop_program(rc);
 	if (rc->pipeline != VK_NULL_HANDLE) {
 		vk->vkDestroyPipeline(vk->device, rc->pipeline, NULL);
