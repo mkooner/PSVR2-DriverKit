@@ -365,7 +365,9 @@ main(int argc, char **argv)
 					s->trim_ns += s->skew * FRAME_NS; // the driver's mapping advances by the trim
 				if (dropout > 0 && proc >= s->vis_change_ns) {
 					s->visible = !s->visible;
-					double mean = s->visible ? 4.0 * (1 - dropout) / fmax(dropout, 0.01) : 4.0;
+					// SIM_HIDDEN_S: mean out-of-view stretch (4 s by default)
+					const double hid = getenv("SIM_HIDDEN_S") ? atof(getenv("SIM_HIDDEN_S")) : 4.0;
+					double mean = s->visible ? hid * (1 - dropout) / fmax(dropout, 0.01) : hid;
 					if (mean > 30)
 						mean = 30;
 					s->vis_change_ns = proc + (int64_t)(1e9 * (0.3 + urand() * mean));
