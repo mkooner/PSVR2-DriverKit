@@ -112,6 +112,18 @@
 #define COUNT_HOLD_CHASE_AFTER 2
 //! Longest probe interval once the blink stays centred.
 #define COUNT_HOLD_PROBE_MAX_NS (U_TIME_1S_IN_NS * 30)
+/*!
+ * Longest until the hold has run COUNT_HOLD_EARLY_NS, while the drift isn't known yet: at 30 s the blink of a controller
+ * drifting at 15 ppm went out of its window between two probes (a user's session, 2026-12-14: twice in the first 80 s).
+ * calib_sim with that window (1568us) and a drift from the start, losses over 0.3 s in the first 2 minutes per controller:
+ * 2.6 -> 1.6 at -15 ppm, 4.0 -> 2.2 at -25, 1.7 -> 0.1 at -5 (with COUNT_HOLD_DRIFT_SURE_NS 30 s).
+ */
+#ifndef COUNT_HOLD_PROBE_EARLY_MAX_NS
+#define COUNT_HOLD_PROBE_EARLY_MAX_NS (U_TIME_1S_IN_NS * 6)
+#endif
+#ifndef COUNT_HOLD_EARLY_NS
+#define COUNT_HOLD_EARLY_NS (U_TIME_1S_IN_NS * 120)
+#endif
 //! Hold: how far inside each window edge the probes go, and the correction step.
 #define COUNT_HOLD_PROBE_MARGIN_NS (U_TIME_1US_IN_NS * 100)
 #define COUNT_HOLD_STEP_NS (U_TIME_1US_IN_NS * 100)
@@ -936,8 +948,9 @@ handle_count_calibrate(struct t_led_sync_refinement *refinement)
 #ifndef COUNT_HOLD_DRIFT_WINDOW_NS
 #define COUNT_HOLD_DRIFT_WINDOW_NS (U_TIME_1S_IN_NS * 120)
 #endif
+//! (60 s learnt a drift present from the start too slowly: see COUNT_HOLD_PROBE_EARLY_MAX_NS.)
 #ifndef COUNT_HOLD_DRIFT_SURE_NS
-#define COUNT_HOLD_DRIFT_SURE_NS (U_TIME_1S_IN_NS * 60)
+#define COUNT_HOLD_DRIFT_SURE_NS (U_TIME_1S_IN_NS * 30)
 #endif
 #define COUNT_HOLD_DRIFT_MAX (50e-6)
 #ifndef COUNT_HOLD_DRIFT_FAST_MAX
@@ -1280,6 +1293,9 @@ count_hold_apply(struct t_led_sync_refinement *refinement,
 	if (in_view && e == 0) {
 		if (++cc->hold_centred_streak >= 3) {
 			cc->hold_interval_ns = MIN(cc->hold_interval_ns * 2, COUNT_HOLD_PROBE_MAX_NS);
+			if (COUNT_HOLD_PROBE_EARLY_MAX_NS > 0 && now_ns - cc->hold_start_ns < COUNT_HOLD_EARLY_NS) {
+				cc->hold_interval_ns = MIN(cc->hold_interval_ns, COUNT_HOLD_PROBE_EARLY_MAX_NS);
+			}
 		}
 	} else {
 		cc->hold_centred_streak = 0;
