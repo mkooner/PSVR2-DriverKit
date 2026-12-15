@@ -715,21 +715,38 @@ joint_log_exposure(ConstellationTracker *tracker, Device &device, int64_t ts, bo
 		l.since_ns = ts;
 	}
 	l.exposures++;
+	const joint::Estimator::StrayNote note = device.joint->stray_note();
+	l.beyond_reach += note.beyond_reach ? 1 : 0;
+	l.gap_beyond_reach += note.beyond_reach ? 1 : 0;
+	if (note.stray_best) {
+		(found ? l.stray_found : l.stray_lost)++;
+		l.gap_stray += found ? 0 : 1;
+		l.stray_density_max = std::max(l.stray_density_max, note.stray_density);
+	}
 	if (found) {
 		const double gap = (double)(ts - l.found_ns) / 1e9;
 		if (l.found_ns != 0 && gap > 0.3) {
 			l.losses++;
-			CT_INFO(tracker, "Joint tracker: device %d found again after %.2f s", device.id, gap);
+			CT_INFO(tracker,
+			        "Joint tracker: device %d found again after %.2f s; meanwhile turned down: positions beyond reach "
+			        "in %u exposures, its best position on stray lights in %u",
+			        device.id, gap, l.gap_beyond_reach, l.gap_stray);
 		}
 		l.found++;
 		l.found_ns = ts;
+		l.gap_beyond_reach = l.gap_stray = 0;
 	}
 	if (ts - l.since_ns > 60 * (int64_t)U_TIME_1S_IN_NS) {
 		CT_INFO(tracker,
 		        "Joint tracker: device %d found in %.1f %% of %u exposures, %u losses over 0.3 s, camera clock %+.1f ms "
-		        "from its IMU's",
-		        device.id, 100.0 * l.found / l.exposures, l.exposures, l.losses, device.joint->clock_shift() * 1e3);
+		        "from its IMU's; stray lights in its outline (over %.1f per sr) when found %u, when not found %u (at "
+		        "most %.0f per sr), positions beyond reach turned down in %u",
+		        device.id, 100.0 * l.found / l.exposures, l.exposures, l.losses, device.joint->clock_shift() * 1e3,
+		        joint::kClutterPerSr, l.stray_found, l.stray_lost, l.stray_density_max, l.beyond_reach);
+		const uint32_t gap_beyond_reach = l.gap_beyond_reach, gap_stray = l.gap_stray;
 		l = {.since_ns = ts, .found_ns = l.found_ns};
+		l.gap_beyond_reach = gap_beyond_reach; // since last found: over the minute's end too
+		l.gap_stray = gap_stray;
 	}
 }
 

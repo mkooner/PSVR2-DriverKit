@@ -307,6 +307,7 @@ get_visible_leds(const struct xrt_pose *T_cam_obj,
 		led_info->pos_m = *led_pos_m;
 		led_info->led_radius_px_undistorted = led_radius_px;
 		led_info->matched_blob = NULL;
+		led_info->matched_sqerror = led_info->matched_angle_error = led_info->matched_dist_sq = 0.0;
 		led_info->facing_dot = facing_dot;
 	}
 
@@ -407,8 +408,14 @@ pose_metrics_match_pose_to_blobs_ranked(const struct xrt_pose *pose,
 	const struct pose_rect *bounds = &match_info->bounds;
 	LOG_SPEW("Bounding box for pose is %f,%f -> %f,%f", bounds->left, bounds->top, bounds->right, bounds->bottom);
 
-	// Iterate the blobs and see which ones are within the bounding box and have a matching LED
-	bool all_led_ids_matched = true;
+	/*
+	 * Iterate the blobs and see which ones are within the bounding box and have a matching LED. An LED makes one
+	 * blob: when more than one blob lies within an LED's radius, the LED keeps the closest and the others count for
+	 * nothing, neither matched nor unmatched (a split LED blob, or a stray light next to it). Before 2026-12-14 every
+	 * such blob counted as a match and added its error: a stray light beside a real LED pushed the right pose over
+	 * the error limit ("poor fit"), gave a pose on a cluster of stray lights more matches than it had LEDs in view,
+	 * and left the LED's matched_blob on whichever blob came last, which the pose refinement then fitted to.
+	 */
 
 	for (int i = 0; i < num_blobs; i++) {
 		struct t_blob *b = &blobs[i];
@@ -443,25 +450,38 @@ pose_metrics_match_pose_to_blobs_ranked(const struct xrt_pose *pose,
 			continue;
 		}
 
-		match_info->reprojection_error += sqerror;
-		match_info->matched_blobs++;
-
 		struct pose_metrics_visible_led_info *led_info = match_info->visible_leds + match_led_index;
+		if (led_info->matched_blob != NULL && led_info->matched_sqerror <= sqerror) {
+			continue; // the LED already has a closer blob
+		}
 		double dist_sq = 0.0;
-		match_info->angle_error += get_angle_sqerror(led_info, b, calib, sqerror, &dist_sq);
+		const double angle_error = get_angle_sqerror(led_info, b, calib, sqerror, &dist_sq);
+		if (led_info->matched_blob != NULL) {
+			// a closer blob for an LED that had one: it takes the place of the old one
+			match_info->reprojection_error -= led_info->matched_sqerror;
+			match_info->angle_error -= led_info->matched_angle_error;
+			match_info->dist_error -= led_info->matched_dist_sq;
+		} else {
+			match_info->matched_blobs++;
+		}
+		match_info->reprojection_error += sqerror;
+		match_info->angle_error += angle_error;
 		match_info->dist_error += dist_sq;
 		led_info->matched_blob = b;
+		led_info->matched_sqerror = sqerror;
+		led_info->matched_angle_error = angle_error;
+		led_info->matched_dist_sq = dist_sq;
+	}
 
-		if (b->matched_device_led_id != XRT_CONSTELLATION_INVALID_LED_ID) {
-			struct t_constellation_tracker_led *match_led = led_info->led;
-			t_constellation_led_id_it led_id = match_led->id;
-			if (b->matched_device_led_id != led_id || b->matched_device_id != device_id) {
-				LOG_SPEW("mismatched LED id %d blob %d (@ %f,%f) has %d/%d", led_id, i,
-				         b->center_undistorted.x, b->center_undistorted.y, b->matched_device_id,
-				         b->matched_device_led_id);
-
-				all_led_ids_matched = false;
-			}
+	bool all_led_ids_matched = true;
+	for (int i = 0; i < match_info->num_visible_leds; i++) {
+		const struct pose_metrics_visible_led_info *led_info = match_info->visible_leds + i;
+		const struct t_blob *b = led_info->matched_blob;
+		if (b != NULL && b->matched_device_led_id != XRT_CONSTELLATION_INVALID_LED_ID &&
+		    (b->matched_device_led_id != led_info->led->id || b->matched_device_id != device_id)) {
+			LOG_SPEW("mismatched LED id %d blob @ %f,%f has %d/%d", led_info->led->id, b->center_undistorted.x,
+			         b->center_undistorted.y, b->matched_device_id, b->matched_device_led_id);
+			all_led_ids_matched = false;
 		}
 	}
 

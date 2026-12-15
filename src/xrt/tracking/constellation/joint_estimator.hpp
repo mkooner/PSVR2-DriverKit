@@ -113,6 +113,13 @@ constexpr double kMinApartM = 0.06;
  */
 constexpr double kNearOtherM = 0.20, kNearOtherSeen = 0.5, kLostS = 0.05;
 constexpr int kNearOtherExposures = 10;
+/*!
+ * Farthest a held controller can be from the headset (the middle of its cameras), as FARTHEST_HELD_POSE_M for the
+ * per-camera search: an arm reaches about 1.1 m, and in every session log a controller was at most 0.89 m from a camera.
+ * Without it the model, lost and searching around its prediction, could take a group of stray room lights for the
+ * controller and keep following them, fixed in the room, as the head moved away from them.
+ */
+constexpr double kReachM = 1.5;
 //! Blobs this close to any LED of a device that was found are its own, matched or not.
 constexpr double kOwnBlobM = 0.008;
 /*!
@@ -159,6 +166,18 @@ led_variance(double distance)
 
 class Estimator
 {
+public:
+	//! What the last update() saw of stray lights, for the log (read from the thread that called it).
+	struct StrayNote
+	{
+		//! A position beyond reach was turned down.
+		bool beyond_reach = false;
+		//! The best position had more stray blobs in its outline than kClutterPerSr, and how many (per steradian).
+		bool stray_best = false;
+		double stray_density = 0;
+	};
+
+private:
 	using Matrix15 = Matrix<double, 15, 15>;
 	using Matrix16 = Matrix<double, 16, 16>;
 	using Matrix6 = Matrix<double, 6, 6>;
@@ -177,6 +196,8 @@ class Estimator
 		std::vector<Match> m;
 		double score = -1e18;
 		int expected = 0;
+		//! The highest density of stray blobs (per steradian) in its outline in a camera, see score().
+		double stray = 0;
 	};
 
 	/*!
@@ -217,6 +238,7 @@ class Estimator
 	bool have_last = false;
 	int probation = 0; //!< Exposures left in which a pose it was started from has to prove itself.
 	int since_lost = 0; //!< Exposures it was found in since it was started or last lost.
+	StrayNote note;     //!< The last update()'s, under work.
 
 	//! The samples that came since (work held).
 	void
@@ -337,7 +359,17 @@ class Estimator
 		return (in_view / d).dot(view.R.transpose() * R * led.normal) < -kLedConeCos;
 	}
 
-	//! The log-likelihood of the device there, over all cameras, and which blob is which LED.
+	/*!
+	 * The log-likelihood of the device there, over all cameras, and which blob is which LED.
+	 *
+	 * A match is worth how unlikely a stray blob is right there: the stray blobs' density is at least kClutterPerSr,
+	 * and more where the picture shows it, counted in the device's own outline (the blobs there it doesn't explain).
+	 * Stray room lights come in groups (a window's glints, a lamp's reflections): a pose fitted on such a group has the
+	 * group's other blobs in its outline and so earns little for its matches, while the controller in a clear part of
+	 * the picture keeps the full worth. Before 2026-12-14 the density was kClutterPerSr everywhere, and a lost model
+	 * could take a group of stray lights within reach for the controller (simulated: clusters of 12 stray lights 0.6
+	 * to 1.2 m away, a controller in the wrong place 6.2% of the time).
+	 */
 	void
 	score(const std::vector<View> &views, const Matrix3d &R, double rot_sigma, double gate, Hypothesis &h) const
 	{
@@ -346,14 +378,19 @@ class Estimator
 			double r2, gain;
 			int blob, led;
 		};
-		static thread_local std::vector<Pair> pairs;
+		static thread_local std::vector<Pair> pairs, chosen;
+		static thread_local std::vector<Vector3d> dirs;
 		h.m.clear();
 		h.expected = 0;
+		h.stray = 0;
 		double s = 0;
 		for (size_t vi = 0; vi < views.size(); vi++) {
 			const View &view = views[vi];
 			pairs.clear();
+			chosen.clear();
+			dirs.clear();
 			int n = 0;
+			double widest = 0;
 			for (size_t l = 0; l < leds.size(); l++) {
 				Vector3d X;
 				if (!expected(view, h.p, R, leds[l], X)) {
@@ -363,11 +400,13 @@ class Estimator
 				const double d = X.norm(), turn = rot_sigma * 0.06 / d;
 				const Vector3d u = X / d;
 				const double s2 = led_variance(d) + turn * turn;
-				const double gain = std::max(0.5, std::log(kSeenChance / (2 * M_PI * s2 * kClutterPerSr)));
+				dirs.push_back(u);
+				widest = std::max(widest, s2);
+				const double gain = std::log(kSeenChance / (2 * M_PI * s2 * kClutterPerSr));
 				for (size_t b = 0; b < view.rays.size(); b++) {
 					const double r2 = (view.rays[b] - u).squaredNorm() / s2;
 					if (r2 < gate && !view.used[b]) {
-						pairs.push_back({r2, gain - r2 / 2 + kMissCost, (int)b, (int)l});
+						pairs.push_back({r2, gain, (int)b, (int)l});
 					}
 				}
 			}
@@ -375,13 +414,44 @@ class Estimator
 			uint64_t blobs[4] = {0, 0, 0, 0}, taken = 0;
 			for (const Pair &k : pairs) {
 				const uint64_t bb = 1ull << (k.blob & 63), lb = 1ull << (k.led & 63);
-				if ((blobs[(k.blob >> 6) & 3] & bb) != 0 || (taken & lb) != 0 || k.gain <= 0) {
+				if ((blobs[(k.blob >> 6) & 3] & bb) != 0 || (taken & lb) != 0 ||
+				    std::max(0.5, k.gain) - k.r2 / 2 + kMissCost <= 0) {
 					continue;
 				}
 				blobs[(k.blob >> 6) & 3] |= bb;
 				taken |= lb;
-				s += k.gain;
-				h.m.push_back({(int)vi, k.blob, k.led});
+				chosen.push_back(k);
+			}
+			// The stray blobs' density in the outline: the cap around the expected LEDs, a little wider.
+			double more = 0;
+			if (!dirs.empty()) {
+				Vector3d mid = Vector3d::Zero();
+				for (const Vector3d &u : dirs) {
+					mid += u;
+				}
+				mid.normalize();
+				double cap = 0;
+				for (const Vector3d &u : dirs) {
+					cap = std::max(cap, std::acos(std::clamp(u.dot(mid), -1.0, 1.0)));
+				}
+				cap += 3 * std::sqrt(widest);
+				const double cos_cap = std::cos(cap), sr = 2 * M_PI * (1 - cos_cap);
+				int stray = 0;
+				for (size_t b = 0; b < view.rays.size(); b++) {
+					if (!view.used[b] && (blobs[(b >> 6) & 3] & (1ull << (b & 63))) == 0 &&
+					    view.rays[b].dot(mid) >= cos_cap) {
+						stray++;
+					}
+				}
+				h.stray = std::max(h.stray, stray / sr);
+				more = std::max(0.0, std::log(stray / sr / kClutterPerSr));
+			}
+			for (const Pair &k : chosen) {
+				const double worth = std::max(0.5, k.gain - more) - k.r2 / 2 + kMissCost;
+				if (worth > 0) {
+					s += worth;
+					h.m.push_back({(int)vi, k.blob, k.led});
+				}
 			}
 			s -= kMissCost * n;
 			h.expected += n;
@@ -654,6 +724,13 @@ public:
 		return shown.running && shown.seen_ns >= other_ns;
 	}
 
+	StrayNote
+	stray_note()
+	{
+		std::lock_guard<std::mutex> g(work);
+		return note;
+	}
+
 	double
 	clock_shift() const
 	{
@@ -704,6 +781,7 @@ public:
 	{
 		std::lock_guard<std::mutex> g(work);
 		take_imu();
+		note = {};
 		const bool found = find(ts, views, others, out);
 		show();
 		return found;
@@ -749,8 +827,17 @@ private:
 			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all);
 		}
 		const bool unsure = since > kLostS || since_lost < kNearOtherExposures;
+		Vector3d head = Vector3d::Zero();
+		for (const View &view : views) {
+			head += view.p / (double)views.size();
+		}
 		for (Hypothesis &h : all) {
 			settle(views, information, rot_sigma, h);
+			if (!views.empty() && (h.p - head).norm() > kReachM) {
+				h.score = -1e17;
+				note.beyond_reach = true;
+				continue;
+			}
 			for (const Vector3d &o : others) {
 				const double apart = (h.p - o).norm();
 				if (apart < kMinApartM || (unsure && apart < kNearOtherM &&
@@ -762,6 +849,10 @@ private:
 		std::sort(all.begin(), all.end(),
 		          [](const Hypothesis &a, const Hypothesis &b) { return a.score > b.score; });
 		const Hypothesis &best = all[0];
+		if (best.score > -1e16 && best.stray > kClutterPerSr) {
+			note.stray_best = true;
+			note.stray_density = best.stray;
+		}
 		if (best.m.size() < 2 || best.score < -1e16) {
 			return false;
 		}
