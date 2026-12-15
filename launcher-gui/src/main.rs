@@ -1524,7 +1524,11 @@ impl Launcher {
         let _ = fs::remove_file(Path::new(&runtime).join("monado_comp_ipc")); // a stale socket blocks a new service
         let f2 = f.try_clone().ok();
         let mut cmd = Command::new(&bin);
-        cmd.envs(self.cfg.env(Target::Monado)).env("XRT_LOG", "info").stdin(Stdio::piped()).stdout(f);
+        // The headset's and the tracker's info lines, as in SteamVR's log (off by default when started this way): each
+        // controller loss with what the cameras saw, how much of the time each controller was tracked, the eye
+        // calibration in use. A setting of the same name still wins.
+        cmd.envs(["XRT_LOG", "PSVR2_LOG", "CONSTELLATION_TRACKER_LOG"].map(|k| (k, "info")));
+        cmd.envs(self.cfg.env(Target::Monado)).stdin(Stdio::piped()).stdout(f);
         if let Some(f2) = f2 {
             cmd.stderr(f2);
         }
