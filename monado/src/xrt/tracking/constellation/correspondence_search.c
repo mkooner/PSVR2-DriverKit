@@ -450,7 +450,8 @@ correspondence_search_judge_pose(struct correspondence_search *cs,
 	cs->num_pose_checks++;
 
 	// Invalid position, out of range
-	if (pose->position.z < CLOSEST_ACCEPTABLE_POSE_M || pose->position.z > FARTHEST_ACCEPTABLE_POSE_M) {
+	if (pose->position.z < CLOSEST_ACCEPTABLE_POSE_M || pose->position.z > FARTHEST_ACCEPTABLE_POSE_M ||
+	    m_vec3_len_sqrd(pose->position) > FARTHEST_HELD_POSE_M * FARTHEST_HELD_POSE_M) {
 		CS_FULL_LOG(cs, "Pose out of range - Z @ %f metres", pose->position.z);
 		cs->diag.rej_range++;
 		return false;

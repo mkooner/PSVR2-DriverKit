@@ -29,6 +29,13 @@ extern "C" {
 #define CLOSEST_ACCEPTABLE_POSE_M 0.05
 //! Poses farther away than this are definitely invalid solves.
 #define FARTHEST_ACCEPTABLE_POSE_M 15.0
+/*!
+ * Farthest a held controller can be from the cameras, which are on the head (metres, straight-line distance). An arm
+ * reaches about 1.1 m from the headset; in every PS VR2 session log (1800 of them, two players) a controller was at
+ * most 0.89 m from a camera, except on wrong poses: a lost search that fitted a controller to a group of stray room
+ * lights 1.4 to 2.1 m away and then followed it for seconds (simulated: clusters of fixed lights 1.5 to 4 m away).
+ */
+#define FARTHEST_HELD_POSE_M 1.5
 
 struct pose_rect
 {
@@ -118,7 +125,10 @@ struct pose_metrics_visible_led_info
 	struct xrt_vec2 pos_px_undistorted; //< Projected position of the LED (undistorted pixels)
 	struct xrt_vec3 pos_m;              //< Projected physical position of the LED (metres)
 	double facing_dot;                  //< Dot product between LED and camera
+	//! The one blob this LED is matched to (the closest of those in its radius), or NULL.
 	struct t_blob *matched_blob;
+	//! What matched_blob added to the match info's reprojection, angle and distance errors.
+	double matched_sqerror, matched_angle_error, matched_dist_sq;
 };
 
 struct pose_metrics_blob_match_info
