@@ -1632,8 +1632,15 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 #define COUNT_HOLD_REC_LINGER_FRAMES 12
 //! Off: the LEDs go off for the confirming count at once, and a late pose doesn't end the search, as before.
 DEBUG_GET_ONCE_BOOL_OPTION(led_sync_stay_lit, "T_LED_SYNC_STAY_LIT", true)
-//! Recovery moves the same way this close together are drift (see count_hold_rec_found).
-#define COUNT_HOLD_REC_REPEAT_NS (U_TIME_1S_IN_NS * 60)
+/*!
+ * Recovery moves the same way this close together are drift (see count_hold_rec_found): as long as the drift estimate's
+ * window (COUNT_HOLD_DRIFT_WINDOW_NS). At 60 s a steady drift of 14 ppm was never learned: a user's left controller
+ * (2026-12-14 19:36) slipped -1137us every 85 s, three times in four minutes, each move left out as a single slip, and
+ * the trim ended at +1 ppm.
+ */
+#ifndef COUNT_HOLD_REC_REPEAT_NS
+#define COUNT_HOLD_REC_REPEAT_NS (U_TIME_1S_IN_NS * 120)
+#endif
 
 static float
 count_hold_rec_threshold(const struct t_led_sync_refinement *refinement)
