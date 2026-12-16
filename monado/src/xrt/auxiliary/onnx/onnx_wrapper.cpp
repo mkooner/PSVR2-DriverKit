@@ -12,14 +12,126 @@
 
 #include "onnx_wrapper.hpp"
 
+#include <dlfcn.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <vector>
+
 
 namespace xrt::auxiliary::onnx {
+
+/*
+ * onnxruntime is loaded here, when the first model is opened, not linked: any installed version works.
+ *
+ * Every function this wrapper and Mercury call (CreateEnv, CreateSession, Run, CreateTensorWithDataAsOrtValue,
+ * GetTensorMutableData, ...) is in onnxruntime's first C API version, and its OrtApi table only ever grows, so the
+ * table of whatever version is installed has them. Linked directly instead, a build only loaded with the version it
+ * was built against (2026-12-16: built on 1.29, "version `VERS_1.29.0' not found" once 1.32 was installed), and a
+ * library that couldn't load at all (Arch's 1.32 needs protobuf 37, CachyOS had 36.2) failed the whole build and kept
+ * monado-service from starting; now it only keeps hand tracking from starting, with the reason in the log.
+ *
+ * Looked for: libonnxruntime.so.1 (the name every 1.x release has) the normal way (the program's RPATH, the system's
+ * library folders), then in the folder the build found it in (XRT_ONNXRUNTIME_LIBDIR), then libonnxruntime.so.
+ */
+namespace {
+
+struct Loaded
+{
+	const OrtApi *api = nullptr;
+	std::string error;
+};
+
+int
+api_version_of(const char *version)
+{
+	// "1.32.0" -> 32: onnxruntime 1.N has C API version N.
+	int major = 0, minor = 0;
+	if (version == nullptr || sscanf(version, "%d.%d", &major, &minor) != 2 || major != 1) {
+		return 0;
+	}
+	return minor;
+}
+
+Loaded
+load_onnxruntime(enum u_logging_level log_level)
+{
+	Loaded out;
+	std::string tried;
+	void *lib = nullptr;
+	std::string from;
+
+	std::vector<std::string> names = {"libonnxruntime.so.1"};
+#ifdef XRT_ONNXRUNTIME_LIBDIR
+	names.push_back(std::string(XRT_ONNXRUNTIME_LIBDIR) + "/libonnxruntime.so.1");
+#endif
+	names.push_back("libonnxruntime.so");
+
+	for (const std::string &name : names) {
+		lib = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
+		if (lib != nullptr) {
+			from = name;
+			break;
+		}
+		const char *why = dlerror();
+		tried += "\n\t" + name + ": " + (why != nullptr ? why : "not loadable");
+	}
+	if (lib == nullptr) {
+		out.error = "onnxruntime couldn't be loaded, hand tracking is off:" + tried;
+		return out;
+	}
+
+	using GetApiBaseFn = const OrtApiBase *(*)();
+	auto get_base = reinterpret_cast<GetApiBaseFn>(dlsym(lib, "OrtGetApiBase"));
+	const OrtApiBase *base = get_base != nullptr ? get_base() : nullptr;
+	if (base == nullptr) {
+		out.error = "onnxruntime at " + from + " has no OrtGetApiBase, hand tracking is off";
+		return out;
+	}
+
+	const char *version = base->GetVersionString();
+	// The installed library's own API version, at most the one of the headers this was built with (their OrtApi
+	// table has nothing newer).
+	int want = api_version_of(version);
+	if (want <= 0 || want > ORT_API_VERSION) {
+		want = ORT_API_VERSION;
+	}
+	for (int v = want; v >= 1 && out.api == nullptr; v--) {
+		out.api = base->GetApi(v);
+		if (out.api != nullptr) {
+			U_LOG_IFL_I(log_level, "onnxruntime %s loaded (%s), C API version %d", version != nullptr ? version : "?",
+			            from.c_str(), v);
+		}
+	}
+	if (out.api == nullptr) {
+		out.error = "onnxruntime " + std::string(version != nullptr ? version : "?") + " at " + from +
+		            " gave no C API table, hand tracking is off";
+	}
+	// The library stays loaded for the life of the process (sessions and tensors live in it).
+	return out;
+}
+
+const OrtApi *
+get_api(enum u_logging_level log_level)
+{
+	static std::once_flag once;
+	static Loaded loaded;
+	std::call_once(once, [&]() { loaded = load_onnxruntime(log_level); });
+	if (loaded.api == nullptr) {
+		U_LOG_IFL_E(log_level, "%s", loaded.error.c_str());
+		throw Error(loaded.error);
+	}
+	return loaded.api;
+}
+
+} // namespace
 
 OnnxWrapper::OnnxWrapper(enum u_logging_level log_level, std::string path, std::string env_name)
 {
 	this->log_level = log_level;
 
-	this->api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+	this->api = get_api(log_level);
 	OrtSessionOptions *opts = nullptr;
 
 	ORT_SAFE(*this, CreateSessionOptions(&opts));
