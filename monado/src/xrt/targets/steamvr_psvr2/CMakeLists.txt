@@ -92,11 +92,17 @@ option(OVRN_BUNDLE_LIBS "Bundle the SteamVR plugin's non-runtime libraries next 
 set(OVRN_STEAM_RUNTIME "auto" CACHE STRING "Steam runtime files dir for OVRN_BUNDLE_LIBS (auto: newest sniper)")
 if(OVRN_BUNDLE_LIBS)
 	find_package(Python3 REQUIRED COMPONENTS Interpreter)
+	# Hand tracking opens onnxruntime at run time (aux_onnx), so ldd doesn't list it: named here to be bundled too.
+	set(_ovrn_dlopen)
+	if(XRT_HAVE_ONNXRUNTIME AND ONNXRuntime_LIBRARY)
+		get_filename_component(_ovrn_ort_dir "${ONNXRuntime_LIBRARY}" DIRECTORY)
+		list(APPEND _ovrn_dlopen --dlopen "${_ovrn_ort_dir}/libonnxruntime.so.1")
+	endif()
 	add_custom_command(
 		TARGET driver_monado_psvr2
 		POST_BUILD
 		COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_CURRENT_SOURCE_DIR}/bundle_libs.py"
-			$<TARGET_FILE:driver_monado_psvr2> "${OVRN_STEAM_RUNTIME}"
+			$<TARGET_FILE:driver_monado_psvr2> "${OVRN_STEAM_RUNTIME}" ${_ovrn_dlopen}
 		COMMENT "Bundling the SteamVR plugin's libraries for Steam's runtime"
 		VERBATIM
 		)
