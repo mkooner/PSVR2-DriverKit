@@ -20,6 +20,8 @@
 
 #include <stdio.h>
 #include <assert.h>
+#include <stdlib.h>
+#include <string.h>
 
 DEBUG_GET_ONCE_LOG_OPTION(log_level, "U_PACING_APP_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_FLOAT_OPTION(min_app_time_ms, "U_PACING_APP_MIN_TIME_MS", 1.0f)
@@ -66,6 +68,28 @@ DEBUG_GET_ONCE_BOOL_OPTION(align_predicted_display_time_to_app_period,
  * option is enabled.
  */
 #define IMMEDIATE_WAIT_FRAME_RETURN_MARGIN_NS U_TIME_HALF_MS_IN_NS
+
+/*!
+ * How many recent frames the slow-frame estimate looks at (about one second at 90 Hz).
+ *
+ * The averages below (cpu/draw/gpu time) follow the typical frame. An app whose frame time jumps around (an
+ * emulator: Bloodborne in shadPS4, 2026-12-15) then misses the compositor's pick-up whenever a frame is more than
+ * the 2 ms margin slower than its average: 300-500 of 2700 frames per 30 s came a refresh late, about 73 of its
+ * 89 frames a second were shown, and a turn with the stick showed every repeated picture twice (ghosting; head
+ * turns are covered by reprojection, the stick's turn is in the picture). The app is therefore woken early enough
+ * for its slow frames: the SLOW_FRAME_RANK-th slowest of the last SLOW_FRAME_COUNT. A steady app's slow frames
+ * equal its average, so nothing changes for it.
+ */
+#define SLOW_FRAME_COUNT (90)
+
+//! Which slow frame is planned for: the 5th slowest of 90, about the 95th percentile.
+#define SLOW_FRAME_RANK (5)
+
+//! The slow-frame estimate never asks for more than this many display periods (bounds the added latency).
+#define SLOW_FRAME_MAX_PERIODS (2)
+
+//! The per-app pacing line comes this often.
+#define PACING_LOG_PERIOD_NS (U_TIME_1S_IN_NS * 30)
 
 enum u_pa_state
 {
@@ -172,6 +196,27 @@ struct pacing_app
 	} last_input;
 
 	int64_t last_returned_ns;
+
+	//! Recent frames, wake up to GPU done, for the slow-frame estimate (see SLOW_FRAME_COUNT).
+	struct
+	{
+		int64_t frame_ns[SLOW_FRAME_COUNT];
+		uint32_t next;
+		uint32_t count;
+		//! The SLOW_FRAME_RANK-th slowest of the recent frames, 0 until there are enough.
+		int64_t slow_ns;
+	} recent;
+
+	//! Counts for the pacing log line (see PACING_LOG_PERIOD_NS).
+	struct
+	{
+		int64_t window_start_ns;
+		uint32_t frames;
+		uint32_t late;
+		int64_t sum_ns;
+		int64_t max_ns;
+		int64_t planned_sum_ns;
+	} log;
 };
 
 
@@ -269,11 +314,89 @@ total_app_time_ns(const struct pacing_app *pa)
 	int64_t total_ns = pa->app.cpu_time_ns + pa->app.draw_time_ns + pa->app.gpu_time_ns;
 	int64_t min_ns = min_app_time(pa);
 
+	// Plan for the app's slow frames, not its average one (see SLOW_FRAME_COUNT).
+	int64_t slow_ns = pa->recent.slow_ns;
+	int64_t slow_max_ns = display_period(pa) * SLOW_FRAME_MAX_PERIODS;
+	if (slow_max_ns > 0 && slow_ns > slow_max_ns) {
+		slow_ns = slow_max_ns;
+	}
+	if (total_ns < slow_ns) {
+		total_ns = slow_ns;
+	}
+
 	if (total_ns < min_ns) {
 		total_ns = min_ns;
 	}
 
 	return total_ns;
+}
+
+static int
+cmp_int64_desc(const void *a, const void *b)
+{
+	int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+	return (x < y) - (x > y);
+}
+
+static void
+recent_add(struct pacing_app *pa, int64_t frame_ns)
+{
+	pa->recent.frame_ns[pa->recent.next] = frame_ns;
+	pa->recent.next = (pa->recent.next + 1) % SLOW_FRAME_COUNT;
+	if (pa->recent.count < SLOW_FRAME_COUNT) {
+		pa->recent.count++;
+	}
+
+	// Too few frames to tell slow ones from the usual: keep planning on the average.
+	if (pa->recent.count < SLOW_FRAME_COUNT / 2) {
+		pa->recent.slow_ns = 0;
+		return;
+	}
+
+	int64_t sorted[SLOW_FRAME_COUNT];
+	memcpy(sorted, pa->recent.frame_ns, sizeof(int64_t) * pa->recent.count);
+	qsort(sorted, pa->recent.count, sizeof(int64_t), cmp_int64_desc);
+
+	// The same share of slow frames while the window is still filling.
+	uint32_t rank = (SLOW_FRAME_RANK * pa->recent.count + SLOW_FRAME_COUNT - 1) / SLOW_FRAME_COUNT;
+	if (rank < 1) {
+		rank = 1;
+	}
+	pa->recent.slow_ns = sorted[rank - 1];
+}
+
+static void
+pacing_log(struct pacing_app *pa, int64_t now_ns, int64_t frame_ns, int64_t planned_ns, bool late)
+{
+	if (pa->log.window_start_ns == 0) {
+		pa->log.window_start_ns = now_ns;
+	}
+
+	pa->log.frames++;
+	pa->log.late += late ? 1 : 0;
+	pa->log.sum_ns += frame_ns;
+	pa->log.planned_sum_ns += planned_ns;
+	if (frame_ns > pa->log.max_ns) {
+		pa->log.max_ns = frame_ns;
+	}
+
+	int64_t span_ns = now_ns - pa->log.window_start_ns;
+	if (span_ns < PACING_LOG_PERIOD_NS || pa->log.frames == 0) {
+		return;
+	}
+
+	double n = (double)pa->log.frames;
+	U_LOG_I("App pacing (session %" PRIi64 ", %.0f s): frame wake up to GPU done %.1f ms on average, %.1f at most; "
+	        "planned for %.1f ms on average (slow frame now %.1f ms, average-based %.1f); %u of %u frames done later "
+	        "than planned",
+	        pa->session_id, time_ns_to_s(span_ns), time_ns_to_ms_f(pa->log.sum_ns) / n,
+	        time_ns_to_ms_f(pa->log.max_ns), time_ns_to_ms_f(pa->log.planned_sum_ns) / n,
+	        time_ns_to_ms_f(pa->recent.slow_ns),
+	        time_ns_to_ms_f(pa->app.cpu_time_ns + pa->app.draw_time_ns + pa->app.gpu_time_ns), pa->log.late,
+	        pa->log.frames);
+
+	U_ZERO(&pa->log);
+	pa->log.window_start_ns = now_ns;
 }
 
 static int64_t
@@ -665,6 +788,13 @@ pa_mark_gpu_done(struct u_pacing_app *upa, int64_t frame_id, int64_t when_ns)
 	do_iir_filter(&pa->app.cpu_time_ns, IIR_ALPHA_LT, IIR_ALPHA_GT, diff_cpu_ns);
 	do_iir_filter(&pa->app.draw_time_ns, IIR_ALPHA_LT, IIR_ALPHA_GT, diff_draw_ns);
 	do_iir_filter(&pa->app.gpu_time_ns, IIR_ALPHA_LT, IIR_ALPHA_GT, diff_gpu_ns);
+
+	// The whole frame, for the slow-frame estimate, and the log line.
+	int64_t frame_ns = f->when.gpu_done_ns - f->when.wait_woke_ns;
+	if (f->when.wait_woke_ns != 0 && frame_ns > 0) {
+		recent_add(pa, frame_ns);
+		pacing_log(pa, when_ns, frame_ns, f->predicted_frame_time_ns, late);
+	}
 
 	// Write out metrics and tracing data.
 	do_metrics(pa, f, false);
