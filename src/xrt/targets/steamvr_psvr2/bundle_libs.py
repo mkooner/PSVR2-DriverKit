@@ -11,7 +11,10 @@ Without this, SteamVR started normally couldn't load the plugin (libgstapp-1.0.s
 launcher had to run SteamVR outside the container (VALVE_SKIP_RUNTIME_SAFETY), and Steam games, which always run
 inside it, couldn't connect.
 
-Usage: bundle_libs.py <plugin.so> <steam runtime files dir, or auto> [--dry-run]
+Usage: bundle_libs.py <plugin.so> <steam runtime files dir, or auto> [--dry-run] [--dlopen <library path>]...
+       --dlopen: a library the plugin opens at run time (not linked, so ldd doesn't list it), e.g. onnxruntime for hand
+                 tracking: bundled with its own dependencies when it can load here; when it can't (a broken system
+                 package), a note says why and the plugin is bundled without it (hand tracking then logs the reason).
        bundle_libs.py --check-blas      exit 1 and why: Ceres uses FlexiBLAS here and there's no OpenBLAS to bundle
        bundle_libs.py --find-runtime    prints the runtime files dir "auto" uses (exit 1 and where it looked: none)
 "auto" looks in every Steam install (native, Debian, Flatpak, Snap, $STEAM_ROOT) and all their library folders: a user's
@@ -129,15 +132,47 @@ def runtime_libs(files_dir):
     return names
 
 
-def dependencies(path):
+class MissingLibraries(Exception):
+    """Libraries ldd couldn't find: the plugin wouldn't load anywhere, so nothing is bundled."""
+
+
+def fresh_dependencies(plugin, strict=False):
+    """The plugin's dependencies as the system has them now, not the copies an earlier build bundled next to it.
+
+    The plugin's RPATH is $ORIGIN, so ldd on it in place found last build's copies first and they were never replaced:
+    after an onnxruntime update (1.29 -> 1.32, 2026-12-16) the plugin kept the old copy next to it and the build failed
+    with "version `VERS_1.32.0' not found". A copy of the plugin in an empty folder sees only the system.
+    """
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = os.path.join(tmp, os.path.basename(plugin))
+        shutil.copy2(plugin, copy)
+        return dependencies(copy, strict)
+
+
+MANIFEST = ".bundled-libs"
+
+
+def dependencies(path, strict=False):
     out = subprocess.run(["ldd", path], capture_output=True, text=True, check=True).stdout
-    deps = {}
+    deps, missing = {}, []
     for line in out.splitlines():
         parts = line.strip().split()
-        if len(parts) >= 3 and parts[1] == "=>" and parts[2].startswith("/"):
+        # ldd's warnings ("/path/lib.so: /usr/lib/x.so: version `V' not found (required by ...)") start with a path
+        # and a colon: not a dependency. Taken for one, the plugin itself was "bundled" under the name
+        # "driver_monado_psvr2.so:" and the build stopped on FileNotFoundError (2026-12-16, a broken onnxruntime).
+        if parts and parts[0].endswith(":"):
+            if "not found" in line:
+                missing.append(line.strip())
+            continue
+        if len(parts) >= 3 and parts[1] == "=>" and parts[2] == "not":
+            missing.append(f"{parts[0]} not found")
+        elif len(parts) >= 3 and parts[1] == "=>" and parts[2].startswith("/"):
             deps[parts[0]] = parts[2]
         elif parts and parts[0].startswith("/") and "ld-linux" not in parts[0]:
             deps[os.path.basename(parts[0])] = parts[0]
+    if missing and strict:
+        raise MissingLibraries(missing)
     return deps
 
 
@@ -338,6 +373,7 @@ def main():
             return 1
         print(f"Steam runtime: {files_dir}")
     dry = "--dry-run" in sys.argv[3:]
+    dlopened = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if i >= 3 and a == "--dlopen"]
     have = runtime_libs(files_dir)
     if not have:
         print(f"no runtime libraries found under {files_dir}")
@@ -349,7 +385,30 @@ def main():
         print(f"Steam client runtime: {client_dir} (libraries it lacks are bundled too)")
         have = have & client_have
     out_dir = os.path.dirname(os.path.abspath(plugin))
-    deps = dependencies(plugin)
+    try:
+        deps = fresh_dependencies(plugin, strict=True)
+    except MissingLibraries as e:
+        print(f"ERROR: {os.path.basename(plugin)} can't load on this system, a library it needs is missing or the wrong "
+              "version (a system update can do this; Install dependencies, then compile again):")
+        for m in e.args[0]:
+            print(f"  {m}")
+        return 1
+    # Libraries the plugin opens at run time: bundled with their dependencies when they can load on this system.
+    for lib in dlopened:
+        if not os.path.exists(lib):
+            print(f"NOTE: {lib} isn't installed: not bundled")
+            continue
+        try:
+            own = dependencies(lib, strict=True)
+        except MissingLibraries as e:
+            print(f"NOTE: {lib} can't load on this system, so it isn't bundled (in SteamVR the feature that uses it "
+                  "logs why at start); a library it needs is missing or the wrong version:")
+            for m in e.args[0]:
+                print(f"  {m}")
+            continue
+        deps[os.path.basename(lib)] = lib
+        for n, p in own.items():
+            deps.setdefault(n, p)
     bundled, skipped, repathed = [], [], []
     try:
         force, error = replace_flexiblas(os.path.abspath(plugin), deps)
@@ -377,6 +436,14 @@ def main():
             bundled.append(name)
             newer.append(f"{name} ({n} symbols, e.g. {sym})")
     bundled = [b for b in bundled if b != "(plugin)"]
+    # Copies from the last build no longer needed (e.g. an older version's file names) go, so none is ever found first.
+    manifest = os.path.join(out_dir, MANIFEST)
+    if not dry and os.path.exists(manifest):
+        with open(manifest) as f:
+            for old_name in f.read().split():
+                old_path = os.path.join(out_dir, old_name)
+                if old_name not in bundled and os.path.basename(plugin) != old_name and os.path.isfile(old_path):
+                    os.remove(old_path)
     for name in bundled:
         src = deps[name]
         if not dry:
@@ -385,6 +452,9 @@ def main():
                 shutil.copy2(os.path.realpath(src), dst)
             if runpath_to_rpath(dst):
                 repathed.append(name)
+    if not dry:
+        with open(manifest, "w") as f:
+            f.write("\n".join(bundled) + "\n")
     print(f"{len(deps)} dependencies: {len(bundled)} bundled into {out_dir}, {len(deps) - len(bundled) - len(skipped)} "
           f"from Steam's runtime, {len(skipped)} from the system (C runtime, graphics, udev/dbus)")
     if bundled:
