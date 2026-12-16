@@ -22,6 +22,7 @@
 # If successful, the following import target is created.
 #
 # ``ONNXRuntime::ONNXRuntime``
+#  Headers only (and the dynamic loader): the library itself is loaded at run time, see aux_onnx.
 #
 # Cache variables
 # ^^^^^^^^^^^^^^^
@@ -59,22 +60,26 @@ find_path(
     HINTS ${PC_ONNXRuntime_INCLUDE_DIRS})
 
 include(FindPackageHandleStandardArgs)
-find_package_handle_standard_args(
-    ONNXRuntime REQUIRED_VARS ONNXRuntime_INCLUDE_DIR ONNXRuntime_LIBRARY)
+# Only the headers are needed to build: the library is loaded when hand tracking starts (aux_onnx's onnx_wrapper.cpp,
+# dlopen), whatever version is installed then. Linked directly, a build stopped loading after every onnxruntime update
+# (`VERS_1.29.0' not found once 1.32 was installed) and a library that couldn't load (2026-12-16: Arch's 1.32 needs
+# protobuf 37, CachyOS had 36.2) failed the whole build. The library found here only gives the folder to look in first.
+find_package_handle_standard_args(ONNXRuntime REQUIRED_VARS ONNXRuntime_INCLUDE_DIR)
 
 if(ONNXRuntime_FOUND)
     set(ONNXRuntime_INCLUDE_DIRS ${ONNXRuntime_INCLUDE_DIR})
-    set(ONNXRuntime_LIBRARIES "${ONNXRuntime_LIBRARY}")
     if(NOT TARGET ONNXRuntime::ONNXRuntime)
-        add_library(ONNXRuntime::ONNXRuntime UNKNOWN IMPORTED)
+        add_library(ONNXRuntime::ONNXRuntime INTERFACE IMPORTED)
     endif()
     set_target_properties(
         ONNXRuntime::ONNXRuntime PROPERTIES INTERFACE_INCLUDE_DIRECTORIES
                                             "${ONNXRuntime_INCLUDE_DIRS}")
-    set_target_properties(
-        ONNXRuntime::ONNXRuntime
-        PROPERTIES IMPORTED_LINK_INTERFACE_LANGUAGES "C"
-                   IMPORTED_LOCATION "${ONNXRuntime_LIBRARY}")
+    target_link_libraries(ONNXRuntime::ONNXRuntime INTERFACE ${CMAKE_DL_LIBS})
+    if(ONNXRuntime_LIBRARY)
+        get_filename_component(_ort_libdir "${ONNXRuntime_LIBRARY}" DIRECTORY)
+        target_compile_definitions(ONNXRuntime::ONNXRuntime
+                                   INTERFACE "XRT_ONNXRUNTIME_LIBDIR=\"${_ort_libdir}\"")
+    endif()
     mark_as_advanced(ONNXRuntime_INCLUDE_DIRS ONNXRuntime_LIBRARY)
 endif()
 
