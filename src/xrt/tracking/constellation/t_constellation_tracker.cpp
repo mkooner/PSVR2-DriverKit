@@ -96,6 +96,16 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_ms, "T_CONSTELLATION_LOST_M
  * T_CONSTELLATION_LOST_SEARCH_EVERY: see above.
  */
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_max_blob_px, "T_CONSTELLATION_MAX_BLOB_PX", 48)
+/*!
+ * Larger blobs are kept for a camera with a controller this close to it: an LED's blob grows as it comes closer (size x
+ * distance about 4 px m in three recordings, so 48 px at about 8 cm), and in those recordings the LEDs facing a camera
+ * showed up as a blob in 97.7% of the cases at 10 cm, 72% at 8 cm and 20% at 6 cm, as the 48 px limit predicts; from 12
+ * to 40 cm 93-100%. Sun patches, what the limit is for, aren't that near a held controller.
+ */
+#define CT_NEAR_BLOB_DEVICE_M 0.15
+#define CT_NEAR_MAX_BLOB_PX 160
+//! A controller's last pose is good for the check above this long.
+#define CT_NEAR_BLOB_POSE_NS (U_TIME_1MS_IN_NS * 300)
 //! Above this rotation rate (deg/s), the fast path skips blob recovery and wipes the blob associations.
 DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_blob_recovery_max_dps, "T_CONSTELLATION_BLOB_RECOVERY_MAX_DPS", 360.0f)
 /*!
@@ -188,9 +198,11 @@ diag_maybe_report(ConstellationTracker *tracker)
 	const uint64_t blobs = g.blobs.exchange(0, std::memory_order_relaxed);
 	CT_INFO(tracker,
 	        "Tracker report (%.0fs): %" PRIu64 " observations, %.1f blobs each (max %" PRIu64 "), dropped %" PRIu64
-	        " fast / %" PRIu64 " slow samples",
+	        " fast / %" PRIu64 " slow samples; blobs over the size limit: %" PRIu64 " left out, %" PRIu64
+	        " kept (a controller close to that camera)",
 	        secs, obs, obs > 0 ? (double)blobs / (double)obs : 0.0, g.max_blobs.exchange(0, std::memory_order_relaxed),
-	        g.fast_drops.exchange(0, std::memory_order_relaxed), g.slow_drops.exchange(0, std::memory_order_relaxed));
+	        g.fast_drops.exchange(0, std::memory_order_relaxed), g.slow_drops.exchange(0, std::memory_order_relaxed),
+	        g.big_dropped.exchange(0, std::memory_order_relaxed), g.big_kept.exchange(0, std::memory_order_relaxed));
 	const int n = std::min<int>((int)tracker->next_device_id, TrackerDiag::kDevices);
 	for (int i = 0; i < n; i++) {
 		TrackerDiag::Dev &d = g.dev[i];
@@ -5012,6 +5024,28 @@ constellation_tracker_camera_fast_thread(void *ptr)
 	return NULL;
 }
 
+//! Whether a controller's last pose (CT_NEAR_BLOB_POSE_NS at most before @p ts) is within CT_NEAR_BLOB_DEVICE_M of the camera.
+static bool
+camera_has_device_near(ConstellationTracker *tracker, Camera *camera, timepoint_ns ts)
+{
+	const std::optional<xrt_pose> cam = camera->getWorldPose(ts);
+	if (!cam.has_value()) {
+		return false;
+	}
+	std::shared_lock devices_lock(tracker->device_lock);
+	for (const std::unique_ptr<Device> &device : tracker->devices) {
+		std::lock_guard<os::Mutex> lock(device->data_lock);
+		const auto &last = device->locked_data.last_known_pose;
+		if (!last.has_value() || ts - last->timestamp_ns > (int64_t)CT_NEAR_BLOB_POSE_NS) {
+			continue;
+		}
+		if (m_vec3_len(m_vec3_sub(last->Txr_world_device.position, cam->position)) < CT_NEAR_BLOB_DEVICE_M) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void
 constellation_tracker_camera_push_blobs(t_blob_sink *tbs, t_blob_observation *tbo)
 {
@@ -5046,10 +5080,21 @@ constellation_tracker_camera_push_blobs(t_blob_sink *tbs, t_blob_observation *tb
 	const int64_t max_blob_px = debug_get_num_option_constellation_tracker_max_blob_px();
 	if (max_blob_px > 0 && tbo->num_blobs > 0) {
 		kept_blobs.reserve(tbo->num_blobs);
+		// Only with a blob over the limit: is a controller close to this camera (CT_NEAR_BLOB_DEVICE_M)?
+		int near = -1;
 		for (uint32_t i = 0; i < tbo->num_blobs; i++) {
 			const t_blob &b = tbo->blobs[i];
-			if (std::max(b.size.x, b.size.y) <= (float)max_blob_px) {
+			const float size = std::max(b.size.x, b.size.y);
+			if (size > (float)max_blob_px && near < 0) {
+				near = camera_has_device_near(tracker, camera, tbo->timestamp_ns) ? 1 : 0;
+			}
+			if (size <= (float)max_blob_px || (near == 1 && size <= (float)CT_NEAR_MAX_BLOB_PX)) {
 				kept_blobs.push_back(b);
+				if (size > (float)max_blob_px) {
+					tracker->diag.big_kept.fetch_add(1, std::memory_order_relaxed);
+				}
+			} else {
+				tracker->diag.big_dropped.fetch_add(1, std::memory_order_relaxed);
 			}
 		}
 		if (kept_blobs.size() != tbo->num_blobs) {
