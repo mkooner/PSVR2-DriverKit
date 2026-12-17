@@ -160,6 +160,19 @@ constexpr double kMinApartM = 0.06;
  * 8 -> 4 of 563, with nothing hidden 5 of 15231 pictures fewer. A larger kMinApartM instead (10 cm) made all of it worse.
  */
 constexpr double kNearOtherM = 0.20, kNearOtherSeen = 0.5, kLostS = 0.05;
+/*!
+ * Only where it could be: a blob is one of another device's LEDs only if its ray passes within that device's LED reach
+ * (plus this) of its centre. Until 2026-12-17 the rule above held for any blobs, so a controller held next to the other
+ * one with a few LEDs showing was turned down on blobs that couldn't be the other's: replays with the true pose known
+ * and 2 or 3 of its LEDs left, the right pose found and then turned down for it in 8 to 13% of the pictures (the other
+ * controller 5 to 10 cm away in most). With stray lights in its outline it still holds (they could be what it matched).
+ *
+ * Right within 3 cm, before and with it: 2 LEDs in one camera 51.6 -> 56.4%, 3 LEDs 72.6 -> 76.8, 2 LEDs in two cameras
+ * 38.5 -> 43.4, 3 LEDs 62.2 -> 69.7; over 5 cm off the same or less. Both controllers hidden and back a few LEDs at a
+ * time: wrong pictures 186 -> 180 of 64000. Groups of stray lights and 3 LEDs, six arrangements: 323 -> 166 wrong
+ * pictures.
+ */
+constexpr double kOtherReachMarginM = 0.02;
 constexpr int kNearOtherExposures = 10;
 /*!
  * Farthest a held controller can be from the headset (the middle of its cameras), as FARTHEST_HELD_POSE_M for the
@@ -350,6 +363,7 @@ private:
 	bool have_last = false;
 	int probation = 0; //!< Exposures left in which a pose it was started from has to prove itself.
 	int trace_id = -1; //!< The device in the replay diagnostics (TraceFiles).
+	double led_reach = 0; //!< The farthest LED from the device's centre (m).
 	ProposeStats last_propose; //!< This exposure's propose() figures, for the trace.
 	int since_lost = 0; //!< Exposures it was found in since it was started or last lost.
 	StrayNote note;     //!< The last update()'s, under work.
@@ -842,6 +856,10 @@ public:
 	{
 		std::lock_guard<std::mutex> g(work);
 		leds = std::move(l);
+		led_reach = 0;
+		for (const Led &led : leds) {
+			led_reach = std::max(led_reach, led.position.norm());
+		}
 	}
 
 	//! Set once, before any other use.
@@ -974,6 +992,26 @@ public:
 	}
 
 private:
+	//! Whether a blob it matched could be another device's LED (its ray within reach of that centre), or stray lights are
+	//! in its outline (see kOtherReachMarginM).
+	bool
+	could_be_other(const std::vector<View> &views, const Hypothesis &h, const Vector3d &other) const
+	{
+		if (h.stray > 0) {
+			return true;
+		}
+		for (const Match &m : h.m) {
+			const View &view = views[m.view];
+			const Vector3d dir = view.R * view.rays[m.blob];
+			const Vector3d to = other - view.p;
+			const double along = to.dot(dir);
+			if (along > 0 && (to - along * dir).norm() < led_reach + kOtherReachMarginM) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	//! One line of the replay diagnostics (TraceFiles): the stages of this exposure's search, and the truth's.
 	void
 	trace(int64_t ts,
@@ -1108,7 +1146,7 @@ private:
 			for (const Vector3d &o : others) {
 				const double apart = (h.p - o).norm();
 				if (apart < kMinApartM || (unsure && apart < kNearOtherM &&
-				                           (double)h.m.size() < kNearOtherSeen * h.expected))) {
+				                           (double)h.m.size() < kNearOtherSeen * h.expected && could_be_other(views, h, o))) {
 					h.score = -1e17;
 				}
 			}
