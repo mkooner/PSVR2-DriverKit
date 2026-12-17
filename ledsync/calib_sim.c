@@ -80,6 +80,7 @@ struct sim_trace_row
 static struct sim_trace_row *g_trace;
 static size_t g_trace_n, g_trace_at;
 static long g_real[1][4]; // SIM_VIS_TRACE, what losscheck/realdark.py measures: 8+ LEDs to see, 2 or fewer there
+static long g_real_hand[2][2]; // by controller: pictures with 8+ LEDs to see, 2 or fewer there
 static long g_real_run[2], g_real_hist[3][25];
 static long g_tag_view[16], g_tag_dark[16], g_tag_long[16], g_tag_run[2];
 static uint32_t g_last_moves = UINT32_MAX;
@@ -530,6 +531,8 @@ main(int argc, char **argv)
 							       (int)c[i].r.count_calib.hold_sub, (int)c[i].on_mode, c[i].offset_ns / 1e3);
 						g_real[0][0]++;
 						g_real[0][1] += d;
+						g_real_hand[i][0]++;
+						g_real_hand[i][1] += d;
 						g_real[0][2] += g_real_run[i] == 3;
 						g_real[0][3] += g_real_run[i] == 12;
 					} else {
@@ -883,6 +886,7 @@ main(int argc, char **argv)
 		       (double)g_view_long / ((double)(g_view_frames > 0 ? g_view_frames : 1) * FRAME_NS / 60e9));
 		if (g_trace_n > 0) {
 			printf("REAL %ld %ld %ld %ld\n", g_real[0][0], g_real[0][1], g_real[0][2], g_real[0][3]);
+			printf("HAND %ld %ld %ld %ld\n", g_real_hand[0][0], g_real_hand[0][1], g_real_hand[1][0], g_real_hand[1][1]);
 			for (int w = 0; w < 3; w++) {
 				printf("HIST %d", w);
 				for (int n = 1; n < 25; n++)
