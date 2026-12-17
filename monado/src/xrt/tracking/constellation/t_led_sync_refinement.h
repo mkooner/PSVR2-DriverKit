@@ -457,6 +457,10 @@ struct t_led_sync_refinement
 		//! Nudge check: brightness of this device's matched LEDs from the tracker, per side.
 		bool hold_measuring;
 		uint64_t hold_meas_from_seq;
+		//! How many exposures late the tracker's samples came since the last check, at most, plus one (0: none came).
+		uint32_t hold_late_seen;
+		//! The same when this check started: without a sample for that long and a little, its LEDs are dark.
+		uint32_t hold_late;
 		timepoint_ns hold_meas_start_ns;
 		double hold_bright_sum;
 		uint32_t hold_bright_n;

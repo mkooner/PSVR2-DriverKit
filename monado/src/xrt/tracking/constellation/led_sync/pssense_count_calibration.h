@@ -1455,6 +1455,18 @@ handle_count_hold_edges(struct t_led_sync_refinement *refinement)
 //! Samples per side, or how long to collect them (about one latch).
 #define COUNT_HOLD_NUDGE_SAMPLES 6
 #define COUNT_HOLD_NUDGE_WINDOW_NS (U_TIME_1MS_IN_NS * 250)
+/*!
+ * A side without any sample this many exposures after the latest the tracker's samples usually come has its LEDs dark:
+ * the check goes on at once. It used to wait COUNT_HOLD_NUDGE_WINDOW_NS for samples that can't come, so each such
+ * check, and the one a second later that confirms it, took a controller in plain view from the tracker for 0.32 s
+ * (a 2 minute session of 2026-12-17: six of those).
+ *
+ * calib_sim with the movements of three recordings: blackouts of 18 to 23 exposures 0.61-0.97 -> 0.08-0.16 a minute,
+ * dark in view no higher in any of five cases (samples 0, 1 or 3 exposures later, 0 to 0.5 tracker misses/s). The
+ * samples' own delay has to be in it: after a fixed 4 exposures, samples 2 late read as dark LEDs (dark in view 1.2 ->
+ * 6.5%). 2 took misses for dark LEDs, 5 to 8 were no better.
+ */
+#define COUNT_HOLD_NUDGE_DARK_EXPOSURES 4
 //! A nudge reading with one side unmatched is checked again this much later (see handle_count_hold_nudge).
 #ifndef COUNT_HOLD_EMPTY_RETRY_NS
 #define COUNT_HOLD_EMPTY_RETRY_NS (U_TIME_1S_IN_NS)
@@ -1468,6 +1480,10 @@ count_hold_push_sample(struct t_led_sync_refinement *refinement, const struct t_
 		// Lost recovery: the tracker matching the LEDs at the offset under test (see handle_count_hold_recover).
 		count_calib_push_sample(refinement, sample);
 		return;
+	}
+	if (refinement->last_exposure_sequence_id >= sample->sequence_id) {
+		const uint64_t late = refinement->last_exposure_sequence_id - sample->sequence_id + 1;
+		cc->hold_late_seen = MAX(cc->hold_late_seen, (uint32_t)MIN(late, 100));
 	}
 	if (!cc->hold_measuring || sample->sequence_id < cc->hold_meas_from_seq) {
 		return;
@@ -1491,6 +1507,8 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 		    (bt_trigger && since_probe_ns >= COUNT_HOLD_BT_VERIFY_NS)) {
 			cc->hold_sub = 1;
 			cc->hold_measuring = false;
+			cc->hold_late = unseen ? 0 : cc->hold_late_seen;
+			cc->hold_late_seen = 0;
 			count_calib_set_offset(refinement, cc->hold_centre_ns - COUNT_HOLD_NUDGE_NS);
 		}
 		return;
@@ -1505,7 +1523,11 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 		cc->hold_bright_n = 0;
 		return;
 	}
-	if (cc->hold_bright_n < COUNT_HOLD_NUDGE_SAMPLES && now_ns - cc->hold_meas_start_ns < COUNT_HOLD_NUDGE_WINDOW_NS) {
+	const bool dark = cc->hold_late > 0 && cc->hold_bright_n == 0 &&
+	                  refinement->last_exposure_sequence_id >=
+	                      cc->hold_meas_from_seq + cc->hold_late - 1 + COUNT_HOLD_NUDGE_DARK_EXPOSURES;
+	if (!dark && cc->hold_bright_n < COUNT_HOLD_NUDGE_SAMPLES &&
+	    now_ns - cc->hold_meas_start_ns < COUNT_HOLD_NUDGE_WINDOW_NS) {
 		return;
 	}
 	float mean = cc->hold_bright_n > 0 ? (float)(cc->hold_bright_sum / cc->hold_bright_n) : 0.0f;
