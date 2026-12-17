@@ -61,6 +61,11 @@ static double g_flip_s = 0;
 static double g_drift = 15e-6;
 static double g_ambient_level = 2.0;
 static double g_miss_rate = 0.0;
+static int g_tracker_late = 0;
+static long g_view_frames, g_view_dark, g_view_run, g_view_blackouts, g_moves, g_reversed;
+static long g_dark_why[4], g_blackout_why[4], g_view_long;
+static uint32_t g_last_moves = UINT32_MAX;
+static double g_last_centre, g_last_step;
 static bool g_drift_no_bt = false;
 // SIM_BREAKDOWN=1: time in each count calibration state until the first hold, per controller (ms, summed over runs).
 static double g_state_ms[2][16];
@@ -123,6 +128,12 @@ struct sim_ctrl
 	int pending_match;
 	uint64_t pending_seq;
 	double pending_bright;
+	struct
+	{
+		int match;
+		uint64_t seq;
+		double bright;
+	} late[8];
 	double bt_ns; // the driver's host -> controller offset estimate (true part)
 	bool acquired;  // SIM_ACQUIRE_S: the tracker has found this controller
 	int dark_frames; // frames in a row without enough LEDs in the pictures
@@ -186,6 +197,8 @@ main(int argc, char **argv)
 	g_ambient_walk = getenv("SIM_AMBIENT_WALK") != NULL;
 	if (getenv("SIM_MISS_RATE"))
 		g_miss_rate = atof(getenv("SIM_MISS_RATE"));
+	if (getenv("SIM_TRACKER_LATE"))
+		g_tracker_late = atoi(getenv("SIM_TRACKER_LATE"));
 	if (getenv("SIM_AMBIENT_LEVEL"))
 		g_ambient_level = atof(getenv("SIM_AMBIENT_LEVEL"));
 	g_tracker = getenv("SIM_TRACKER") != NULL;
@@ -418,6 +431,16 @@ main(int argc, char **argv)
 				t_led_sync_push_timing_event(&s->r, &te.camera_exposure_start);
 				if (g_tracker) {
 					// Last frame's tracker result arrives now.
+					// SIM_TRACKER_LATE=<n>: n frames later still (the model over all cameras waits for the last one).
+					if (g_tracker_late > 0) {
+						const int at = (int)(ev.sequence_id % 8), from = (int)((ev.sequence_id + 8 - g_tracker_late) % 8);
+						s->late[at].match = s->pending_match;
+						s->late[at].seq = s->pending_seq;
+						s->late[at].bright = s->pending_bright;
+						s->pending_match = s->late[from].match;
+						s->pending_seq = s->late[from].seq;
+						s->pending_bright = s->late[from].bright;
+					}
 					if (s->pending_match > 0) {
 						struct t_constellation_tracker_sample smp2 = {0};
 						smp2.sequence_id = s->pending_seq;
@@ -504,6 +527,43 @@ main(int argc, char **argv)
 				prev_phase = ph;
 				ev_frames++;
 				ev_tracked += vis[0] >= 4;
+				/*
+				 * In view with its LEDs not in the pictures: what the LED timing itself costs, apart from the controller
+				 * being hidden. A run of 3 pictures or more is one blackout. And the held centre's moves, with those
+				 * straight back after the one before (hunting between the window's edges).
+				 */
+				if (c[0].visible) {
+					g_view_frames++;
+					g_view_dark += vis[0] < 4;
+					// What the hold was doing then: the timing check, the search after a loss, calibrating, or neither.
+					if (vis[0] < 4) {
+						const int why = ph != T_LED_SYNC_PHASE_COUNT_HOLD         ? 2
+						                : c[0].r.count_calib.rec_active           ? 1
+						                : c[0].r.count_calib.hold_sub != 0        ? 0
+						                                                          : 3;
+						g_dark_why[why]++;
+						if (g_view_run == 2) {
+							g_blackout_why[why]++;
+						}
+					}
+					g_view_run = vis[0] < 4 ? g_view_run + 1 : 0;
+					g_view_blackouts += g_view_run == 3;
+					g_view_long += g_view_run == 12; // 0.2 s: about when the tracker counts it as lost
+				} else {
+					g_view_run = 0;
+				}
+				{
+					const uint32_t moves = c[0].r.count_calib.hold_corrections;
+					const double at = (double)c[0].r.count_calib.hold_centre_ns;
+					if (moves != g_last_moves && g_last_moves != UINT32_MAX && moves > g_last_moves) {
+						const double step = at - g_last_centre;
+						g_moves++;
+						g_reversed += g_last_step != 0 && step * g_last_step < 0;
+						g_last_step = step;
+					}
+					g_last_moves = moves;
+					g_last_centre = at;
+				}
 				{
 					bool trk = vis[0] >= 4 && (acquire_s <= 0 || c[0].acquired);
 					ev_gaps += trk && dark_run >= 3;
@@ -681,6 +741,18 @@ main(int argc, char **argv)
 		       ev_probes / (sh_runs * ev_for_ns / 60e9), ev_gaps / (sh_runs * ev_for_ns / 60e9), (double)ev_losses / sh_runs);
 		printf("  longest blackout of the left controller after the shift: mean %.2fs worst %.2fs\n",
 		       sh_dark_sum / sh_dark_runs, sh_dark_worst);
+		printf("  in view with the LEDs dark: %.2f%% of the pictures, %.2f blackouts/min (3 pictures or more); centre moves "
+		       "%.2f/min, %ld of %ld straight back\n",
+		       100.0 * (double)g_view_dark / (double)(g_view_frames > 0 ? g_view_frames : 1),
+		       (double)g_view_blackouts / ((double)(g_view_frames > 0 ? g_view_frames : 1) * FRAME_NS / 60e9),
+		       (double)g_moves / ((double)(g_view_frames > 0 ? g_view_frames : 1) * FRAME_NS / 60e9), g_reversed, g_moves);
+		printf("  blackouts in view of 0.2 s or more: %.3f/min\n",
+		       (double)g_view_long / ((double)(g_view_frames > 0 ? g_view_frames : 1) * FRAME_NS / 60e9));
+		printf("  dark while (pictures / blackouts): timing check %ld / %ld, search after a loss %ld / %ld, calibrating %ld / %ld, "
+		       "otherwise %ld / %ld\n",
+		       g_dark_why[0], g_blackout_why[0], g_dark_why[1], g_blackout_why[1], g_dark_why[2], g_blackout_why[2],
+		       g_dark_why[3], g_blackout_why[3]);
+
 	}
 	if (outage_for > 0) {
 		printf("left out of view %.0fs after holding: tracked again after mean %.2fs worst %.2fs (%d runs), "
