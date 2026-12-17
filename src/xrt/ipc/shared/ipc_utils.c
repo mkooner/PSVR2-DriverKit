@@ -15,6 +15,12 @@
 #include "util/u_windows.h"
 #endif
 
+#if defined(XRT_OS_LINUX) && !defined(XRT_OS_ANDROID)
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#endif
+
 
 /*
  *
@@ -34,5 +40,21 @@ void
 _a_function_to_not_create_an_empty_compile_unit(void)
 {
 	// To avoid warnings.
+}
+#endif
+
+#if defined(XRT_OS_LINUX) && !defined(XRT_OS_ANDROID)
+size_t
+ipc_abstract_socket_address(const char *socket_filename, struct sockaddr_un *out_addr)
+{
+	memset(out_addr, 0, sizeof(*out_addr));
+	out_addr->sun_family = AF_UNIX;
+	// sun_path[0] stays 0: an abstract name, the rest of the address (not NUL terminated) is the name.
+	const int n = snprintf(out_addr->sun_path + 1, sizeof(out_addr->sun_path) - 1, "%s-%u", socket_filename,
+	                       (unsigned)getuid());
+	if (n <= 0 || (size_t)n >= sizeof(out_addr->sun_path) - 1) {
+		return 0;
+	}
+	return offsetof(struct sockaddr_un, sun_path) + 1 + (size_t)n;
 }
 #endif

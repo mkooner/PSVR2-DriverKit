@@ -267,6 +267,21 @@ ipc_client_socket_connect(struct ipc_connection *ipc_c, const struct ipc_client_
 	u_truncate_snprintf(addr.sun_path, dst_size, "%s", sock_file);
 
 	ret = connect(socket, (struct sockaddr *)&addr, sizeof(addr));
+#ifdef XRT_OS_LINUX
+	if (ret < 0 && (errno == ENOENT || errno == ECONNREFUSED || errno == EACCES)) {
+		// The file isn't there (an app in a container): the service's abstract socket, see ipc_abstract_socket_address.
+		const int file_errno = errno;
+		struct sockaddr_un abstract_addr;
+		const size_t len = ipc_abstract_socket_address(icci->socket_filename, &abstract_addr);
+		if (len > 0 && connect(socket, (struct sockaddr *)&abstract_addr, (socklen_t)len) == 0) {
+			IPC_INFO(ipc_c, "Connected through the service's abstract socket (%s: %s)", sock_file,
+			         strerror(file_errno));
+			ret = 0;
+		} else {
+			errno = file_errno;
+		}
+	}
+#endif
 	if (ret < 0) {
 		IPC_ERROR(ipc_c, "Failed to connect to socket %s: %s!", sock_file, strerror(errno));
 		close(socket);

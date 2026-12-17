@@ -25,6 +25,7 @@
 #include "util/u_truncate_printf.h"
 
 #include "shared/ipc_shmem.h"
+#include "shared/ipc_utils.h"
 #include "server/ipc_server.h"
 
 #include <stdlib.h>
@@ -38,6 +39,7 @@
 #include <sys/epoll.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <string.h>
 #include <stdio.h>
 #include <string.h>
 #include <signal.h>
@@ -180,6 +182,33 @@ init_listen_socket(struct ipc_server_mainloop *ml, const char *socket_filename)
 	return fd;
 }
 
+/*!
+ * The abstract socket next to the socket file (see ipc_abstract_socket_address). Without it the service runs as before:
+ * a failure is only logged.
+ */
+static void
+init_abstract_socket(struct ipc_server_mainloop *ml, const char *socket_filename)
+{
+	ml->abstract_socket = -1;
+	struct sockaddr_un addr;
+	const size_t len = ipc_abstract_socket_address(socket_filename, &addr);
+	if (len == 0) {
+		return;
+	}
+	int fd = socket(PF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0) {
+		return;
+	}
+	if (bind(fd, (struct sockaddr *)&addr, (socklen_t)len) < 0 || listen(fd, IPC_MAX_CLIENTS) < 0) {
+		U_LOG_W("No abstract socket @%s (%s): containers without the socket file can't connect", addr.sun_path + 1,
+		        strerror(errno));
+		close(fd);
+		return;
+	}
+	U_LOG_I("Also listening on abstract socket @%s (for apps in containers such as Proton's)", addr.sun_path + 1);
+	ml->abstract_socket = fd;
+}
+
 static volatile sig_atomic_t got_shutdown_signal = 0;
 
 static void
@@ -234,6 +263,16 @@ init_epoll(struct ipc_server_mainloop *ml, bool no_stdin)
 		return ret;
 	}
 
+	if (ml->abstract_socket >= 0) {
+		ev.events = EPOLLIN;
+		ev.data.fd = ml->abstract_socket;
+		if (epoll_ctl(ml->epoll_fd, EPOLL_CTL_ADD, ml->abstract_socket, &ev) < 0) {
+			U_LOG_W("epoll_ctl(abstract_socket) failed, not listening on it");
+			close(ml->abstract_socket);
+			ml->abstract_socket = -1;
+		}
+	}
+
 	return 0;
 }
 
@@ -249,6 +288,24 @@ handle_listen(struct ipc_server *vs, struct ipc_server_mainloop *ml)
 
 	// Call into the generic client connected handling code.
 	ipc_server_handle_client_connected(vs, ret);
+}
+
+//! A client on the abstract socket: only the user running the service, as the socket file's permissions allow.
+static void
+handle_listen_abstract(struct ipc_server *vs, struct ipc_server_mainloop *ml)
+{
+	int fd = accept4(ml->abstract_socket, NULL, NULL, SOCK_CLOEXEC);
+	if (fd < 0) {
+		return;
+	}
+	struct ucred cred = {0};
+	socklen_t len = sizeof(cred);
+	if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) < 0 || cred.uid != getuid()) {
+		U_LOG_W("Refused a client of user %u on the abstract socket", (unsigned)cred.uid);
+		close(fd);
+		return;
+	}
+	ipc_server_handle_client_connected(vs, fd);
 }
 
 #define NUM_POLL_EVENTS 8
@@ -294,6 +351,8 @@ ipc_server_mainloop_poll(struct ipc_server *vs, struct ipc_server_mainloop *ml)
 		// Somebody new at the door.
 		if (events[i].data.fd == ml->listen_socket) {
 			handle_listen(vs, ml);
+		} else if (ml->abstract_socket >= 0 && events[i].data.fd == ml->abstract_socket) {
+			handle_listen_abstract(vs, ml);
 		}
 	}
 }
@@ -303,11 +362,14 @@ ipc_server_mainloop_init(struct ipc_server_mainloop *ml, const char *socket_file
 {
 	IPC_TRACE_MARKER();
 
+	ml->abstract_socket = -1; // before anything can fail: deinit closes it if set
+
 	int ret = init_listen_socket(ml, socket_filename);
 	if (ret < 0) {
 		ipc_server_mainloop_deinit(ml);
 		return ret;
 	}
+	init_abstract_socket(ml, socket_filename);
 
 	install_signal_handlers();
 
@@ -326,6 +388,10 @@ ipc_server_mainloop_deinit(struct ipc_server_mainloop *ml)
 
 	if (ml == NULL) {
 		return;
+	}
+	if (ml->abstract_socket >= 0) {
+		close(ml->abstract_socket);
+		ml->abstract_socket = -1;
 	}
 	if (ml->listen_socket > 0) {
 		// Close socket on exit
