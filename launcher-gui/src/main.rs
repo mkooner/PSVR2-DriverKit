@@ -528,6 +528,79 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
     fs::write(&path, text).map_err(|e| e.to_string())
 }
 
+/*
+ * The active OpenXR runtime while DriverKit's monado-service runs.
+ */
+
+/// The system's active OpenXR runtime for this user ($XDG_CONFIG_HOME/openxr/1/active_runtime.json).
+fn openxr_active_file() -> PathBuf {
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
+    base.join("openxr/1/active_runtime.json")
+}
+
+/// What the active runtime was before monado-service took it: "link <target>", "file" (its contents follow on the next
+/// lines) or "none".
+fn openxr_saved_file() -> PathBuf {
+    config_dir().join("active_runtime.before-monado")
+}
+
+/// Makes @p manifest the active OpenXR runtime, keeping what was there to put back (openxr_give_back): OpenXR games then
+/// find monado-service without XR_RUNTIME_JSON, from Steam too. Kept once: a second start doesn't overwrite it.
+fn openxr_take(active: &Path, saved: &Path, manifest: &Path) -> Result<(), String> {
+    if fs::read_link(active).ok().as_deref() == Some(manifest) {
+        return Ok(());
+    }
+    if !saved.exists() {
+        let what = match fs::read_link(active) {
+            Ok(t) => format!("link {}\n", t.display()),
+            Err(_) => match fs::read_to_string(active) {
+                Ok(text) => format!("file\n{text}"),
+                Err(_) => "none\n".to_string(),
+            },
+        };
+        if let Some(dir) = saved.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        fs::write(saved, what).map_err(|e| format!("{}: {e}", saved.display()))?;
+    }
+    if let Some(dir) = active.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = active.with_extension("json.driverkit");
+    let _ = fs::remove_file(&tmp);
+    std::os::unix::fs::symlink(manifest, &tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    fs::rename(&tmp, active).map_err(|e| format!("{}: {e}", active.display()))
+}
+
+/// Puts back the active OpenXR runtime openxr_take kept, if it is still ours (@p manifest): changed since (SteamVR's
+/// own "set as OpenXR runtime"), it is left as it is. True if something was put back.
+fn openxr_give_back(active: &Path, saved: &Path, manifest: &Path) -> Result<bool, String> {
+    let Ok(what) = fs::read_to_string(saved) else {
+        return Ok(false);
+    };
+    let ours = fs::read_link(active).ok().as_deref() == Some(manifest);
+    let mut restored = false;
+    if ours {
+        let (head, rest) = what.split_once('\n').unwrap_or((what.as_str(), ""));
+        let tmp = active.with_extension("json.driverkit");
+        let _ = fs::remove_file(&tmp);
+        if let Some(target) = head.strip_prefix("link ") {
+            std::os::unix::fs::symlink(target, &tmp).map_err(|e| e.to_string())?;
+            fs::rename(&tmp, active).map_err(|e| e.to_string())?;
+        } else if head == "file" {
+            fs::write(&tmp, rest).map_err(|e| e.to_string())?;
+            fs::rename(&tmp, active).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_file(active).map_err(|e| e.to_string())?;
+        }
+        restored = true;
+    }
+    fs::remove_file(saved).map_err(|e| e.to_string())?;
+    Ok(restored)
+}
+
 /// The headset modes into the settings the SteamVR driver is started with (driver-settings.env, kept from DriverKit's
 /// last SteamVR start, see launch-steamvr.sh): a start from Steam alone then has what was picked since.
 fn write_kept_modes(file: &Path, cfg: &Config) -> Result<(), String> {
@@ -795,6 +868,47 @@ mod compile_tests {
         let on = |t: Target| all.iter().find(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == t).unwrap().enabled;
         assert!(on(Target::SteamVR) && !on(Target::Monado));
         assert!(Config::default().compile_hand_tracking);
+    }
+
+    /// monado-service's turn as the active OpenXR runtime: SteamVR's link, a file, or none before; put back unless
+    /// changed meanwhile; a second start keeps the first state.
+    #[test]
+    fn openxr_runtime_while_monado_runs() {
+        let dir = std::env::temp_dir().join(format!("dk-openxr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (active, saved) = (dir.join("openxr/1/active_runtime.json"), dir.join("dk/active_runtime.before-monado"));
+        let (monado, steamvr) = (dir.join("build/openxr_monado-dev.json"), dir.join("SteamVR/steamxr_linux64.json"));
+        fs::create_dir_all(active.parent().unwrap()).unwrap();
+        let link = |p: &Path| fs::read_link(p).ok();
+        // SteamVR's link, as SteamVR sets it.
+        std::os::unix::fs::symlink(&steamvr, &active).unwrap();
+        openxr_take(&active, &saved, &monado).unwrap();
+        assert_eq!(link(&active), Some(monado.clone()));
+        openxr_take(&active, &saved, &monado).unwrap(); // started again: keeps what was there first
+        assert_eq!(openxr_give_back(&active, &saved, &monado), Ok(true));
+        assert_eq!(link(&active), Some(steamvr.clone()));
+        assert!(!saved.exists());
+        assert_eq!(openxr_give_back(&active, &saved, &monado), Ok(false)); // nothing kept: nothing done
+        // A plain file.
+        fs::remove_file(&active).unwrap();
+        fs::write(&active, "{\"runtime\":{}}\n").unwrap();
+        openxr_take(&active, &saved, &monado).unwrap();
+        assert_eq!(openxr_give_back(&active, &saved, &monado), Ok(true));
+        assert_eq!((link(&active), fs::read_to_string(&active).unwrap()), (None, "{\"runtime\":{}}\n".to_string()));
+        // None at all.
+        fs::remove_file(&active).unwrap();
+        openxr_take(&active, &saved, &monado).unwrap();
+        assert_eq!(openxr_give_back(&active, &saved, &monado), Ok(true));
+        assert!(fs::symlink_metadata(&active).is_err());
+        // Changed meanwhile (SteamVR set itself again): left as it is.
+        std::os::unix::fs::symlink(&steamvr, &active).unwrap();
+        openxr_take(&active, &saved, &monado).unwrap();
+        fs::remove_file(&active).unwrap();
+        std::os::unix::fs::symlink(dir.join("other.json"), &active).unwrap();
+        assert_eq!(openxr_give_back(&active, &saved, &monado), Ok(false));
+        assert_eq!(link(&active), Some(dir.join("other.json")));
+        assert!(!saved.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The controller tracking switches are for testing, not in the settings: nothing is sent, the drivers' defaults
@@ -1388,8 +1502,13 @@ impl Launcher {
                 thread::sleep(Duration::from_secs(1));
             }
         });
+        let cfg = load_config();
+        // DriverKit ended (or crashed) with its monado-service the active OpenXR runtime: put it back.
+        if !process_running("monado-service") {
+            let _ = openxr_give_back(&openxr_active_file(), &openxr_saved_file(), &cfg.manifest());
+        }
         Launcher {
-            cfg: load_config(),
+            cfg,
             tab: Tab::Launcher,
             status,
             steamvr: None,
@@ -1734,6 +1853,10 @@ impl Launcher {
                 // monado-service quits when its stdin closes: keep it open for as long as it runs.
                 let stdin = c.stdin.take().expect("piped stdin");
                 self.service = Some((c, stdin));
+                // OpenXR games find it without XR_RUNTIME_JSON while it runs (put back when it ends).
+                if let Err(e) = openxr_take(&openxr_active_file(), &openxr_saved_file(), &self.cfg.manifest()) {
+                    eprintln!("can't make monado-service the active OpenXR runtime: {e}");
+                }
                 self.message = format!("monado-service starting (log {})", log.display());
                 // Before WayVR starts, whoever starts it.
                 let models = self.cfg.settings.iter().any(|s| s.key == "PSVR2_CONTROLLER_MODELS" && s.target == Target::Monado && s.enabled);
@@ -1832,6 +1955,7 @@ impl Launcher {
 
     fn stop_service(&mut self) {
         self.stop_wayvr();
+        self.give_back_openxr();
         if let Some((c, mut stdin)) = self.service.take() {
             let _ = stdin.write_all(b"\n"); // the service's own "press enter to quit"
             drop(stdin);
@@ -1896,6 +2020,13 @@ impl Launcher {
         self.message = "Stopping the app...".into();
     }
 
+    /// The active OpenXR runtime back as it was before monado-service (openxr_take).
+    fn give_back_openxr(&mut self) {
+        if let Err(e) = openxr_give_back(&openxr_active_file(), &openxr_saved_file(), &self.cfg.manifest()) {
+            eprintln!("can't put the active OpenXR runtime back: {e}");
+        }
+    }
+
     fn reap(&mut self) {
         if let Some(c) = &mut self.steamvr {
             if let Ok(Some(_)) = c.try_wait() {
@@ -1905,6 +2036,7 @@ impl Launcher {
         if let Some((c, _)) = &mut self.service {
             if let Ok(Some(_)) = c.try_wait() {
                 self.service = None;
+                self.give_back_openxr();
             }
         }
         if let Some(c) = &mut self.app {
@@ -2868,7 +3000,7 @@ impl Launcher {
             let built = manifest.is_file();
             let xr = format!("XR_RUNTIME_JSON={}", manifest.display());
             copy_row(ui, if built { &xr } else { "" });
-            theme::note(ui, "Steam games on Monado (Properties > Launch Options):");
+            theme::note(ui, "Steam games on Monado: nothing to add while monado-service runs from here (it is the OpenXR runtime meanwhile, and games in Proton's container reach it). With a driver from before 2026-12-17, or monado-service started elsewhere, Properties > Launch Options:");
             let pv = format!("PRESSURE_VESSEL_FILESYSTEMS_RW={}/monado_comp_ipc", runtime_dir());
             let steam = format!("{xr} {pv} %command%");
             copy_row(ui, if built { &steam } else { "" });
