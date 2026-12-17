@@ -1,4 +1,4 @@
-exec(open('/tmp/claude-1000/s/737856447256/scratchpad/samcause/truth.py').read())
+import sys; exec(open(sys.argv[1]+'/truth.py').read())
 from collections import defaultdict
 BR=[0,20,40,60,65,70,74,78,82,86,90,95]; E=defaultdict(list); FL=defaultdict(list); RA=defaultdict(list); seen=defaultdict(int); n=defaultdict(int); ctl=defaultdict(int); allr=defaultdict(int); cs=defaultdict(lambda:[0,0])
 for d in ('20261213-203924','20261213-215431','20261213-220450'):

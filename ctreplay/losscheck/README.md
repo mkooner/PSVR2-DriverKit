@@ -23,7 +23,7 @@ More:
   3 s: how much of what it could have the tracker takes, and how often it is wrong, against the whole recording's poses.
 - `calibrate.py $W`: how often the best candidate is right by its margin over the next (from a build that dumps them).
 - `scen.py $W .` sorts the recordings into scenarios (speed, direction change, distance, few LEDs, behind the shoulder,
-  both moving, after a loss) and writes calib_sim's SIM_VIS_TRACE files; `scsim.py` runs calib_sim builds on them.
+  both moving, after a loss) and writes calib_sim's SIM_VIS_TRACE files; `scsim.py $W` runs the calib_sim builds in $W on them.
 - `rim.py $W .`: how often LEDs show by their angle from the camera's axis, and how well placed (by angle, not on the flat
   picture, where errors at the edge read several times too large).
 - `edgedrop.py $W $d A`: a CT_DROP_LIST that leaves a controller only its blobs past A deg; `edgecmp.py` compares builds.
