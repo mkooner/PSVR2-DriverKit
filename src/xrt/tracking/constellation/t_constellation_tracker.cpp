@@ -4310,6 +4310,7 @@ Device::Device(ConstellationTracker *tracker,
 			leds.push_back({{at.x, at.y, at.z}, {normal.x, normal.y, normal.z}});
 		}
 		this->joint->set_leds(std::move(leds));
+		this->joint->set_trace_id((int)this->id);
 	}
 }
 
