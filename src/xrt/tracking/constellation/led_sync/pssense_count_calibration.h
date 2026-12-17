@@ -1613,8 +1613,8 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
  * count and not the other, made lit readings at a slipped timing look clear, and slips took 4.4-4.8 s instead of
  * 2.2-2.8 s.
  *
- * The first search after losing it covers +-2 steps, the second +-4, later ones the whole frame, the LEDs back at the
- * held centre in between: a hidden controller comes back with its LEDs at the timing it holds most of the time (the
+ * The first search after losing it covers +-2 steps, the second +-4, the third the whole frame and then every
+ * COUNT_HOLD_REC_WHOLE_EVERY-th one, those between +-2 again, the LEDs back at the held centre in between: a hidden controller comes back with its LEDs at the timing it holds most of the time (the
  * search costs one that was only hidden ~0.1 s per loss in calib_sim), and the slips in the 2026-11-27 log were
  * ~0.5-1.5 ms, within the first. Nothing at any offset: out of view or covered, the held centre stays (calibrating then threw away a good window:
  * the 11:50 run in "Unseen windows"). Searches repeat while it stays unseen, COUNT_HOLD_REC_BACKOFF_NS apart,
@@ -1647,6 +1647,17 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
  * probes: 7.9/14.3 s).
  */
 #define COUNT_HOLD_REC_PROVEN_WAIT_NS (U_TIME_1S_IN_NS * 8)
+/*!
+ * Searches from one over the whole frame to the next. That takes 4 to 5 s, with the LEDs mostly at timings a controller
+ * coming back isn't seen at; with every later search one (before), 2 s apart, that was most of a long absence, and nearly
+ * all blackouts of 0.4 s or longer in calib_sim. In 566 logs 5377 searches found the held timing right and 70 a slip, 67
+ * of them within +-2 steps; about 1400 were whole-frame ones, for two separate slips that needed it (6 and 8.2 ms).
+ *
+ * calib_sim with the movements of three recordings, absences 0-20 s longer: dark in view 1.05 -> 0.76, 2.12 -> 1.63, 2.79
+ * -> 1.91%. Slips of 1.1 and 1.5 ms are found as fast as before. The price: slips of 3 ms and more in an absence over 5 s
+ * take 5.6-7.6 s on average instead of 3.5-4.2, 32 s at worst. Without the early one (the third) those took up to 50 s.
+ */
+#define COUNT_HOLD_REC_WHOLE_EVERY 3
 //! Under half the window, so a window narrowed by dim or half covered LEDs isn't stepped over.
 #define COUNT_HOLD_REC_STEP_FRAC 0.45
 //! Steps between fresh LEDs-off counts (the background can change during a search).
@@ -1683,6 +1694,24 @@ count_hold_rec_threshold(const struct t_led_sync_refinement *refinement)
 	return fmaxf(COUNT_THRESHOLD_MARGIN, COUNT_NOISE_SIGMAS * sqrtf(var));
 }
 
+//! How many steps either way the search under way covers, 0: the whole frame.
+static int
+count_hold_rec_range(const struct t_led_sync_refinement *refinement)
+{
+	const int n = (int)refinement->count_calib.rec_attempt;
+	if (n == 1) {
+		return 4;
+	}
+	return n >= 2 && (n - 2) % COUNT_HOLD_REC_WHOLE_EVERY == 0 ? 0 : 2;
+}
+
+static const char *
+count_hold_rec_range_str(const struct t_led_sync_refinement *refinement)
+{
+	const int range = count_hold_rec_range(refinement);
+	return range == 0 ? "whole frame" : range == 4 ? "+-4 steps" : "+-2 steps";
+}
+
 //! The step's distance from the centre in steps (centre every third), false once the whole frame was covered.
 static bool
 count_hold_rec_k(const struct t_led_sync_refinement *refinement, int step, int *out_k)
@@ -1691,8 +1720,9 @@ count_hold_rec_k(const struct t_led_sync_refinement *refinement, int step, int *
 	const int k = step % 3 == 0 ? 0 : (step / 3 + 1) * (step % 3 == 1 ? 1 : -1);
 	const time_duration_ns half_period = refinement->exposure_interval_ns / 2;
 	int k_max = (int)((half_period + cc->rec_step_ns - 1) / cc->rec_step_ns);
-	if (cc->rec_attempt < 2) {
-		k_max = MIN(k_max, cc->rec_attempt == 0 ? 2 : 4);
+	const int range = count_hold_rec_range(refinement);
+	if (range > 0) {
+		k_max = MIN(k_max, range);
 	}
 	*out_k = k;
 	return abs(k) <= k_max;
@@ -1822,7 +1852,7 @@ count_hold_rec_maybe_start(struct t_led_sync_refinement *refinement, timepoint_n
 	         "Lost by the tracker for %.1fs: checking the LED timing, search %u (%s, centre %" PRId64
 	         "us, steps of %" PRId64 "us, Bluetooth clock %+.0fus since the last centred probe%s)",
 	         (double)unseen_ns / U_TIME_1S_IN_NS, cc->rec_searches,
-	         cc->rec_attempt == 0 ? "+-2 steps" : cc->rec_attempt == 1 ? "+-4 steps" : "whole frame",
+	         count_hold_rec_range_str(refinement),
 	         (int64_t)(cc->hold_centre_ns / U_TIME_1US_IN_NS), (int64_t)(cc->rec_step_ns / U_TIME_1US_IN_NS),
 	         count_hold_bt_change_ns(refinement, now_ns) / 1e3, cc->bt_have_ref ? "" : ", no reference");
 	count_hold_rec_measure_off(refinement);
@@ -1905,7 +1935,7 @@ count_hold_rec_next(struct t_led_sync_refinement *refinement, timepoint_ns now_n
 		LOG_INFO(refinement,
 		         "LEDs not seen within %s (%u tests, %.1fs): out of view or covered, keeping centre %" PRId64
 		         "us (largest lit - off %.1f blobs at %+d steps, off %.1f, threshold %.1f)",
-		         cc->rec_attempt == 0 ? "+-2 steps" : cc->rec_attempt == 1 ? "+-4 steps" : "the frame", cc->rec_tests,
+		         count_hold_rec_range_str(refinement), cc->rec_tests,
 		         (double)(now_ns - cc->rec_started_ns) / U_TIME_1S_IN_NS,
 		         (int64_t)(cc->hold_centre_ns / U_TIME_1US_IN_NS), cc->rec_best_d, cc->rec_best_k, cc->rec_off_mean,
 		         count_hold_rec_threshold(refinement));
