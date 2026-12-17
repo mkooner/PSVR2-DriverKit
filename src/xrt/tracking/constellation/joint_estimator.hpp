@@ -30,6 +30,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -210,9 +212,62 @@ led_variance(double distance)
 	return kBlobSigma * kBlobSigma + kLedSigmaM * kLedSigmaM / (distance * distance);
 }
 
+/*!
+ * Replay diagnostics (ct_replay, never in a session): JOINT_TRACE=<file> writes one line per device and exposure with
+ * every stage of the search below; JOINT_TRUTH=<file> ("device ts x y z qx qy qz qw" lines, from a recording's own
+ * poses) adds how the true pose fared at each stage: inside the search radius, proposed, its evidence and margin.
+ */
+struct TraceFiles
+{
+	FILE *out = nullptr;
+	std::map<std::pair<int, int64_t>, std::pair<Vector3d, Quaterniond>> truth;
+	std::mutex lock;
+
+	static TraceFiles &
+	get()
+	{
+		static TraceFiles t;
+		static std::once_flag once;
+		std::call_once(once, [] {
+			TraceFiles &f = t;
+			if (const char *o = getenv("JOINT_TRACE")) {
+				f.out = fopen(o, "w");
+			}
+			if (const char *tr = getenv("JOINT_TRUTH"); tr != nullptr && f.out != nullptr) {
+				if (FILE *in = fopen(tr, "r")) {
+					int d;
+					long long ts;
+					double x, y, z, qx, qy, qz, qw;
+					while (fscanf(in, "%d %lld %lf %lf %lf %lf %lf %lf %lf", &d, &ts, &x, &y, &z, &qx, &qy, &qz, &qw) == 9) {
+						f.truth[{d, (int64_t)ts}] = {Vector3d(x, y, z), Quaterniond(qw, qx, qy, qz).normalized()};
+					}
+					fclose(in);
+				}
+			}
+		});
+		return t;
+	}
+};
+
+//! For the replay diagnostics: how far propose() got, and where a given position (the truth) came in it.
+struct ProposeStats
+{
+	const Vector3d *truth = nullptr;
+	size_t lines = 0, points = 0, tried = 0;
+	int point_rank = -1, tried_rank = -1; //!< First within 2 cm of the truth among the points / scored tries.
+	bool capped = false;                    //!< kMaxCandidates was reached.
+};
+
 class Estimator
 {
 public:
+	//! The device's id in the replay diagnostics (TraceFiles).
+	void
+	set_trace_id(int id)
+	{
+		trace_id = id;
+	}
+
 	//! What the last update() saw of stray lights, for the log (read from the thread that called it).
 	struct StrayNote
 	{
@@ -294,6 +349,8 @@ private:
 	Vector3d last_gyro = Vector3d::Zero(), last_accel = Vector3d::Zero();
 	bool have_last = false;
 	int probation = 0; //!< Exposures left in which a pose it was started from has to prove itself.
+	int trace_id = -1; //!< The device in the replay diagnostics (TraceFiles).
+	ProposeStats last_propose; //!< This exposure's propose() figures, for the trace.
 	int since_lost = 0; //!< Exposures it was found in since it was started or last lost.
 	StrayNote note;     //!< The last update()'s, under work.
 	//! The other devices' positions during update(), for score()'s stray-light count.
@@ -620,7 +677,8 @@ private:
 	        double radius,
 	        double rot_sigma,
 	        const Matrix3d &pos_information,
-	        std::vector<Hypothesis> &out) const
+	        std::vector<Hypothesis> &out,
+	        ProposeStats *stats = nullptr) const
 	{
 		struct Line
 		{
@@ -669,10 +727,23 @@ private:
 			}
 		}
 		std::sort(points.begin(), points.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+		if (stats != nullptr) {
+			stats->lines = lines.size();
+			stats->points = points.size();
+			for (size_t i = 0; stats->truth != nullptr && i < points.size(); i++) {
+				if ((points[i].second - *stats->truth).norm() < 0.02) {
+					stats->point_rank = (int)i;
+					break;
+				}
+			}
+		}
 		std::vector<Hypothesis> tried;
 		std::map<std::tuple<int, int, int>, bool> cells;
 		for (const auto &k : points) {
 			if (tried.size() >= kMaxCandidates) {
+				if (stats != nullptr) {
+					stats->capped = true;
+				}
 				break;
 			}
 			const double c = 0.006;
@@ -693,6 +764,15 @@ private:
 		}
 		std::sort(tried.begin(), tried.end(),
 		          [](const Hypothesis &a, const Hypothesis &b) { return a.score > b.score; });
+		if (stats != nullptr) {
+			stats->tried = tried.size();
+			for (size_t i = 0; stats->truth != nullptr && i < tried.size(); i++) {
+				if ((tried[i].p - *stats->truth).norm() < 0.02) {
+					stats->tried_rank = (int)i;
+					break;
+				}
+			}
+		}
 		for (size_t i = 0; i < tried.size() && i < kMaxRefined; i++) {
 			out.push_back(std::move(tried[i]));
 		}
@@ -894,6 +974,75 @@ public:
 	}
 
 private:
+	//! One line of the replay diagnostics (TraceFiles): the stages of this exposure's search, and the truth's.
+	void
+	trace(int64_t ts,
+	      const std::vector<View> &views,
+	      double since,
+	      double radius,
+	      double rot_sigma,
+	      const Matrix6 &information,
+	      const Hypothesis &predicted,
+	      bool sure,
+	      const std::vector<Hypothesis> &all,
+	      size_t proposed,
+	      double unseen,
+	      double next,
+	      double need,
+	      double margin,
+	      const char *decision) const
+	{
+		TraceFiles &tf = TraceFiles::get();
+		if (tf.out == nullptr) {
+			return;
+		}
+		size_t blobs = 0, free = 0;
+		for (const View &v : views) {
+			blobs += v.rays.size();
+			for (bool u : v.used) {
+				free += u ? 0 : 1;
+			}
+		}
+		const Hypothesis *best = all.empty() ? nullptr : &all[0];
+		char truth[400] = "-";
+		auto it = tf.truth.find({trace_id, ts});
+		if (it != tf.truth.end()) {
+			Hypothesis t;
+			t.p = it->second.first;
+			t.q = it->second.second;
+			const double off = (t.p - p).norm(), turn = t.q.angularDistance(q);
+			score(views, t.q.toRotationMatrix(), rot_sigma, 12, t);
+			const size_t raw_m = t.m.size();
+			const int raw_e = t.expected;
+			// At the predicted rotation, as propose() looks: the truth's position with the model's rotation.
+			Hypothesis tp;
+			tp.p = t.p;
+			tp.q = q;
+			score(views, q.toRotationMatrix(), rot_sigma, 12, tp);
+			settle(views, information, rot_sigma, t);
+			double near = 1e9, near_vetoed = 1e9;
+			for (const Hypothesis &h : all) {
+				(h.score > -1e16 ? near : near_vetoed) = std::min(h.score > -1e16 ? near : near_vetoed, (h.p - it->second.first).norm());
+			}
+			double other = 1e9;
+			for (size_t o = 0; others_ != nullptr && o < others_->size(); o++) {
+				other = std::min(other, ((*others_)[o] - it->second.first).norm());
+			}
+			const double best_off = best != nullptr ? (best->p - it->second.first).norm() : 1e9;
+			const ProposeStats &ps = last_propose;
+			snprintf(truth, sizeof(truth), "%.4f %.3f %zu %d %zu %.2f %d %.4f %.4f %zu %zu %zu %d %d %d %.4f %.4f", off, turn, raw_m, raw_e,
+			         tp.m.size(), t.score, (int)t.m.size(), near, best_off, ps.lines, ps.points, ps.tried, ps.point_rank, ps.tried_rank,
+			         (int)ps.capped, near_vetoed, other);
+		}
+		std::lock_guard<std::mutex> g(tf.lock);
+		fprintf(tf.out, "J %d %lld %.3f %zu %zu %zu %.4f %.3f %zu %d %d %zu %zu %d %d %.2f %.2f %.2f %.2f %.2f %.1f %s %s\n", trace_id,
+		        (long long)ts, since, views.size(), blobs, free, radius, rot_sigma, predicted.m.size(), predicted.expected,
+		        (int)sure, proposed, all.size(), best != nullptr ? (int)best->m.size() : 0, best != nullptr ? best->expected : 0,
+		        best != nullptr ? best->score : -1e9, unseen, next, need, margin, best != nullptr ? best->stray : 0.0, decision,
+		        truth);
+		fflush(tf.out); // the replay ends with _exit
+	}
+
 	bool
 	find(int64_t ts, std::vector<View> &views, const std::vector<Vector3d> &others, Result &out)
 	{
@@ -929,9 +1078,21 @@ private:
 		const double cost = settle(views, information, rot_sigma, predicted);
 		const bool sure = predicted.score + predicted.miss > kSureEvidence &&
 		                  cost < kSureMaxPriorCost && (predicted.p - p).norm() < kSureMaxMoveM;
-		if (!sure) {
-			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all);
+		ProposeStats ps;
+		TraceFiles &tf = TraceFiles::get();
+		Vector3d truth_p;
+		if (tf.out != nullptr) {
+			auto it = tf.truth.find({trace_id, ts});
+			if (it != tf.truth.end()) {
+				truth_p = it->second.first;
+				ps.truth = &truth_p;
+			}
 		}
+		if (!sure) {
+			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all, tf.out != nullptr ? &ps : nullptr);
+		}
+		last_propose = ps;
+		const size_t proposed = all.size() - 1;
 		const bool unsure = since > kLostS || since_lost < kNearOtherExposures;
 		Vector3d head = Vector3d::Zero();
 		for (const View &view : views) {
@@ -947,7 +1108,7 @@ private:
 			for (const Vector3d &o : others) {
 				const double apart = (h.p - o).norm();
 				if (apart < kMinApartM || (unsure && apart < kNearOtherM &&
-				                           (double)h.m.size() < kNearOtherSeen * h.expected)) {
+				                           (double)h.m.size() < kNearOtherSeen * h.expected))) {
 					h.score = -1e17;
 				}
 			}
@@ -961,6 +1122,7 @@ private:
 		}
 		if (best.m.size() < 2 || best.score < -1e16) {
 			note.refused = StrayNote::Refused::TOO_FEW;
+			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, 0, 0, 0, 0, "too_few");
 			return false;
 		}
 		const double unseen = -best.miss;
@@ -979,21 +1141,25 @@ private:
 		const double margin = stray > 0 ? kNeedOverNext : need_over_next(since);
 		if (!sure && best.score - unseen <= need) {
 			note.refused = StrayNote::Refused::EVIDENCE;
+			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, "evidence");
 			return false;
 		}
 		if (!sure && best.score - next <= margin) {
 			note.refused = StrayNote::Refused::MARGIN;
+			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, "margin");
 			return false;
 		}
 		note.graded = !sure && best.score - next <= kNeedOverNext;
 
 		if (probation > 0) {
 			if ((double)best.m.size() < kProbationSeen * best.expected) {
+				trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, "probation");
 				running_ = false;
 				return false;
 			}
 			probation--;
 		}
+		trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, sure ? "taken_sure" : "taken");
 
 		correct(views, best);
 		if (!running_) {
