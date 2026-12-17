@@ -16,3 +16,11 @@ Then, in the logs folder:
     python3 near.py    $W .       # the same by distance, close up
 
 Needs numpy. The recordings' names are in the scripts.
+
+More:
+
+- `partial.py $W $d N cams` writes a CT_DROP_LIST that leaves a controller N LEDs in one or two cameras for 1.5 s of every
+  3 s: how much of what it could have the tracker takes, and how often it is wrong, against the whole recording's poses.
+- `calibrate.py $W`: how often the best candidate is right by its margin over the next (from a build that dumps them).
+- `scen.py $W .` sorts the recordings into scenarios (speed, direction change, distance, few LEDs, behind the shoulder,
+  both moving, after a loss) and writes calib_sim's SIM_VIS_TRACE files; `scsim.py` runs calib_sim builds on them.

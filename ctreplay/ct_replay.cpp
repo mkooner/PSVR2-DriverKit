@@ -846,6 +846,37 @@ main(int argc, char **argv)
 			}
 		}
 		/*
+		 * CT_DROP_LIST=file: "timestamp camera blob-index" lines, blobs to leave out (losscheck/partial.py: all but a
+		 * few chosen LEDs of a controller whose true pose is known, to see what the tracker makes of the rest).
+		 */
+		if (getenv("CT_DROP_LIST") != nullptr) {
+			static std::map<std::pair<int64_t, uint32_t>, std::vector<uint32_t>> drops;
+			if (drops.empty()) {
+				std::ifstream f(getenv("CT_DROP_LIST"));
+				long long t;
+				uint32_t cam, idx;
+				while (f >> t >> cam >> idx)
+					drops[{t, cam}].push_back(idx);
+			}
+			auto it = drops.find({s.timestamp_ns, s.camera_index});
+			if (it != drops.end()) {
+				std::vector<bool> out(blobs.size(), false);
+				for (uint32_t i : it->second)
+					if (i < out.size())
+						out[i] = true;
+				size_t w = 0;
+				for (size_t i = 0; i < blobs.size(); i++) {
+					if (out[i])
+						continue;
+					blobs[w] = blobs[i];
+					live_led[w] = live_led[i];
+					w++;
+				}
+				blobs.resize(w);
+				live_led.resize(w);
+			}
+		}
+		/*
 		 * CT_ROOM_LIGHTS=N: N clusters of fixed lights in the room (a user's sessions 2026-12-13/14: ~20 light spots
 		 * per camera picture all session against 7-10 here; his lost searches threw away ~9000 candidates a second
 		 * and the closest one had more spots matched than LEDs facing the camera). Each cluster: CT_ROOM_CLUSTER
