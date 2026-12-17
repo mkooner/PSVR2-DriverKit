@@ -973,6 +973,39 @@ main(int argc, char **argv)
 
 	if (realtime)
 		os_nanosleep(500 * U_TIME_1MS_IN_NS); // let the threads finish the last frames
+	/*
+	 * CT_TRACE=file: everything needed to check from outside what was in the pictures during a loss: the LEDs (device
+	 * frame), each camera picture's pose and its blobs' rays (camera frame, OpenXR axes, z = -1), size and brightness,
+	 * and every fix's full pose. A tracked device's LEDs have to land on blobs, which checks the reading of it.
+	 */
+	if (getenv("CT_TRACE") != nullptr) {
+		FILE *f = fopen(getenv("CT_TRACE"), "w");
+		for (size_t di = 0; f != nullptr && di < devs.size(); di++) {
+			const auto &leds = reader.devices[di].leds;
+			for (size_t l = 0; l < leds.size(); l++)
+				fprintf(f, "L,%zu,%zu,%.6f,%.6f,%.6f,%.5f,%.5f,%.5f\n", di, l, leds[l].position.x, leds[l].position.y,
+				        leds[l].position.z, leds[l].normal.x, leds[l].normal.y, leds[l].normal.z);
+			std::lock_guard<std::mutex> g(devs[di]->lock);
+			for (const Fix &x : devs[di]->fixes)
+				fprintf(f, "F,%zu,%lld,%d,%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f\n", di, (long long)x.t, (int)x.camera,
+				        x.pose.position.x, x.pose.position.y, x.pose.position.z, x.pose.orientation.x,
+				        x.pose.orientation.y, x.pose.orientation.z, x.pose.orientation.w);
+		}
+		for (auto &s : samples) {
+			if (f == nullptr || !s.Txr_world_cam.has_value())
+				continue;
+			const xrt_pose &T = *s.Txr_world_cam;
+			fprintf(f, "P,%u,%lld,%.5f,%.5f,%.5f,%.6f,%.6f,%.6f,%.6f", s.camera_index, (long long)s.timestamp_ns,
+			        T.position.x, T.position.y, T.position.z, T.orientation.x, T.orientation.y, T.orientation.z,
+			        T.orientation.w);
+			for (uint32_t i = 0; i < s.blob_count; i++)
+				fprintf(f, ",%.5f:%.5f:%.1f:%.1f:%.3f", s.blobs[i].center_homogenized.x, -s.blobs[i].center_homogenized.y,
+				        s.blobs[i].size.x, s.blobs[i].size.y, s.blobs[i].brightness);
+			fprintf(f, "\n");
+		}
+		if (f != nullptr)
+			fclose(f);
+	}
 	{
 		double bg_mean = 0, bg_max = 0;
 		for (double v : bg_us) {
