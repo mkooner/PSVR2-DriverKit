@@ -35,8 +35,7 @@ enum Kind {
     Value { value: String },
 }
 
-/// Which launches a setting goes to: some only mean something to one runtime (e.g. XRT_COMPOSITOR_SCALE_PERCENTAGE is
-/// the SteamVR driver's render size but Monado's compositor scale in monado-service).
+/// Which launches a setting goes to: some only mean something to one runtime.
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 enum Target {
     #[default]
@@ -119,8 +118,6 @@ fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
                 "With accelerometer fusion: don't update the gravity estimate while turning faster than this.", "30", true)),
         t(value("PSVR2_GYRO_BIAS_TAU", "Gyro bias correction (s)",
                 "Learns the headset gyro's offset with this time constant. Off by default (the driver's default).", "5", false)),
-        t(value("PSVR2_REFRESH_HZ", "Display refresh (Hz)",
-                "89.91 or 119.88; the matching display mode is picked.", "89.91", true)),
         t(toggle("PSVR2_SLAM_CARRY", "Carry position over SLAM resets",
                  "Keeps the head position continuous when the headset's tracking re-originates (after its first 20 s).", true)),
         t(toggle("PSVR2_SONY_LD_CONFIG", "Sony's LED detector settings",
@@ -172,8 +169,6 @@ fn default_settings() -> Vec<Setting> {
                "Off (default): SteamVR's own setting is left as it is. On: the plugin asks SteamVR for it for the session; late frames are moved to the new head pose instead of shown again.", false).steamvr(),
         toggle("LINUX_FIXES", "SteamVRLinuxFixes layer",
                "Off (default): the plugin switches the layer off for SteamVR's compositor (on SteamVR 2.19.3 it patches the compositor with offsets from an older build: more judder). On: keep it.", false).steamvr(),
-        value("XRT_COMPOSITOR_SCALE_PERCENTAGE", "Render size per eye (%)",
-              "Of the panel's 2000x2040 per eye (140 = 2800x2856, the default, as Monado renders for OpenXR; 100 = the panel's size; 170 = 3400x3468 as Sony's driver, heavier).", "140", true).steamvr(),
         value("PLAY_AREA", "Default play area (m)",
               "Side of the square play area SteamVR gets until you draw your own room (Launcher tab: Set Custom Play Area opens Room Setup; Set Default Play Area goes back to this size).", "2", true).steamvr(),
         value("OVRN_DISTORTION_MESH_RES", "Distortion mesh",
@@ -211,8 +206,6 @@ fn default_settings() -> Vec<Setting> {
     // OpenXR (monado-service)
     v.push(toggle("WAYVR", "Start WayVR with monado-service (desktop in VR)",
                   "Off (default). On: Start monado-service also starts WayVR (a separate desktop overlay program you install yourself). Sense controllers: press Options (right) or Create (left) to show or hide it.", false).monado());
-    v.push(value("OXR_VIEWPORT_SCALE_PERCENTAGE", "Render size (%)",
-                 "Recommended render size for apps on monado-service, on top of Monado's own 140% (100, the default: 2800x2856 per eye).", "100", true).monado());
     v.push(toggle("PSVR2_PASSTHROUGH", "Camera passthrough",
                   "Shows your room through the headset's cameras behind WayVR and over games.", false).monado());
     v.push(value("PSVR2_SKYBOX", "Passthrough sky",
@@ -229,10 +222,96 @@ fn default_settings() -> Vec<Setting> {
     v
 }
 
+/*
+ * Headset modes (Launcher tab): one refresh rate and one render size for both runtimes.
+ */
+
+/// The refresh rates the PS VR2 panel has (PSVR2_REFRESH_HZ values) and their labels.
+const REFRESH_RATES: [(&str, &str); 2] = [("89.91", "90 Hz"), ("119.88", "120 Hz")];
+/// The panel's size per eye: 100% on the render size slider.
+const EYE_SIZE: (u32, u32) = (2000, 2040);
+const RENDER_SCALE: std::ops::RangeInclusive<u32> = 50..=200;
+/// The panel's own size, for a new user.
+const DEFAULT_RENDER_SCALE: u32 = 100;
+/// What both drivers render at by themselves, and the default before version 10 (2800x2856 per eye).
+const OLD_RENDER_SCALE: u32 = 140;
+
+/// The render size per eye at this percentage (as the drivers work it out).
+fn render_size(percent: u32) -> (u32, u32) {
+    (EYE_SIZE.0 * percent / 100, EYE_SIZE.1 * percent / 100)
+}
+
+/// One of the panel's refresh rates: the given one, or the nearer for anything else.
+fn panel_refresh(hz: &str) -> String {
+    let near_120 = hz.trim().parse::<f32>().is_ok_and(|v| v > 105.0);
+    REFRESH_RATES[usize::from(near_120)].0.to_string()
+}
+
+/// The modes of a configuration from before version 10, which had them twice in its settings list, for SteamVR and for
+/// Monado. The Launcher tab's refresh rate only changed SteamVR's, and Monado's render size reached no game started
+/// from Steam: SteamVR's are the ones in use. Monado's refresh rate counts where only that one was changed.
+fn old_headset_modes(version: u32, saved: &[Setting]) -> (String, u32) {
+    let get = |key: &str, target: Target| {
+        saved.iter().find(|s| s.key == key && (s.target == target || s.target == Target::Both)).filter(|s| s.enabled).and_then(|s| match &s.kind {
+            Kind::Value { value } => Some(value.trim().to_string()),
+            _ => None,
+        })
+    };
+    let hz = |t| panel_refresh(&get("PSVR2_REFRESH_HZ", t).unwrap_or_default());
+    let refresh = if hz(Target::SteamVR) == REFRESH_RATES[0].0 { hz(Target::Monado) } else { hz(Target::SteamVR) };
+    let mut scale = get("XRT_COMPOSITOR_SCALE_PERCENTAGE", Target::SteamVR).and_then(|v| v.parse::<u32>().ok()).unwrap_or(OLD_RENDER_SCALE);
+    // The defaults of those versions (170 in version 3, 100 in 5 to 7), unless something else was picked.
+    if (version < 5 && scale == 170) || (version < 8 && scale == 100) {
+        scale = OLD_RENDER_SCALE;
+    }
+    (refresh, scale.clamp(*RENDER_SCALE.start(), *RENDER_SCALE.end()))
+}
+
+/// `text` (KEY=VALUE lines) with these keys set: in their place, or added at the end. The other lines stay.
+fn with_values(text: &str, values: &[(String, String)]) -> String {
+    let mut lines: Vec<String> =
+        text.lines().filter(|l| !values.iter().any(|(k, _)| l.split_once('=').is_some_and(|(have, _)| have == k))).map(String::from).collect();
+    lines.extend(values.iter().map(|(k, v)| format!("{k}={v}")));
+    lines.join("\n") + "\n"
+}
+
+/// SteamVR's own settings, so it uses the headset modes as they are: it picks the panel's mode from its own refresh rate
+/// (if that differs from the driver's, frames are paced for the wrong rate), and renders at the driver's size times its
+/// own resolution, which by default it picks by the graphics card's speed: 100%, set by hand. What was set for single
+/// games stays. DriverKit's SteamVR start does the same (launch-steamvr.sh); this is for starts from Steam. SteamVR has
+/// to be closed: it writes the file when it ends.
+fn set_steamvr_modes(file: &Path, hz: &str) -> Result<(), String> {
+    let hz: f64 = hz.parse().map_err(|_| format!("{hz}: not a refresh rate"))?;
+    let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    if !v.is_object() {
+        return Err(format!("{}: not SteamVR's settings", file.display()));
+    }
+    if !v["steamvr"].is_object() {
+        v["steamvr"] = serde_json::json!({});
+    }
+    let sv = &mut v["steamvr"];
+    let near = |have: &serde_json::Value, want: f64| have.as_f64().is_some_and(|h| (h - want).abs() < 0.001);
+    // SteamVR leaves out what is at its default (a scale of 1).
+    if near(&sv["preferredRefreshRate"], hz) && sv["supersampleManualOverride"] == true && (sv["supersampleScale"].is_null() || near(&sv["supersampleScale"], 1.0)) {
+        return Ok(());
+    }
+    sv["preferredRefreshRate"] = hz.into();
+    sv["supersampleManualOverride"] = true.into();
+    sv["supersampleScale"] = 1.0.into();
+    replace_file(file, &serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Config {
     test_kit: String,
     monado_build: String,
+    /// Launcher tab, Headset Modes: the panel's refresh rate (Hz) and the size games render per eye (percent of the
+    /// panel's), for SteamVR and monado-service alike.
+    #[serde(default = "default_refresh")]
+    refresh_hz: String,
+    #[serde(default = "default_render_scale")]
+    render_scale: u32,
     settings: Vec<Setting>,
     /// Steam's install folder and SteamVR's (found with "Detect Steam"); empty: the launch script's defaults.
     #[serde(default)]
@@ -271,7 +350,16 @@ fn default_true() -> bool {
     true
 }
 
-const CONFIG_VERSION: u32 = 9;
+fn default_refresh() -> String {
+    REFRESH_RATES[0].0.into()
+}
+
+fn default_render_scale() -> u32 {
+    DEFAULT_RENDER_SCALE
+}
+
+/// 10 = refresh rate and render size once for both runtimes (Headset Modes), out of the settings list.
+const CONFIG_VERSION: u32 = 10;
 
 impl Default for Config {
     fn default() -> Self {
@@ -282,6 +370,8 @@ impl Default for Config {
         Config {
             test_kit: format!("{install}/kit"),
             monado_build: format!("{install}/build"),
+            refresh_hz: default_refresh(),
+            render_scale: DEFAULT_RENDER_SCALE,
             settings,
             steam_root: String::new(),
             steamvr_dir: String::new(),
@@ -338,6 +428,11 @@ fn load_config() -> Config {
     // is its key and its runtime; files before version 7 had one entry per key for both runtimes: their choice goes to
     // both copies (except accelerometer fusion, which was never meant for OpenXR mode).
     let saved = std::mem::take(&mut cfg.settings);
+    if cfg.version < 10 {
+        (cfg.refresh_hz, cfg.render_scale) = old_headset_modes(cfg.version, &saved);
+    }
+    cfg.refresh_hz = panel_refresh(&cfg.refresh_hz);
+    cfg.render_scale = cfg.render_scale.clamp(*RENDER_SCALE.start(), *RENDER_SCALE.end());
     for d in &defaults {
         let found = saved.iter().find(|s| s.key == d.key && s.target == d.target).or_else(|| {
             if cfg.version >= 7 || (d.target == Target::Monado && d.key == "PSVR2_ACCEL_FUSION") {
@@ -361,35 +456,18 @@ fn load_config() -> Config {
             s.enabled = false;
         }
     }
-    if cfg.version < 3 {
-        // Version 2 sent 140; Sony's driver renders 170% (3400x3468 per eye).
-        for s in cfg.settings.iter_mut().filter(|s| s.key == "XRT_COMPOSITOR_SCALE_PERCENTAGE") {
-            if let Kind::Value { value } = &mut s.kind {
-                if value.trim() == "140" {
-                    *value = "170".into();
-                }
-            }
-        }
-    }
     if cfg.version < 4 {
         for s in cfg.settings.iter_mut().filter(|s| s.key == "PSVR2_SMOOTH_CORRECTION_MS") {
             s.enabled = true;
         }
     }
     if cfg.version < 5 {
-        // 2026-11-18, the best run: async reprojection on, SteamVRLinuxFixes off, the panel's render size.
+        // 2026-11-18, the best run: async reprojection on, SteamVRLinuxFixes off.
         for s in cfg.settings.iter_mut().filter(|s| s.key == "ASYNC") {
             s.enabled = true;
         }
         for s in cfg.settings.iter_mut().filter(|s| s.key == "LINUX_FIXES") {
             s.enabled = false;
-        }
-        for s in cfg.settings.iter_mut().filter(|s| s.key == "XRT_COMPOSITOR_SCALE_PERCENTAGE") {
-            if let Kind::Value { value } = &mut s.kind {
-                if value.trim() == "170" {
-                    *value = "100".into();
-                }
-            }
         }
     }
     if cfg.version < 6 {
@@ -398,16 +476,6 @@ fn load_config() -> Config {
             if let Kind::Value { value } = &s.kind {
                 if s.enabled && value.trim() == "5" {
                     s.enabled = false;
-                }
-            }
-        }
-    }
-    if cfg.version < 8 {
-        // 2026-11-18: SteamVR renders 140% by default, the size Monado's compositor gives OpenXR apps (2800x2856).
-        for s in cfg.settings.iter_mut().filter(|s| s.key == "XRT_COMPOSITOR_SCALE_PERCENTAGE") {
-            if let Kind::Value { value } = &mut s.kind {
-                if value.trim() == "100" {
-                    *value = "140".into();
                 }
             }
         }
@@ -478,10 +546,34 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
     fs::write(&path, text).map_err(|e| e.to_string())
 }
 
+/// The headset modes into the settings the SteamVR driver is started with (driver-settings.env, kept from DriverKit's
+/// last SteamVR start, see launch-steamvr.sh): a start from Steam alone then has what was picked since.
+fn write_kept_modes(file: &Path, cfg: &Config) -> Result<(), String> {
+    let old = fs::read_to_string(file).unwrap_or_default();
+    let new = with_values(&old, &cfg.headset_modes());
+    if new == old {
+        return Ok(());
+    }
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    replace_file(file, &new).map_err(|e| e.to_string())
+}
+
 impl Config {
-    /// Environment for a launch (SteamVR or Monado) from the settings: only the settings meant for it.
+    /// The headset modes as the drivers read them. The render size is read by the SteamVR driver and by monado-service,
+    /// which hands it to every OpenXR app (OXR_VIEWPORT_SCALE_PERCENTAGE is read in the app itself, so it never reached
+    /// the games Steam starts).
+    fn headset_modes(&self) -> Vec<(String, String)> {
+        vec![
+            ("PSVR2_REFRESH_HZ".into(), self.refresh_hz.clone()),
+            ("XRT_COMPOSITOR_SCALE_PERCENTAGE".into(), self.render_scale.to_string()),
+        ]
+    }
+
+    /// Environment for a launch (SteamVR or Monado): the headset modes and the settings meant for it.
     fn env(&self, launch: Target) -> Vec<(String, String)> {
-        let mut out = Vec::new();
+        let mut out = self.headset_modes();
         for s in self.settings.iter().filter(|s| s.target == Target::Both || s.target == launch) {
             match (&s.kind, s.enabled) {
                 (Kind::Toggle { on, .. }, true) => out.push((s.key.clone(), on.clone())),
@@ -745,6 +837,151 @@ mod compile_tests {
                 }
             }
         }
+    }
+
+    /// One refresh rate and one render size, the same for SteamVR and Monado, and not in the settings list any more.
+    #[test]
+    fn headset_modes_go_to_both_runtimes() {
+        let mut c = Config::default();
+        let get = |c: &Config, t, key: &str| {
+            let all: Vec<_> = c.env(t).into_iter().filter(|(k, _)| k == key).map(|(_, v)| v).collect();
+            assert_eq!(all.len(), 1, "{key} once");
+            all[0].clone()
+        };
+        for (hz, scale) in [("89.91", 140), ("119.88", 100), ("119.88", 50), ("89.91", 200)] {
+            (c.refresh_hz, c.render_scale) = (hz.into(), scale);
+            for t in [Target::SteamVR, Target::Monado] {
+                assert_eq!(get(&c, t, "PSVR2_REFRESH_HZ"), hz);
+                assert_eq!(get(&c, t, "XRT_COMPOSITOR_SCALE_PERCENTAGE"), scale.to_string());
+            }
+        }
+        assert!(!default_settings().iter().any(|s| ["PSVR2_REFRESH_HZ", "XRT_COMPOSITOR_SCALE_PERCENTAGE", "OXR_VIEWPORT_SCALE_PERCENTAGE"].contains(&s.key.as_str())));
+        assert_eq!((Config::default().refresh_hz.as_str(), Config::default().render_scale), ("89.91", 100));
+        assert_eq!((render_size(100), render_size(140), render_size(50), render_size(200)), ((2000, 2040), (2800, 2856), (1000, 1020), (4000, 4080)));
+    }
+
+    /// The controls themselves, with a mouse: opening the list and picking a rate, dragging the slider end to end.
+    #[test]
+    fn mode_controls_with_a_mouse() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let (mut hz, mut scale) = ("89.91".to_string(), 100u32);
+        let mut t = 0.0;
+        let mut frame = |events: Vec<egui::Event>, hz: &mut String, scale: &mut u32| {
+            t += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+                time: Some(t),
+                events,
+                ..Default::default()
+            };
+            let mut out = None;
+            let _ = ctx.run_ui(input, |ui| out = Some(mode_controls(ui, hz, scale)));
+            out.unwrap()
+        };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for _ in 0..3 {
+            assert!(!frame(vec![], &mut hz, &mut scale).picked, "nothing done, nothing to save");
+        }
+        // Click the list open, then the second rate under it.
+        let list = frame(vec![], &mut hz, &mut scale).refresh;
+        let mut click = |pos: egui::Pos2, hz: &mut String, scale: &mut u32| {
+            let mut picked = frame(vec![egui::Event::PointerMoved(pos)], hz, scale).picked;
+            picked |= frame(vec![button(pos, true)], hz, scale).picked;
+            picked |= frame(vec![button(pos, false)], hz, scale).picked;
+            for _ in 0..3 {
+                picked |= frame(vec![], hz, scale).picked;
+            }
+            picked
+        };
+        assert!(!click(list.center(), &mut hz, &mut scale));
+        let mut y = list.bottom() + 4.0;
+        while hz == "89.91" && y < list.bottom() + 120.0 {
+            if !click(egui::pos2(list.left() + 20.0, y), &mut hz, &mut scale) {
+                click(list.center(), &mut hz, &mut scale); // it closed: open it again
+            }
+            y += 8.0;
+        }
+        assert_eq!((hz.as_str(), scale), ("119.88", 100));
+        // Drag the slider to its right end, then past its left end: saved once each, when let go.
+        let bar = frame(vec![], &mut hz, &mut scale).size;
+        let at = |x: f32| egui::pos2(x, bar.center().y);
+        for (to, want) in [(bar.left() + 320.0, 200), (bar.left() - 200.0, 50)] {
+            let from = if want == 200 { bar.left() + 110.0 } else { bar.left() + 312.0 };
+            let mut saves = 0;
+            for e in [egui::Event::PointerMoved(at(from)), button(at(from), true)] {
+                saves += u32::from(frame(vec![e], &mut hz, &mut scale).picked);
+            }
+            for i in 1..=10 {
+                saves += u32::from(frame(vec![egui::Event::PointerMoved(at(from + (to - from) * i as f32 / 10.0))], &mut hz, &mut scale).picked);
+                assert!(scale % 5 == 0 && RENDER_SCALE.contains(&scale), "{scale}");
+            }
+            assert_eq!(saves, 0, "not while dragging");
+            saves += u32::from(frame(vec![button(at(to), false)], &mut hz, &mut scale).picked);
+            saves += u32::from(frame(vec![], &mut hz, &mut scale).picked);
+            assert_eq!((scale, saves), (want, 1));
+        }
+        assert_eq!(hz, "119.88");
+    }
+
+    /// The modes of a configuration saved before they were one: what SteamVR used goes on.
+    #[test]
+    fn old_modes_are_kept() {
+        let old = |sv_hz: &str, mo_hz: &str, scale: &str| {
+            vec![
+                value("PSVR2_REFRESH_HZ", "", "", sv_hz, true).steamvr(),
+                value("PSVR2_REFRESH_HZ", "", "", mo_hz, true).monado(),
+                value("XRT_COMPOSITOR_SCALE_PERCENTAGE", "", "", scale, true).steamvr(),
+                value("OXR_VIEWPORT_SCALE_PERCENTAGE", "", "", "100", true).monado(),
+            ]
+        };
+        assert_eq!(old_headset_modes(9, &old("89.91", "89.91", "100")), ("89.91".into(), 100)); // picked: kept
+        assert_eq!(old_headset_modes(9, &old("119.88", "89.91", "140")), ("119.88".into(), 140));
+        assert_eq!(old_headset_modes(9, &old("89.91", "119.88", "170")), ("119.88".into(), 170));
+        assert_eq!(old_headset_modes(9, &old("90", "x", "900")), ("89.91".into(), 200));
+        assert_eq!(old_headset_modes(9, &old("", "", "")), ("89.91".into(), 140));
+        assert_eq!(old_headset_modes(7, &old("89.91", "89.91", "100")).1, 140); // that version's default
+        assert_eq!(old_headset_modes(4, &old("89.91", "89.91", "170")).1, 140);
+        assert_eq!(old_headset_modes(9, &[]), ("89.91".into(), 140));
+        let mut off = old("119.88", "89.91", "100");
+        off.iter_mut().for_each(|s| s.enabled = false); // off was the driver's default
+        assert_eq!(old_headset_modes(9, &off), ("89.91".into(), 140));
+    }
+
+    /// For a SteamVR started from Steam: the driver's kept settings and SteamVR's own refresh rate, nothing else touched.
+    #[test]
+    fn modes_for_a_start_from_steam() {
+        let dir = std::env::temp_dir().join(format!("dk-modes-{}", std::process::id()));
+        let (kept, vr) = (dir.join("new/driver-settings.env"), dir.join("steamvr.vrsettings"));
+        fs::create_dir_all(&dir).unwrap();
+        let mut c = Config { refresh_hz: "119.88".into(), render_scale: 100, ..Config::default() };
+        write_kept_modes(&kept, &c).unwrap(); // none yet
+        assert_eq!(fs::read_to_string(&kept).unwrap(), "PSVR2_REFRESH_HZ=119.88\nXRT_COMPOSITOR_SCALE_PERCENTAGE=100\n");
+        fs::write(&kept, "# a comment, PSVR2_REFRESH_HZ=1\nPSVR2_LOG=info\nPSVR2_REFRESH_HZ=89.91\nXRT_COMPOSITOR_SCALE_PERCENTAGE=140\nXRT_LOG=info\n").unwrap();
+        c.render_scale = 75;
+        write_kept_modes(&kept, &c).unwrap();
+        assert_eq!(
+            fs::read_to_string(&kept).unwrap(),
+            "# a comment, PSVR2_REFRESH_HZ=1\nPSVR2_LOG=info\nXRT_LOG=info\nPSVR2_REFRESH_HZ=119.88\nXRT_COMPOSITOR_SCALE_PERCENTAGE=75\n"
+        );
+        let game = r#""steam.app.1":{"resolutionScale":72}"#;
+        for before in ["{}".to_string(), r#"{"supersampleScale":1.04,"supersampleManualOverride":true,"preferredRefreshRate":89.91,"x":1}"#.into()] {
+            fs::write(&vr, format!(r#"{{"camera":{{"roomViewStyle":2}},{game},"steamvr":{before}}}"#)).unwrap();
+            set_steamvr_modes(&vr, "119.88").unwrap();
+            let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(&vr).unwrap()).unwrap();
+            let sv = &v["steamvr"];
+            assert_eq!((&sv["preferredRefreshRate"], &sv["supersampleManualOverride"], &sv["supersampleScale"]), (&119.88.into(), &true.into(), &1.0.into()));
+            assert_eq!((&v["steam.app.1"]["resolutionScale"], &v["camera"]["roomViewStyle"]), (&72.into(), &2.into()));
+        }
+        // As it should be already: the file isn't touched.
+        let right = r#"{"steamvr":{"preferredRefreshRate":89.91000366210938,"supersampleManualOverride":true}}"#;
+        fs::write(&vr, right).unwrap();
+        set_steamvr_modes(&vr, "89.91").unwrap();
+        assert_eq!(fs::read_to_string(&vr).unwrap(), right);
+        fs::write(&vr, "not json").unwrap();
+        assert!(set_steamvr_modes(&vr, "89.91").is_err());
+        assert_eq!(fs::read_to_string(&vr).unwrap(), "not json");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Monado's camera passthrough is a switch of its own, off for everyone until turned on, and not SteamVR's.
@@ -1048,6 +1285,8 @@ struct Launcher {
     picker: Arc<Mutex<PickerState>>,
     /// SteamVR's high-priority GPU queue state (getcap), checked at most every 5 s.
     high_priority: Option<(Instant, Option<bool>)>,
+    /// Headset modes picked since SteamVR's own settings were last written.
+    modes_to_steamvr: bool,
     /// --screenshot <file.png> [launcher|settings|compile]: render one tab, save it, quit (for checking the design).
     screenshot: Option<(PathBuf, Instant, bool)>,
     /// The device pictures (assets/): headset, left and right Sense controller.
@@ -1211,6 +1450,7 @@ impl Launcher {
             releases: Arc::new(Mutex::new(ReleasesState::default())),
             picker: Arc::new(Mutex::new(PickerState::default())),
             high_priority: None,
+            modes_to_steamvr: false,
             screenshot: None,
             reg_cache: None,
             pictures: [None, None, None],
@@ -2456,43 +2696,74 @@ impl Launcher {
     }
 }
 
-/// The headset refresh rates the PS VR2 panel supports (PSVR2_REFRESH_HZ values) and their labels.
-const REFRESH_RATES: [(&str, &str); 2] = [("89.91", "90 Hz"), ("119.88", "120 Hz")];
+/// What was done with the Headset Modes controls in this frame, and where they are.
+struct ModeControls {
+    /// A choice to save: a refresh rate, or a size once the slider is let go (not at every step of a drag).
+    picked: bool,
+    #[cfg_attr(not(test), allow(dead_code))]
+    refresh: egui::Rect,
+    #[cfg_attr(not(test), allow(dead_code))]
+    size: egui::Rect,
+}
+
+fn mode_controls(ui: &mut egui::Ui, refresh_hz: &mut String, render_scale: &mut u32) -> ModeControls {
+    let mut out = ModeControls { picked: false, refresh: egui::Rect::NOTHING, size: egui::Rect::NOTHING };
+    egui::Grid::new("headset_modes").num_columns(2).spacing([14.0, 10.0]).show(ui, |ui| {
+        ui.label("Refresh rate");
+        let label = REFRESH_RATES.iter().find(|(v, _)| v == refresh_hz).map_or("", |(_, l)| *l);
+        let list = egui::ComboBox::from_id_salt("refresh_rate").selected_text(label).show_ui(ui, |ui| {
+            for (v, l) in REFRESH_RATES {
+                out.picked |= ui.selectable_value(refresh_hz, v.to_string(), l).changed();
+            }
+        });
+        out.refresh = list.response.rect;
+        ui.end_row();
+        ui.label("Render size per eye");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().slider_width = 320.0;
+            let r = ui
+                .add(egui::Slider::new(render_scale, RENDER_SCALE).step_by(5.0).suffix("%"))
+                .on_hover_text("The size games are asked to draw at. 100% is the headset's own 2000 x 2040 per eye. Lower is faster, higher is sharper and heavier.");
+            out.picked |= r.drag_stopped() || (r.changed() && !r.dragged());
+            out.size = r.rect;
+            let (w, h) = render_size(*render_scale);
+            ui.label(egui::RichText::new(format!("{w} x {h}")).color(theme::SLATE));
+        });
+        ui.end_row();
+    });
+    out
+}
 
 impl Launcher {
-    /// Headset refresh rate (PSVR2_REFRESH_HZ, the same setting as on the Settings tab): used by the next SteamVR,
-    /// monado-service or app start; SteamVR and Monado pick the matching display mode.
-    fn refresh_picker(&mut self, ui: &mut egui::Ui) {
-        let Some(i) = self.cfg.settings.iter().position(|s| s.key == "PSVR2_REFRESH_HZ") else {
+    /// Headset Modes: the refresh rate and render size SteamVR and monado-service use from their next start.
+    fn headset_modes(&mut self, ui: &mut egui::Ui, running: bool) {
+        let picked = theme::section(ui, "Headset Modes", |ui| {
+            theme::note(ui, if running {
+                "For both SteamVR and Monado. Restart the one that's running to use a change."
+            } else {
+                "For both SteamVR and Monado, from their next start."
+            });
+            mode_controls(ui, &mut self.cfg.refresh_hz, &mut self.cfg.render_scale).picked
+        });
+        if picked {
+            self.modes_to_steamvr = true;
+            let saved = save_config(&self.cfg).and_then(|_| write_kept_modes(&config_dir().join("driver-settings.env"), &self.cfg));
+            if let Err(e) = saved {
+                self.message = format!("Couldn't save the headset modes: {e}");
+            }
+        }
+    }
+
+    /// Newly picked modes into SteamVR's own settings, once SteamVR is closed.
+    fn modes_into_steamvr(&mut self, steamvr: bool) {
+        if !self.modes_to_steamvr || steamvr {
             return;
-        };
-        let current = match &self.cfg.settings[i].kind {
-            Kind::Value { value } if self.cfg.settings[i].enabled => value.clone(),
-            _ => "89.91".to_string(),
-        };
-        let label = REFRESH_RATES
-            .iter()
-            .find(|(v, _)| *v == current)
-            .map(|(_, l)| l.to_string())
-            .unwrap_or_else(|| format!("{current} Hz (custom)"));
-        let mut picked = current.clone();
-        ui.horizontal(|ui| {
-            ui.label("Headset refresh rate:");
-            egui::ComboBox::from_id_salt("refresh_rate")
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    for (v, l) in REFRESH_RATES {
-                        ui.selectable_value(&mut picked, v.to_string(), l);
-                    }
-                });
-        })
-        .response
-        .on_hover_text("Used the next time SteamVR, the Monado service or an app is started.");
-        if picked != current {
-            self.cfg.settings[i].kind = Kind::Value { value: picked };
-            self.cfg.settings[i].enabled = true;
-            if let Err(e) = save_config(&self.cfg) {
-                eprintln!("can't save the settings: {e}");
+        }
+        self.modes_to_steamvr = false;
+        let file = steamvr_settings_file(&self.cfg.steam_root);
+        if file.exists() {
+            if let Err(e) = set_steamvr_modes(&file, &self.cfg.refresh_hz) {
+                self.message = format!("Couldn't put the headset modes in SteamVR's settings (Start SteamVR does it): {e}");
             }
         }
     }
@@ -2534,6 +2805,8 @@ impl Launcher {
     fn launcher_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         self.apply_picked();
         let steamvr = st.steamvr || self.steamvr.is_some();
+        self.headset_modes(ui, steamvr || st.service || self.service.is_some());
+        self.modes_into_steamvr(steamvr);
         theme::section(ui, "SteamVR with our driver", |ui| {
             theme::note(ui, "Starts SteamVR with the PS VR2 driver. Games you start from Steam then run in the headset.");
             ui.horizontal(|ui| {
@@ -2546,7 +2819,6 @@ impl Launcher {
                 }
                 ui.label(egui::RichText::new(state).color(if st.steamvr { theme::LIT } else { theme::SLATE }).font(theme::bold(14.0)));
             });
-            self.refresh_picker(ui);
             ui.horizontal(|ui| {
                 if ui.button("Detect Steam").on_hover_text("Find Steam's and SteamVR's install folders.").clicked() {
                     let (root, vr, note) = detect_steam();

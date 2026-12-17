@@ -352,6 +352,13 @@ old = sv.get("preferredRefreshRate")
 sv["preferredRefreshRate"] = hz
 if old is None or abs(float(old) - hz) > 0.01:
     print("  SteamVR refresh setting: %s -> %.2f Hz (matches the headset)" % ("unset" if old is None else "%.2f" % float(old), hz))
+# Render size: SteamVR gives games the driver's size (SCALE) times its own resolution, which by default it picks by the
+# graphics card's speed. At 100%, set by hand, games get the size picked in DriverKit. What was set for single games stays.
+if sv.get("supersampleManualOverride") is not True or abs(float(sv.get("supersampleScale", 1.0)) - 1.0) > 0.001:
+    print("  SteamVR resolution setting: %s -> 100%% (games get DriverKit's render size)" % (
+        "%d%%" % round(float(sv.get("supersampleScale", 1.0)) * 100) if sv.get("supersampleManualOverride") else "automatic"))
+    sv["supersampleManualOverride"] = True
+    sv["supersampleScale"] = 1.0
 # Async reprojection: SteamVR's own default on NVIDIA under Linux is off ("Async: Automatically disabled as default
 # based on the detected Vulkan environment" in vrcompositor.txt, RTX 5080). With ASYNC=1 (OVRN_ASYNC=1) the driver asks
 # SteamVR for it itself (IVRSettings, ovrn_provider.cpp applyCompositorDefaults) and takes it out again at shutdown.
