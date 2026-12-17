@@ -41,6 +41,8 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <random>
+#include <array>
 #include <map>
 #include <mutex>
 #include <atomic>
@@ -202,6 +204,8 @@ live_at(ReplayDevice *d, int64_t t, xrt_quat *out)
 static bool g_synced_from_live = false;
 //! --live-fusion (see ReplayDevice::live).
 static bool g_live_fusion = false;
+//! CT_ROOM_LIGHTS: room lights added and camera pictures they were added to.
+static long g_room_added = 0, g_room_frames = 0;
 //! CT_CAP_LEDS: blobs hidden and camera frames capped.
 static long g_cap_hidden = 0, g_cap_frames = 0;
 static int64_t g_cap_t0 = 0;
@@ -841,6 +845,81 @@ main(int argc, char **argv)
 				g_cap_frames++;
 			}
 		}
+		/*
+		 * CT_ROOM_LIGHTS=N: N clusters of fixed lights in the room (a user's sessions 2026-12-13/14: ~20 light spots
+		 * per camera picture all session against 7-10 here; his lost searches threw away ~9000 candidates a second
+		 * and the closest one had more spots matched than LEDs facing the camera). Each cluster: CT_ROOM_CLUSTER
+		 * lights (default 3) within CT_ROOM_CLUSTER_M (default 0.05 m), at CT_ROOM_DIST_MIN..MAX m (default 1.5..3)
+		 * from the room origin in random directions; CT_ROOM_NEAR=k of them instead at 0.3-0.8 m (things near the
+		 * player: a lamp, a monitor's LEDs). Seeded by CT_ROOM_SEED. Projected through each camera's recorded pose and
+		 * kept where the camera's real spots appear (its undistorted range in this dataset).
+		 */
+		if (getenv("CT_ROOM_LIGHTS") != nullptr && s.Txr_world_cam.has_value()) {
+			static std::vector<xrt_vec3> room;
+			static std::map<uint32_t, std::array<float, 4>> range; // per camera: min x, max x, min y, max y
+			if (room.empty()) {
+				const int n = atoi(getenv("CT_ROOM_LIGHTS"));
+				const int per = getenv("CT_ROOM_CLUSTER") ? atoi(getenv("CT_ROOM_CLUSTER")) : 3;
+				const double spread = getenv("CT_ROOM_CLUSTER_M") ? atof(getenv("CT_ROOM_CLUSTER_M")) : 0.05;
+				const double dmin = getenv("CT_ROOM_DIST_MIN") ? atof(getenv("CT_ROOM_DIST_MIN")) : 1.5;
+				const double dmax = getenv("CT_ROOM_DIST_MAX") ? atof(getenv("CT_ROOM_DIST_MAX")) : 3.0;
+				const int nnear = getenv("CT_ROOM_NEAR") ? atoi(getenv("CT_ROOM_NEAR")) : 0;
+				std::mt19937 rng(getenv("CT_ROOM_SEED") ? atoi(getenv("CT_ROOM_SEED")) : 1);
+				std::normal_distribution<double> nd(0, 1);
+				std::uniform_real_distribution<double> ud(0, 1);
+				for (int c = 0; c < n; c++) {
+					xrt_vec3 dir = {(float)nd(rng), (float)nd(rng), (float)nd(rng)};
+					math_vec3_normalize(&dir);
+					const double dist = c < nnear ? 0.3 + 0.5 * ud(rng) : dmin + (dmax - dmin) * ud(rng);
+					for (int k = 0; k < per; k++)
+						room.push_back({(float)(dir.x * dist + spread * nd(rng)),
+						                (float)(dir.y * dist + spread * nd(rng)),
+						                (float)(dir.z * dist + spread * nd(rng))});
+				}
+				for (auto &o : samples)
+					for (uint32_t i = 0; i < o.blob_count; i++) {
+						auto &r = range.try_emplace(o.camera_index, std::array<float, 4>{1e9f, -1e9f, 1e9f, -1e9f})
+						              .first->second;
+						const auto &u = o.blobs[i].center_undistorted;
+						r[0] = std::min(r[0], u.x), r[1] = std::max(r[1], u.x);
+						r[2] = std::min(r[2], u.y), r[3] = std::max(r[3], u.y);
+					}
+				printf("CT_ROOM_LIGHTS: %zu room lights\n", room.size());
+			}
+			const auto &cal = reader.mosaics[0].camera_calibrations[s.camera_index];
+			const double fx = cal.intrinsics[0][0], fy = cal.intrinsics[1][1];
+			const double cx = cal.intrinsics[0][2], cy = cal.intrinsics[1][2];
+			const auto &r = range[s.camera_index];
+			xrt_pose Tcv;
+			math_pose_convert_from_opencv(&*s.Txr_world_cam, &Tcv);
+			xrt_pose inv;
+			math_pose_invert(&Tcv, &inv);
+			const t_blob proto = blobs.empty() ? t_blob{} : blobs[0];
+			for (size_t k = 0; k < room.size(); k++) {
+				xrt_vec3 pc;
+				math_pose_transform_point(&inv, &room[k], &pc);
+				if (pc.z < 0.05f)
+					continue;
+				const float hx = pc.x / pc.z, hy = pc.y / pc.z;
+				const float ux = (float)(fx * hx + cx), uy = (float)(fy * hy + cy);
+				if (ux < r[0] || ux > r[1] || uy < r[2] || uy > r[3])
+					continue;
+				t_blob b = proto;
+				b.blob_id = 0x40000000u + (uint32_t)k; // the same light keeps its id from picture to picture
+				b.matched_device_id = XRT_CONSTELLATION_INVALID_DEVICE_ID;
+				b.matched_device_led_id = XRT_CONSTELLATION_INVALID_LED_ID;
+				b.center_homogenized = {hx, hy, 1.0f};
+				b.center_undistorted = {ux, uy};
+				b.center_distorted = {ux, uy};
+				b.motion_vector = {0, 0};
+				b.size = {3, 3};
+				b.bounding_box = {{(int)ux - 1, (int)uy - 1}, {3, 3}};
+				blobs.push_back(b);
+				live_led.push_back(false);
+				g_room_added++;
+			}
+			g_room_frames++;
+		}
 		bg_blobs_in += blobs.size();
 		if (bg_map != nullptr && s.Txr_world_cam.has_value()) {
 			std::vector<uint8_t> is_bg(blobs.size() + 1);
@@ -1256,6 +1335,9 @@ main(int argc, char **argv)
 				       d->rest.leveled ? "yes" : "no");
 		}
 	}
+	if (g_room_frames > 0)
+		printf("CT_ROOM_LIGHTS: %.1f room lights added per camera picture (%ld pictures)\n",
+		       (double)g_room_added / g_room_frames, g_room_frames);
 	if (g_cap_frames > 0)
 		printf("CT_CAP_LEDS: %ld blobs hidden in %ld camera frames, t0 %lld\n", g_cap_hidden, g_cap_frames,
 		       (long long)g_cap_t0);
