@@ -723,30 +723,45 @@ joint_log_exposure(ConstellationTracker *tracker, Device &device, int64_t ts, bo
 		l.gap_stray += found ? 0 : 1;
 		l.stray_density_max = std::max(l.stray_density_max, note.stray_density);
 	}
+	l.graded += found && note.graded ? 1 : 0;
+	if (!found && note.refused != joint::Estimator::StrayNote::Refused::NO) {
+		const int why = (int)note.refused - 1;
+		l.refused[why]++;
+		l.gap_refused[why]++;
+	}
 	if (found) {
 		const double gap = (double)(ts - l.found_ns) / 1e9;
 		if (l.found_ns != 0 && gap > 0.3) {
 			l.losses++;
 			CT_INFO(tracker,
 			        "Joint tracker: device %d found again after %.2f s; meanwhile turned down: positions beyond reach "
-			        "in %u exposures, its best position on stray lights in %u",
-			        device.id, gap, l.gap_beyond_reach, l.gap_stray);
+			        "in %u exposures, its best position on stray lights in %u; not found for fewer than 2 LEDs matched "
+			        "in %u, too little evidence in %u, the next position too close in %u",
+			        device.id, gap, l.gap_beyond_reach, l.gap_stray, l.gap_refused[0], l.gap_refused[1],
+			        l.gap_refused[2]);
 		}
 		l.found++;
 		l.found_ns = ts;
 		l.gap_beyond_reach = l.gap_stray = 0;
+		std::fill_n(l.gap_refused, 3, 0);
 	}
 	if (ts - l.since_ns > 60 * (int64_t)U_TIME_1S_IN_NS) {
 		CT_INFO(tracker,
 		        "Joint tracker: device %d found in %.1f %% of %u exposures, %u losses over 0.3 s, camera clock %+.1f ms "
 		        "from its IMU's; stray lights in its outline (over %.1f per sr) when found %u, when not found %u (at "
-		        "most %.0f per sr), positions beyond reach turned down in %u",
+		        "most %.0f per sr), positions beyond reach turned down in %u; not found for fewer than 2 LEDs matched in "
+		        "%u, too little evidence in %u, the next position too close in %u; found with less than the full margin "
+		        "in %u",
 		        device.id, 100.0 * l.found / l.exposures, l.exposures, l.losses, device.joint->clock_shift() * 1e3,
-		        joint::kClutterPerSr, l.stray_found, l.stray_lost, l.stray_density_max, l.beyond_reach);
+		        joint::kClutterPerSr, l.stray_found, l.stray_lost, l.stray_density_max, l.beyond_reach,
+		        l.refused[0], l.refused[1], l.refused[2], l.graded);
 		const uint32_t gap_beyond_reach = l.gap_beyond_reach, gap_stray = l.gap_stray;
+		uint32_t gap_refused[3];
+		std::copy_n(l.gap_refused, 3, gap_refused);
 		l = {.since_ns = ts, .found_ns = l.found_ns};
 		l.gap_beyond_reach = gap_beyond_reach; // since last found: over the minute's end too
 		l.gap_stray = gap_stray;
+		std::copy_n(gap_refused, 3, l.gap_refused);
 	}
 }
 

@@ -473,6 +473,10 @@ public: // Fields
 		//! stray blobs in the best position's outline when found and when not; over the minute and since last found.
 		uint32_t beyond_reach{0}, stray_found{0}, stray_lost{0};
 		uint32_t gap_beyond_reach{0}, gap_stray{0};
+		//! Exposures it wasn't found in by why (joint::Estimator::StrayNote::refused: fewer than 2 LEDs matched, too
+		//! little evidence, the next pose too close), over the minute and since last found, and those it was found in
+		//! with less than the full margin.
+		uint32_t refused[3]{}, gap_refused[3]{}, graded{0};
 		double stray_density_max{0};
 	} joint_log{};
 
