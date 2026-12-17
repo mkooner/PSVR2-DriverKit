@@ -151,6 +151,9 @@ def fresh_dependencies(plugin, strict=False):
 
 
 MANIFEST = ".bundled-libs"
+#: The libraries given with --dlopen last time: a run without any takes these (build-driver.sh bundles a second time;
+#: without them it removed the onnxruntime the build had just bundled, and hand tracking in SteamVR had none, 2026-12-16).
+DLOPEN_MANIFEST = ".bundled-dlopen"
 
 
 def dependencies(path, strict=False):
@@ -374,6 +377,14 @@ def main():
         print(f"Steam runtime: {files_dir}")
     dry = "--dry-run" in sys.argv[3:]
     dlopened = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if i >= 3 and a == "--dlopen"]
+    dlopen_manifest = os.path.join(os.path.dirname(os.path.abspath(plugin)), DLOPEN_MANIFEST)
+    if dlopened:
+        if not dry:
+            with open(dlopen_manifest, "w") as f:
+                f.write("\n".join(dlopened) + "\n")
+    elif os.path.exists(dlopen_manifest):
+        with open(dlopen_manifest) as f:
+            dlopened = f.read().split()
     have = runtime_libs(files_dir)
     if not have:
         print(f"no runtime libraries found under {files_dir}")
