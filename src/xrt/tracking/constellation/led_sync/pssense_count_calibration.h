@@ -486,6 +486,7 @@ count_calib_finish(struct t_led_sync_refinement *refinement)
 	cc->hold_in_view = true;
 	cc->hold_start_ns = cc->hold_last_probe_ns;
 	cc->hold_empty_side = 0;
+	cc->hold_proven_ns = 0;
 	cc->hold_trim_last_ns = cc->hold_last_probe_ns;
 	cc->hold_trim_integral_ns = 0;
 	cc->hold_moves_sum_ns = 0;
@@ -1044,6 +1045,23 @@ count_hold_bt_change_ns(const struct t_led_sync_refinement *refinement, timepoin
 	return cc->bt_smooth_ns - cc->bt_ref_ns - (trim_ns - cc->bt_trim_ref_ns);
 }
 
+//! A check's proof of the held timing stands this long (the longest probe interval and a little), see count_hold_timing_proven.
+#ifndef COUNT_HOLD_PROVEN_FOR_NS
+#define COUNT_HOLD_PROVEN_FOR_NS (U_TIME_1S_IN_NS * 40)
+#endif
+
+/*!
+ * Whether the held timing was proven right a moment ago and nothing says it changed since: a check found both sides
+ * lit, or a search the LEDs at the held timing, and the Bluetooth clock stayed where it was.
+ */
+static bool
+count_hold_timing_proven(const struct t_led_sync_refinement *refinement, timepoint_ns now_ns)
+{
+	const __typeof__(refinement->count_calib) *cc = &refinement->count_calib;
+	return cc->hold_proven_ns != 0 && now_ns - cc->hold_proven_ns <= COUNT_HOLD_PROVEN_FOR_NS && !cc->bt_jump_pending &&
+	       !cc->high_drift && fabs(count_hold_bt_change_ns(refinement, now_ns)) < (double)COUNT_HOLD_BT_TRIGGER_NS;
+}
+
 /*!
  * How far to move the centre when the probe COUNT_HOLD_NUDGE_NS to one side is dimmer, @p ratio (0 to 1) of the other.
  *
@@ -1556,6 +1574,9 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
 	const float bright = MAX(bm, bp);
 	const double ratio = bright > 0.0f ? (double)(MIN(bm, bp) / bright) : 1.0;
 	const time_duration_ns recentre_ns = e != 0 ? count_hold_recentre_ns(refinement, ratio, COUNT_HOLD_NUDGE_NS) : 0;
+	if (in_view && !one_empty) {
+		cc->hold_proven_ns = now_ns; // lit on both sides
+	}
 	count_hold_apply(refinement, now_ns, in_view, e, recentre_ns, verdict, detail);
 }
 
@@ -1601,6 +1622,18 @@ handle_count_hold_nudge(struct t_led_sync_refinement *refinement)
  * instead of after the search. A slip is a one-off move, so it's not counted in the drift estimate.
  */
 #define COUNT_HOLD_REC_AFTER_NS (U_TIME_1MS_IN_NS * 500)
+/*!
+ * The same while the timing is known to be right (count_hold_timing_proven): the search takes the LEDs off that timing,
+ * just as a controller that was only out of view comes back. Replays of three sessions of fast swings (2026-12-13): 19
+ * of 110 losses had the controller in plain view with every LED dark. calib_sim, hidden 12% of the time for ~0.5 s: the
+ * searches were 71% of the pictures with a controller in view and dark, and 99% of the blackouts of 3 pictures or more.
+ * With the wait: dark in view 4.3-7.7% -> 0.9-1.7%, blackouts 15-25 -> 0.5-1.8 a minute, back after a short stay out of
+ * view in 0.08 instead of 0.26 s. The price is a timing that slipped by a whole window (1.5 ms) during a short loss with
+ * the Bluetooth clock still: 1.9-2.2 instead of 1.3 s. 1.0 s left more blackouts, 2.5 s was slower after such a slip.
+ */
+#ifndef COUNT_HOLD_REC_AFTER_PROVEN_NS
+#define COUNT_HOLD_REC_AFTER_PROVEN_NS (U_TIME_1MS_IN_NS * 1500)
+#endif
 #define COUNT_HOLD_REC_BACKOFF_NS (U_TIME_1S_IN_NS * 1)
 /*
  * 2 (was 8): with a confirmed window kept while unseen, a controller back in view waits for the next search; at 8 s
@@ -1727,7 +1760,8 @@ count_hold_rec_maybe_start(struct t_led_sync_refinement *refinement, timepoint_n
 	__typeof__(refinement->count_calib) *cc = &refinement->count_calib;
 	const time_duration_ns unseen_ns =
 	    (time_duration_ns)refinement->frames_since_last_visually_seen * refinement->exposure_interval_ns;
-	if (unseen_ns < COUNT_HOLD_REC_AFTER_NS) {
+	const bool proven = cc->rec_searches == 0 && count_hold_timing_proven(refinement, now_ns);
+	if (unseen_ns < (proven ? COUNT_HOLD_REC_AFTER_PROVEN_NS : COUNT_HOLD_REC_AFTER_NS)) {
 		if (cc->rec_loss_ns != 0) {
 			// One line per loss that reached a search: how long losses last in play, and what the searches found.
 			LOG_INFO(refinement, "Tracker has the controller again after %.1fs lost (%u searches, last: %s)",
@@ -1807,6 +1841,7 @@ count_hold_rec_found(struct t_led_sync_refinement *refinement, timepoint_ns now_
 		         "LEDs visible at the held timing (%s, %u tests, %.1fs): the controller was hidden, timing kept", how,
 		         cc->rec_tests, took_s);
 		cc->rec_result = "LEDs visible at the held timing";
+		cc->hold_proven_ns = now_ns;
 		// Proven right just now: the tracker only needs time (count_hold_rec_found waits COUNT_HOLD_REC_PROVEN_WAIT_NS).
 		cc->rec_backoff_ns = COUNT_HOLD_REC_BACKOFF_MAX_NS;
 	} else {
@@ -1843,6 +1878,7 @@ count_hold_rec_found(struct t_led_sync_refinement *refinement, timepoint_ns now_
 		cc->rec_last_move_at_ns = now_ns;
 		cc->rec_last_move_counted = repeat;
 		cc->hold_centre_ns = centre_ns;
+		cc->hold_proven_ns = 0;
 		// The Bluetooth reference belonged to the old centre; the next centred probe sets a new one.
 		cc->bt_have_ref = false;
 		cc->bt_jump_pending = false;
