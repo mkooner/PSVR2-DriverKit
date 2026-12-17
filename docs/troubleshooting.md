@@ -36,7 +36,7 @@ The pre-flight list stops with one of these:
 - **Intel Arc:** SteamVR can't get async reprojection with Intel's Linux drivers. With `xe` the priority is refused;
   with `i915` there's no separate compute queue. Lower the game's settings or the render size, so frames arrive on
   time.
-- Lower Settings → Render size per eye (%) if your GPU can't keep up at 140%.
+- Lower Launcher → Headset Modes → Render size per eye if your GPU can't keep up.
 
 ## SteamVR crashes when Room View or room setup opens (Intel Arc)
 

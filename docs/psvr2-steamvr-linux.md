@@ -32,12 +32,17 @@ and whether another program holds the headset. It also collects and summarizes t
 
 ## Settings worth knowing
 
-DriverKit's Settings tab. The SteamVR driver reads them when SteamVR starts:
+Refresh rate and render size are in the Launcher tab's **Headset Modes**, for SteamVR and Monado alike:
 
 | Setting | Default | What it does |
 |---|---|---|
-| Render size per eye (%) | 140 | Of the panel's 2000×2040 per eye. Lower it on slower GPUs. |
-| Display refresh (Hz) | 89.91 | 89.91 or 119.88. |
+| Refresh rate | 90 Hz | 90 or 120 Hz. SteamVR's own refresh rate is set to match. |
+| Render size per eye | 100% | 50 to 200% of the panel's 2000×2040 per eye. Lower it on slower GPUs. SteamVR's own resolution is set to 100% so games get this size; a game's own resolution in SteamVR still applies. |
+
+The others are in DriverKit's Settings tab. The SteamVR driver reads them when SteamVR starts:
+
+| Setting | Default | What it does |
+|---|---|---|
 | Legacy games' controllers | touch | What games without SteamVR Input see: touch, vive, knuckles or native. |
 | Headset cameras in SteamVR | on | `on`, `noimages` or `off` (for Intel Arc, see [troubleshooting](troubleshooting.md)). |
 | Lighter camera picture | off | Half-size camera picture for slower PCs. |

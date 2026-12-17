@@ -195,7 +195,9 @@ Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
 
 ## Configuration
 
-DriverKit's **Settings** tab holds the driver options: render size, refresh rate (89.91 or 119.88 Hz), legacy games'
+DriverKit's **Launcher** tab has **Headset Modes**: the refresh rate (90 or 120 Hz) and the render size per eye (50 to
+200%, 100% is the panel's 2000×2040), for SteamVR and Monado alike. The **Settings** tab holds the other driver
+options: legacy games'
 controller layout, the headset cameras (`on` / `noimages` / `off`), a lighter camera picture, hand tracking, Start
 WayVR with SteamVR and more. The SteamVR driver reads them each time SteamVR starts, however SteamVR is started. See
 the [SteamVR page](docs/psvr2-steamvr-linux.md#settings-worth-knowing).
