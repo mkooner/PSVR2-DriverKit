@@ -248,7 +248,16 @@ PLUGIN="$BUILD/steamvr-monado-psvr2"
 [ -f "$PLUGIN/bin/linux64/driver_monado_psvr2.so" ] || { echo "ERROR: the SteamVR plugin wasn't built"; exit 1; }
 if grep -q -e '--check-blas' "$BUNDLER" 2>/dev/null; then
 	# Again, as the build only bundles when it links the driver: an unchanged one would keep its old libraries.
-	python3 -I "$BUNDLER" "$PLUGIN/bin/linux64/driver_monado_psvr2.so" "$RUNTIME" >"$DEST/bundle.log" 2>&1 ||
+	# With the libraries the driver opens at run time, as the build's own bundling names them (hand tracking's
+	# onnxruntime): without them this run took the copies the build had just bundled for unneeded and removed them,
+	# and hand tracking in SteamVR found no onnxruntime (2026-12-16 22:06).
+	DLOPEN=()
+	ORT_LIB="$(sed -n 's/^ONNXRuntime_LIBRARY:FILEPATH=//p' "$BUILD/CMakeCache.txt" 2>/dev/null)"
+	if grep -q -e '--dlopen' "$BUNDLER" && grep -q '^XRT_HAVE_ONNXRUNTIME:BOOL=ON' "$BUILD/CMakeCache.txt" &&
+		[ -n "$ORT_LIB" ]; then
+		DLOPEN=(--dlopen "$(dirname "$ORT_LIB")/libonnxruntime.so.1")
+	fi
+	python3 -I "$BUNDLER" "$PLUGIN/bin/linux64/driver_monado_psvr2.so" "$RUNTIME" "${DLOPEN[@]}" >"$DEST/bundle.log" 2>&1 ||
 		{ tail -3 "$DEST/bundle.log"; echo "ERROR: the driver's libraries couldn't be bundled (log: $DEST/bundle.log)"; exit 1; }
 	grep -E '^FlexiBLAS replaced' "$DEST/bundle.log" | sed 's/^/  /' || true
 fi
