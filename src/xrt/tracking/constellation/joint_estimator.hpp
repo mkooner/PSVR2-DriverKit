@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -365,6 +366,7 @@ private:
 	int trace_id = -1; //!< The device in the replay diagnostics (TraceFiles).
 	double led_reach = 0; //!< The farthest LED from the device's centre (m).
 	ProposeStats last_propose; //!< This exposure's propose() figures, for the trace.
+	std::chrono::steady_clock::time_point find_start, propose_end; //!< For the trace's timings.
 	int since_lost = 0; //!< Exposures it was found in since it was started or last lost.
 	StrayNote note;     //!< The last update()'s, under work.
 	//! The other devices' positions during update(), for score()'s stray-light count.
@@ -985,6 +987,7 @@ public:
 		take_imu();
 		note = {};
 		others_ = &others;
+		find_start = std::chrono::steady_clock::now();
 		const bool found = find(ts, views, others, out);
 		others_ = nullptr;
 		show();
@@ -1072,7 +1075,12 @@ private:
 			         tp.m.size(), t.score, (int)t.m.size(), near, best_off, ps.lines, ps.points, ps.tried, ps.point_rank, ps.tried_rank,
 			         (int)ps.capped, near_vetoed, other);
 		}
+		const auto now = std::chrono::steady_clock::now();
+		const double us_all = std::chrono::duration<double, std::micro>(now - find_start).count();
+		const double us_propose = std::chrono::duration<double, std::micro>(propose_end - find_start).count();
 		std::lock_guard<std::mutex> g(tf.lock);
+		fprintf(tf.out, "T %d %lld %.0f %.0f %zu %zu\n", trace_id, (long long)ts, us_all, us_propose, last_propose.lines,
+		        last_propose.points);
 		fprintf(tf.out, "J %d %lld %.3f %zu %zu %zu %.4f %.3f %zu %d %d %zu %zu %d %d %.2f %.2f %.2f %.2f %.2f %.1f %s %s\n", trace_id,
 		        (long long)ts, since, views.size(), blobs, free, radius, rot_sigma, predicted.m.size(), predicted.expected,
 		        (int)sure, proposed, all.size(), best != nullptr ? (int)best->m.size() : 0, best != nullptr ? best->expected : 0,
@@ -1130,6 +1138,7 @@ private:
 			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all, tf.out != nullptr ? &ps : nullptr);
 		}
 		last_propose = ps;
+		propose_end = std::chrono::steady_clock::now();
 		const size_t proposed = all.size() - 1;
 		const bool unsure = since > kLostS || since_lost < kNearOtherExposures;
 		Vector3d head = Vector3d::Zero();
