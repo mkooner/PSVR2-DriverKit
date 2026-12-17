@@ -61,6 +61,8 @@ static double g_flip_s = 0;
 static double g_drift = 15e-6;
 static double g_ambient_level = 2.0;
 static double g_miss_rate = 0.0;
+static double g_wander_ns = 0.0, g_wander_s = 10.0;
+static bool g_wander_bt = false;
 static int g_tracker_late = 0;
 static long g_view_frames, g_view_dark, g_view_run, g_view_blackouts, g_moves, g_reversed;
 static long g_dark_why[4], g_blackout_why[4], g_view_long;
@@ -77,6 +79,8 @@ struct sim_trace_row
 };
 static struct sim_trace_row *g_trace;
 static size_t g_trace_n, g_trace_at;
+static long g_real[1][4]; // SIM_VIS_TRACE, what losscheck/realdark.py measures: 8+ LEDs to see, 2 or fewer there
+static long g_real_run[2], g_real_hist[3][25];
 static long g_tag_view[16], g_tag_dark[16], g_tag_long[16], g_tag_run[2];
 static uint32_t g_last_moves = UINT32_MAX;
 static double g_last_centre, g_last_step;
@@ -131,6 +135,13 @@ struct sim_ctrl
 	int64_t apply_at_ns;
 	struct t_led_sync_sample pending_sample;
 	int64_t effective_from_ns;
+	/*
+	 * The setting it blinks with until then: a controller goes on with the old one (as the recordings of 2026-12-13
+	 * show; with the LEDs off in between, as before, 79% of the dark stretches were one picture long, 49% in them).
+	 */
+	bool old_on_mode;
+	double old_offset_ns;
+	double wander_ns; // SIM_WANDER_US
 	bool visible;
 	int64_t vis_change_ns;
 	// SIM_DROP_AT/SIM_DROP_FOR: this controller's Bluetooth link drops (the driver restarts its LED sync, no events
@@ -159,6 +170,15 @@ struct sim_ctrl
 	uint32_t steps;
 };
 
+//! The setting the LEDs blink with in a picture.
+static bool
+led_setting(const struct sim_ctrl *c, int64_t exposure_start_ns, double *offset_ns)
+{
+	const bool old = exposure_start_ns < c->effective_from_ns;
+	*offset_ns = old ? c->old_offset_ns : c->offset_ns;
+	return c->visible && (old ? c->old_on_mode : c->on_mode);
+}
+
 /*!
  * The LEDs' brightness in a picture, 0..1: how much of the exposure the blink covers (the hold's nudge check compares
  * it at two offsets). Rises over the first exposure's worth of the window, flat while the blink covers the whole
@@ -167,11 +187,12 @@ struct sim_ctrl
 static double
 led_brightness(struct sim_ctrl *c, double exposure_ns, int64_t exposure_start_ns)
 {
-	if (!c->visible || !c->on_mode || exposure_start_ns < c->effective_from_ns)
+	double offset_ns;
+	if (!led_setting(c, exposure_start_ns, &offset_ns))
 		return 0;
 	double blink = (double)c->r.current_blink_duration_ns;
 	double L = c->window_left_ns, R = L + blink + exposure_ns;
-	double off = fmod(c->offset_ns + c->trim_ns - L, (double)FRAME_NS);
+	double off = fmod(offset_ns + c->trim_ns - L, (double)FRAME_NS);
 	if (off < 0)
 		off += FRAME_NS;
 	off += L;
@@ -182,12 +203,13 @@ led_brightness(struct sim_ctrl *c, double exposure_ns, int64_t exposure_start_ns
 static int
 visible_leds(struct sim_ctrl *c, double exposure_ns, int64_t exposure_start_ns)
 {
-	if (!c->visible || !c->on_mode || exposure_start_ns < c->effective_from_ns)
+	double offset_ns;
+	if (!led_setting(c, exposure_start_ns, &offset_ns))
 		return 0;
 	double blink = (double)c->r.current_blink_duration_ns;
 	double L = c->window_left_ns, R = L + blink + exposure_ns;
 	// The offset is periodic in the frame.
-	double off = fmod(c->offset_ns + c->trim_ns - L, (double)FRAME_NS);
+	double off = fmod(offset_ns + c->trim_ns - L, (double)FRAME_NS);
 	if (off < 0)
 		off += FRAME_NS;
 	off += L;
@@ -211,6 +233,11 @@ main(int argc, char **argv)
 	g_ambient_walk = getenv("SIM_AMBIENT_WALK") != NULL;
 	if (getenv("SIM_MISS_RATE"))
 		g_miss_rate = atof(getenv("SIM_MISS_RATE"));
+	if (getenv("SIM_WANDER_US"))
+		g_wander_ns = atof(getenv("SIM_WANDER_US")) * 1e3;
+	if (getenv("SIM_WANDER_S"))
+		g_wander_s = atof(getenv("SIM_WANDER_S"));
+	g_wander_bt = getenv("SIM_WANDER_BT") != NULL && atoi(getenv("SIM_WANDER_BT")) != 0;
 	if (getenv("SIM_TRACKER_LATE"))
 		g_tracker_late = atoi(getenv("SIM_TRACKER_LATE"));
 	if (getenv("SIM_VIS_TRACE")) {
@@ -290,6 +317,7 @@ main(int argc, char **argv)
 		};
 		for (int i = 0; i < 2; i++) {
 			t_led_sync_refinement_init(&c[i].r, &opts);
+			snprintf(c[i].r.name, sizeof(c[i].r.name), "%s", i == 0 ? "left" : "right");
 			// Windows seen on hardware sit 0-2.5ms into the frame, a few hundred us to 2ms apart.
 			c[i].window_left_ns = (urand() * 2.5e6) - 1.2e6;
 			if (g_trace_n > 0 && i == 0)
@@ -381,6 +409,10 @@ main(int argc, char **argv)
 				struct sim_ctrl *s = &c[i];
 				if (s->pending && s->apply_at_ns <= proc) {
 					s->pending = false;
+					if (s->effective_from_ns <= proc) {
+						s->old_on_mode = s->on_mode;
+						s->old_offset_ns = s->offset_ns;
+					}
 					s->on_mode = s->pending_sample.pssense_mode != T_LED_SYNC_SAMPLE_PSSENSE_MODE_LED_ALL_OFF;
 					s->offset_ns = (double)s->pending_sample.fudge_offset_ns;
 					s->skew = s->pending_sample.clock_skew;
@@ -399,6 +431,18 @@ main(int argc, char **argv)
 				if (exposure_start - start_ns < drift_late_ns)
 					drift = 0;
 				s->window_left_ns += drift * FRAME_NS; // SIM_DRIFT_PPM, 15 as measured
+				/*
+				 * SIM_WANDER_US=<us> [SIM_WANDER_S=<s>]: the controller's clock also wanders about the drift, by that much
+				 * (1 sigma) and over about that long; SIM_WANDER_BT=1: the Bluetooth clock shows it.
+				 */
+				if (g_wander_ns > 0) {
+					const double k = FRAME_NS / 1e9 / g_wander_s, u1 = fmax(urand(), 1e-12), u2 = urand();
+					const double step = -k * s->wander_ns + g_wander_ns * sqrt(2 * k) * sqrt(-2 * log(u1)) * cos(2 * M_PI * u2);
+					s->wander_ns += step;
+					s->window_left_ns += step;
+					if (g_wander_bt)
+						s->bt_ns += step;
+				}
 				// A real drift shows in the Bluetooth clock too; SIM_DRIFT_NO_BT=1: it doesn't (a host clock slew taken
 				// out of one path only, as PSSENSE_TEST_HOST_SLEW_PPM fakes it)
 				if (!g_drift_no_bt)
@@ -413,7 +457,25 @@ main(int argc, char **argv)
 					if (go && n > 0)
 						s->leds = n;
 					if (go && i == 1)
-						g_trace_at = (g_trace_at + 1) % g_trace_n;
+					{
+						/*
+						 * SIM_VIS_HOLD_S=<s>: a controller out of view for half a second stays so for up to that much longer, at
+						 * random. A recording has few long absences and is played over and over: without it the same return meets
+						 * the same step of the search each time, and one lucky or unlucky return decides the result.
+						 */
+						static int hidden[2], hold;
+						const struct sim_trace_row *row = &g_trace[g_trace_at];
+						if (hold > 0) {
+							hold--;
+						} else {
+							for (int k = 0; k < 2; k++) {
+								hidden[k] = row->leds[k] > 0 ? 0 : hidden[k] + 1;
+								if (hidden[k] == 30 && getenv("SIM_VIS_HOLD_S"))
+									hold = (int)(urand() * atof(getenv("SIM_VIS_HOLD_S")) * 1e9 / FRAME_NS);
+							}
+							g_trace_at = (g_trace_at + 1) % g_trace_n;
+						}
+					}
 				} else if (dropout > 0 && proc >= s->vis_change_ns) {
 					s->visible = !s->visible;
 					// SIM_HIDDEN_S: mean out-of-view stretch (4 s by default)
@@ -455,6 +517,24 @@ main(int argc, char **argv)
 				const struct sim_trace_row *w = &g_trace[(g_trace_at + g_trace_n - 1) % g_trace_n];
 				for (int i = 0; i < 2; i++) {
 					const bool dark = w->leds[i] >= 4 && vis[i] < 4;
+					if (w->leds[i] >= 8) {
+						const bool d = vis[i] <= 2;
+						if (!d && g_real_run[i] > 0) {
+							const int why = c[i].r.count_calib.rec_active ? 1 : c[i].r.count_calib.hold_sub != 0 ? 0 : 2;
+							g_real_hist[why][g_real_run[i] > 24 ? 24 : g_real_run[i]]++;
+						}
+						g_real_run[i] = d ? g_real_run[i] + 1 : 0;
+						if (getenv("SIM_LONG_DARK") && g_real_run[i] == 24)
+							printf("LONGDARK %s at %.2f s, 0.4 s dark so far, rec_active %d hold_sub %d on_mode %d offset %.0f us\n",
+							       i == 0 ? "left" : "right", (exposure_start - start_ns) / 1e9, (int)c[i].r.count_calib.rec_active,
+							       (int)c[i].r.count_calib.hold_sub, (int)c[i].on_mode, c[i].offset_ns / 1e3);
+						g_real[0][0]++;
+						g_real[0][1] += d;
+						g_real[0][2] += g_real_run[i] == 3;
+						g_real[0][3] += g_real_run[i] == 12;
+					} else {
+						g_real_run[i] = 0;
+					}
 					g_tag_run[i] = dark ? g_tag_run[i] + 1 : 0;
 					for (int b = 0; b < 16; b++) {
 						if (w->leds[i] >= 4 && (w->tags[i] & (1u << b)) != 0) {
@@ -801,6 +881,15 @@ main(int argc, char **argv)
 		       (double)g_moves / ((double)(g_view_frames > 0 ? g_view_frames : 1) * FRAME_NS / 60e9), g_reversed, g_moves);
 		printf("  blackouts in view of 0.2 s or more: %.3f/min\n",
 		       (double)g_view_long / ((double)(g_view_frames > 0 ? g_view_frames : 1) * FRAME_NS / 60e9));
+		if (g_trace_n > 0) {
+			printf("REAL %ld %ld %ld %ld\n", g_real[0][0], g_real[0][1], g_real[0][2], g_real[0][3]);
+			for (int w = 0; w < 3; w++) {
+				printf("HIST %d", w);
+				for (int n = 1; n < 25; n++)
+					printf(" %ld", g_real_hist[w][n]);
+				printf("\n");
+			}
+		}
 		for (int b = 0; b < 16 && g_trace_n > 0; b++) {
 			printf("TAG %d %ld %ld %ld\n", b, g_tag_view[b], g_tag_dark[b], g_tag_long[b]);
 		}
