@@ -64,6 +64,20 @@ static double g_miss_rate = 0.0;
 static int g_tracker_late = 0;
 static long g_view_frames, g_view_dark, g_view_run, g_view_blackouts, g_moves, g_reversed;
 static long g_dark_why[4], g_blackout_why[4], g_view_long;
+/*
+ * SIM_VIS_TRACE=file: both controllers' real movements instead of random hiding (ctreplay/losscheck/scenarios.py): per
+ * 60 Hz picture and controller the LEDs its position lets the cameras see (-1: not known) and the scenarios it is in, as
+ * bits. Each run starts somewhere else in it and goes round. Per scenario: pictures with 4 LEDs or more to see, and how
+ * many of them had the LEDs dark. After g_trace_skip_s, the calibration done.
+ */
+struct sim_trace_row
+{
+	int leds[2];
+	unsigned tags[2];
+};
+static struct sim_trace_row *g_trace;
+static size_t g_trace_n, g_trace_at;
+static long g_tag_view[16], g_tag_dark[16], g_tag_long[16], g_tag_run[2];
 static uint32_t g_last_moves = UINT32_MAX;
 static double g_last_centre, g_last_step;
 static bool g_drift_no_bt = false;
@@ -199,6 +213,19 @@ main(int argc, char **argv)
 		g_miss_rate = atof(getenv("SIM_MISS_RATE"));
 	if (getenv("SIM_TRACKER_LATE"))
 		g_tracker_late = atoi(getenv("SIM_TRACKER_LATE"));
+	if (getenv("SIM_VIS_TRACE")) {
+		FILE *f = fopen(getenv("SIM_VIS_TRACE"), "r");
+		struct sim_trace_row w;
+		while (f != NULL && fscanf(f, "%d %u %d %u", &w.leds[0], &w.tags[0], &w.leds[1], &w.tags[1]) == 4) {
+			g_trace = realloc(g_trace, (g_trace_n + 1) * sizeof(*g_trace));
+			g_trace[g_trace_n++] = w;
+		}
+		if (f == NULL || g_trace_n == 0) {
+			fprintf(stderr, "SIM_VIS_TRACE: nothing read\n");
+			return 1;
+		}
+		fclose(f);
+	}
 	if (getenv("SIM_AMBIENT_LEVEL"))
 		g_ambient_level = atof(getenv("SIM_AMBIENT_LEVEL"));
 	g_tracker = getenv("SIM_TRACKER") != NULL;
@@ -265,6 +292,8 @@ main(int argc, char **argv)
 			t_led_sync_refinement_init(&c[i].r, &opts);
 			// Windows seen on hardware sit 0-2.5ms into the frame, a few hundred us to 2ms apart.
 			c[i].window_left_ns = (urand() * 2.5e6) - 1.2e6;
+			if (g_trace_n > 0 && i == 0)
+				g_trace_at = (size_t)(urand() * (double)g_trace_n) % g_trace_n;
 			c[i].leds = 15 + (int)(urand() * 18);
 			c[i].visible = true;
 			c[i].vis_change_ns = g_now_ns + (int64_t)(1e9 * (2 + urand() * 4));
@@ -376,7 +405,16 @@ main(int argc, char **argv)
 					s->bt_ns += drift * FRAME_NS;
 				if (g_apply_trim)
 					s->trim_ns += s->skew * FRAME_NS; // the driver's mapping advances by the trim
-				if (dropout > 0 && proc >= s->vis_change_ns) {
+				if (g_trace_n > 0) {
+					// Both holding first (in view meanwhile), then the recorded movements.
+					const int n = g_trace[g_trace_at].leds[i];
+					const bool go = c[0].hold_at_ns >= 0 && c[1].hold_at_ns >= 0;
+					s->visible = !go || n > 0;
+					if (go && n > 0)
+						s->leds = n;
+					if (go && i == 1)
+						g_trace_at = (g_trace_at + 1) % g_trace_n;
+				} else if (dropout > 0 && proc >= s->vis_change_ns) {
 					s->visible = !s->visible;
 					// SIM_HIDDEN_S: mean out-of-view stretch (4 s by default)
 					const double hid = getenv("SIM_HIDDEN_S") ? atof(getenv("SIM_HIDDEN_S")) : 4.0;
@@ -411,6 +449,21 @@ main(int argc, char **argv)
 			for (int i = 0; i < 2; i++) {
 				vis[i] = c[i].dropped ? 0 : visible_leds(&c[i], exposure_ns, exposure_start);
 				count += vis[i];
+			}
+
+			if (g_trace_n > 0 && ev_start >= 0 && proc >= ev_start) {
+				const struct sim_trace_row *w = &g_trace[(g_trace_at + g_trace_n - 1) % g_trace_n];
+				for (int i = 0; i < 2; i++) {
+					const bool dark = w->leds[i] >= 4 && vis[i] < 4;
+					g_tag_run[i] = dark ? g_tag_run[i] + 1 : 0;
+					for (int b = 0; b < 16; b++) {
+						if (w->leds[i] >= 4 && (w->tags[i] & (1u << b)) != 0) {
+							g_tag_view[b]++;
+							g_tag_dark[b] += dark;
+							g_tag_long[b] += g_tag_run[i] == 6;
+						}
+					}
+				}
 			}
 
 			struct t_timing_event_camera_exposure_start ev = {
@@ -748,6 +801,9 @@ main(int argc, char **argv)
 		       (double)g_moves / ((double)(g_view_frames > 0 ? g_view_frames : 1) * FRAME_NS / 60e9), g_reversed, g_moves);
 		printf("  blackouts in view of 0.2 s or more: %.3f/min\n",
 		       (double)g_view_long / ((double)(g_view_frames > 0 ? g_view_frames : 1) * FRAME_NS / 60e9));
+		for (int b = 0; b < 16 && g_trace_n > 0; b++) {
+			printf("TAG %d %ld %ld %ld\n", b, g_tag_view[b], g_tag_dark[b], g_tag_long[b]);
+		}
 		printf("  dark while (pictures / blackouts): timing check %ld / %ld, search after a loss %ld / %ld, calibrating %ld / %ld, "
 		       "otherwise %ld / %ld\n",
 		       g_dark_why[0], g_blackout_why[0], g_dark_why[1], g_blackout_why[1], g_dark_why[2], g_blackout_why[2],
