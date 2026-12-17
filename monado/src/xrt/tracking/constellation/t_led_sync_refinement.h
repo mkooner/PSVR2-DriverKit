@@ -464,6 +464,8 @@ struct t_led_sync_refinement
 		uint32_t hold_minus_n;
 		//! A nudge reading with one side unmatched pointed this way (+-1) and waits for a second one, else 0.
 		int hold_empty_side;
+		//! When a check last proved the held timing right (both sides lit, or the LEDs seen there by a search), 0: never.
+		timepoint_ns hold_proven_ns;
 		//! The last probe saw the controller, drift is only applied then.
 		bool hold_in_view;
 		timepoint_ns hold_last_probe_ns, hold_last_apply_ns;
