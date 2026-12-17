@@ -27,6 +27,7 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -81,6 +82,10 @@ constexpr double kFovRad = 78.0 * M_PI / 180.0;
 constexpr double kLedConeCos = 0.2079; // 78 deg
 //! log-likelihood of not seeing an expected LED, the chance to see it, other blobs per steradian.
 constexpr double kMissCost = 1.2, kSeenChance = 0.75, kClutterPerSr = 3.3;
+//! Stray-light count (score()): fewer unexplained blobs than this in the outline aren't a group of stray lights.
+constexpr int kStrayMinBlobs = 3;
+//! Blobs this close (m) to another device's position are its LEDs, not stray lights.
+constexpr double kOtherDeviceM = 0.12;
 //! Evidence needed (log-likelihood) over "not seen" in no space at all, and over the next different pose.
 constexpr double kNeedBase = 6.0, kNeedOverNext = 10.0;
 //! The space searched counts in cells of this size.
@@ -239,6 +244,8 @@ private:
 	int probation = 0; //!< Exposures left in which a pose it was started from has to prove itself.
 	int since_lost = 0; //!< Exposures it was found in since it was started or last lost.
 	StrayNote note;     //!< The last update()'s, under work.
+	//! The other devices' positions during update(), for score()'s stray-light count.
+	const std::vector<Vector3d> *others_ = nullptr;
 
 	//! The samples that came since (work held).
 	void
@@ -411,7 +418,10 @@ private:
 				}
 			}
 			std::sort(pairs.begin(), pairs.end(), [](const Pair &a, const Pair &b) { return a.r2 < b.r2; });
-			uint64_t blobs[4] = {0, 0, 0, 0}, taken = 0;
+			uint64_t blobs[4] = {0, 0, 0, 0}, taken = 0, own[4] = {0, 0, 0, 0};
+			for (const Pair &k : pairs) {
+				own[(k.blob >> 6) & 3] |= 1ull << (k.blob & 63); // within the gate of one of its LEDs
+			}
 			for (const Pair &k : pairs) {
 				const uint64_t bb = 1ull << (k.blob & 63), lb = 1ull << (k.led & 63);
 				if ((blobs[(k.blob >> 6) & 3] & bb) != 0 || (taken & lb) != 0 ||
@@ -422,7 +432,16 @@ private:
 				taken |= lb;
 				chosen.push_back(k);
 			}
-			// The stray blobs' density in the outline: the cap around the expected LEDs, a little wider.
+			/*
+			 * The stray blobs' density in the outline: the cap around the expected LEDs, a little wider. Stray means
+			 * explained by nothing: not one of its own LEDs (within the gate of one, matched or not), not another
+			 * device's (within kOtherDeviceM of where it is), and at least kStrayMinBlobs of them. The outline is a few
+			 * hundredths of a steradian, so before (2026-12-14 to 16) a single such blob read as 20-200 per sr: a clean
+			 * room's tracked controller was "on stray lights" in 55% of its exposures (the user's 2026-12-16 19:49
+			 * session; replays of three recordings 43.9%, now 1.0%, and 3.3-3.8% with clusters of stray lights added,
+			 * which before read the same 43-46% with or without them). Tracking the same within 0.05% in all of them,
+			 * no wrong poses, with clusters of 12 lights and only 3 LEDs visible too.
+			 */
 			double more = 0;
 			if (!dirs.empty()) {
 				Vector3d mid = Vector3d::Zero();
@@ -436,15 +455,41 @@ private:
 				}
 				cap += 3 * std::sqrt(widest);
 				const double cos_cap = std::cos(cap), sr = 2 * M_PI * (1 - cos_cap);
+				// The other devices as seen from this camera: direction and angular size.
+				std::array<Vector3d, 4> od;
+				std::array<double, 4> ocos;
+				size_t no = 0;
+				if (others_ != nullptr) {
+					for (const Vector3d &o : *others_) {
+						const Vector3d X = view.R.transpose() * (o - view.p);
+						const double d = X.norm();
+						if (no < od.size() && d > 0.05) {
+							od[no] = X / d;
+							ocos[no] = std::cos(std::atan(kOtherDeviceM / d));
+							no++;
+						}
+					}
+				}
 				int stray = 0;
 				for (size_t b = 0; b < view.rays.size(); b++) {
-					if (!view.used[b] && (blobs[(b >> 6) & 3] & (1ull << (b & 63))) == 0 &&
-					    view.rays[b].dot(mid) >= cos_cap) {
+					const uint64_t bit = 1ull << (b & 63);
+					if (view.used[b] || (blobs[(b >> 6) & 3] & bit) != 0 || (own[(b >> 6) & 3] & bit) != 0 ||
+					    view.rays[b].dot(mid) < cos_cap) {
+						continue;
+					}
+					bool other = false;
+					for (size_t i = 0; i < no && !other; i++) {
+						other = view.rays[b].dot(od[i]) >= ocos[i];
+					}
+					if (!other) {
 						stray++;
 					}
 				}
+				if (stray < kStrayMinBlobs) {
+					stray = 0;
+				}
 				h.stray = std::max(h.stray, stray / sr);
-				more = std::max(0.0, std::log(stray / sr / kClutterPerSr));
+				more = stray == 0 ? 0.0 : std::max(0.0, std::log(stray / sr / kClutterPerSr));
 			}
 			for (const Pair &k : chosen) {
 				const double worth = std::max(0.5, k.gain - more) - k.r2 / 2 + kMissCost;
@@ -782,7 +827,9 @@ public:
 		std::lock_guard<std::mutex> g(work);
 		take_imu();
 		note = {};
+		others_ = &others;
 		const bool found = find(ts, views, others, out);
+		others_ = nullptr;
 		show();
 		return found;
 	}
