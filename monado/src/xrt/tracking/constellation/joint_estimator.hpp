@@ -76,18 +76,59 @@ struct Result
 constexpr double kFocalPx = 381.0;
 constexpr double kBlobSigma = 0.45 / kFocalPx;
 constexpr double kLedSigmaM = 0.0008;
-//! How far off the optical axis a camera sees.
-constexpr double kFovRad = 78.0 * M_PI / 180.0;
+/*!
+ * How far off the optical axis a camera sees (deg). Up to kFovDeg an LED facing it shows nearly always; out to kRimDeg
+ * less and less often, by the rings below: three recordings with the pose known, LEDs on a blob at 60-74 deg 93-98%,
+ * 74-78 74%, 78-82 50%, 82-86 32%, past 86 1%, just as well placed as further in. Until 2026-12-17 LEDs past 78 deg
+ * weren't looked for, so a controller at the edge of the view had LEDs in the picture and was lost.
+ *
+ * With only a controller's blobs past 72 deg left in those recordings, right within 3 cm: 4 to 6 blobs 62.6 -> 88.8% of
+ * the pictures, 2 or 3 38.0 -> 66.2%; over 5 cm off 0.19 -> 0 and 0.05 -> 0%.
+ */
+constexpr double kFovDeg = 78.0, kRimDeg = 86.0;
 //! Cosine of how far from its normal an LED is seen.
 constexpr double kLedConeCos = 0.2079; // 78 deg
 //! log-likelihood of not seeing an expected LED, the chance to see it, other blobs per steradian.
 constexpr double kMissCost = 1.2, kSeenChance = 0.75, kClutterPerSr = 3.3;
+
+//! The chance to see an LED that far off the axis (deg), and what it costs not to.
+struct RimRing
+{
+	double to_deg, seen, miss;
+};
+constexpr RimRing kRings[] = {{kFovDeg, kSeenChance, kMissCost}, {82.0, 0.5, 0.6}, {kRimDeg, 0.32, 0.33}};
 //! Stray-light count (score()): fewer unexplained blobs than this in the outline aren't a group of stray lights.
 constexpr int kStrayMinBlobs = 3;
 //! Blobs this close (m) to another device's position are its LEDs, not stray lights.
 constexpr double kOtherDeviceM = 0.12;
 //! Evidence needed (log-likelihood) over "not seen" in no space at all, and over the next different pose.
 constexpr double kNeedBase = 6.0, kNeedOverNext = 10.0;
+/*!
+ * Over the next different pose that much is only needed after a long loss: the margin is how many times likelier the best
+ * pose is, and how often it is right at a given margin depends on how well the prediction is known. Measured where the
+ * true pose was known, on three sessions with all but 2 to 4 LEDs of a controller taken out of the pictures (63446
+ * candidates), right at a margin of 5 to 6 / 6 to 8 / 8 to 10: last seen under 0.05 s ago 99.4 / 100 / 99.5%, under 0.3 s
+ * 88 / 98 / 99%, under 1 s too few / 91 / 100%. With 10 for all, the right pose was the best one and turned down for its
+ * margin in 4 to 13% of those pictures, mostly the one after a good one, so the loss began there; a wrong one in 0.1 to
+ * 0.7%. So this much just after the device was seen and after kMarginMidS, growing to kNeedOverNext at kMarginLongS, and
+ * all of it at once where stray lights are in the outline of the best pose or of one it has to be told from.
+ *
+ * Right within 3 cm, before and with it: 2 LEDs in two cameras 22.5 -> 33.9% of the pictures, 3 LEDs 49.9 -> 62.2, 4 LEDs
+ * 80.6 -> 86.1; 4 in one camera 84.2 -> 91.5. Over 5 cm off: 0.20 -> 0.11%, 0.17 -> 0.14, 0.04 -> 0.01, 0.01 -> 0.01. With
+ * big groups of stray lights and 3 LEDs, six arrangements of the lights: 59 -> 63 separate wrong poses.
+ */
+constexpr double kMarginSeen = 5.0, kMarginMid = 7.0, kMarginMidS = 0.3, kMarginLongS = 1.0;
+
+//! The margin over the next different pose a device last seen @p since s ago needs.
+inline double
+need_over_next(double since)
+{
+	if (since < kMarginMidS) {
+		return kMarginSeen + (kMarginMid - kMarginSeen) * std::clamp((since - 0.05) / (kMarginMidS - 0.05), 0.0, 1.0);
+	}
+	return kMarginMid +
+	       (kNeedOverNext - kMarginMid) * std::clamp((since - kMarginMidS) / (kMarginLongS - kMarginMidS), 0.0, 1.0);
+}
 //! The space searched counts in cells of this size.
 constexpr double kSearchCellM = 0.01;
 //! With this much for the prediction itself nothing else is tried.
@@ -180,6 +221,16 @@ public:
 		//! The best position had more stray blobs in its outline than kClutterPerSr, and how many (per steradian).
 		bool stray_best = false;
 		double stray_density = 0;
+		//! Why the last update() took no pose: fewer than 2 LEDs matched, too little evidence, the next pose too close.
+		enum class Refused
+		{
+			NO,
+			TOO_FEW,
+			EVIDENCE,
+			MARGIN,
+		} refused = Refused::NO;
+		//! Taken with a margin under kNeedOverNext.
+		bool graded = false;
 	};
 
 private:
@@ -200,7 +251,8 @@ private:
 		Quaterniond q;
 		std::vector<Match> m;
 		double score = -1e18;
-		int expected = 0;
+		int expected = 0; //!< LEDs it should show, past kFovDeg only those that are there.
+		double miss = 0;  //!< What it costs to see none of them.
 		//! The highest density of stray blobs (per steradian) in its outline in a camera, see score().
 		double stray = 0;
 	};
@@ -360,7 +412,7 @@ private:
 	{
 		in_view = view.R.transpose() * (p + R * led.position - view.p);
 		const double d = in_view.norm();
-		if (d < 0.03 || in_view.z() > 0 || std::acos(std::clamp(-in_view.z() / d, -1.0, 1.0)) > kFovRad) {
+		if (d < 0.03 || in_view.z() > 0 || std::acos(std::clamp(-in_view.z() / d, -1.0, 1.0)) > kRimDeg * M_PI / 180.0) {
 			return false;
 		}
 		return (in_view / d).dot(view.R.transpose() * R * led.normal) < -kLedConeCos;
@@ -384,11 +436,13 @@ private:
 		{
 			double r2, gain;
 			int blob, led;
+			double miss;
 		};
 		static thread_local std::vector<Pair> pairs, chosen;
 		static thread_local std::vector<Vector3d> dirs;
 		h.m.clear();
 		h.expected = 0;
+		h.miss = 0;
 		h.stray = 0;
 		double s = 0;
 		for (size_t vi = 0; vi < views.size(); vi++) {
@@ -397,23 +451,26 @@ private:
 			chosen.clear();
 			dirs.clear();
 			int n = 0;
-			double widest = 0;
+			double widest = 0, miss = 0;
 			for (size_t l = 0; l < leds.size(); l++) {
 				Vector3d X;
 				if (!expected(view, h.p, R, leds[l], X)) {
 					continue;
 				}
-				n++;
 				const double d = X.norm(), turn = rot_sigma * 0.06 / d;
 				const Vector3d u = X / d;
 				const double s2 = led_variance(d) + turn * turn;
 				dirs.push_back(u);
 				widest = std::max(widest, s2);
-				const double gain = std::log(kSeenChance / (2 * M_PI * s2 * kClutterPerSr));
+				const double off_deg = std::acos(std::clamp(-u.z(), -1.0, 1.0)) * 180.0 / M_PI;
+				const RimRing &ring = kRings[off_deg <= kRings[0].to_deg ? 0 : off_deg <= kRings[1].to_deg ? 1 : 2];
+				n += off_deg <= kFovDeg ? 1 : 0;
+				miss += ring.miss;
+				const double gain = std::log(ring.seen / (2 * M_PI * s2 * kClutterPerSr));
 				for (size_t b = 0; b < view.rays.size(); b++) {
 					const double r2 = (view.rays[b] - u).squaredNorm() / s2;
 					if (r2 < gate && !view.used[b]) {
-						pairs.push_back({r2, gain, (int)b, (int)l});
+						pairs.push_back({r2, gain, (int)b, (int)l, ring.miss});
 					}
 				}
 			}
@@ -425,7 +482,7 @@ private:
 			for (const Pair &k : pairs) {
 				const uint64_t bb = 1ull << (k.blob & 63), lb = 1ull << (k.led & 63);
 				if ((blobs[(k.blob >> 6) & 3] & bb) != 0 || (taken & lb) != 0 ||
-				    std::max(0.5, k.gain) - k.r2 / 2 + kMissCost <= 0) {
+				    std::max(0.5, k.gain) - k.r2 / 2 + k.miss <= 0) {
 					continue;
 				}
 				blobs[(k.blob >> 6) & 3] |= bb;
@@ -492,13 +549,15 @@ private:
 				more = stray == 0 ? 0.0 : std::max(0.0, std::log(stray / sr / kClutterPerSr));
 			}
 			for (const Pair &k : chosen) {
-				const double worth = std::max(0.5, k.gain - more) - k.r2 / 2 + kMissCost;
+				const double worth = std::max(0.5, k.gain - more) - k.r2 / 2 + k.miss;
 				if (worth > 0) {
 					s += worth;
 					h.m.push_back({(int)vi, k.blob, k.led});
+					n += k.miss < kMissCost ? 1 : 0; // past kFovDeg
 				}
 			}
-			s -= kMissCost * n;
+			s -= miss;
+			h.miss += miss;
 			h.expected += n;
 		}
 		h.score = s;
@@ -868,7 +927,7 @@ private:
 		score(views, q.toRotationMatrix(), rot_sigma, 12, all[0]);
 		Hypothesis predicted = all[0];
 		const double cost = settle(views, information, rot_sigma, predicted);
-		const bool sure = predicted.score + kMissCost * predicted.expected > kSureEvidence &&
+		const bool sure = predicted.score + predicted.miss > kSureEvidence &&
 		                  cost < kSureMaxPriorCost && (predicted.p - p).norm() < kSureMaxMoveM;
 		if (!sure) {
 			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all);
@@ -901,9 +960,10 @@ private:
 			note.stray_density = best.stray;
 		}
 		if (best.m.size() < 2 || best.score < -1e16) {
+			note.refused = StrayNote::Refused::TOO_FEW;
 			return false;
 		}
-		const double unseen = -kMissCost * best.expected;
+		const double unseen = -best.miss;
 		double next = unseen;
 		for (size_t i = 1; i < all.size(); i++) {
 			if ((all[i].p - best.p).norm() > 0.02 || best.q.angularDistance(all[i].q) > 0.12) {
@@ -912,9 +972,20 @@ private:
 			}
 		}
 		const double need = kNeedBase + 3 * std::log(1 + 2 * radius / kSearchCellM);
-		if (!sure && (best.score - unseen <= need || best.score - next <= kNeedOverNext)) {
+		double stray = best.stray;
+		for (size_t i = 1; i < all.size() && all[i].score > best.score - kNeedOverNext; i++) {
+			stray = std::max(stray, all[i].stray);
+		}
+		const double margin = stray > 0 ? kNeedOverNext : need_over_next(since);
+		if (!sure && best.score - unseen <= need) {
+			note.refused = StrayNote::Refused::EVIDENCE;
 			return false;
 		}
+		if (!sure && best.score - next <= margin) {
+			note.refused = StrayNote::Refused::MARGIN;
+			return false;
+		}
+		note.graded = !sure && best.score - next <= kNeedOverNext;
 
 		if (probation > 0) {
 			if ((double)best.m.size() < kProbationSeen * best.expected) {
