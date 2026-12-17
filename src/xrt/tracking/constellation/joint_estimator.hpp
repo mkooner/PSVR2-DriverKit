@@ -88,6 +88,32 @@ constexpr int kStrayMinBlobs = 3;
 constexpr double kOtherDeviceM = 0.12;
 //! Evidence needed (log-likelihood) over "not seen" in no space at all, and over the next different pose.
 constexpr double kNeedBase = 6.0, kNeedOverNext = 10.0;
+/*!
+ * Over the next different pose that much is only needed after a long loss: the margin is how many times likelier the best
+ * pose is, and how often it is right at a given margin depends on how well the prediction is known. Measured where the
+ * true pose was known, on three sessions with all but 2 to 4 LEDs of a controller taken out of the pictures (63446
+ * candidates), right at a margin of 5 to 6 / 6 to 8 / 8 to 10: last seen under 0.05 s ago 99.4 / 100 / 99.5%, under 0.3 s
+ * 88 / 98 / 99%, under 1 s too few / 91 / 100%. With 10 for all, the right pose was the best one and turned down for its
+ * margin in 4 to 13% of those pictures, mostly the one after a good one, so the loss began there; a wrong one in 0.1 to
+ * 0.7%. So this much just after the device was seen and after kMarginMidS, growing to kNeedOverNext at kMarginLongS, and
+ * all of it at once where stray lights are in the outline of the best pose or of one it has to be told from.
+ *
+ * Right within 3 cm, before and with it: 2 LEDs in two cameras 22.5 -> 33.9% of the pictures, 3 LEDs 49.9 -> 62.2, 4 LEDs
+ * 80.6 -> 86.1; 4 in one camera 84.2 -> 91.5. Over 5 cm off: 0.20 -> 0.11%, 0.17 -> 0.14, 0.04 -> 0.01, 0.01 -> 0.01. With
+ * big groups of stray lights and 3 LEDs, six arrangements of the lights: 59 -> 63 separate wrong poses.
+ */
+constexpr double kMarginSeen = 5.0, kMarginMid = 7.0, kMarginMidS = 0.3, kMarginLongS = 1.0;
+
+//! The margin over the next different pose a device last seen @p since s ago needs.
+inline double
+need_over_next(double since)
+{
+	if (since < kMarginMidS) {
+		return kMarginSeen + (kMarginMid - kMarginSeen) * std::clamp((since - 0.05) / (kMarginMidS - 0.05), 0.0, 1.0);
+	}
+	return kMarginMid +
+	       (kNeedOverNext - kMarginMid) * std::clamp((since - kMarginMidS) / (kMarginLongS - kMarginMidS), 0.0, 1.0);
+}
 //! The space searched counts in cells of this size.
 constexpr double kSearchCellM = 0.01;
 //! With this much for the prediction itself nothing else is tried.
@@ -180,6 +206,16 @@ public:
 		//! The best position had more stray blobs in its outline than kClutterPerSr, and how many (per steradian).
 		bool stray_best = false;
 		double stray_density = 0;
+		//! Why the last update() took no pose: fewer than 2 LEDs matched, too little evidence, the next pose too close.
+		enum class Refused
+		{
+			NO,
+			TOO_FEW,
+			EVIDENCE,
+			MARGIN,
+		} refused = Refused::NO;
+		//! Taken with a margin under kNeedOverNext.
+		bool graded = false;
 	};
 
 private:
@@ -901,6 +937,7 @@ private:
 			note.stray_density = best.stray;
 		}
 		if (best.m.size() < 2 || best.score < -1e16) {
+			note.refused = StrayNote::Refused::TOO_FEW;
 			return false;
 		}
 		const double unseen = -kMissCost * best.expected;
@@ -912,9 +949,20 @@ private:
 			}
 		}
 		const double need = kNeedBase + 3 * std::log(1 + 2 * radius / kSearchCellM);
-		if (!sure && (best.score - unseen <= need || best.score - next <= kNeedOverNext)) {
+		double stray = best.stray;
+		for (size_t i = 1; i < all.size() && all[i].score > best.score - kNeedOverNext; i++) {
+			stray = std::max(stray, all[i].stray);
+		}
+		const double margin = stray > 0 ? kNeedOverNext : need_over_next(since);
+		if (!sure && best.score - unseen <= need) {
+			note.refused = StrayNote::Refused::EVIDENCE;
 			return false;
 		}
+		if (!sure && best.score - next <= margin) {
+			note.refused = StrayNote::Refused::MARGIN;
+			return false;
+		}
+		note.graded = !sure && best.score - next <= kNeedOverNext;
 
 		if (probation > 0) {
 			if ((double)best.m.size() < kProbationSeen * best.expected) {
