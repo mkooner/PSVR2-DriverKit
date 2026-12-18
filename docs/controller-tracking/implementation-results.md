@@ -753,3 +753,65 @@ Runnable suite: `psvr2-test/ctreplay/validate-tracking.sh` — runs model-on rep
 five datasets and prints fix%/bad/jumps; run it before and after a change and diff the two
 output dirs. (It lives in the `psvr2-test` work folder with the datasets and the other
 losscheck tooling; the protocol above is the durable part.)
+
+### Negative result (2026-12-18): the 52 ">35° bad fixes" on calm-203924 dev0
+
+Investigated the one pre-existing anomaly in the corrected model-on baselines (calm-203924
+dev0 showed 52 of 4403 fixes >35° from the IMU up). Finding: **not a bug — a loss-recovery
+artifact at the gravity-gate boundary. No change warranted.**
+
+What the data shows:
+- All 52 sit in a single 1.7 s window that is a loss-recovery episode: dev0 was 75% lost in
+  the 5 s before the window (fixed 1/4 frames), then re-acquired inside it (51/51).
+- Orientation-only: 35–45° tilts at low rotation (median gyro 24°/s), with the position
+  perfectly smooth — no wrong-branch jump. Inside the window the recorded IMU-up vector sits
+  ~56° from its post-recovery value while the fix's own up stays within ~16°: the optical
+  solve and the IMU reference disagree while the device comes back into view.
+- The lever is the gravity gate (Fix 2a widened it 35°→70°). A/B, model-on, both sets:
+
+  | | calm-203924 dev0 | dynamic-153816 |
+  |---|---|---|
+  | gate 70° (shipped) | 52 bad · 97% · first-fix 0.05 s · 0 jumps | 0 bad · 93/86% · 0 jumps |
+  | gate 35° (old) | 0 bad · 97% · first-fix 1.87 s · 0 jumps | 0 bad · 93/86% · 0 jumps |
+
+  Tightening to 35° erases the 52 flags at zero fix-rate and zero jump cost on BOTH sets
+  (the joint model absorbs them either way), so they are not load-bearing and not corrupting
+  anything.
+
+- Full gate sweep on calm-203924 (model-on), dev0:
+
+  | gate | bad | fix% | first-fix | gaps | jumps |
+  |---|---|---|---|---|---|
+  | 35 / 38 | 0 | 97% | 1.87 s | 4.0 s | 0 |
+  | 40 | 23 | 97% | 1.33 s | 4.0 s | 0 |
+  | 41 / 42 / 44 / 46 / 50 / 70 | 52 | 97% | 0.05 s | 4.8 s | 0 |
+
+  The transition is a cliff between 40 and 41: below it the tracker takes a slow path (few
+  flags, late first fix); at 41+ the fast path (52 flags, 0.05 s first fix). gate=41 is
+  therefore identical to 70 — it is not a middle ground. gate=38 is byte-identical to 70 on
+  the dynamic set and on calm-200132/215431/220450; the gate only changes behavior on
+  calm-203924.
+
+- The first-fix up-error dump shows what the two regimes actually do:
+
+  | gate | first fix | up_err at first fix | gyro then |
+  |---|---|---|---|
+  | 70 | 0.05 s | 40.8° | 272°/s (mid-spin) |
+  | 38 | 1.87 s | 30.3° | 3.5°/s (waited for still) |
+
+  gate=70 re-acquires instantly, in the middle of a 272°/s spin; gate=38 refuses until the
+  controller has been still ~1.9 s. The 52 flagged poses are precisely the ones accepted
+  during fast motion/recovery, where the optical solve and IMU transiently disagree (up-err
+  rides 40–44° through the spin, decaying to 26–30° once still).
+
+- This is NOT the recovery snap: the snaps are on the dynamic set, which is 0-bad model-on.
+  These 52 are a calm-set episode with no user-visible effect (smooth position, no jumps,
+  fusion bridges it).
+
+Conclusion: **the 52 ">35° bad fixes" and fast controller recovery are the same thing.** They
+are the poses the tracker accepts mid-motion to re-acquire quickly; a tight gate deletes them
+only by waiting for stillness, which is exactly the recovery latency we need to avoid. There
+is no single threshold that removes the flags without breaking fast recovery. Kept gate at 70°.
+The ">35° from IMU up" diagnostic should be read with the caveat that it flags the
+fast-recovery poses by design (the IMU-up reference is least trustworthy mid-spin), so a
+nonzero count there is expected, not a regression signal.
