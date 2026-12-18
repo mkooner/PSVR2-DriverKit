@@ -18,7 +18,16 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
 ## Run an OpenXR app
 
-**From DriverKit:** Launcher tab → **Start monado-service**, then **Launch app** and pick the app.
+**From DriverKit:** Launcher tab → **Start Monado OpenXR**, then **Launch app** and pick the app. OpenXR games
+started from Steam find it too: while it runs it is the system's active OpenXR runtime (put back when it stops).
+
+**OpenVR (SteamVR) games on Monado:** these need [Xrizer](https://github.com/Supreeeme/xrizer), which runs OpenVR
+games on an OpenXR runtime. Install it, then in the Launcher tab click **Detect Xrizer** and check **Use Xrizer**
+(off by default; it can only be checked once Xrizer is found). While Monado OpenXR runs, Xrizer is then first in
+OpenVR's runtime list (`~/.config/openvr/openvrpaths.vrpath`), so those games start on Monado from Steam with no
+launch options; the list is put back as it was when Monado stops. Detect Xrizer looks in OpenVR's runtime list,
+`VR_OVERRIDE`, the usual install folders and a cargo build's `target/release` or `target/debug`, and searches the
+home folder for a folder named like Xrizer (the release zip unpacked anywhere).
 
 **From a terminal:**
 ```

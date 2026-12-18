@@ -110,8 +110,8 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **Compile Driver tab:** installs the build packages, downloads this repository and builds everything into one
   folder. It can also register the driver with SteamVR, turn on SteamVR's camera features, and set SteamVR's
   GPU queue priority.
-- **Launcher tab:** start and stop SteamVR with the driver; set the play area; start monado-service and launch
-  OpenXR apps.
+- **Launcher tab:** start and stop SteamVR with the driver; set the play area; start Monado OpenXR and launch
+  OpenXR apps, with Xrizer for OpenVR (SteamVR) games if you have it.
 - **Settings tab:** driver options.
 - **Device status:** headset and controllers.
 
@@ -216,7 +216,7 @@ Details: [docs/psvr2-steamvr-linux.md](docs/psvr2-steamvr-linux.md).
 
 ## OpenXR / Monado setup
 
-DriverKit → Launcher → **Start monado-service**, then **Launch app**, or `kit/launch-openxr.sh /path/to/app`.
+DriverKit → Launcher → **Start Monado OpenXR**, then **Launch app**, or `kit/launch-openxr.sh /path/to/app`.
 Details: [docs/psvr2-openxr-linux.md](docs/psvr2-openxr-linux.md).
 
 ## Wayland and X11

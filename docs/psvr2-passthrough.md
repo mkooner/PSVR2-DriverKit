@@ -42,7 +42,7 @@ at 15. During SteamVR's room setup it is always 15.
 2. Below it, pick the **sky** WayVR starts with: **Still lake** (default), **Ridgeline**, **Above the weather** or
    **Ringed giant**, or **None** for black. By hand: `PSVR2_SKYBOX=lake`, `ridgeline`, `clouds`, `giant` or `none`.
 3. In WayVR, leave **Settings → Appearance → Enable passthrough** on (its default).
-4. Start monado-service, then WayVR.
+4. Start Monado OpenXR (Launcher tab), then WayVR.
 
 While it's off, none of it is loaded and OpenXR apps are only offered the opaque background.
 
