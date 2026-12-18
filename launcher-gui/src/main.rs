@@ -931,6 +931,27 @@ mod compile_tests {
         }
     }
 
+    /// One refresh rate and one render size, the same for SteamVR and Monado, and not in the settings list any more.
+    #[test]
+    fn headset_modes_go_to_both_runtimes() {
+        let mut c = Config::default();
+        let get = |c: &Config, t, key: &str| {
+            let all: Vec<_> = c.env(t).into_iter().filter(|(k, _)| k == key).map(|(_, v)| v).collect();
+            assert_eq!(all.len(), 1, "{key} once");
+            all[0].clone()
+        };
+        for (hz, scale) in [("89.91", 140), ("119.88", 100), ("119.88", 50), ("89.91", 200)] {
+            (c.refresh_hz, c.render_scale) = (hz.into(), scale);
+            for t in [Target::SteamVR, Target::Monado] {
+                assert_eq!(get(&c, t, "PSVR2_REFRESH_HZ"), hz);
+                assert_eq!(get(&c, t, "XRT_COMPOSITOR_SCALE_PERCENTAGE"), scale.to_string());
+            }
+        }
+        assert!(!default_settings().iter().any(|s| ["PSVR2_REFRESH_HZ", "XRT_COMPOSITOR_SCALE_PERCENTAGE", "OXR_VIEWPORT_SCALE_PERCENTAGE"].contains(&s.key.as_str())));
+        assert_eq!((Config::default().refresh_hz.as_str(), Config::default().render_scale), ("89.91", 100));
+        assert_eq!((render_size(100), render_size(140), render_size(50), render_size(200)), ((2000, 2040), (2800, 2856), (1000, 1020), (4000, 4080)));
+    }
+
     /// The controls themselves, with a mouse: opening the list and picking a rate, dragging the slider end to end.
     #[test]
     fn mode_controls_with_a_mouse() {
