@@ -474,6 +474,85 @@ Reproduction: `CT_TRACE=fix2dtr-$D.txt ct_replay ...` (stdout to a different fil
 
 ---
 
+## Fix 3 (velocity half) — bound the predicted velocity at its source (2026-12-17)
+
+### Failure mechanism (confirmed by measurement)
+
+Sam's Dec 15–17 loss telemetry (`loss_describe_motion`, t_constellation_tracker.cpp,
+CT_INFO "moving %.2f m/s") reports the predicted velocity at loss onset with a median of
+0.32 m/s but a maximum of **385 m/s** — after a 135 s loss (baseline-results.md §4;
+pre-loss median speed 1.4 m/s). A handheld controller physically cannot reach that: it is
+unclamped dead-reckoning divergence, not motion.
+
+The predicted relation has two sources and neither was bounded on the way out: the joint
+estimator (when it leads, `joint_relation` reads the estimator's `pose_at` velocity
+directly) and the fusion (`getKeyframeTrackedPose` / `getTrackedPose`). Over a long loss
+the fusion double-integrates the accelerometer bias and its velocity runs away. The only
+existing bound — `kMaxSeedVelocityMetersPerSecond = 10` — guards *seeding new solves*, not
+the velocity that is predicted and reported. The divergent velocity then flowed into the
+search prior, the loss diagnostics, the blob-recovery velocity gate (>5 m/s) and the
+driver's display path. Position divergence itself is rare and is caught by the driver's
+20 cm divergence override (16 occurrences in the Dec 15–17 logs), so the unbounded defect
+is the speed.
+
+### Change
+
+- t_constellation_tracker.cpp: `kMaxReportedVelocityMetersPerSecond = 10.0` (the same
+  physical bound the seed bound uses — "a tracked controller tops out a long way under
+  this even when thrown") and `clampReportedVelocity()`: magnitude-scale to the bound,
+  keep the direction, output-only (optimizer/estimator state untouched).
+- Wired at the two consumption points where the predicted relation is taken, so **both**
+  sources are covered:
+  - `Camera::processSampleFast` — the prior + loss diagnostics + blob-recovery gate
+    (after the joint/fusion choice).
+  - `ConstellationTracker::getTrackedPose` — the driver's display path (after the
+    joint/fusion choice).
+- Placement note: the first attempt clamped inside `sensor_fusion.cpp`, but that path is
+  bypassed whenever the joint estimator leads (`joint_leads`), so the clamp never fired on
+  the live path. Moving it to the consumption points covers the joint and fusion sources
+  alike.
+
+### Proof
+
+- **Engages / wiring.** With the bound temporarily dropped to 1.0 m/s and a stderr probe
+  added, it fired **10,055×** on normal motion on the live (joint) path, capping the
+  observed maximum 4.2 m/s down to the bound — the clamp is on the live path and scales
+  correctly. Bound restored to 10.0 and the probe removed before the final build (verified:
+  0 probe lines in the final output).
+- **No regression.** At the real 10.0 bound, replay A/B on all four Dec 13 datasets gave
+  **byte-identical** fixes to the committed state (`clean-*`). The Dec 13 predicted
+  velocities never exceed ~4.2 m/s, so the clamp never engages on real data — it is a pure
+  safety net. (The 385 m/s regime needs a ~135 s loss, which the 40 s Dec 13 recordings do
+  not reach; the mechanism is proven by the lowered-bound test, and the real 10 m/s bound
+  sits far below the observed 385 m/s defect.)
+- **ctest.** Same pre-existing failures (tests_psvr2_hand_interaction,
+  tests_joint_estimator); tests_ovrn_camera is flaky (passed in the full suite, failed on a
+  standalone re-run — a known env-dependent test, unrelated to the constellation tracker).
+  No new failures.
+
+### Trade-offs
+
+- This is a symptom-level safety net, not a cure. It bounds the impossible speed but does
+  not fix the underlying bias-driven **position** drift (the driver's divergence guard +
+  hold model still own that), and it does not fix the re-acquisition **snap** (the other
+  half of Fix 3, a separate position-level defect — still open).
+- It does not improve the tracking numbers on these datasets (byte-identical fixes); its
+  value is that a 385 m/s garbage speed no longer reaches the prior/telemetry/display and
+  wild prediction extrapolation during long loss is stopped.
+- The 10 m/s bound is generous (real motion observed ≤ ~4.2 m/s), so it never clips a
+  legitimate motion.
+
+### Reproduction
+
+- Build: `ninja -C monado/build constellation && MONADO_SRC=$PWD/monado
+  MONADO_BUILD_DIR=$PWD/monado/build ctreplay/build.sh`.
+- A/B: per dataset `./ct_replay $L/dataset-$D $L/sense-$D-{L,R}.csv vfinal-$D.csv`, then
+  `diff vfinal-$D.csv.fixes clean-$D.csv.fixes` (all identical).
+- Engagement probe: set `kMaxReportedVelocityMetersPerSecond = 1.0` + a temporary fprintf
+  in `clampReportedVelocity`, rebuild, replay, `grep "VCLAMP engaged"`.
+
+---
+
 ## Pending
 
 - Re-measurement done (see §Phase 2 status after Fix 2c/2d): tracker-side ceiling
@@ -494,8 +573,10 @@ Reproduction: `CT_TRACE=fix2dtr-$D.txt ct_replay ...` (stdout to a different fil
   free blobs skipped, kMultiCameraSearchMaxBlobs=12); ~5% true 2+2 splits (no camera
   with ≥3 LEDs). The far-few-light path's 0.5 m around-last-seen sphere also gates out
   moving controllers (leaves it in 0.36 s at Sam's median 1.4 m/s).
-- Fix 3 (Phase 4): recovery snap (16 cm median / 92 cm p90) and stale-velocity guard
-  (385 m/s).
+- Fix 3 (Phase 4): velocity guard DONE (source clamp at the tracker's consumption points,
+  proven + documented in §Fix 3 velocity half); recovery snap (16 cm median / 92 cm p90)
+  OPEN — needs a measurement harness (`.solves` fusion-state dumps + predict_bench
+  re-pointed at the Dec 13 datasets) before any hold-model change.
 - tests_joint_estimator false-positive guard (pre-existing failure) — re-check after
   the gate change.
 - TEMP instrumentation: removed before the commit (d2d434ea4) and verified passive —
