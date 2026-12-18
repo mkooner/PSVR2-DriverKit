@@ -88,10 +88,6 @@ fn toggle(key: &str, label: &str, help: &str, enabled: bool) -> Setting {
     }
 }
 
-fn toggle_values(key: &str, label: &str, help: &str, on: &str, off: &str, enabled: bool) -> Setting {
-    Setting { kind: Kind::Toggle { on: on.into(), off: off.into() }, ..toggle(key, label, help, enabled) }
-}
-
 fn value(key: &str, label: &str, help: &str, v: &str, enabled: bool) -> Setting {
     Setting {
         key: key.into(),
@@ -103,34 +99,17 @@ fn value(key: &str, label: &str, help: &str, v: &str, enabled: bool) -> Setting 
     }
 }
 
-/// The headset driver's settings (Monado's psvr2 driver), one copy per runtime so each can differ: `accel` is whether
-/// accelerometer-aided position is on by default (the SteamVR plugin turns it on; OpenXR mode runs without it).
-fn headset_settings(target: Target, accel: bool) -> Vec<Setting> {
+/// The headset driver's settings (Monado's psvr2 driver), one copy per runtime so each can differ. Its tuning options
+/// (head position filter, LED detector, Basalt referee) aren't user settings: the drivers' defaults apply.
+fn headset_settings(target: Target) -> Vec<Setting> {
     let t = |s: Setting| Setting { target, ..s };
     vec![
-        t(toggle("PSVR2_ACCEL_FUSION", "Accelerometer-aided head position",
-                 "Head position between SLAM poses from the 2 kHz accelerometer. On by default for the SteamVR plugin (it turns it on itself), off for OpenXR (as launch-openxr.sh runs).", accel)),
-        t(value("PSVR2_SMOOTH_CORRECTION_MS", "Smooth SLAM corrections (ms)",
-                "Corrections ramp in smoothly and the velocity includes them. 0 turns it off.", "30", true)),
-        t(value("PSVR2_POSE_BLEND_MS", "Position correction blend (ms)",
-                "Spreads each position correction over this long.", "100", true)),
-        t(value("PSVR2_GRAVITY_PAUSE_DEG", "Gravity estimate pause (deg/s)",
-                "With accelerometer fusion: don't update the gravity estimate while turning faster than this.", "30", true)),
-        t(value("PSVR2_GYRO_BIAS_TAU", "Gyro bias correction (s)",
-                "Learns the headset gyro's offset with this time constant. Off by default (the driver's default).", "5", false)),
-        t(toggle("PSVR2_SLAM_CARRY", "Carry position over SLAM resets",
-                 "Keeps the head position continuous when the headset's tracking re-originates (after its first 20 s).", true)),
-        t(toggle("PSVR2_SONY_LD_CONFIG", "Sony's LED detector settings",
-                 "Send Sony's LED detector settings to the headset (controller tracking in bright rooms).", true)),
         t(toggle("PSVR2_HAND_TRACKING", "Hand tracking",
                  "Off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.", false)),
         t(toggle("RECOLOR_CAMERA", "Recolor camera (experimental)",
                  "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View, the room behind WayVR). Needs a driver compiled with Compile Camera Recolor (Compile Driver tab).", false)),
         t(toggle("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "Recalibrate cameras",
                  "For better controller tracking. Each headset's cameras sit slightly differently, so the driver measures yours once by itself, during your first session (needs about 10 minutes of gameplay with the controllers in view), saves it and uses it from then on. Turn this on only to measure again (for example after the headset was dropped): play about 10 minutes, then turn it off again. It only needs to run once.", false)),
-        t(toggle("PSVR2_BASALT", "Basalt referee",
-                 "Basalt visual-inertial tracking checks the headset's position jumps in fast turns (~2 CPU cores).", false)),
-        t(value("VIT_SYSTEM_LIBRARY_PATH", "Basalt library", "libbasalt.so for the Basalt referee.", "", true)),
     ]
 }
 
@@ -159,19 +138,12 @@ fn default_settings() -> Vec<Setting> {
                "Off (default): the plugin switches the layer off for SteamVR's compositor (on SteamVR 2.19.3 it patches the compositor with offsets from an older build: more judder). On: keep it.", false).steamvr(),
         value("PLAY_AREA", "Default play area (m)",
               "Side of the square play area SteamVR gets until you draw your own room (Launcher tab: Set Custom Play Area opens Room Setup; Set Default Play Area goes back to this size).", "2", true).steamvr(),
-        value("OVRN_DISTORTION_MESH_RES", "Distortion mesh",
-              "Grid SteamVR samples the lens distortion on (80, as Sony's driver).", "80", true).steamvr(),
-        toggle_values("OVRN_POSE_MODEL", "Driver-predicted head pose (ALVR model)",
-                      "Off (default): the pose for now with velocities, SteamVR predicts. On: the plugin predicts and sends no velocity (worse with games that ask for the pose more than once a frame).",
-                      "predicted", "", false).steamvr(),
         value("OVRN_LEGACY_CONTROLLER", "Legacy games' controllers",
               "What games without SteamVR Input (legacy games such as Skyrim VR) are shown: touch (the default, Oculus Touch, as Sony's driver), vive (Vive controllers), knuckles (Index controllers) or native (the PS VR2 Sense as it is). The headset always stays the PS VR2. A game's own binding in SteamVR's controller settings still wins.", "touch", true).steamvr(),
         toggle("OVRN_CAMERA_HALF", "Lighter camera picture (slower PCs)",
                "Off (default): the see-through and Room View picture at the cameras' full size (2032x1016). On: half size (1016x508), a quarter of the data SteamVR copies to the graphics card 60 times a second; the same views, less sharp. For PCs where the see-through view stutters.", false).steamvr(),
         value("OVRN_CAMERA_MODE", "Headset cameras in SteamVR",
               "on (default): see-through on the headset button and SteamVR's Room View. noimages: SteamVR's camera set up, but no picture sent. off: no camera for SteamVR at all (your SteamVR camera settings left alone). For Intel Arc GPUs, where SteamVR's compositor crashes (-203) about 2 s after start: one start with each value shows which part triggers it.", "on", true).steamvr(),
-        value("OVRN_SONY_PROPS", "Sony's extra display properties",
-              "Which of Sony's headset properties to report: all (the plugin's default, as Sony's driver and PSVR2Toolkit), none, or a list of throttle, framerate, syslayer, texindex, supersample, dsc, edid, display, mask.", "all", false).steamvr(),
         toggle("WAYVR", "Start WayVR with SteamVR (desktop in VR)",
                "Off (default). On: Start SteamVR also starts WayVR (a separate desktop overlay program you install yourself). Close SteamVR's dashboard (PS button) to use it. Sense controllers: press Options (right controller) to show or hide it.", false).steamvr(),
         toggle("OVRN_DIRECT_MODE", "Direct mode",
@@ -181,7 +153,7 @@ fn default_settings() -> Vec<Setting> {
         toggle("RECORD_CAMERA", "Record camera images", "Record camera transfers (~2 GB/min, logs/).", false).steamvr(),
     ];
     // SteamVR's hand tracking is on for a new user (OpenXR's isn't): what's tracked while a controller is off.
-    v.extend(headset_settings(Target::SteamVR, true).into_iter().map(|mut s| {
+    v.extend(headset_settings(Target::SteamVR).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
             s.enabled = true;
             s.help = "On by default (in a driver compiled with hand tracking). Tracks your bare hands with the headset's cameras while a Sense controller is off, and shows them as 3D hands in SteamVR's dashboard. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.".into();
@@ -201,7 +173,7 @@ fn default_settings() -> Vec<Setting> {
     v.push(toggle("PSVR2_CONTROLLER_MODELS", "Controller Models",
                   "Shows your controllers, or your hands while a controller is off, in WayVR.", false).monado());
     // The same switch as SteamVR's, but what it does there differs: its own description.
-    v.extend(headset_settings(Target::Monado, false).into_iter().map(|mut s| {
+    v.extend(headset_settings(Target::Monado).into_iter().map(|mut s| {
         if s.key == "PSVR2_HAND_TRACKING" {
             s.help = "Off by default. Use your bare hands in OpenXR apps: point, pinch to click, make a fist to grab (a held fist can let go by itself). Works in apps that support hands or the simple or generic controller. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.".into();
         }
@@ -639,10 +611,6 @@ impl Config {
                 _ => {}
             }
         }
-        // The SteamVR launcher knows the Basalt and refresh options by their short names too.
-        if self.settings.iter().any(|s| s.key == "PSVR2_BASALT" && s.enabled && (s.target == launch || s.target == Target::Both)) {
-            out.push(("BASALT".into(), "1".into()));
-        }
         out
     }
 
@@ -926,6 +894,32 @@ mod compile_tests {
         let c = Config::default();
         assert!(!default_settings().iter().any(|s| KEYS.contains(&s.key.as_str())));
         assert!(!c.settings.iter().any(|s| s.label.starts_with("Controller:")));
+        for target in [Target::SteamVR, Target::Monado] {
+            assert!(!c.env(target).iter().any(|(k, _)| KEYS.contains(&k.as_str())));
+        }
+    }
+
+    /// The tuning options (head position filter, LED detector, Basalt, SteamVR plugin internals) aren't user settings:
+    /// nothing is sent, so the drivers' defaults apply (the same as DriverKit's were).
+    #[test]
+    fn tuning_options_are_not_user_settings() {
+        const KEYS: [&str; 13] = [
+            "PSVR2_ACCEL_FUSION",
+            "PSVR2_SMOOTH_CORRECTION_MS",
+            "PSVR2_POSE_BLEND_MS",
+            "PSVR2_GRAVITY_PAUSE_DEG",
+            "PSVR2_GYRO_BIAS_TAU",
+            "PSVR2_SLAM_CARRY",
+            "PSVR2_SONY_LD_CONFIG",
+            "PSVR2_BASALT",
+            "VIT_SYSTEM_LIBRARY_PATH",
+            "BASALT",
+            "OVRN_DISTORTION_MESH_RES",
+            "OVRN_POSE_MODEL",
+            "OVRN_SONY_PROPS",
+        ];
+        let c = Config::default();
+        assert!(!default_settings().iter().any(|s| KEYS.contains(&s.key.as_str())));
         for target in [Target::SteamVR, Target::Monado] {
             assert!(!c.env(target).iter().any(|(k, _)| KEYS.contains(&k.as_str())));
         }
