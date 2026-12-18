@@ -609,46 +609,41 @@ Ranked by cost to tracking %:
 5. **Camera sample drops** — 530/day ("Tracker is likely running slow"). → Performance (below).
 6. **Keyframe overflow** — 8/day ("Keyframe ... is full ... should never happen"). → Fixed (below).
 
-### Gap 6 — keyframe per-camera dedup (FIXED)
+### Gap 6 — keyframe "is full" / re-delivery (dedup ATTEMPTED, then REVERTED)
 
-**Failure mechanism.** `SensorFusion::processCameraSampleLocked` groups a camera sample into a
-keyframe by `mosaic_index` + a 1 ms timestamp tolerance, but never checked whether *that camera*
-had already contributed. A re-delivered sample (same camera, same exposure) was written as a second
-observation: silently giving that camera two slots while another camera of the mosaic got none
-(corrupting the keyframe's coverage), and overrunning the one-slot-per-camera array once every
-camera had written — the "keyframe is full" warning, 8×/day in Sam's live logs. The re-delivery
-source is `Camera::handleStepComplete`, which pushes to fusion guarded by `found_pose->handled`;
-a sample reaching fusion twice without the flag shared (the deterministic fast+slow path and/or a
-re-delivery) is the suspected cause — a separate follow-up. The live "keyframe full" events confirm
-re-deliveries happen live, not only in replay.
+**What was observed.** `SensorFusion::processCameraSampleLocked` groups a camera sample into a
+keyframe by `mosaic_index` + a 1 ms tolerance, and `writeSampleToKeyframe` has a one-slot-per-camera
+array whose "keyframe is full" guard fired 8×/day in the Dec 18 live logs ("should never happen").
+The first reading was that a *re-delivered* sample (same camera, same exposure) was being written
+twice, so a per-camera dedup was added (commit `a65f3fff0`): drop a sample whose `camera_idx` had
+already contributed to the matched keyframe.
 
-**Change.** Dedup per camera before the write: drop a sample whose `camera_idx` already contributed
-to the matched keyframe, with a new drop reason `CONSTELLATION_FUSION_SAMPLE_DROPPED_DUPLICATE_CAMERA`
-and a warning. This enforces the documented invariant ("a keyframe holds at most one observation per
-camera", relied on by `processCameraSampleTracedLocked`). It cannot reject a legitimate observation:
-the grouping tolerance (1 ms) is far below a camera frame period (~8–33 ms), so two exposures of one
-camera never land in one keyframe. The scan is bounded by `num_observations`, so reused ring slots'
-stale (deliberately uncleared) entries are never seen.
+**Why that was wrong — disproved by the 2026-12-18 15:38 recording.** A ~1 min fast-motion capture
+(`dataset-20261218-153816`, the first with near-field content: 716 blobs >48 px) made the dedup fire
+35×. Instrumenting the drop to compare the incoming observation's seed pose with the one already in
+the keyframe showed **all 35 were `same_pose=0` — distinct observations, not duplicates**: they
+differed by 0.11–36 cm in position and up to a fully opposite orientation (quat dot −0.87). The same
+camera sample is solved by more than one path (the per-camera solve in `Camera::handleStepComplete`
+and the multi-camera solve at t_constellation_tracker.cpp:3822), each producing a *different* pose
+for the same camera+keyframe. The keyframe's one-slot-per-camera design cannot hold them all; that,
+not a re-delivery, is the real "keyframe is full" mechanism.
 
-**Measured proof** (ct_replay, Dec 13 datasets, deterministic; dedup build vs committed build):
+**Measured cost of the dedup** (ct_replay, deterministic, on the 15:38 recording; pre-dedup `8a7e7658e`
+vs dedup `a65f3fff0`): device 0 unchanged (87%, 6211→6212 fixes), device 1 **worse** — 47% → 44%
+(2756 → 2542 fixes) with bad fixes rising 14 → 17 and jumps 1 → 2. Dropping the second observation
+discards real data and hurt. (On the calmer Dec 13 datasets the same dedup read neutral-to-+1 pp —
+200132 dev1 91→92 — i.e. its sign is data-dependent, which is itself the tell that it was dropping
+arbitrary members of a multi-solve set rather than true duplicates.)
 
-| dataset | committed (dev0/dev1) | dedup (dev0/dev1) | re-deliveries dropped |
-|---------|-----------------------|-------------------|-----------------------|
-| 200132  | 100 / 91              | 100 / **92**      | 3                     |
-| 203924  | 97 / 94               | 97 / 94           | 2                     |
-| 215431  | 83 / 84               | 83 / 84           | 10                    |
-| 220450  | 86 / 81               | 86 / 81           | 4                     |
+**Action: reverted** (the dedup block and the `..._DUPLICATE_CAMERA` enum are removed; the tree is
+back to `8a7e7658e` behaviour). The release build already handles the overflow safely (warn + drop),
+so reverting reintroduces no corruption.
 
-- 200132 device 1: 91% → 92% (1537 → 1559 fixes), identical across repeated runs; device 0 unchanged.
-  The three dropped re-deliveries had been corrupting device 1's keyframes; dropping them lifted its
-  fix rate. Measured directly (clean HEAD rebuilt from `8a7e7658e` = 100/91; dedup = 100/92).
-- The other three: dedup fires but the fix rates are unchanged from the committed-build baseline —
-  neutral, no regression.
-- ctest: no new failures. `tests_joint_estimator` (#66) and `tests_psvr2_hand_interaction` (#62)
-  fail exactly as before — pre-existing, and unrelated (the joint-estimator failure is the
-  false-positive guard `CHECK_FALSE(found)` at tests_joint_estimator.cpp:176, a different component).
-- Impact: small on these datasets, but the value is correctness — it removes a silent keyframe-
-  corruption path and the live "keyframe full" overflow — at no measured cost.
+**The real Gap 6 fix is a follow-up, not a fusion-side dedup.** The correct change is at the source:
+push only the *best* pose per camera per sample (or let the keyframe keep the best observation when
+a second, different one arrives), so the multi-solve set is resolved deliberately instead of
+first-wins/overflow-drop. That needs a quality metric and care with the trace/solve bookkeeping —
+out of scope for a "safe" change, and left open.
 
 ### Negative results — gaps that are NOT fixable software issues
 
@@ -682,8 +677,17 @@ These were investigated and deliberately left alone; recording them so the effor
 
 ### Conclusion
 
-Of the non-capture-side gaps, only the keyframe dedup (gap 6) is a clear, safe, provable software
-fix — landed, small gain, no regression. The rest are tuned-correct (blob threshold), transport-level
-(IMU gaps), expected (reconnect), or performance-bound (sample drops). The 93 → 95% tracking gap in
-dynamic play is dominated by capture-side LED visibility (Fix 2e), which needs driver-side work, the
-PSVR2 attached, and a fresh Gorilla-Tag dataset recording to validate against.
+No non-capture-side gap turned out to be a safe, provable software fix. The keyframe dedup (gap 6)
+was landed on the Dec 13 datasets and then **reverted** once the 2026-12-18 fast-motion recording
+proved its premise false (the "re-deliveries" are distinct multi-solve observations, and dropping
+them hurt). The rest are tuned-correct (blob threshold), transport-level (IMU gaps), expected
+(reconnect), or performance-bound (sample drops). This is the value of the proof rule: the dedup
+looked justified on calm data and on code reading alone, and only real fast-motion data with a pose
+comparison showed it was wrong.
+
+The 93 → 95% tracking gap in dynamic play is dominated by capture-side LED visibility (Fix 2e).
+The 2026-12-18 15:38 recording is the first dataset with near-field content (716 blobs >48 px) and
+is the baseline to analyse it against — but Fix 2e still needs driver-side work and hardware to
+validate. Open follow-ups, both needing care the "safe fix" scope excludes: resolve the multi-solve
+set at the source (the real gap 6), and analyse the 15:38 recording's losses (whydark/near/rim/blur)
+to aim Fix 2e.

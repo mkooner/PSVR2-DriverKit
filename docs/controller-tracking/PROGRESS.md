@@ -228,10 +228,13 @@ Environment constraints:
 - Gap audit of the Dec 18 logs: LED visibility ("fewer than 2 LEDs matched" = 68% of
   turn-downs) and near-field blob rejection dominate → both capture-side (Fix 2e). The
   non-capture-side gaps were each investigated:
-  - **Gap 6 keyframe overflow — FIXED.** Per-camera dedup before the keyframe write (a
-    re-delivered sample was corrupting keyframe coverage / overrunning the one-slot array).
-    ct_replay A/B: 200132 dev1 91%→92% (deterministic), other three neutral; dedup fires
-    2–10×/dataset; ctest no new failures. Live-relevant (8 "keyframe full"/day in Sam's logs).
+  - **Gap 6 keyframe "is full" — dedup ATTEMPTED then REVERTED.** A per-camera dedup was landed
+    (`a65f3fff0`) on the reading that a re-delivered sample was corrupting the keyframe. The
+    2026-12-18 15:38 fast-motion recording (first with near-field content) disproved it: a pose
+    comparison showed all 35 "re-deliveries" were *distinct* multi-solve observations (0.11–36 cm
+    apart, quat dot down to −0.87), and dropping them hurt (dev1 47%→44%, bad fixes 14→17). Reverted
+    to `8a7e7658e`; release already handles the overflow safely. The real fix is at the source
+    (push only the best pose per camera per sample) — an open follow-up, not a safe dedup.
   - **Gap 2 blob threshold — NOT a gap.** 48 px limit + 160 px near-field exception are tuned
     and proven (sunny replay 73%→78%); datasets have zero blobs >48 px; the 817 K drops are
     sun patches / out-of-focus close LEDs. Left alone.
