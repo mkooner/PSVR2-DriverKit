@@ -474,9 +474,9 @@ public: // Fields
 		uint32_t beyond_reach{0}, stray_found{0}, stray_lost{0};
 		uint32_t gap_beyond_reach{0}, gap_stray{0};
 		//! Exposures it wasn't found in by why (joint::Estimator::StrayNote::refused: fewer than 2 LEDs matched, too
-		//! little evidence, the next pose too close), over the minute and since last found, and those it was found in
-		//! with less than the full margin.
-		uint32_t refused[3]{}, gap_refused[3]{}, graded{0};
+		//! little evidence, the next pose too close, turned down next to the other device), over the minute and since
+		//! last found, and those it was found in with less than the full margin.
+		uint32_t refused[4]{}, gap_refused[4]{}, graded{0};
 		double stray_density_max{0};
 	} joint_log{};
 
@@ -488,7 +488,6 @@ public: // Fields
 	//       Right now we just hardcode them since we don't have any real sensor fusion.
 	xrt_vec3 prior_pos_error{MIN_POS_ERROR, MIN_POS_ERROR, MIN_POS_ERROR};
 	xrt_vec3 prior_rot_error{MIN_ROT_ERROR, MIN_ROT_ERROR, MIN_ROT_ERROR};
-	float gravity_error_rad{MIN_ROT_ERROR}; /* Gravity vector uncertainty in radians 0..M_PI */
 
 	//! Gyro gate reference: the last accepted pose's orientation and the device IMU's at the same time.
 	std::mutex gyro_gate_lock;
@@ -524,7 +523,7 @@ public: // Fields
 		int64_t since_ns{0}, last_log_ns{0};
 		uint64_t searches[kCams]{}, blobs[kCams]{}, free_blobs[kCams]{};
 		uint64_t unsynced_skips{0}, no_prior{0};
-		uint64_t rej_range{0}, rej_gravity{0}, rej_imu_up{0}, rej_no_leds{0};
+		uint64_t rej_range{0}, rej_imu_up{0}, rej_no_leds{0};
 		uint64_t refine_tried{0}, refine_good{0}; //!< Search candidates refined and judged again, and passed.
 		uint64_t unique_accepted{0}, unique_ambiguous{0}; //!< Searches answered by the gyro's rotation / ambiguous.
 		uint64_t four_accepted{0}; //!< Of unique_accepted, those from 4 LEDs.
