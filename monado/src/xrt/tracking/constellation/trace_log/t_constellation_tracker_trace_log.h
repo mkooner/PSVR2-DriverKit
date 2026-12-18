@@ -163,6 +163,10 @@ enum t_constellation_tracker_trace_log_fusion_sample_result
 	CONSTELLATION_FUSION_SAMPLE_DROPPED_TOO_OLD,
 	//! Dropped. The sample had no usable pose for the device, or an observation couldn't be built from it.
 	CONSTELLATION_FUSION_SAMPLE_DROPPED_BAD_OBSERVATION,
+	//! Dropped. A re-delivery: this camera already contributed to the keyframe it matched. A keyframe holds at most
+	//! one observation per camera, so writing it again would give this camera two and leave another camera of the
+	//! mosaic with none (and overrun the array once every camera had written). See writeSampleToKeyframe.
+	CONSTELLATION_FUSION_SAMPLE_DROPPED_DUPLICATE_CAMERA,
 };
 
 enum t_constellation_tracker_trace_log_fusion_solve_result
