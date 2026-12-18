@@ -174,6 +174,30 @@ constexpr double kNearOtherM = 0.20, kNearOtherSeen = 0.5, kLostS = 0.05;
  * pictures.
  */
 constexpr double kOtherReachMarginM = 0.02;
+/*!
+ * A device corrected within kLostS has its LEDs where its pose puts them, to about this (m): then a blob is one of its LEDs
+ * only if one of them facing that camera is on it (within the gate, with this added), not anywhere within its reach.
+ * Until 2026-12-17 the reach held for it too, and with two controllers held 7 to 9 cm apart nearly every blob was within
+ * the other's reach: replays with the true pose known and 3 LEDs left, the right pose was the first candidate and then
+ * turned down for it in 6.2% of the pictures, 11.7% with the controller turning at 40 to 100 deg/s (2 LEDs: 2.1 / 11.6%).
+ * The stray-light count in score() takes the same test: stray lights next to the other device were "its" there too, and
+ * with only the veto changed a lost controller took them (wrong pictures with groups of stray lights 123 -> 358).
+ *
+ * Both together, right within 3 cm: 3 LEDs at 40 to 100 deg/s 70.6 -> 72.9%, 3 LEDs in two cameras 69.7 -> 70.7, in one
+ * 76.8 -> 77.5, 2 in one 56.4 -> 57.2, 2 in two 43.4 -> 43.0. Wrong pictures: both controllers hidden and back a few LEDs
+ * at a time 180 -> 174 of 64000; groups of stray lights and 3 LEDs, six arrangements 166 -> 157 (one of them 63 -> 56,
+ * one 11 -> 31). Most of the 11.7% stays turned down: there the other controller isn't corrected either, or the blobs are
+ * on its LEDs. Whole recordings unchanged; the update 4 to 7% slower.
+ */
+constexpr double kOtherPoseM = 0.01;
+
+//! Another device this exposure: its centre, and its LEDs where it was corrected within kLostS (else nullptr).
+struct OtherDevice
+{
+	Vector3d p = Vector3d::Zero();
+	Matrix3d R = Matrix3d::Identity();
+	const std::vector<Led> *leds = nullptr;
+};
 constexpr int kNearOtherExposures = 10;
 /*!
  * Farthest a held controller can be from the headset (the middle of its cameras), as FARTHEST_HELD_POSE_M for the
@@ -371,6 +395,7 @@ private:
 	StrayNote note;     //!< The last update()'s, under work.
 	//! The other devices' positions during update(), for score()'s stray-light count.
 	const std::vector<Vector3d> *others_ = nullptr;
+	const std::vector<OtherDevice> *other_models_ = nullptr; //!< The same devices' LEDs (update()), or nullptr.
 
 	//! The samples that came since (work held).
 	void
@@ -588,14 +613,18 @@ private:
 				// The other devices as seen from this camera: direction and angular size.
 				std::array<Vector3d, 4> od;
 				std::array<double, 4> ocos;
+				std::array<const OtherDevice *, 4> omodel;
 				size_t no = 0;
 				if (others_ != nullptr) {
-					for (const Vector3d &o : *others_) {
-						const Vector3d X = view.R.transpose() * (o - view.p);
+					for (size_t oi = 0; oi < others_->size(); oi++) {
+						const Vector3d X = view.R.transpose() * ((*others_)[oi] - view.p);
 						const double d = X.norm();
 						if (no < od.size() && d > 0.05) {
 							od[no] = X / d;
 							ocos[no] = std::cos(std::atan(kOtherDeviceM / d));
+							omodel[no] = other_models_ != nullptr && (*other_models_)[oi].leds != nullptr
+							                 ? &(*other_models_)[oi]
+							                 : nullptr;
 							no++;
 						}
 					}
@@ -608,8 +637,10 @@ private:
 						continue;
 					}
 					bool other = false;
+					// Within its reach, and where its pose is known (kOtherPoseM) on one of its LEDs.
 					for (size_t i = 0; i < no && !other; i++) {
-						other = view.rays[b].dot(od[i]) >= ocos[i];
+						other = view.rays[b].dot(od[i]) >= ocos[i] &&
+						        (omodel[i] == nullptr || on_led_of(view, view.rays[b], *omodel[i]));
 					}
 					if (!other) {
 						stray++;
@@ -981,30 +1012,77 @@ public:
 
 	//! One exposure, every camera. True with @p out when the device was found; its blobs are marked used then.
 	bool
-	update(int64_t ts, std::vector<View> &views, const std::vector<Vector3d> &others, Result &out)
+	update(int64_t ts,
+	       std::vector<View> &views,
+	       const std::vector<Vector3d> &others,
+	       Result &out,
+	       const std::vector<OtherDevice> *other_models = nullptr)
 	{
 		std::lock_guard<std::mutex> g(work);
 		take_imu();
 		note = {};
 		others_ = &others;
+		other_models_ = other_models != nullptr && other_models->size() == others.size() ? other_models : nullptr;
 		find_start = std::chrono::steady_clock::now();
 		const bool found = find(ts, views, others, out);
 		others_ = nullptr;
+		other_models_ = nullptr;
 		show();
 		return found;
 	}
 
-private:
-	//! Whether a blob it matched could be another device's LED (its ray within reach of that centre), or stray lights are
-	//! in its outline (see kOtherReachMarginM).
+	//! Its LEDs. Set once (set_leds()) before it's used, never changed after.
+	const std::vector<Led> &
+	led_model() const
+	{
+		return leds;
+	}
+
+	//! Running and corrected within @p s of @p ts.
 	bool
-	could_be_other(const std::vector<View> &views, const Hypothesis &h, const Vector3d &other) const
+	corrected_within(int64_t ts, double s) const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return shown.running && (double)(ts - shown.seen_ns) / 1e9 < s;
+	}
+
+private:
+	//! Whether @p ray (in @p view's frame) is on one of @p model's LEDs facing that camera (with kOtherPoseM).
+	static bool
+	on_led_of(const View &view, const Vector3d &ray, const OtherDevice &model)
+	{
+		for (const Led &led : *model.leds) {
+			const Vector3d X = view.R.transpose() * (model.p + model.R * led.position - view.p);
+			const double d = X.norm();
+			// In front of the camera and facing it at all (wider than expected(): it errs towards "on it").
+			if (d < 0.03 || X.z() >= 0 || (X / d).dot(view.R.transpose() * model.R * led.normal) >= 0) {
+				continue;
+			}
+			const double s2 = led_variance(d) + kOtherPoseM * kOtherPoseM / (d * d);
+			if ((ray - X / d).squaredNorm() < 12 * s2) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	//! Whether a blob it matched could be another device's LED, or stray lights are in its outline: one of that device's
+	//! LEDs facing the camera on it where its pose is known (kOtherPoseM), else its ray within reach of that centre
+	//! (kOtherReachMarginM).
+	bool
+	could_be_other(const std::vector<View> &views, const Hypothesis &h, const Vector3d &other, const OtherDevice *model) const
 	{
 		if (h.stray > 0) {
 			return true;
 		}
 		for (const Match &m : h.m) {
 			const View &view = views[m.view];
+			if (model != nullptr && model->leds != nullptr) {
+				if (on_led_of(view, view.rays[m.blob], *model)) {
+					return true;
+				}
+				continue;
+			}
 			const Vector3d dir = view.R * view.rays[m.blob];
 			const Vector3d to = other - view.p;
 			const double along = to.dot(dir);
@@ -1152,10 +1230,13 @@ private:
 				note.beyond_reach = true;
 				continue;
 			}
-			for (const Vector3d &o : others) {
+			for (size_t oi = 0; oi < others.size(); oi++) {
+				const Vector3d &o = others[oi];
+				const OtherDevice *model = other_models_ != nullptr ? &(*other_models_)[oi] : nullptr;
 				const double apart = (h.p - o).norm();
-				if (apart < kMinApartM || (unsure && apart < kNearOtherM &&
-				                           (double)h.m.size() < kNearOtherSeen * h.expected && could_be_other(views, h, o))) {
+				if (apart < kMinApartM ||
+				    (unsure && apart < kNearOtherM && (double)h.m.size() < kNearOtherSeen * h.expected &&
+				     could_be_other(views, h, o, model))) {
 					h.score = -1e17;
 				}
 			}
