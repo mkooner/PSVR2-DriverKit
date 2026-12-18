@@ -815,3 +815,38 @@ is no single threshold that removes the flags without breaking fast recovery. Ke
 The ">35° from IMU up" diagnostic should be read with the caveat that it flags the
 fast-recovery poses by design (the IMU-up reference is least trustworthy mid-spin), so a
 nonzero count there is expected, not a regression signal.
+
+### Fix 2e first look with real near-field data (2026-12-18, dataset-20261218-153816)
+
+The Dec 18 15:38 recording is the first capture with near-field content (Dec 13 maxed at
+exactly 48 px, so the near-field blob path was never exercised). Two results:
+
+**1. The blob-size filter / near-field cap is NOT a gap — confirmed with real near-field data.**
+- Dec 18 blob sizes: matched-LED blobs >48 px number 474 (dev0 290, dev1 184), all ≤120 px —
+  inside the 160 px `CT_NEAR_MAX_BLOB_PX` cap. The single largest blobs (154 px) are UNMATCHED
+  (noise/sun), correctly dropped. Zero blobs exceed 160 px.
+- A/B `T_CONSTELLATION_MAX_BLOB_PX=0` (filter off) vs default, model-on: **byte-identical**
+  (dev0 93%, dev1 86%, 0 bad, 0 jumps, same gaps, same first-fix). The filter loses nothing
+  here and the dropped noise costs nothing. Near-detection (`camera_has_device_near`, 0.15 m)
+  keeps the big LED blobs correctly.
+
+**2. A real near-field loss exists, downstream of the blob filter — a Fix 2e lead.**
+- dev1 (RIGHT) is tracked in only 75% of its near-field (big-LED-blob) moments vs 97% of its
+  all-visible moments — a 22-pt near-field-specific drop. dev0's near-field is fine (96% vs 99%).
+- The untracked near-field moments are the **closest** (median max-blob 96 px vs 58 px when
+  tracked; p90 118 vs 82) and the **slowest** (gyro median 1.46 / max 2.84 vs tracked up to
+  14.3; dev1's overall motion median 5.49). So it is NOT fast motion — it is close + steady.
+- ~3 short episodes over 7.1 s in the 57 s capture.
+- Since the blob filter keeps these blobs (result 1), the failure is in **close-range pose
+  solve/acceptance**, not blob rejection. That is Fix 2e's "near-field (0.15–0.3 m) acceptance"
+  target, with the first concrete evidence of it.
+- Candidate mechanisms, not yet disambiguated: the `CLOSEST_ACCEPTABLE_POSE_M = 0.05` depth
+  gate (compile-time, pose_metrics.h:29, rejects poses <5 cm at ransac/correspondence/accept),
+  LED saturation at close range (bad centroids), and/or LEDs merging into big blobs.
+- Possible tie-in: dev1 is the right hand — the recovery-snap hand. A close-range loss that
+  recovers IS a recovery snap, so this may feed the felt snap (hypothesis, unproven).
+
+Caveats: one 57 s probe (not gameplay), dev1-specific, ~3 episodes — enough to point at the
+mechanism, not enough to tune a fix. No code change made; gate left at 70°, blob filter
+unchanged. Next step is a decision: A/B the depth gate (needs a rebuild) vs wait for a
+representative gameplay recording with real near-field volume.
