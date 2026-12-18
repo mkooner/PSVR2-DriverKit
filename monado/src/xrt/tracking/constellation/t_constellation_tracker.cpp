@@ -436,13 +436,13 @@ loss_log_progress(ConstellationTracker *tracker, Device *device, int64_t now_ns,
 	CT_INFO(tracker,
 	        "Device %d %s after %.1fs lost: searches per camera (blobs / not the other device's) [%s], skipped while "
 	        "the LEDs weren't synced %" PRIu64 ", without a prediction %" PRIu64
-	        "; candidates turned down: out of range %" PRIu64 ", gravity %" PRIu64 ", IMU up %" PRIu64
+	        "; the per-camera search's candidates turned down: out of range %" PRIu64 ", IMU up %" PRIu64
 	        ", no LEDs in view %" PRIu64 ", too few LEDs %" PRIu64 ", poor fit %" PRIu64
 	        ", extra blobs in its area %" PRIu64 ", off the prediction %" PRIu64 ", other %" PRIu64
 	        " (refined and judged again %" PRIu64 ", passed %" PRIu64 "; taken by the gyro's rotation %" PRIu64
-	        " (%" PRIu64 " from 4 LEDs), ambiguous %" PRIu64 "); closest: %s",
+	        " (%" PRIu64 " from 4 LEDs), ambiguous %" PRIu64 "); its closest: %s",
 	        device->id, what, (double)(now_ns - l.since_ns) / (double)U_TIME_1S_IN_NS, n > 0 ? cams : "none",
-	        l.unsynced_skips, l.no_prior, l.rej_range, l.rej_gravity, l.rej_imu_up, l.rej_no_leds,
+	        l.unsynced_skips, l.no_prior, l.rej_range, l.rej_imu_up, l.rej_no_leds,
 	        l.miss[CS_MISS_FEW_LEDS], l.miss[CS_MISS_ERROR], l.miss[CS_MISS_EXTRA_BLOBS], l.miss[CS_MISS_OFF_PRIOR],
 	        l.miss[CS_MISS_OTHER], l.refine_tried, l.refine_good, l.unique_accepted, l.four_accepted,
 	        l.unique_ambiguous, best);
@@ -550,7 +550,6 @@ loss_note_search(ConstellationTracker *tracker,
 	l.free_blobs[c] += d.candidate_blobs;
 	l.no_prior += had_prior ? 0 : 1;
 	l.rej_range += d.rej_range;
-	l.rej_gravity += d.rej_gravity;
 	l.rej_imu_up += d.rej_imu_up;
 	l.rej_no_leds += d.rej_no_leds;
 	l.refine_tried += d.refine_tried;
@@ -588,11 +587,19 @@ loss_note_unsynced(ConstellationTracker *tracker, Device *device, const CameraSa
 
 //! A pose was accepted on camera @p cam (data_lock held): end a loss, and keep the averages for the next one.
 static void
-loss_note_accepted(ConstellationTracker *tracker, Device *device, uint32_t cam, const pose_metrics &score, bool fast, int64_t ts_ns)
+loss_note_accepted(ConstellationTracker *tracker,
+                   Device *device,
+                   uint32_t cam,
+                   const pose_metrics &score,
+                   bool fast,
+                   int64_t ts_ns,
+                   const char *found_by)
 {
 	Device::LossDiag &l = device->loss;
 	if (l.active) {
-		loss_log_progress(tracker, device, ts_ns, "found again");
+		char what[96];
+		snprintf(what, sizeof(what), "found again (by %s)", found_by);
+		loss_log_progress(tracker, device, ts_ns, what);
 		l.active = false;
 	}
 	const float err = score.matched_blobs > 0 ? (float)(score.fit_error / score.matched_blobs) : 0.0f;
@@ -748,32 +755,33 @@ joint_log_exposure(ConstellationTracker *tracker, Device &device, int64_t ts, bo
 			CT_INFO(tracker,
 			        "Joint tracker: device %d found again after %.2f s; meanwhile turned down: positions beyond reach "
 			        "in %u exposures, its best position on stray lights in %u; not found for fewer than 2 LEDs matched "
-			        "in %u, too little evidence in %u, the next position too close in %u",
+			        "in %u, too little evidence in %u, the next position too close in %u, its best position turned "
+			        "down next to the other device in %u",
 			        device.id, gap, l.gap_beyond_reach, l.gap_stray, l.gap_refused[0], l.gap_refused[1],
-			        l.gap_refused[2]);
+			        l.gap_refused[2], l.gap_refused[3]);
 		}
 		l.found++;
 		l.found_ns = ts;
 		l.gap_beyond_reach = l.gap_stray = 0;
-		std::fill_n(l.gap_refused, 3, 0);
+		std::fill_n(l.gap_refused, 4, 0);
 	}
 	if (ts - l.since_ns > 60 * (int64_t)U_TIME_1S_IN_NS) {
 		CT_INFO(tracker,
 		        "Joint tracker: device %d found in %.1f %% of %u exposures, %u losses over 0.3 s, camera clock %+.1f ms "
 		        "from its IMU's; stray lights in its outline (over %.1f per sr) when found %u, when not found %u (at "
 		        "most %.0f per sr), positions beyond reach turned down in %u; not found for fewer than 2 LEDs matched in "
-		        "%u, too little evidence in %u, the next position too close in %u; found with less than the full margin "
-		        "in %u",
+		        "%u, too little evidence in %u, the next position too close in %u, its best position turned down next to "
+		        "the other device in %u; found with less than the full margin in %u",
 		        device.id, 100.0 * l.found / l.exposures, l.exposures, l.losses, device.joint->clock_shift() * 1e3,
 		        joint::kClutterPerSr, l.stray_found, l.stray_lost, l.stray_density_max, l.beyond_reach,
-		        l.refused[0], l.refused[1], l.refused[2], l.graded);
+		        l.refused[0], l.refused[1], l.refused[2], l.refused[3], l.graded);
 		const uint32_t gap_beyond_reach = l.gap_beyond_reach, gap_stray = l.gap_stray;
-		uint32_t gap_refused[3];
-		std::copy_n(l.gap_refused, 3, gap_refused);
+		uint32_t gap_refused[4];
+		std::copy_n(l.gap_refused, 4, gap_refused);
 		l = {.since_ns = ts, .found_ns = l.found_ns};
 		l.gap_beyond_reach = gap_beyond_reach; // since last found: over the minute's end too
 		l.gap_stray = gap_stray;
-		std::copy_n(gap_refused, 3, l.gap_refused);
+		std::copy_n(gap_refused, 4, l.gap_refused);
 	}
 }
 
@@ -1775,27 +1783,12 @@ Camera::processSampleSlow(CameraSample &sample)
 				search_flags = (correspondence_search_flags)(search_flags | CS_FLAG_HAVE_POSE_PRIOR);
 			}
 
-			// Arbitrary threshold to prevent trusting a gravity vector if the device itself isn't confident
-			// in it's own gravity.
-			const float gravity_error_threshold_rad = DEG_TO_RAD(25.f);
-
-			xrt_vec3 cv_camera_gravity_vector = {0.0, 1.0, 0.0};
-			if ((search_flags & CS_FLAG_HAVE_POSE_PRIOR) != 0 &&
-			    device->gravity_error_rad < gravity_error_threshold_rad) {
-				// If we have a pose for the camera and we have a prior pose
-				// (required by correspondence for search gravity matching)
-				if (Txr_world_cam.has_value()) {
-					xrt_pose Tcv_world_cam;
-					math_pose_convert_from_opencv(&Txr_world_cam.value(), &Tcv_world_cam);
-
-					// Acquire the camera's gravity vector under the processing lock
-					get_pose_gravity_vector(Tcv_world_cam, cv_camera_gravity_vector);
-
-					// Add in to check gravity
-					search_flags =
-					    (correspondence_search_flags)(search_flags | CS_FLAG_MATCH_GRAVITY);
-				}
-			}
+			/*
+			 * Gravity reaches the search as the IMU's up below (gravity_gate_deg). The search's older gravity check
+			 * (CS_FLAG_MATCH_GRAVITY) needed a gravity error under 25 deg the tracker never had (it stayed at
+			 * MIN_ROT_ERROR, 30 deg), so it never ran: not set anymore, and its inputs are placeholders.
+			 */
+			const xrt_vec3 cv_camera_gravity_vector = {0.0, 1.0, 0.0};
 
 			/*
 			 * The device IMU's up, for the search's own check of every candidate (see correspondence_search.c):
@@ -1826,7 +1819,7 @@ Camera::processSampleSlow(CameraSample &sample)
 			    &device->prior_pos_error,                          //
 			    &device->prior_rot_error,                          //
 			    &cv_camera_gravity_vector,                         //
-			    device->gravity_error_rad,                         //
+			    (float)M_PI,                                       //
 			    have_imu_up ? &imu_up_in_device : NULL,            //
 			    have_imu_up ? &up_in_camera : NULL,                //
 			    DEG_TO_RAD(tracker->gravity_gate_deg),             //
@@ -2128,15 +2121,11 @@ Camera::processSampleFast(CameraSample &sample)
 			xrt_pose Tcv_cam_device = Tcv_cam_device_predicted->pose;
 			correspondence_search_flags flags = (correspondence_search_flags)(
 			    CS_FLAG_SHALLOW_SEARCH | CS_FLAG_HAVE_POSE_PRIOR | CS_FLAG_STOP_FOR_STRONG_MATCH);
-			xrt_vec3 cv_gravity = {0.0, 1.0, 0.0};
+			const xrt_vec3 cv_gravity = {0.0, 1.0, 0.0}; // unused: see the slow search's note on gravity
 			xrt_vec3 up_in_camera = {0, 1, 0}, imu_up_in_device = {0, 1, 0};
 			bool have_imu_up = false;
 			if (Tcv_world_cam.has_value()) {
 				xrt_pose Tcv_world_cam_v = Tcv_world_cam.value();
-				if (device->gravity_error_rad < DEG_TO_RAD(25.f)) {
-					get_pose_gravity_vector(Tcv_world_cam_v, cv_gravity);
-					flags = (correspondence_search_flags)(flags | CS_FLAG_MATCH_GRAVITY);
-				}
 				xrt_quat q_imu;
 				bool up_known = false;
 				if (tracker->gravity_gate_deg > 0.0f && device->device->get_imu_orientation != NULL &&
@@ -2150,7 +2139,7 @@ Camera::processSampleFast(CameraSample &sample)
 			pose_metrics score;
 			if (correspondence_search_find_one_pose(cs, device->search_model, flags, &Tcv_cam_device,
 			                                        &device->prior_pos_error, &device->prior_rot_error,
-			                                        &cv_gravity, device->gravity_error_rad,
+			                                        &cv_gravity, (float)M_PI,
 			                                        have_imu_up ? &imu_up_in_device : NULL,
 			                                        have_imu_up ? &up_in_camera : NULL,
 			                                        DEG_TO_RAD(tracker->gravity_gate_deg), &score)) {
@@ -2428,10 +2417,10 @@ Camera::pushPose(CameraSample &camera_sample,
 			joint_start(tracker, *device, camera_sample.timestamp_ns, Txr_world_device.value());
 		}
 		joint_note_other_fix(*device, camera_sample.timestamp_ns);
-		loss_note_accepted(tracker, device, this->index, score,
-		                   solve_type != CONSTELLATION_SOLVE_TYPE_SHALLOW_CORRESPONDENCE_SEARCH &&
-		                       solve_type != CONSTELLATION_SOLVE_TYPE_DEEP_CORRESPONDENCE_SEARCH,
-		                   camera_sample.timestamp_ns);
+		const bool fast = solve_type != CONSTELLATION_SOLVE_TYPE_SHALLOW_CORRESPONDENCE_SEARCH &&
+		                  solve_type != CONSTELLATION_SOLVE_TYPE_DEEP_CORRESPONDENCE_SEARCH;
+		loss_note_accepted(tracker, device, this->index, score, fast, camera_sample.timestamp_ns,
+		                   fast ? "the per-camera tracking" : "the per-camera search");
 	}
 	if (Txr_world_device.has_value()) {
 		fit_diag_maybe_sample(tracker, this->model, this->index, device, camera_sample, Tcv_cam_device);
@@ -3716,7 +3705,8 @@ ConstellationTracker::jointProcess(MultiCameraSlot &slot)
 			score.visible_leds = (uint32_t)r.expected;
 			score.reprojection_error = sq;
 			score.fit_error = sq;
-			loss_note_accepted(this, device, slot.entries[primary].camera_index, score, true, ts);
+			loss_note_accepted(this, device, slot.entries[primary].camera_index, score, true, ts,
+			                   "the one-model tracker");
 		}
 		diag_dev_inc(this, device->id, &TrackerDiag::Dev::accepted);
 		diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera);
@@ -4234,7 +4224,8 @@ ConstellationTracker::multiCameraSolve(MultiCameraSlot &slot)
 		score.visible_leds = (uint32_t)nleds;
 		score.reprojection_error = sq;
 		score.fit_error = sq;
-		loss_note_accepted(this, device, slot.entries[primary].camera_index, score, true, ts);
+		loss_note_accepted(this, device, slot.entries[primary].camera_index, score, true, ts,
+		                   "the multi-camera fit");
 		diag_dev_inc(this, device->id, &TrackerDiag::Dev::accepted);
 		diag_dev_inc(this, device->id, &TrackerDiag::Dev::multi_camera);
 		if (from_search) {
