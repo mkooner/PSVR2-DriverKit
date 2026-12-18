@@ -40,8 +40,17 @@
 namespace xrt::tracking::constellation {
 
 DEBUG_GET_ONCE_LOG_OPTION(constellation_tracker_log, "CONSTELLATION_TRACKER_LOG", U_LOGGING_WARN)
-// See the gravity gate in Camera::pushPose; 0 turns it off.
-DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_gravity_gate_deg, "T_CONSTELLATION_GRAVITY_GATE_DEG", 35.0f)
+/*
+ * See the gravity gate in Camera::pushPose; 0 turns it off. 70, was 35: while a device is lost the 3DoF fusion's tilt
+ * drifts (the optical correction only holds while tracked — 13-47 deg in play, pssense_optical_tilt's comment), and
+ * the 35 deg gate then turned down correct poses: the 2026-12-13 replays' found-again logs showed 176-525 per-camera
+ * search candidates turned down as "IMU up" per event. Widening it to 90 on dataset 215431 found 344 more exposures
+ * (96.5% of the new fixes verified with their LEDs landing on the recorded blobs), and over the four datasets:
+ * +658/+859/+1122 fixes at 55/70/90 deg, the new fixes 1.4-2.4 cm from the trajectory's fixes, healthy tracking
+ * unchanged (0.0 mm at common fixes). 70 keeps a margin against the upside-down/mirror ambiguity the gate exists
+ * for (those sit near 180 deg) without the 90 deg thinness; the hardware run decides between them.
+ */
+DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_gravity_gate_deg, "T_CONSTELLATION_GRAVITY_GATE_DEG", 70.0f)
 // See the gyro gate in Camera::pushPose; 0 turns it off.
 DEBUG_GET_ONCE_FLOAT_OPTION(constellation_tracker_gyro_gate_deg, "T_CONSTELLATION_GYRO_GATE_DEG", 15.0f)
 /*!
@@ -87,6 +96,19 @@ DEBUG_GET_ONCE_BOOL_OPTION(constellation_far_few_light, "T_CONSTELLATION_FAR_FEW
  */
 DEBUG_GET_ONCE_NUM_OPTION(constellation_joint, "T_CONSTELLATION_JOINT", 1)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_search_every, "T_CONSTELLATION_LOST_SEARCH_EVERY", 4)
+/*
+ * While this camera's searches for a lost device keep finding nothing, it searches for it less often: every
+ * T_CONSTELLATION_LOST_SEARCH_EVERY << min(failed searches since the device was last found, this) samples; 0 = the
+ * fixed every-N rate alone, as before. Clutter is what makes those searches expensive (every blob anchors every LED
+ * combination): replay of 20261213-203924 with 20 room-light clusters and both controllers hidden for 20 s (28-38
+ * blobs a frame, like the 21-43 of the 2026-12-15 sessions that dropped 22,354 slow samples), the hidden window cost
+ * 9.6 s of processing at the fixed every-4 (p50 2.4 ms, p99 47 ms, max 62 ms a camera frame) against 1.3 s cramped
+ * to every-64 — and cramping cost re-acquisition little: the controllers came back +0.01 -> +0.39 s later, because
+ * the fast path, the multi-camera search and the joint estimator are not throttled. Shift 4 (16x, about a second at
+ * 60 Hz) keeps losses under ~1.5 s at the fixed rate and cuts the long-loss waste; measured below in implementation-
+ * results.md.
+ */
+DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_backoff_max_shift, "T_CONSTELLATION_LOST_BACKOFF_MAX_SHIFT", 4)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_ms, "T_CONSTELLATION_LOST_MS", 300)
 /*
  * Blobs larger than this (pixels, the larger side) are left out of matching; 0 = all. In that replay the LED-matched
@@ -1732,7 +1754,9 @@ Camera::processSampleSlow(CameraSample &sample)
 
 
 			// A lost device: this camera searches for it only every lost_every-th sample, in turn with the others,
-			// and not again in the same blobs (lost_search_blobs_same).
+			// and not again in the same blobs (lost_search_blobs_same); the more searches it has failed, the less
+			// often it searches (T_CONSTELLATION_LOST_BACKOFF_MAX_SHIFT), see the option's comment.
+			LostSearchMemo &memo = this->lost_memo[(size_t)device->id % this->lost_memo.size()];
 			{
 				bool lost = true;
 				{
@@ -1745,12 +1769,18 @@ Camera::processSampleSlow(CameraSample &sample)
 						                          debug_get_num_option_constellation_tracker_lost_ms());
 					}
 				}
-				LostSearchMemo &memo = this->lost_memo[(size_t)device->id % this->lost_memo.size()];
 				if (!lost) {
 					memo.valid = false;
+					memo.fail_streak = 0;
 				} else {
-					if (lost_every > 1 &&
-					    ((slow_n + this->index + (uint64_t)device->id) % (uint64_t)lost_every) != 0) {
+					const int64_t backoff_max =
+					    debug_get_num_option_constellation_tracker_lost_backoff_max_shift();
+					const uint64_t shift = backoff_max > 0 ?
+					                            std::min<uint64_t>(memo.fail_streak, (uint64_t)backoff_max) :
+					                            0;
+					const uint64_t eff_every = (uint64_t)lost_every << shift;
+					if (eff_every > 1 &&
+					    ((slow_n + this->index + (uint64_t)device->id) % eff_every) != 0) {
 						device_state.solve_type = CONSTELLATION_SOLVE_TYPE_NO_SOLVE_DELAYED_DEEP;
 						continue;
 					}
@@ -1825,10 +1855,12 @@ Camera::processSampleSlow(CameraSample &sample)
 			    DEG_TO_RAD(tracker->gravity_gate_deg),             //
 			    &score);                                           //
 			if (!found_pose) {
+				memo.fail_streak++;
 				loss_note_search(tracker, device, this->index, sample, data.cs,
 				                 (search_flags & CS_FLAG_HAVE_POSE_PRIOR) != 0);
 			}
 			if (found_pose) {
+				memo.fail_streak = 0;
 				diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::slow_found);
 				if (data.cs->diag.unique_accepted > 0) {
 					diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::slow_unique);
@@ -2686,7 +2718,9 @@ constexpr float kMultiCameraSearchTurnSlackDeg = 30.0f;
 /*
  * The search stops at a candidate this strong (as the single-camera search stops at a strong match): with many of the
  * device's own LEDs free every triplet of them gives a good candidate, and the slowest searches in the 21:18 replay
- * were those, 10-20 ms. No wrong pose there matched 8 LEDs or more.
+ * were those, 10-20 ms. No wrong pose there matched 8 LEDs or more — but in 2026-12-13's 215431 clutter, wrong
+ * 10+-LED ring steps did match, and stopping at them cut the search short of the true pose 70 times in one replay
+ * (see the stop's check); the stop now also requires the candidate to be near the prediction's orientation.
  */
 constexpr int kMultiCameraSearchStrongLeds = 10;
 constexpr int kMultiCameraSearchStrongOtherLeds = 4;
@@ -2913,13 +2947,26 @@ multi_camera_search(std::vector<MultiCameraEntry> &entries,
 										continue;
 									}
 									if (imu_up_in_device != nullptr) {
-										// The IMU's up in the camera (R maps device to camera) against the camera's up.
+										/*
+										 * The device-frame up check passesImuChecks applies at acceptance, in the
+										 * search's variables: -(R^T @ up_in_camera[a]) dotted with the IMU's up, the
+										 * OpenCV/OpenXR axis flip F = diag(1,-1,-1) accounted for exactly once
+										 * (R^T @ up_in_camera is the world's up in the candidate's device frame; the
+										 * IMU's up crosses the flip on the other side). The camera-frame form this
+										 * replaces, dot(R @ imu_up, up_in_camera), applied the flip inconsistently:
+										 * replaying 2026-12-13's 220450 it turned true poses down — at the exposure
+										 * where the search first diverged from the gate-disabled build, the accepted
+										 * fix sat 7.5 deg from the IMU's up by the acceptance gate's own measure
+										 * while 13 of the 19 near-fix solutions died here — and a 180-deg flip still
+										 * dies (-0.83), so the upside-down protection is unchanged.
+										 */
 										const xrt_vec3 &u = *imu_up_in_device;
-										const double ux = R[0] * u.x + R[1] * u.y + R[2] * u.z;
-										const double uy = R[3] * u.x + R[4] * u.y + R[5] * u.z;
-										const double uz = R[6] * u.x + R[7] * u.y + R[8] * u.z;
 										const xrt_vec3 &g = up_in_camera[a];
-										if (ux * g.x + uy * g.y + uz * g.z < up_cos) {
+										const double tx = R[0] * g.x + R[3] * g.y + R[6] * g.z;
+										const double ty = R[1] * g.x + R[4] * g.y + R[7] * g.z;
+										const double tz = R[2] * g.x + R[5] * g.y + R[8] * g.z;
+										const double updot = -(tx * u.x - ty * u.y - tz * u.z);
+										if (updot < up_cos) {
 											continue;
 										}
 									}
@@ -3036,8 +3083,28 @@ multi_camera_search(std::vector<MultiCameraEntry> &entries,
 									}
 									if (h.leds >= kMultiCameraSearchStrongLeds &&
 									    h.other_leds >= kMultiCameraSearchStrongOtherLeds) {
-										strong = true;
-										break;
+										/*
+										 * A strong candidate stops the search only within the refine's turn limit
+										 * (kMultiCameraSearchMaxTurnDeg): replaying 2026-12-13's 215431, the search was
+										 * cut short 70 times by wrong 10+-LED candidates — ring steps on the device's own
+										 * free LEDs, 20-45 deg from the prediction — and the true pose was never tried
+										 * (the refine then turned the wrong one down and the device stayed lost; all 70).
+										 * Stopping only where the refine would accept the orientation keeps the cost
+										 * saving for right candidates (the prediction's own error is 5.7 deg median /
+										 * 9.3 deg p90 while lost, gyro-corrected since the last pose) and lets a wrong
+										 * one's search continue to the true pose; a tighter limit turned right candidates
+										 * of long losses (prediction drifted past it) into ambiguity rejections.
+										 */
+										xrt_quat q_inv_strong, q_turn_strong;
+										math_quat_invert(&Tcv_world_device_prior.orientation, &q_inv_strong);
+										math_quat_rotate(&q_inv_strong, &h.Tcv_world_device.orientation,
+										                 &q_turn_strong);
+										const float strong_turn_deg =
+										    RAD_TO_DEG(2.0f * acosf(fminf(1.0f, fabsf(q_turn_strong.w))));
+										if (strong_turn_deg <= kMultiCameraSearchMaxTurnDeg) {
+											strong = true;
+											break;
+										}
 									}
 								}
 							}
