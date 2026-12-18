@@ -486,14 +486,22 @@ correspondence_search_judge_pose(struct correspondence_search *cs,
 	 * correspondence off by a step of a symmetric pattern (on PS VR2 those came out 50-70 deg off, correct ones
 	 * ~5 deg). Rejecting it here keeps the search looking for the right correspondence in the same frame, instead of
 	 * returning one the tracker's gates then throw away.
+	 *
+	 * The comparison is the acceptance gate's (passesImuChecks), in the search's variables: -(R^T @ up_in_camera)
+	 * dotted with the IMU's up, the OpenCV/OpenXR axis flip F = diag(1,-1,-1) accounted for exactly once (the
+	 * camera-frame form this replaces, dot(R^T @ up_in_camera, imu_up), applied the flip inconsistently - the
+	 * multi-camera search's copy of it was fixed the same way; replaying 2026-12-13's 200132, it turned down the
+	 * true correspondence for a pose the acceptance gate then takes at 47.9 deg, and the slow search lost the
+	 * device's fixes for the rest of the exposure run). A 180-deg flip still dies, so the upside-down protection
+	 * is unchanged.
 	 */
 	if (mi->has_imu_up) {
 		struct xrt_quat inv;
 		struct xrt_vec3 up_in_device;
 		math_quat_invert(&pose->orientation, &inv);
 		math_quat_rotate_vec3(&inv, &mi->up_in_camera, &up_in_device);
-		float cos_a = up_in_device.x * mi->imu_up_in_device.x + up_in_device.y * mi->imu_up_in_device.y +
-		              up_in_device.z * mi->imu_up_in_device.z;
+		const struct xrt_vec3 *u = &mi->imu_up_in_device;
+		float cos_a = -(up_in_device.x * u->x - up_in_device.y * u->y - up_in_device.z * u->z);
 		if (cos_a < cosf(mi->imu_up_tolerance_rad)) {
 			CS_FULL_LOG(cs, "model %d failed pose match - up %f deg from the IMU", mi->id,
 			            RAD_TO_DEG(acosf(fmaxf(-1.0f, fminf(1.0f, cos_a)))));

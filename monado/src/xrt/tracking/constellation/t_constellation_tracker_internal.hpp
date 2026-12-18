@@ -314,6 +314,9 @@ public: // Fields
 		bool valid{false};
 		int64_t timestamp_ns{0};
 		std::vector<xrt_vec2> blobs;
+		//! Consecutive failed searches of this camera for this device while it is lost (slow thread only): the
+		//! search rate backs off with it, see T_CONSTELLATION_LOST_BACKOFF_MAX_SHIFT. Reset when found or not lost.
+		uint32_t fail_streak{0};
 	};
 	std::array<LostSearchMemo, XRT_CONSTELLATION_MAX_DEVICES> lost_memo{};
 
