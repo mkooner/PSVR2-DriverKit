@@ -613,6 +613,8 @@ struct TrackerDiag
 	std::atomic<uint64_t> max_blobs{0};    //!< Most blobs in one observation.
 	std::atomic<uint64_t> fast_drops{0};   //!< Samples dropped because the fast thread was still busy.
 	std::atomic<uint64_t> slow_drops{0};   //!< Samples dropped because the slow thread was still busy.
+	std::atomic<uint64_t> big_dropped{0};  //!< Blobs left out for their size (T_CONSTELLATION_MAX_BLOB_PX).
+	std::atomic<uint64_t> big_kept{0};     //!< Blobs over it kept, a controller being close to that camera.
 	struct Dev
 	{
 		std::atomic<uint64_t> slow_searches{0}; //!< Correspondence searches run.

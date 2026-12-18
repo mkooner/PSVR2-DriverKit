@@ -334,6 +334,9 @@ struct ipc_server_mainloop
 	//! The socket filename we bound to, if any.
 	char *socket_filename;
 
+	//! Abstract socket (no file) also accepted on, see ipc_abstract_socket_name; -1 if none.
+	int abstract_socket;
+
 	/*! @} */
 
 #define XRT_IPC_GOT_IMPL

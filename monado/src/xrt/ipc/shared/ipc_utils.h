@@ -20,9 +20,26 @@
 #include "util/u_windows.h"
 #endif
 
+#if defined(XRT_OS_LINUX) && !defined(XRT_OS_ANDROID)
+#include <stddef.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#endif
+
 
 #ifdef __cplusplus
 extern "C" {
+#endif
+
+#if defined(XRT_OS_LINUX) && !defined(XRT_OS_ANDROID)
+/*!
+ * The service's second, abstract Unix socket (Linux, no file): "<socket_filename>-<uid>". Containers that share the
+ * network but not the runtime directory (Steam's pressure-vessel, which Proton runs games in) reach it without the
+ * socket file being bound in (PRESSURE_VESSEL_FILESYSTEMS_RW). The server only accepts the same user (SO_PEERCRED),
+ * as the socket file's permissions do. Returns the address length to bind or connect with, 0 if the name is too long.
+ */
+size_t
+ipc_abstract_socket_address(const char *socket_filename, struct sockaddr_un *out_addr);
 #endif
 
 

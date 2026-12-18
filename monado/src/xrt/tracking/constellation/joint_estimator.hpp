@@ -28,8 +28,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <deque>
 #include <map>
 #include <mutex>
@@ -158,6 +161,43 @@ constexpr double kMinApartM = 0.06;
  * 8 -> 4 of 563, with nothing hidden 5 of 15231 pictures fewer. A larger kMinApartM instead (10 cm) made all of it worse.
  */
 constexpr double kNearOtherM = 0.20, kNearOtherSeen = 0.5, kLostS = 0.05;
+/*!
+ * Only where it could be: a blob is one of another device's LEDs only if its ray passes within that device's LED reach
+ * (plus this) of its centre. Until 2026-12-17 the rule above held for any blobs, so a controller held next to the other
+ * one with a few LEDs showing was turned down on blobs that couldn't be the other's: replays with the true pose known
+ * and 2 or 3 of its LEDs left, the right pose found and then turned down for it in 8 to 13% of the pictures (the other
+ * controller 5 to 10 cm away in most). With stray lights in its outline it still holds (they could be what it matched).
+ *
+ * Right within 3 cm, before and with it: 2 LEDs in one camera 51.6 -> 56.4%, 3 LEDs 72.6 -> 76.8, 2 LEDs in two cameras
+ * 38.5 -> 43.4, 3 LEDs 62.2 -> 69.7; over 5 cm off the same or less. Both controllers hidden and back a few LEDs at a
+ * time: wrong pictures 186 -> 180 of 64000. Groups of stray lights and 3 LEDs, six arrangements: 323 -> 166 wrong
+ * pictures.
+ */
+constexpr double kOtherReachMarginM = 0.02;
+/*!
+ * A device corrected within kLostS has its LEDs where its pose puts them, to about this (m): then a blob is one of its LEDs
+ * only if one of them facing that camera is on it (within the gate, with this added), not anywhere within its reach.
+ * Until 2026-12-17 the reach held for it too, and with two controllers held 7 to 9 cm apart nearly every blob was within
+ * the other's reach: replays with the true pose known and 3 LEDs left, the right pose was the first candidate and then
+ * turned down for it in 6.2% of the pictures, 11.7% with the controller turning at 40 to 100 deg/s (2 LEDs: 2.1 / 11.6%).
+ * The stray-light count in score() takes the same test: stray lights next to the other device were "its" there too, and
+ * with only the veto changed a lost controller took them (wrong pictures with groups of stray lights 123 -> 358).
+ *
+ * Both together, right within 3 cm: 3 LEDs at 40 to 100 deg/s 70.6 -> 72.9%, 3 LEDs in two cameras 69.7 -> 70.7, in one
+ * 76.8 -> 77.5, 2 in one 56.4 -> 57.2, 2 in two 43.4 -> 43.0. Wrong pictures: both controllers hidden and back a few LEDs
+ * at a time 180 -> 174 of 64000; groups of stray lights and 3 LEDs, six arrangements 166 -> 157 (one of them 63 -> 56,
+ * one 11 -> 31). Most of the 11.7% stays turned down: there the other controller isn't corrected either, or the blobs are
+ * on its LEDs. Whole recordings unchanged; the update 4 to 7% slower.
+ */
+constexpr double kOtherPoseM = 0.01;
+
+//! Another device this exposure: its centre, and its LEDs where it was corrected within kLostS (else nullptr).
+struct OtherDevice
+{
+	Vector3d p = Vector3d::Zero();
+	Matrix3d R = Matrix3d::Identity();
+	const std::vector<Led> *leds = nullptr;
+};
 constexpr int kNearOtherExposures = 10;
 /*!
  * Farthest a held controller can be from the headset (the middle of its cameras), as FARTHEST_HELD_POSE_M for the
@@ -210,9 +250,62 @@ led_variance(double distance)
 	return kBlobSigma * kBlobSigma + kLedSigmaM * kLedSigmaM / (distance * distance);
 }
 
+/*!
+ * Replay diagnostics (ct_replay, never in a session): JOINT_TRACE=<file> writes one line per device and exposure with
+ * every stage of the search below; JOINT_TRUTH=<file> ("device ts x y z qx qy qz qw" lines, from a recording's own
+ * poses) adds how the true pose fared at each stage: inside the search radius, proposed, its evidence and margin.
+ */
+struct TraceFiles
+{
+	FILE *out = nullptr;
+	std::map<std::pair<int, int64_t>, std::pair<Vector3d, Quaterniond>> truth;
+	std::mutex lock;
+
+	static TraceFiles &
+	get()
+	{
+		static TraceFiles t;
+		static std::once_flag once;
+		std::call_once(once, [] {
+			TraceFiles &f = t;
+			if (const char *o = getenv("JOINT_TRACE")) {
+				f.out = fopen(o, "w");
+			}
+			if (const char *tr = getenv("JOINT_TRUTH"); tr != nullptr && f.out != nullptr) {
+				if (FILE *in = fopen(tr, "r")) {
+					int d;
+					long long ts;
+					double x, y, z, qx, qy, qz, qw;
+					while (fscanf(in, "%d %lld %lf %lf %lf %lf %lf %lf %lf", &d, &ts, &x, &y, &z, &qx, &qy, &qz, &qw) == 9) {
+						f.truth[{d, (int64_t)ts}] = {Vector3d(x, y, z), Quaterniond(qw, qx, qy, qz).normalized()};
+					}
+					fclose(in);
+				}
+			}
+		});
+		return t;
+	}
+};
+
+//! For the replay diagnostics: how far propose() got, and where a given position (the truth) came in it.
+struct ProposeStats
+{
+	const Vector3d *truth = nullptr;
+	size_t lines = 0, points = 0, tried = 0;
+	int point_rank = -1, tried_rank = -1; //!< First within 2 cm of the truth among the points / scored tries.
+	bool capped = false;                    //!< kMaxCandidates was reached.
+};
+
 class Estimator
 {
 public:
+	//! The device's id in the replay diagnostics (TraceFiles).
+	void
+	set_trace_id(int id)
+	{
+		trace_id = id;
+	}
+
 	//! What the last update() saw of stray lights, for the log (read from the thread that called it).
 	struct StrayNote
 	{
@@ -294,10 +387,15 @@ private:
 	Vector3d last_gyro = Vector3d::Zero(), last_accel = Vector3d::Zero();
 	bool have_last = false;
 	int probation = 0; //!< Exposures left in which a pose it was started from has to prove itself.
+	int trace_id = -1; //!< The device in the replay diagnostics (TraceFiles).
+	double led_reach = 0; //!< The farthest LED from the device's centre (m).
+	ProposeStats last_propose; //!< This exposure's propose() figures, for the trace.
+	std::chrono::steady_clock::time_point find_start, propose_end; //!< For the trace's timings.
 	int since_lost = 0; //!< Exposures it was found in since it was started or last lost.
 	StrayNote note;     //!< The last update()'s, under work.
 	//! The other devices' positions during update(), for score()'s stray-light count.
 	const std::vector<Vector3d> *others_ = nullptr;
+	const std::vector<OtherDevice> *other_models_ = nullptr; //!< The same devices' LEDs (update()), or nullptr.
 
 	//! The samples that came since (work held).
 	void
@@ -515,14 +613,18 @@ private:
 				// The other devices as seen from this camera: direction and angular size.
 				std::array<Vector3d, 4> od;
 				std::array<double, 4> ocos;
+				std::array<const OtherDevice *, 4> omodel;
 				size_t no = 0;
 				if (others_ != nullptr) {
-					for (const Vector3d &o : *others_) {
-						const Vector3d X = view.R.transpose() * (o - view.p);
+					for (size_t oi = 0; oi < others_->size(); oi++) {
+						const Vector3d X = view.R.transpose() * ((*others_)[oi] - view.p);
 						const double d = X.norm();
 						if (no < od.size() && d > 0.05) {
 							od[no] = X / d;
 							ocos[no] = std::cos(std::atan(kOtherDeviceM / d));
+							omodel[no] = other_models_ != nullptr && (*other_models_)[oi].leds != nullptr
+							                 ? &(*other_models_)[oi]
+							                 : nullptr;
 							no++;
 						}
 					}
@@ -535,8 +637,10 @@ private:
 						continue;
 					}
 					bool other = false;
+					// Within its reach, and where its pose is known (kOtherPoseM) on one of its LEDs.
 					for (size_t i = 0; i < no && !other; i++) {
-						other = view.rays[b].dot(od[i]) >= ocos[i];
+						other = view.rays[b].dot(od[i]) >= ocos[i] &&
+						        (omodel[i] == nullptr || on_led_of(view, view.rays[b], *omodel[i]));
 					}
 					if (!other) {
 						stray++;
@@ -620,7 +724,8 @@ private:
 	        double radius,
 	        double rot_sigma,
 	        const Matrix3d &pos_information,
-	        std::vector<Hypothesis> &out) const
+	        std::vector<Hypothesis> &out,
+	        ProposeStats *stats = nullptr) const
 	{
 		struct Line
 		{
@@ -669,10 +774,23 @@ private:
 			}
 		}
 		std::sort(points.begin(), points.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+		if (stats != nullptr) {
+			stats->lines = lines.size();
+			stats->points = points.size();
+			for (size_t i = 0; stats->truth != nullptr && i < points.size(); i++) {
+				if ((points[i].second - *stats->truth).norm() < 0.02) {
+					stats->point_rank = (int)i;
+					break;
+				}
+			}
+		}
 		std::vector<Hypothesis> tried;
 		std::map<std::tuple<int, int, int>, bool> cells;
 		for (const auto &k : points) {
 			if (tried.size() >= kMaxCandidates) {
+				if (stats != nullptr) {
+					stats->capped = true;
+				}
 				break;
 			}
 			const double c = 0.006;
@@ -693,6 +811,15 @@ private:
 		}
 		std::sort(tried.begin(), tried.end(),
 		          [](const Hypothesis &a, const Hypothesis &b) { return a.score > b.score; });
+		if (stats != nullptr) {
+			stats->tried = tried.size();
+			for (size_t i = 0; stats->truth != nullptr && i < tried.size(); i++) {
+				if ((tried[i].p - *stats->truth).norm() < 0.02) {
+					stats->tried_rank = (int)i;
+					break;
+				}
+			}
+		}
 		for (size_t i = 0; i < tried.size() && i < kMaxRefined; i++) {
 			out.push_back(std::move(tried[i]));
 		}
@@ -762,6 +889,10 @@ public:
 	{
 		std::lock_guard<std::mutex> g(work);
 		leds = std::move(l);
+		led_reach = 0;
+		for (const Led &led : leds) {
+			led_reach = std::max(led_reach, led.position.norm());
+		}
 	}
 
 	//! Set once, before any other use.
@@ -881,19 +1012,161 @@ public:
 
 	//! One exposure, every camera. True with @p out when the device was found; its blobs are marked used then.
 	bool
-	update(int64_t ts, std::vector<View> &views, const std::vector<Vector3d> &others, Result &out)
+	update(int64_t ts,
+	       std::vector<View> &views,
+	       const std::vector<Vector3d> &others,
+	       Result &out,
+	       const std::vector<OtherDevice> *other_models = nullptr)
 	{
 		std::lock_guard<std::mutex> g(work);
 		take_imu();
 		note = {};
 		others_ = &others;
+		other_models_ = other_models != nullptr && other_models->size() == others.size() ? other_models : nullptr;
+		find_start = std::chrono::steady_clock::now();
 		const bool found = find(ts, views, others, out);
 		others_ = nullptr;
+		other_models_ = nullptr;
 		show();
 		return found;
 	}
 
+	//! Its LEDs. Set once (set_leds()) before it's used, never changed after.
+	const std::vector<Led> &
+	led_model() const
+	{
+		return leds;
+	}
+
+	//! Running and corrected within @p s of @p ts.
+	bool
+	corrected_within(int64_t ts, double s) const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return shown.running && (double)(ts - shown.seen_ns) / 1e9 < s;
+	}
+
 private:
+	//! Whether @p ray (in @p view's frame) is on one of @p model's LEDs facing that camera (with kOtherPoseM).
+	static bool
+	on_led_of(const View &view, const Vector3d &ray, const OtherDevice &model)
+	{
+		for (const Led &led : *model.leds) {
+			const Vector3d X = view.R.transpose() * (model.p + model.R * led.position - view.p);
+			const double d = X.norm();
+			// In front of the camera and facing it at all (wider than expected(): it errs towards "on it").
+			if (d < 0.03 || X.z() >= 0 || (X / d).dot(view.R.transpose() * model.R * led.normal) >= 0) {
+				continue;
+			}
+			const double s2 = led_variance(d) + kOtherPoseM * kOtherPoseM / (d * d);
+			if ((ray - X / d).squaredNorm() < 12 * s2) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	//! Whether a blob it matched could be another device's LED, or stray lights are in its outline: one of that device's
+	//! LEDs facing the camera on it where its pose is known (kOtherPoseM), else its ray within reach of that centre
+	//! (kOtherReachMarginM).
+	bool
+	could_be_other(const std::vector<View> &views, const Hypothesis &h, const Vector3d &other, const OtherDevice *model) const
+	{
+		if (h.stray > 0) {
+			return true;
+		}
+		for (const Match &m : h.m) {
+			const View &view = views[m.view];
+			if (model != nullptr && model->leds != nullptr) {
+				if (on_led_of(view, view.rays[m.blob], *model)) {
+					return true;
+				}
+				continue;
+			}
+			const Vector3d dir = view.R * view.rays[m.blob];
+			const Vector3d to = other - view.p;
+			const double along = to.dot(dir);
+			if (along > 0 && (to - along * dir).norm() < led_reach + kOtherReachMarginM) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	//! One line of the replay diagnostics (TraceFiles): the stages of this exposure's search, and the truth's.
+	void
+	trace(int64_t ts,
+	      const std::vector<View> &views,
+	      double since,
+	      double radius,
+	      double rot_sigma,
+	      const Matrix6 &information,
+	      const Hypothesis &predicted,
+	      bool sure,
+	      const std::vector<Hypothesis> &all,
+	      size_t proposed,
+	      double unseen,
+	      double next,
+	      double need,
+	      double margin,
+	      const char *decision) const
+	{
+		TraceFiles &tf = TraceFiles::get();
+		if (tf.out == nullptr) {
+			return;
+		}
+		size_t blobs = 0, free = 0;
+		for (const View &v : views) {
+			blobs += v.rays.size();
+			for (bool u : v.used) {
+				free += u ? 0 : 1;
+			}
+		}
+		const Hypothesis *best = all.empty() ? nullptr : &all[0];
+		char truth[400] = "-";
+		auto it = tf.truth.find({trace_id, ts});
+		if (it != tf.truth.end()) {
+			Hypothesis t;
+			t.p = it->second.first;
+			t.q = it->second.second;
+			const double off = (t.p - p).norm(), turn = t.q.angularDistance(q);
+			score(views, t.q.toRotationMatrix(), rot_sigma, 12, t);
+			const size_t raw_m = t.m.size();
+			const int raw_e = t.expected;
+			// At the predicted rotation, as propose() looks: the truth's position with the model's rotation.
+			Hypothesis tp;
+			tp.p = t.p;
+			tp.q = q;
+			score(views, q.toRotationMatrix(), rot_sigma, 12, tp);
+			settle(views, information, rot_sigma, t);
+			double near = 1e9, near_vetoed = 1e9;
+			for (const Hypothesis &h : all) {
+				(h.score > -1e16 ? near : near_vetoed) = std::min(h.score > -1e16 ? near : near_vetoed, (h.p - it->second.first).norm());
+			}
+			double other = 1e9;
+			for (size_t o = 0; others_ != nullptr && o < others_->size(); o++) {
+				other = std::min(other, ((*others_)[o] - it->second.first).norm());
+			}
+			const double best_off = best != nullptr ? (best->p - it->second.first).norm() : 1e9;
+			const ProposeStats &ps = last_propose;
+			snprintf(truth, sizeof(truth), "%.4f %.3f %zu %d %zu %.2f %d %.4f %.4f %zu %zu %zu %d %d %d %.4f %.4f", off, turn, raw_m, raw_e,
+			         tp.m.size(), t.score, (int)t.m.size(), near, best_off, ps.lines, ps.points, ps.tried, ps.point_rank, ps.tried_rank,
+			         (int)ps.capped, near_vetoed, other);
+		}
+		const auto now = std::chrono::steady_clock::now();
+		const double us_all = std::chrono::duration<double, std::micro>(now - find_start).count();
+		const double us_propose = std::chrono::duration<double, std::micro>(propose_end - find_start).count();
+		std::lock_guard<std::mutex> g(tf.lock);
+		fprintf(tf.out, "T %d %lld %.0f %.0f %zu %zu\n", trace_id, (long long)ts, us_all, us_propose, last_propose.lines,
+		        last_propose.points);
+		fprintf(tf.out, "J %d %lld %.3f %zu %zu %zu %.4f %.3f %zu %d %d %zu %zu %d %d %.2f %.2f %.2f %.2f %.2f %.1f %s %s\n", trace_id,
+		        (long long)ts, since, views.size(), blobs, free, radius, rot_sigma, predicted.m.size(), predicted.expected,
+		        (int)sure, proposed, all.size(), best != nullptr ? (int)best->m.size() : 0, best != nullptr ? best->expected : 0,
+		        best != nullptr ? best->score : -1e9, unseen, next, need, margin, best != nullptr ? best->stray : 0.0, decision,
+		        truth);
+		fflush(tf.out); // the replay ends with _exit
+	}
+
 	bool
 	find(int64_t ts, std::vector<View> &views, const std::vector<Vector3d> &others, Result &out)
 	{
@@ -929,9 +1202,22 @@ private:
 		const double cost = settle(views, information, rot_sigma, predicted);
 		const bool sure = predicted.score + predicted.miss > kSureEvidence &&
 		                  cost < kSureMaxPriorCost && (predicted.p - p).norm() < kSureMaxMoveM;
-		if (!sure) {
-			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all);
+		ProposeStats ps;
+		TraceFiles &tf = TraceFiles::get();
+		Vector3d truth_p;
+		if (tf.out != nullptr) {
+			auto it = tf.truth.find({trace_id, ts});
+			if (it != tf.truth.end()) {
+				truth_p = it->second.first;
+				ps.truth = &truth_p;
+			}
 		}
+		if (!sure) {
+			propose(views, radius, rot_sigma, Matrix3d(Pp.block<3, 3>(0, 0).inverse()), all, tf.out != nullptr ? &ps : nullptr);
+		}
+		last_propose = ps;
+		propose_end = std::chrono::steady_clock::now();
+		const size_t proposed = all.size() - 1;
 		const bool unsure = since > kLostS || since_lost < kNearOtherExposures;
 		Vector3d head = Vector3d::Zero();
 		for (const View &view : views) {
@@ -944,10 +1230,13 @@ private:
 				note.beyond_reach = true;
 				continue;
 			}
-			for (const Vector3d &o : others) {
+			for (size_t oi = 0; oi < others.size(); oi++) {
+				const Vector3d &o = others[oi];
+				const OtherDevice *model = other_models_ != nullptr ? &(*other_models_)[oi] : nullptr;
 				const double apart = (h.p - o).norm();
-				if (apart < kMinApartM || (unsure && apart < kNearOtherM &&
-				                           (double)h.m.size() < kNearOtherSeen * h.expected)) {
+				if (apart < kMinApartM ||
+				    (unsure && apart < kNearOtherM && (double)h.m.size() < kNearOtherSeen * h.expected &&
+				     could_be_other(views, h, o, model))) {
 					h.score = -1e17;
 				}
 			}
@@ -961,6 +1250,7 @@ private:
 		}
 		if (best.m.size() < 2 || best.score < -1e16) {
 			note.refused = StrayNote::Refused::TOO_FEW;
+			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, 0, 0, 0, 0, "too_few");
 			return false;
 		}
 		const double unseen = -best.miss;
@@ -979,21 +1269,25 @@ private:
 		const double margin = stray > 0 ? kNeedOverNext : need_over_next(since);
 		if (!sure && best.score - unseen <= need) {
 			note.refused = StrayNote::Refused::EVIDENCE;
+			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, "evidence");
 			return false;
 		}
 		if (!sure && best.score - next <= margin) {
 			note.refused = StrayNote::Refused::MARGIN;
+			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, "margin");
 			return false;
 		}
 		note.graded = !sure && best.score - next <= kNeedOverNext;
 
 		if (probation > 0) {
 			if ((double)best.m.size() < kProbationSeen * best.expected) {
+				trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, "probation");
 				running_ = false;
 				return false;
 			}
 			probation--;
 		}
+		trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, sure ? "taken_sure" : "taken");
 
 		correct(views, best);
 		if (!running_) {
