@@ -153,12 +153,22 @@ Environment constraints:
       after Fix 2c/2d.
 - [x] Decision (Sam): commit the fixes (done, d2d434ea4), then Phase 4 / Fix 3;
       Fix 2e capture-side work parked for later; leftover gate-margin fixes optional.
+- [x] Phase 4 / Fix 3 (velocity half) — stale-velocity guard: implemented + proven
+      (implementation-results.md §Fix 3 velocity half). Bound the predicted/reported
+      velocity to 10 m/s (the existing seed bound, a physical limit) at the tracker's two
+      consumption points, covering BOTH the joint and fusion sources. Engages (fired
+      10,055× with the bound temporarily dropped to 1.0 m/s, capping the observed 4.2 m/s
+      max); no regression (all four Dec 13 datasets byte-identical at the real 10.0 bound —
+      Dec 13 velocities never exceed ~4.2 m/s); ctest no new failures. The 385 m/s defect
+      (Sam's logs, after a 135 s loss) is now capped at the source. Committed locally.
 - [ ] Investigate the failing tests_joint_estimator (false-positive guard) — must not
       regress further when the up gate changes.
 
 ## Remaining work
 
-- [ ] Phase 4 — recovery smoothness (snap reduction) and stale-velocity guard. NEXT.
+- [~] Phase 4 — recovery smoothness (snap reduction) and stale-velocity guard. Velocity
+      guard DONE (source clamp, proven); snap OPEN — needs a measurement harness first
+      (implementation-results.md §Fix 3). Next: the snap.
 - [ ] Phase 5 — validation: ctest, replay A/B (baseline vs improved), calib_sim
       scenarios, hardware run on Sam's machine (AMD GPU, offline).
 - [ ] Parked: Fix 2e capture-side (LED-sync/edge-of-view/near-field) — needs driver
@@ -178,6 +188,9 @@ Environment constraints:
 - ct_replay baseline + oracle on the four Dec 13 datasets: numbers in baseline-results.md.
 - ct_replay after the fixes: frame% 70.6 → 89.5 mean (per-fix proofs in
   implementation-results.md); cleanup verified passive (fixes byte-identical on all four).
+- ct_replay after the Fix 3 velocity clamp: all four datasets byte-identical (the clamp
+  only engages above 10 m/s; Dec 13 max is ~4.2 m/s); engagement proven with the bound
+  temporarily dropped to 1.0 m/s (10,055 triggers). ctest: no new failures.
 
 ## Blockers
 
@@ -191,9 +204,11 @@ Environment constraints:
 - [x] Commit: Fixes 1 + 2a + 2b + 2c + 2d committed locally (d2d434ea4, not pushed);
       TEMP instrumentation removed beforehand and verified passive (fixes byte-identical
       on all four datasets), ctest 68/71 unchanged.
-- Phase 4 / Fix 3 (next, per Sam): recovery snap (16 cm median / 92 cm p90 re-acquisition
-  pops) and the stale-velocity guard (385 m/s reported after a 135 s loss) — measured
-  in Sam's live logs (baseline-results.md §4).
+- Phase 4 / Fix 3: velocity guard DONE (source clamp, committed locally). NEXT is the
+  recovery snap (16 cm median / 92 cm p90 re-acquisition pops) — the other half of Fix 3,
+  measured in Sam's live logs (baseline-results.md §4). Per the proof rule, build the
+  measurement harness FIRST (`.solves` fusion-state dumps + predict_bench re-pointed at the
+  Dec 13 datasets) before touching pssense_hold.h.
 - Parked (per Sam): Fix 2e capture-side work (LED-sync "dark in plain view", edge-of-view,
   near-field) — the only path past the ~92.3% tracker-side ceiling on these datasets;
   needs driver-side work + the PSVR2 attached.
