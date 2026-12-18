@@ -680,6 +680,32 @@ device_state_camera_distance_sqrd(const DeviceState *device_state)
 	return m_vec3_len_sqrd(device_state->Tcv_cam_device_predicted->pose.position);
 }
 
+/*
+ * The linear velocity the tracker predicts and reports is physically bounded: a tracked controller tops out a long
+ * way under 10 m/s even when thrown (the same bound the fusion's velocity seeds use, kMaxSeedVelocityMetersPerSecond).
+ * Both sources of the predicted relation can hand out more than that when their motion runs away — the fusion
+ * double-integrates the accelerometer's bias over a long loss, and the joint estimator with it — and that speed is
+ * divergence, not motion: the 385 m/s in the 2026-12-15..17 loss telemetry is one. It is bounded here, where the
+ * predicted velocity is taken for the prior, the loss diagnostics and the driver's display, so no consumer is ever
+ * handed an impossible speed. Direction is kept; only the unphysical magnitude is scaled back.
+ */
+constexpr double kMaxReportedVelocityMetersPerSecond = 10.0;
+
+static void
+clampReportedVelocity(xrt_space_relation &relation)
+{
+	const double vx = relation.linear_velocity.x;
+	const double vy = relation.linear_velocity.y;
+	const double vz = relation.linear_velocity.z;
+	const double speed = std::sqrt(vx * vx + vy * vy + vz * vz);
+	if (speed > kMaxReportedVelocityMetersPerSecond) {
+		const float scale = (float)(kMaxReportedVelocityMetersPerSecond / speed);
+		relation.linear_velocity.x = (float)(vx * scale);
+		relation.linear_velocity.y = (float)(vy * scale);
+		relation.linear_velocity.z = (float)(vz * scale);
+	}
+}
+
 //! The model's pose at @p ts as a relation; false while it isn't running.
 static bool
 joint_relation(const joint::Estimator &e, int64_t ts, xrt_space_relation &out)
@@ -1952,6 +1978,9 @@ Camera::processSampleFast(CameraSample &sample)
 		if (!from_model) {
 			device->sensor_fusion->getKeyframeTrackedPose(sample.timestamp_ns, device_predicted_relation);
 		}
+		// Whatever produced it (joint model or fusion), bound the predicted speed to what a controller physically
+		// reaches; this is the prior, the loss diagnostics and the blob-recovery gate's velocity.
+		clampReportedVelocity(device_predicted_relation);
 
 		bool prior_pose_valid =
 		    (device_predicted_relation.relation_flags &
@@ -5012,6 +5041,8 @@ ConstellationTracker::getTrackedPose(t_constellation_device_id_t device_id,
 		if (!(joint_leads(*device) && joint_relation(*device->joint, when_ns, out_relation))) {
 			device->sensor_fusion->getTrackedPose(when_ns, out_relation);
 		}
+		// The driver's display path: bound the predicted speed here too, so an impossible one is never shown.
+		clampReportedVelocity(out_relation);
 
 		return;
 	}
