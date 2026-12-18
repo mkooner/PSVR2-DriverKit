@@ -652,7 +652,8 @@ fn search_xrizer(root: &Path, depth: usize, budget: &mut usize) -> Option<PathBu
     None
 }
 
-/// Where Xrizer is, wherever it was put: first where it's said to be (OpenVR's runtime list, VR_OVERRIDE) and the usual
+/// Where Xrizer is, wherever it was put (its README: a cargo build's target/release or target/debug, or the release zip
+/// unpacked anywhere): first where it's said to be (OpenVR's runtime list, VR_OVERRIDE) and the usual
 /// places (packages in /opt, /usr/lib, /usr/local, /usr/share; ~/.local; Envision's builds; a Nix profile; a cargo build
 /// in the home folder), then a search of those folders and the home folder a few levels deep for any folder named like
 /// it, and the Nix store's. A folder counts only with Xrizer's library in it (bin/linux64/vrclient.so) and a name like
@@ -1082,6 +1083,9 @@ mod compile_tests {
             ("usrlib", false, "usr/lib/xrizer"),
             ("local", true, ".local/share/xrizer"),
             ("cargo", true, "code/xrizer/target/release"),
+            ("cargo-debug", true, "xrizer/target/debug"),
+            ("release-zip", true, "Downloads/xrizer-release"),
+            ("games", true, "Games/VR/xrizer"),
             ("envision", true, ".local/share/envision/3b1f-profile/xrizer"),
             ("renamed", true, "vr/xrizer-0.3"),
             ("nix", false, "nix/store/abc123-xrizer-0.3/lib/xrizer"),
