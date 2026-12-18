@@ -3585,11 +3585,17 @@ ConstellationTracker::jointProcess(MultiCameraSlot &slot)
 	for (Device *device : order) {
 		joint::Result r;
 		std::vector<Eigen::Vector3d> others;
+		std::vector<joint::OtherDevice> other_models;
 		for (Device *o : order) {
 			Eigen::Vector3d at, v, w;
 			Eigen::Quaterniond q;
 			if (o != device && o->joint->holds(ts) && o->joint->pose_at(ts, at, v, q, w)) {
 				others.push_back(at);
+				joint::OtherDevice om;
+				om.p = at;
+				om.R = q.toRotationMatrix();
+				om.leds = o->joint->corrected_within(ts, joint::kLostS) ? &o->joint->led_model() : nullptr;
+				other_models.push_back(om);
 			}
 		}
 		xrt_space_relation before = XRT_SPACE_RELATION_ZERO;
@@ -3597,7 +3603,7 @@ ConstellationTracker::jointProcess(MultiCameraSlot &slot)
 		if (joint_relation(*device->joint, ts, before)) {
 			prior = before.pose;
 		}
-		const bool found = device->joint->update(ts, views, others, r);
+		const bool found = device->joint->update(ts, views, others, r, &other_models);
 		joint_log_exposure(this, *device, ts, found);
 		if (!found) {
 			continue;
