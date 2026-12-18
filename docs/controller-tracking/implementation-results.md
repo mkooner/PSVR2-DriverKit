@@ -691,3 +691,65 @@ is the baseline to analyse it against — but Fix 2e still needs driver-side wor
 validate. Open follow-ups, both needing care the "safe fix" scope excludes: resolve the multi-solve
 set at the source (the real gap 6), and analyse the 15:38 recording's losses (whydark/near/rim/blur)
 to aim Fix 2e.
+
+---
+
+## Corrections (2026-12-18): metric discipline & the validation protocol
+
+Two process failures surfaced while analysing the 2026-12-18 15:38 fast-motion recording
+(`dataset-20261218-153816`, the first capture with near-field content). Both are fixed here
+so they do not recur.
+
+### Correction 1 — the metric I mislabelled
+
+I quoted the replay's "device 1 fixes in 47% of frame times" as the user's tracking rate.
+That number is the **raw optical tracker's** fix rate with the **joint model OFF** — and a
+replay runs the model off by default (head-rig calibration never completes in a short
+replay). The model + fusion bridge the optical gaps, so the real number is far higher.
+
+Measured on the same recording, model-on (`T_CONSTELLATION_JOINT=2`) vs model-off vs live:
+
+| | left | right |
+|---|---|---|
+| model-OFF optical fix rate (what I wrongly quoted) | 87% | **47%** |
+| model-ON replay fix rate (the right replay baseline) | 93% | **86%** |
+| live tracked-time (session logs, the ground truth) | 97.7% | **93.5%** |
+
+The model-on replay also cut device 1's bad fixes 14 → 0 and jumps → 0. So the model was
+doing heavy lifting and the model-off number understated reality by ~39 pp on that hand.
+
+**Rule adopted:** a tracking-quality baseline is either (a) a **model-on** replay
+(`T_CONSTELLATION_JOINT=2`) or (b) the **live logs** (tracked-time). A model-off optical
+fix rate is a camera-only diagnostic, never "the tracking rate". The three numbers above
+are different metrics and are labelled as such from here on.
+
+Corrected **model-on** baselines (the reference frame for all future A/B):
+
+| dataset | dev0 / dev1 fix% | bad fixes >35° | jumps |
+|---------|------------------|----------------|-------|
+| calm 200132 | 99 / 99 | 0 / 0 | 0 / 0 |
+| calm 203924 | 97 / 95 | 52 / 0 | 0 / 0 |
+| calm 215431 | 88 / 88 | 0 / 0 | 0 / 1 |
+| calm 220450 | 92 / 87 | 0 / 0 | 0 / 0 |
+| **dynamic 153816** | 93 / 86 | 0 / 0 | 0 / 0 |
+
+(The calm mean is 93.1%, not the 89.5% I had been quoting from model-off runs. calm-203924
+dev0's 52 bad fixes are pre-existing and separate — noted, not addressed here.)
+
+### Correction 2 — the validation protocol (the dedup lesson)
+
+The keyframe dedup was called "proven" on the calm Dec 13 set plus code reading, and
+shipped; the Dec 18 fast-motion recording disproved it. Calm data cannot exercise a
+fast-motion / corruption path, so it could never prove that change safe.
+
+**Rule adopted:** the Dec 18 recording is the standing **dynamic** test case (copied into
+`psvr2-test/logs/` beside the calm Dec 13 set). A tracker behaviour change is "proven"
+only if, **model-on**, on **both** the calm set and the dynamic set: fix% does not drop,
+bad fixes (>35° from IMU up) do not rise, and jumps do not rise. Calm-only validation is
+recorded as *suspicion*, not *proof*. A fix-rate gain accompanied by more bad fixes or
+jumps is not a gain.
+
+Runnable suite: `psvr2-test/ctreplay/validate-tracking.sh` — runs model-on replay over all
+five datasets and prints fix%/bad/jumps; run it before and after a change and diff the two
+output dirs. (It lives in the `psvr2-test` work folder with the datasets and the other
+losscheck tooling; the protocol above is the durable part.)
