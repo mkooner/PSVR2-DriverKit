@@ -35,6 +35,8 @@
 #include <limits>
 #include <string>
 #include <cstring>
+#include <cstdio>
+#include <mutex>
 
 
 namespace xrt::tracking::constellation {
@@ -704,6 +706,47 @@ clampReportedVelocity(xrt_space_relation &relation)
 		relation.linear_velocity.y = (float)(vy * scale);
 		relation.linear_velocity.z = (float)(vz * scale);
 	}
+}
+
+/*!
+ * T_CONSTELLATION_DUMP_JOINT=<path>: append, per device per camera sample, which motion source the tracker is
+ * standing on and what it put out, for the offline snap question (is the joint model leading through a fast loss, and
+ * is its motion any good). One line per call:
+ *   dev, t_ns, joint_leads, from_model, model_running, seen_ns, other_fix_ns, pos(3), vel(3)
+ * joint_leads is the handover flag the driver's good_motion reads; from_model is joint_leads && the model actually
+ * produced a pose (the prior used this sample). Positions are in the frame the prior came in (the model's OpenXR
+ * world when from_model, the fusion's otherwise). Writes nothing unless the env var is set.
+ */
+static void
+dumpJointForBench(const Device &device,
+                  int64_t ts,
+                  bool joint_leads_flag,
+                  bool from_model,
+                  const xrt_space_relation &prior)
+{
+	static const char *const path = getenv("T_CONSTELLATION_DUMP_JOINT");
+	if (path == nullptr) {
+		return;
+	}
+	static std::mutex mutex;
+	static FILE *file = nullptr;
+	std::lock_guard<std::mutex> lock(mutex);
+	if (file == nullptr) {
+		file = fopen(path, "a");
+		if (file == nullptr) {
+			return;
+		}
+	}
+	const bool has_joint = device.joint != nullptr;
+	const bool model_running = has_joint && device.joint->running();
+	const int64_t seen_ns = has_joint ? device.joint->seen() : 0;
+	const int64_t other_ns = device.other_fix_ns.load(std::memory_order_relaxed);
+	fprintf(file,
+	        "%d, %lld, %d, %d, %d, %lld, %lld, %.9g %.9g %.9g %.9g %.9g %.9g\n",
+	        static_cast<int>(device.id), static_cast<long long>(ts), static_cast<int>(joint_leads_flag),
+	        static_cast<int>(from_model), static_cast<int>(model_running), static_cast<long long>(seen_ns),
+	        static_cast<long long>(other_ns), prior.pose.position.x, prior.pose.position.y,
+	        prior.pose.position.z, prior.linear_velocity.x, prior.linear_velocity.y, prior.linear_velocity.z);
 }
 
 //! The model's pose at @p ts as a relation; false while it isn't running.
@@ -1973,14 +2016,16 @@ Camera::processSampleFast(CameraSample &sample)
 	// Figure out where all the devices are first, so we can then sort it.
 	for (std::unique_ptr<Device> &device : tracker->devices) {
 		xrt_space_relation device_predicted_relation = XRT_SPACE_RELATION_ZERO; //< AKA "the prior"
+		const bool joint_leads_flag = joint_leads(*device);
 		const bool from_model =
-		    joint_leads(*device) && joint_relation(*device->joint, sample.timestamp_ns, device_predicted_relation);
+		    joint_leads_flag && joint_relation(*device->joint, sample.timestamp_ns, device_predicted_relation);
 		if (!from_model) {
 			device->sensor_fusion->getKeyframeTrackedPose(sample.timestamp_ns, device_predicted_relation);
 		}
 		// Whatever produced it (joint model or fusion), bound the predicted speed to what a controller physically
 		// reaches; this is the prior, the loss diagnostics and the blob-recovery gate's velocity.
 		clampReportedVelocity(device_predicted_relation);
+		dumpJointForBench(*device, sample.timestamp_ns, joint_leads_flag, from_model, device_predicted_relation);
 
 		bool prior_pose_valid =
 		    (device_predicted_relation.relation_flags &

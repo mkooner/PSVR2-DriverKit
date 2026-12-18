@@ -936,6 +936,14 @@ public:
 		return shown.running;
 	}
 
+	//! The last correction's exposure (the bench dump's seen_ns); 0 when it has never been corrected.
+	int64_t
+	seen() const
+	{
+		std::lock_guard<std::mutex> g(lock);
+		return shown.seen_ns;
+	}
+
 	//! Drop what it has: the rotation was found to be wrong. The per-camera tracker starts it again.
 	void
 	stop()
