@@ -583,3 +583,107 @@ is the speed.
   fixes byte-identical on all four datasets. Re-running the probe-based dissections
   (MCS PROBE etc.) requires re-adding it; the analysis scripts in
   /tmp/opencode/replay-baseline/ (analyze_probe*.py) still work on the saved logs.
+---
+
+## Dec 18 live audit & the non-capture-side gaps (2026-12-18)
+
+Sam's latest run (Dec 18) on our pushed build `8a7e7658e`: Gorilla Tag, three sessions.
+Latest session (14:26–14:59, 33 min): overall left 88.9% / right 89.8% tracking; steady
+state (from 14:29) left 92.6% / right 93.9%. The joint model is live for him (the head-rig
+calibration is saved and settled — `constellation_head_rig_6fa1158ea69ae697.txt` loaded,
+`applyHeadRig` correcting all four cameras) and finds the controllers ~93–94% of exposures.
+So his ~20 cm median snap is the model-on residual, and the Dec 13 replays (model off, head-rig
+calib never completes in 23–78 s) are NOT his baseline.
+
+### The gap audit (from the Dec 18 logs)
+
+Ranked by cost to tracking %:
+
+1. **LED visibility** — "fewer than 2 LEDs matched" is 68.2% of 55,253 turn-down exposures.
+   Capture-side (Fix 2e). The dominant lever.
+2. **Near-field blob rejection** — 817,871 oversized blobs left out vs 24,769 kept. → Not a gap (below).
+3. **IMU starvation** — 4–17% of time in >5 ms gaps (worst session 134812: 16–17%, peak 60%),
+   longest 59 ms. Bluetooth-transport level. → Not a safe software fix (below).
+4. **Simultaneous USB disconnect + reconnect thrash** — 2 events/day (both controllers at once,
+   `read thread stopped: -1`), ~1 min of 30–102 s holds with 40–87° snaps after each. → Expected (below).
+5. **Camera sample drops** — 530/day ("Tracker is likely running slow"). → Performance (below).
+6. **Keyframe overflow** — 8/day ("Keyframe ... is full ... should never happen"). → Fixed (below).
+
+### Gap 6 — keyframe per-camera dedup (FIXED)
+
+**Failure mechanism.** `SensorFusion::processCameraSampleLocked` groups a camera sample into a
+keyframe by `mosaic_index` + a 1 ms timestamp tolerance, but never checked whether *that camera*
+had already contributed. A re-delivered sample (same camera, same exposure) was written as a second
+observation: silently giving that camera two slots while another camera of the mosaic got none
+(corrupting the keyframe's coverage), and overrunning the one-slot-per-camera array once every
+camera had written — the "keyframe is full" warning, 8×/day in Sam's live logs. The re-delivery
+source is `Camera::handleStepComplete`, which pushes to fusion guarded by `found_pose->handled`;
+a sample reaching fusion twice without the flag shared (the deterministic fast+slow path and/or a
+re-delivery) is the suspected cause — a separate follow-up. The live "keyframe full" events confirm
+re-deliveries happen live, not only in replay.
+
+**Change.** Dedup per camera before the write: drop a sample whose `camera_idx` already contributed
+to the matched keyframe, with a new drop reason `CONSTELLATION_FUSION_SAMPLE_DROPPED_DUPLICATE_CAMERA`
+and a warning. This enforces the documented invariant ("a keyframe holds at most one observation per
+camera", relied on by `processCameraSampleTracedLocked`). It cannot reject a legitimate observation:
+the grouping tolerance (1 ms) is far below a camera frame period (~8–33 ms), so two exposures of one
+camera never land in one keyframe. The scan is bounded by `num_observations`, so reused ring slots'
+stale (deliberately uncleared) entries are never seen.
+
+**Measured proof** (ct_replay, Dec 13 datasets, deterministic; dedup build vs committed build):
+
+| dataset | committed (dev0/dev1) | dedup (dev0/dev1) | re-deliveries dropped |
+|---------|-----------------------|-------------------|-----------------------|
+| 200132  | 100 / 91              | 100 / **92**      | 3                     |
+| 203924  | 97 / 94               | 97 / 94           | 2                     |
+| 215431  | 83 / 84               | 83 / 84           | 10                    |
+| 220450  | 86 / 81               | 86 / 81           | 4                     |
+
+- 200132 device 1: 91% → 92% (1537 → 1559 fixes), identical across repeated runs; device 0 unchanged.
+  The three dropped re-deliveries had been corrupting device 1's keyframes; dropping them lifted its
+  fix rate. Measured directly (clean HEAD rebuilt from `8a7e7658e` = 100/91; dedup = 100/92).
+- The other three: dedup fires but the fix rates are unchanged from the committed-build baseline —
+  neutral, no regression.
+- ctest: no new failures. `tests_joint_estimator` (#66) and `tests_psvr2_hand_interaction` (#62)
+  fail exactly as before — pre-existing, and unrelated (the joint-estimator failure is the
+  false-positive guard `CHECK_FALSE(found)` at tests_joint_estimator.cpp:176, a different component).
+- Impact: small on these datasets, but the value is correctness — it removes a silent keyframe-
+  corruption path and the live "keyframe full" overflow — at no measured cost.
+
+### Negative results — gaps that are NOT fixable software issues
+
+These were investigated and deliberately left alone; recording them so the effort isn't repeated.
+
+- **Blob-size threshold (gap 2) — not a gap; tuned and proven.** The 48 px limit
+  (`T_CONSTELLATION_MAX_BLOB_PX`) and the 160 px near-field exception (`CT_NEAR_MAX_BLOB_PX` within
+  0.15 m) exist to exclude sun patches (98–240 px) while keeping LED blobs (≤30 px p99): the limit
+  drops 15% of non-LED blobs but 0.05% of LED ones, and lifted the sunny replay's right-controller
+  fixes 73% → 78% at −16% tracker time. The Dec 13 datasets contain **zero** blobs above 48 px (max
+  is exactly 48), so a threshold sweep is a no-op on them; the 817 K Dec 18 drops are sun patches and
+  out-of-focus close LEDs (at 6 cm only 20% of LEDs resolve — a physical focus limit). Raising the
+  threshold would admit sun patches. No change. (Validating any near-field change needs a new
+  Gorilla-Tag `RECORD_DATASET` capture — the Dec 13 datasets have no near-field content.)
+- **IMU gaps (gap 3) — Bluetooth-transport level.** Gaps are measured on the controller's own tick
+  clock; the read thread already drains 16 reports per pass with ≤1 ms sleeps and the PC polling rate
+  is set (133 Hz). Fusion and hold integrate the IMU by timestamp, so gaps cost dead-reckoning
+  accuracy between camera fixes, not tracking directly. Raising the polling rate risks the Bluetooth
+  bandwidth that already causes "write backups / adapter resets" under load, and cannot be tested in
+  simulation. No safe software fix.
+- **Reconnect thrash (gap 4b) — expected behaviour.** Both controllers dropping at once is a USB/hub
+  event; the 40–87° snaps after reconnect are consistent with the controllers being physically moved
+  during the outage (unpredictable — there is no IMU while disconnected). Fusion/hold/calibration
+  survive reconnect; LED sync restarts by design (its timing is re-learned). Not a software gap we can
+  fix or prove without hardware reconnect tests.
+- **Camera sample drops (gap 5) — performance, not simulatable.** 530/day; `ct_replay` runs
+  single-threaded, so the fast/slow-thread drop paths never execute in replay. Deepening the one-sample
+  queues adds latency without fixing throughput (the tracker is occasionally over budget: per-frame
+  p99 3.8 ms, max 8.7 ms vs the 8.3 ms budget at 120 Hz). The real fix is a faster tracker — a
+  performance project, not a safe log/sim-provable change.
+
+### Conclusion
+
+Of the non-capture-side gaps, only the keyframe dedup (gap 6) is a clear, safe, provable software
+fix — landed, small gain, no regression. The rest are tuned-correct (blob threshold), transport-level
+(IMU gaps), expected (reconnect), or performance-bound (sample drops). The 93 → 95% tracking gap in
+dynamic play is dominated by capture-side LED visibility (Fix 2e), which needs driver-side work, the
+PSVR2 attached, and a fresh Gorilla-Tag dataset recording to validate against.

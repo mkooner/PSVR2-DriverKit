@@ -218,3 +218,29 @@ Environment constraints:
   A/B-proven against fix2d-*.
 - Sam's Dec 15–17 failure sessions still unrecorded: a RECORD_DATASET capture on his
   machine would confirm whether their mechanism matches these datasets.
+## Dec 18 live audit + non-capture-side gap closure (2026-12-18)
+
+- Sam's Dec 18 run (build `8a7e7658e`, Gorilla Tag): steady-state tracking left 92.6% /
+  right 93.9% (overall 88.9/89.8). The joint model is LIVE for him (head-rig calibration
+  saved + settled), so his ~20 cm median snap is the model-on residual; the Dec 13 replays
+  (model off) are not his baseline. Full audit in implementation-results.md §"Dec 18 live
+  audit".
+- Gap audit of the Dec 18 logs: LED visibility ("fewer than 2 LEDs matched" = 68% of
+  turn-downs) and near-field blob rejection dominate → both capture-side (Fix 2e). The
+  non-capture-side gaps were each investigated:
+  - **Gap 6 keyframe overflow — FIXED.** Per-camera dedup before the keyframe write (a
+    re-delivered sample was corrupting keyframe coverage / overrunning the one-slot array).
+    ct_replay A/B: 200132 dev1 91%→92% (deterministic), other three neutral; dedup fires
+    2–10×/dataset; ctest no new failures. Live-relevant (8 "keyframe full"/day in Sam's logs).
+  - **Gap 2 blob threshold — NOT a gap.** 48 px limit + 160 px near-field exception are tuned
+    and proven (sunny replay 73%→78%); datasets have zero blobs >48 px; the 817 K drops are
+    sun patches / out-of-focus close LEDs. Left alone.
+  - **Gap 3 IMU gaps — BT transport level.** Read loop already optimized; fusion/hold integrate
+    by timestamp. Polling-rate change risky + untestable in sim. Left alone.
+  - **Gap 4b reconnect thrash — expected.** Controllers moved during the outage (no IMU while
+    disconnected); LED sync restarts by design. Not a provable software gap. Left alone.
+  - **Gap 5 camera drops — performance.** Replay is single-threaded (drop paths never run);
+    deepening queues adds latency without fixing throughput. Left alone.
+- Build/verify: `ninja -C monado/build constellation`, `MONADO_SRC=$PWD/monado
+  MONADO_BUILD_DIR=$PWD/monado/build ctreplay/build.sh`; ct_replay A/B on the four Dec 13
+  datasets; ctest.
