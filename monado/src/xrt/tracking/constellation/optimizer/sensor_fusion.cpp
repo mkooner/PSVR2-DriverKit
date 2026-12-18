@@ -35,6 +35,10 @@
 #include <span>
 #include <thread>
 #include <vector>
+#include <cstdio>
+#include <cstdint>
+#include <cstdlib>
+#include <mutex>
 
 
 namespace {
@@ -76,6 +80,69 @@ using Eigen::VectorXd;
 
 //! Ceres hands its jacobian blocks out row-major, which is not Eigen's default for a dynamically sized matrix.
 typedef Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> RowMajorMatrixXd;
+
+/*!
+ * T_CONSTELLATION_DUMP_SOLVES=<path>: append the fusion's solved state for the offline hold-model
+ * bench (psvr2-test/analysis/predict_bench), one line per device per newly-solved keyframe:
+ * dev, t_ns, then 23 doubles in the fusion's OpenCV frame - pos(3), quat(x,y,z,w), vel(3),
+ * accel_bias(3), gyro_bias(3), accel_scale(3), imu_quat(x,y,z,w). The bench converts to OpenXR.
+ * Tooling for measuring the recovery snap; writes nothing unless the env var is set.
+ */
+void
+dumpSolvesForBench(SensorFusion &fusion)
+{
+	static const char *const path = getenv("T_CONSTELLATION_DUMP_SOLVES");
+	if (path == nullptr) {
+		return;
+	}
+	static std::mutex mutex;
+	static std::map<int, int64_t> last_ts;
+	static FILE *file = nullptr;
+	std::lock_guard<std::mutex> lock(mutex);
+	if (file == nullptr) {
+		file = fopen(path, "a");
+		if (file == nullptr) {
+			return;
+		}
+	}
+
+	const SolveSnapshot &snapshot = fusion.snapshot;
+	int64_t &last = last_ts[static_cast<int>(fusion.device.id)];
+	std::vector<std::pair<timepoint_ns, const SnapshotKeyframe *>> fresh;
+	for (uint32_t age = 0; age < snapshot.num_keyframes; age++) {
+		if ((snapshot.device.keyframe_mask & (1u << age)) == 0) {
+			continue;
+		}
+		const SnapshotKeyframe &keyframe = snapshot.keyframes[age];
+		if (keyframe.timestamp_ns <= last) {
+			continue;
+		}
+		fresh.emplace_back(keyframe.timestamp_ns, &keyframe);
+	}
+	if (fresh.empty()) {
+		return;
+	}
+	std::sort(fresh.begin(), fresh.end(),
+	          [](const std::pair<timepoint_ns, const SnapshotKeyframe *> &a,
+	             const std::pair<timepoint_ns, const SnapshotKeyframe *> &b) { return a.first < b.first; });
+	for (const auto &entry : fresh) {
+		const SolvedDeviceKeyframe &solved = entry.second->device;
+		const xrt_quat pose_q = solved.Tcv_world_device.orientation;
+		const xrt_quat imu_q = snapshot.device.Qcv_model_imu;
+		fprintf(file,
+		        "%d, %lld, %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g "
+		        "%.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
+		        static_cast<int>(fusion.device.id), static_cast<long long>(entry.first),
+		        solved.Tcv_world_device.position.x, solved.Tcv_world_device.position.y,
+		        solved.Tcv_world_device.position.z, pose_q.x, pose_q.y, pose_q.z, pose_q.w,
+		        solved.linear_velocity.x, solved.linear_velocity.y, solved.linear_velocity.z,
+		        solved.accel_bias.x, solved.accel_bias.y, solved.accel_bias.z,
+		        solved.gyro_bias.x, solved.gyro_bias.y, solved.gyro_bias.z,
+		        solved.accel_scale.x, solved.accel_scale.y, solved.accel_scale.z,
+		        imu_q.x, imu_q.y, imu_q.z, imu_q.w);
+		last = entry.first;
+	}
+}
 
 bool
 constructObservation(SensorFusion *fusion,
@@ -3396,6 +3463,8 @@ SensorFusion::tickLocked(bool have_new_input)
 	}
 
 	SolveSnapshot &snapshot = this->snapshot;
+
+	dumpSolvesForBench(*this);
 
 #ifdef XRT_FEATURE_RERUN
 	if (this->rerun_context) {
