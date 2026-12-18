@@ -247,3 +247,20 @@ Environment constraints:
 - Build/verify: `ninja -C monado/build constellation`, `MONADO_SRC=$PWD/monado
   MONADO_BUILD_DIR=$PWD/monado/build ctreplay/build.sh`; ct_replay A/B on the four Dec 13
   datasets; ctest.
+
+## Corrections landed (2026-12-18): metric discipline + validation protocol
+
+Two process fixes after the Dec 18 15:38 fast-motion recording exposed them (details in
+implementation-results.md §"Corrections"):
+
+- **Metric discipline.** The "47%" I quoted for the right hand was the model-OFF optical
+  fix rate, not tracking. Model-on replay = 86%, live tracked-time = 93.5%. Rule: tracking
+  baselines are model-on replay (`T_CONSTELLATION_JOINT=2`) or live logs; model-off optical
+  fix rate is a diagnostic, never "the tracking rate". Corrected model-on baselines recorded
+  for all five datasets (calm mean 93.1%, dynamic 153816 = 93/86).
+- **Validation protocol.** The dedup was "proven" on calm data + code reading and was wrong.
+  Rule: the Dec 18 recording is the standing dynamic test case (copied to psvr2-test/logs);
+  a tracker change is proven only if model-on A/B holds on BOTH calm and dynamic sets (fix%
+  not down, bad fixes not up, jumps not up). Suite: psvr2-test/ctreplay/validate-tracking.sh.
+- Net code state: the dedup is reverted (tree == 8a7e7658e behaviour for fusion); no new
+  code change was landed under these corrections — they are process + tooling + docs.
