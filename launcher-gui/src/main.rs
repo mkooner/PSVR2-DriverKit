@@ -165,7 +165,7 @@ fn default_settings() -> Vec<Setting> {
     }));
     // OpenXR (monado-service)
     v.push(toggle("WAYVR", "Start WayVR with monado-service (desktop in VR)",
-                  "Off (default). On: Start monado-service also starts WayVR (a separate desktop overlay program you install yourself). Sense controllers: press Options (right) or Create (left) to show or hide it.", false).monado());
+                  "Off (default). On: Start Monado OpenXR also starts WayVR (a separate desktop overlay program you install yourself). Sense controllers: press Options (right) or Create (left) to show or hide it.", false).monado());
     v.push(toggle("PSVR2_PASSTHROUGH", "Camera passthrough",
                   "Shows your room through the headset's cameras behind WayVR and over games.", false).monado());
     v.push(value("PSVR2_SKYBOX", "Passthrough sky",
@@ -300,6 +300,14 @@ struct Config {
     /// The user was told how to get the window back where there is no tray.
     #[serde(default)]
     told_background: bool,
+    /// Launcher tab: where Detect Xrizer found Xrizer (an OpenVR runtime folder, bin/linux64/vrclient.so in it); empty:
+    /// not found.
+    #[serde(default)]
+    xrizer_path: String,
+    /// Launcher tab: Start Monado OpenXR makes Xrizer the OpenVR runtime while it runs, so OpenVR (SteamVR) games reach
+    /// Monado through it. Off by default; only with Xrizer found.
+    #[serde(default)]
+    use_xrizer: bool,
     /// Settings format: 2 = async reprojection off by default (SteamVR's own choice); 3 = SteamVR render scale 170;
 /// 4 = smooth SLAM corrections on.
     #[serde(default)]
@@ -341,6 +349,8 @@ impl Default for Config {
             compile_ref: String::new(),
             keep_running: true,
             told_background: false,
+            xrizer_path: String::new(),
+            use_xrizer: false,
             version: CONFIG_VERSION,
         }
     }
@@ -566,6 +576,212 @@ fn openxr_give_back(active: &Path, saved: &Path, manifest: &Path) -> Result<bool
             fs::rename(&tmp, active).map_err(|e| e.to_string())?;
         } else {
             fs::remove_file(active).map_err(|e| e.to_string())?;
+        }
+        restored = true;
+    }
+    fs::remove_file(saved).map_err(|e| e.to_string())?;
+    Ok(restored)
+}
+
+/*
+ * Xrizer (an OpenVR runtime on OpenXR) as the OpenVR runtime while DriverKit's Monado runs.
+ */
+
+/// An Xrizer install: an OpenVR runtime folder with Xrizer's library in it.
+fn is_xrizer(dir: &Path) -> bool {
+    dir.join("bin/linux64/vrclient.so").is_file()
+}
+
+/// OpenVR's runtime list for this user ($XDG_CONFIG_HOME/openvr/openvrpaths.vrpath).
+fn openvr_paths_file() -> PathBuf {
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
+    base.join("openvr/openvrpaths.vrpath")
+}
+
+/// The runtime list as it was before Monado put Xrizer first: its contents, or "none" (there was no file).
+fn openvr_saved_file() -> PathBuf {
+    config_dir().join("openvrpaths.before-monado")
+}
+
+/// An Xrizer install in @p dir or a build of it under it (cargo's target/release or target/debug, a package's
+/// lib/xrizer).
+fn xrizer_in(dir: &Path) -> Option<PathBuf> {
+    [dir.to_path_buf(), dir.join("target/release"), dir.join("target/debug"), dir.join("lib/xrizer"), dir.join("share/xrizer")]
+        .into_iter()
+        .find(|d| is_xrizer(d))
+}
+
+/// Folders a search for Xrizer doesn't go into: big, and never where it is (game libraries, caches, Wine prefixes).
+const XRIZER_SKIP: [&str; 14] = [
+    "steamapps", "compatdata", "shadercache", ".cache", ".git", "node_modules", "pfx", "proc", "sys", ".wine",
+    "Trash", ".npm", ".cargo", ".rustup",
+];
+
+/// A search under @p root, @p depth folders deep, for a folder named like Xrizer with an install in it (xrizer_in).
+/// At most @p budget folders are looked at.
+fn search_xrizer(root: &Path, depth: usize, budget: &mut usize) -> Option<PathBuf> {
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..depth {
+        let mut next = Vec::new();
+        for dir in level {
+            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                if *budget == 0 {
+                    return None;
+                }
+                *budget -= 1;
+                let path = e.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().to_lowercase();
+                if name.contains("xrizer") {
+                    if let Some(found) = xrizer_in(&path) {
+                        return Some(found);
+                    }
+                }
+                if !XRIZER_SKIP.iter().any(|s| name == s.to_lowercase()) {
+                    next.push(path);
+                }
+            }
+        }
+        level = next;
+    }
+    None
+}
+
+/// Where Xrizer is, wherever it was put: first where it's said to be (OpenVR's runtime list, VR_OVERRIDE) and the usual
+/// places (packages in /opt, /usr/lib, /usr/local, /usr/share; ~/.local; Envision's builds; a Nix profile; a cargo build
+/// in the home folder), then a search of those folders and the home folder a few levels deep for any folder named like
+/// it, and the Nix store's. A folder counts only with Xrizer's library in it (bin/linux64/vrclient.so) and a name like
+/// Xrizer's: SteamVR and OpenComposite have the same library there.
+fn detect_xrizer(home: &Path, vrpath: &Path) -> Option<PathBuf> {
+    detect_xrizer_from(home, vrpath, Path::new("/"))
+}
+
+/// detect_xrizer with the system's folders under @p sys (the root, "/", but for tests).
+fn detect_xrizer_from(home: &Path, vrpath: &Path, sys: &Path) -> Option<PathBuf> {
+    let at = |p: &str| sys.join(p.trim_start_matches('/'));
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(text) = fs::read_to_string(vrpath) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            for r in v["runtime"].as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
+                if r.to_lowercase().contains("xrizer") {
+                    candidates.push(PathBuf::from(r));
+                }
+            }
+        }
+    }
+    if let Ok(o) = std::env::var("VR_OVERRIDE") {
+        if o.to_lowercase().contains("xrizer") {
+            candidates.push(PathBuf::from(o));
+        }
+    }
+    let local = [
+        home.join(".local/share"),
+        home.join(".local/lib"),
+        home.join(".local"),
+        home.to_path_buf(),
+        home.join("src"),
+        home.join("git"),
+        home.join("Downloads"),
+        home.join("Applications"),
+        home.join(".nix-profile/lib"),
+        home.join(".nix-profile/share"),
+    ];
+    let system = ["/opt", "/usr/lib", "/usr/lib64", "/usr/local/lib", "/usr/local/share", "/usr/local", "/usr/share",
+        "/run/current-system/sw/lib", "/nix/var/nix/profiles/default/lib"];
+    for base in local.iter().cloned().chain(system.iter().map(|p| at(p))) {
+        candidates.push(base.join("xrizer"));
+    }
+    if let Some(found) = candidates.iter().find_map(|c| xrizer_in(c).filter(|f| f.to_string_lossy().to_lowercase().contains("xrizer"))) {
+        return Some(found);
+    }
+    // Anywhere else: folders named like it (Envision's per-profile builds, a renamed checkout, a package's own folder).
+    let mut budget = 200_000;
+    let searches: Vec<(PathBuf, usize)> = vec![
+        (home.join(".local/share/envision"), 4),
+        (home.join(".local/share"), 3),
+        (home.join(".local"), 3),
+        (home.to_path_buf(), 4),
+        (at("/opt"), 3),
+        (at("/usr/lib"), 2),
+        (at("/usr/lib64"), 2),
+        (at("/usr/local"), 3),
+        (at("/usr/share"), 2),
+    ];
+    for (root, depth) in searches {
+        if let Some(found) = search_xrizer(&root, depth, &mut budget) {
+            return Some(found);
+        }
+    }
+    // Nix: /nix/store/<hash>-xrizer-<version>/lib/xrizer
+    if let Ok(entries) = fs::read_dir(at("/nix/store")) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().to_lowercase().contains("xrizer") {
+                if let Some(found) = xrizer_in(&e.path()) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Puts @p xrizer first in OpenVR's runtime list (the rest kept after it), keeping the list as it was to put back
+/// (openvr_give_back): OpenVR games then run on Xrizer, which hands them to the active OpenXR runtime (Monado). Kept
+/// once: a second start doesn't overwrite it.
+fn openvr_take(vrpath: &Path, saved: &Path, xrizer: &Path) -> Result<(), String> {
+    let old = fs::read_to_string(vrpath).ok();
+    let mut v: serde_json::Value = match &old {
+        Some(text) => serde_json::from_str(text).map_err(|e| format!("{}: {e}", vrpath.display()))?,
+        None => serde_json::json!({ "jsonid": "vrpathreg", "version": 1 }),
+    };
+    let x = xrizer.to_string_lossy().to_string();
+    let mut list: Vec<String> =
+        v["runtime"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(String::from)).collect();
+    if list.first() == Some(&x) {
+        return Ok(());
+    }
+    if !saved.exists() {
+        if let Some(dir) = saved.parent() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let what = match &old {
+            Some(text) => format!("file\n{text}"),
+            None => "none\n".to_string(),
+        };
+        fs::write(saved, what).map_err(|e| format!("{}: {e}", saved.display()))?;
+    }
+    list.retain(|r| r != &x);
+    list.insert(0, x);
+    v["runtime"] = serde_json::json!(list);
+    if let Some(dir) = vrpath.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n";
+    replace_file(vrpath, &text).map_err(|e| format!("{}: {e}", vrpath.display()))
+}
+
+/// Puts back OpenVR's runtime list openvr_take kept, if Xrizer (@p xrizer) is still first: changed since (SteamVR
+/// registered itself again), it is left as it is. True if something was put back.
+fn openvr_give_back(vrpath: &Path, saved: &Path, xrizer: &Path) -> Result<bool, String> {
+    let Ok(what) = fs::read_to_string(saved) else {
+        return Ok(false);
+    };
+    let first = fs::read_to_string(vrpath)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .and_then(|v| v["runtime"].as_array().and_then(|a| a.first()).and_then(|r| r.as_str()).map(String::from));
+    let mut restored = false;
+    if first.as_deref() == Some(&*xrizer.to_string_lossy()) {
+        let (head, rest) = what.split_once('\n').unwrap_or((what.as_str(), ""));
+        if head == "file" {
+            replace_file(vrpath, rest).map_err(|e| e.to_string())?;
+        } else {
+            fs::remove_file(vrpath).map_err(|e| e.to_string())?;
         }
         restored = true;
     }
@@ -836,6 +1052,90 @@ mod compile_tests {
         let on = |t: Target| all.iter().find(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == t).unwrap().enabled;
         assert!(on(Target::SteamVR) && !on(Target::Monado));
         assert!(Config::default().compile_hand_tracking);
+    }
+
+    /// Xrizer wherever it was put (a package, Envision's build, a cargo build, Nix, the runtime list), never SteamVR's or
+    /// OpenComposite's library of the same name; Steam libraries aren't searched.
+    #[test]
+    fn xrizer_found_where_users_put_it() {
+        let dir = std::env::temp_dir().join(format!("dk-xrizer-{}", std::process::id()));
+        let lib = |p: &Path| {
+            fs::create_dir_all(p.join("bin/linux64")).unwrap();
+            fs::write(p.join("bin/linux64/vrclient.so"), "").unwrap();
+        };
+        let case = |name: &str| {
+            let root = dir.join(name);
+            let _ = fs::remove_dir_all(&root);
+            let (home, sys) = (root.join("home"), root.join("sys"));
+            fs::create_dir_all(&home).unwrap();
+            fs::create_dir_all(&sys).unwrap();
+            (home.clone(), sys.clone(), home.join(".config/openvr/openvrpaths.vrpath"))
+        };
+        // SteamVR and OpenComposite only: none.
+        let (home, sys, vrpath) = case("none");
+        lib(&home.join(".local/share/Steam/steamapps/common/SteamVR"));
+        lib(&home.join(".local/share/OpenComposite"));
+        assert_eq!(detect_xrizer_from(&home, &vrpath, &sys), None);
+        // Each place on its own.
+        for (name, at_home, path) in [
+            ("opt", false, "opt/xrizer"),
+            ("usrlib", false, "usr/lib/xrizer"),
+            ("local", true, ".local/share/xrizer"),
+            ("cargo", true, "code/xrizer/target/release"),
+            ("envision", true, ".local/share/envision/3b1f-profile/xrizer"),
+            ("renamed", true, "vr/xrizer-0.3"),
+            ("nix", false, "nix/store/abc123-xrizer-0.3/lib/xrizer"),
+        ] {
+            let (home, sys, vrpath) = case(name);
+            let p = if at_home { home.join(path) } else { sys.join(path) };
+            lib(&p);
+            assert_eq!(detect_xrizer_from(&home, &vrpath, &sys), Some(p), "{name}");
+        }
+        // Named in OpenVR's runtime list, outside every usual place.
+        let (home, sys, vrpath) = case("listed");
+        let p = dir.join("listed/elsewhere/xrizer-build");
+        lib(&p);
+        fs::create_dir_all(vrpath.parent().unwrap()).unwrap();
+        fs::write(&vrpath, format!("{{\"runtime\":[\"{}\"],\"version\":1}}", p.display())).unwrap();
+        assert_eq!(detect_xrizer_from(&home, &vrpath, &sys), Some(p));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Use Xrizer: Xrizer first in OpenVR's runtime list while Monado runs, SteamVR kept after it; the list put back as
+    /// it was (or no list, if there was none); left alone if SteamVR registered itself again meanwhile.
+    #[test]
+    fn xrizer_runtime_while_monado_runs() {
+        let dir = std::env::temp_dir().join(format!("dk-openvr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (vrpath, saved) = (dir.join("openvr/openvrpaths.vrpath"), dir.join("dk/openvrpaths.before-monado"));
+        let xrizer = dir.join("opt/xrizer");
+        fs::create_dir_all(vrpath.parent().unwrap()).unwrap();
+        let steam = "{\n\t\"config\": [\"/home/u/.local/share/Steam/config\"],\n\t\"external_drivers\": [\"/k/build/steamvr-monado-psvr2\"],\n\t\"jsonid\": \"vrpathreg\",\n\t\"runtime\": [\"/home/u/.local/share/Steam/steamapps/common/SteamVR\"],\n\t\"version\": 1\n}\n";
+        fs::write(&vrpath, steam).unwrap();
+        let read = || serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&vrpath).unwrap()).unwrap();
+        openvr_take(&vrpath, &saved, &xrizer).unwrap();
+        let v = read();
+        assert_eq!(v["runtime"][0], xrizer.to_string_lossy().to_string());
+        assert_eq!(v["runtime"][1], "/home/u/.local/share/Steam/steamapps/common/SteamVR");
+        assert_eq!(v["external_drivers"][0], "/k/build/steamvr-monado-psvr2");
+        openvr_take(&vrpath, &saved, &xrizer).unwrap(); // started again: Xrizer once, the first list kept
+        assert_eq!(read()["runtime"].as_array().unwrap().len(), 2);
+        assert_eq!(openvr_give_back(&vrpath, &saved, &xrizer), Ok(true));
+        assert_eq!(fs::read_to_string(&vrpath).unwrap(), steam);
+        assert!(!saved.exists());
+        assert_eq!(openvr_give_back(&vrpath, &saved, &xrizer), Ok(false));
+        // SteamVR registered itself again meanwhile: left as it is.
+        openvr_take(&vrpath, &saved, &xrizer).unwrap();
+        fs::write(&vrpath, steam).unwrap();
+        assert_eq!(openvr_give_back(&vrpath, &saved, &xrizer), Ok(false));
+        assert_eq!(fs::read_to_string(&vrpath).unwrap(), steam);
+        // No list at all before: none after.
+        fs::remove_file(&vrpath).unwrap();
+        openvr_take(&vrpath, &saved, &xrizer).unwrap();
+        assert_eq!(read()["runtime"][0], xrizer.to_string_lossy().to_string());
+        assert_eq!(openvr_give_back(&vrpath, &saved, &xrizer), Ok(true));
+        assert!(!vrpath.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// monado-service's turn as the active OpenXR runtime: SteamVR's link, a file, or none before; put back unless
@@ -1517,10 +1817,17 @@ impl Launcher {
                 thread::sleep(Duration::from_secs(1));
             }
         });
-        let cfg = load_config();
-        // DriverKit ended (or crashed) with its monado-service the active OpenXR runtime: put it back.
+        let mut cfg = load_config();
+        // DriverKit ended (or crashed) with its monado-service the active OpenXR runtime (and Xrizer the OpenVR one):
+        // put them back.
         if !process_running("monado-service") {
             let _ = openxr_give_back(&openxr_active_file(), &openxr_saved_file(), &cfg.manifest());
+            let _ = openvr_give_back(&openvr_paths_file(), &openvr_saved_file(), Path::new(&cfg.xrizer_path));
+        }
+        // Xrizer found before but gone since (uninstalled, moved): Detect Xrizer again.
+        if !cfg.xrizer_path.is_empty() && !is_xrizer(Path::new(&cfg.xrizer_path)) {
+            cfg.xrizer_path.clear();
+            cfg.use_xrizer = false;
         }
         Launcher {
             cfg,
@@ -1681,7 +1988,7 @@ impl Launcher {
     fn start_steamvr_with(&mut self, extra_env: &[(&str, &str)]) {
         let status = self.status.lock().unwrap().clone();
         if status.service {
-            self.message = "Stop monado-service first: it holds the headset.".into();
+            self.message = "Stop Monado OpenXR first: it holds the headset.".into();
             return;
         }
         // SteamVR has no controller models of ours.
@@ -1872,6 +2179,7 @@ impl Launcher {
                 if let Err(e) = openxr_take(&openxr_active_file(), &openxr_saved_file(), &self.cfg.manifest()) {
                     eprintln!("can't make monado-service the active OpenXR runtime: {e}");
                 }
+                self.take_openvr();
                 self.message = format!("monado-service starting (log {})", log.display());
                 // Before WayVR starts, whoever starts it.
                 let models = self.cfg.settings.iter().any(|s| s.key == "PSVR2_CONTROLLER_MODELS" && s.target == Target::Monado && s.enabled);
@@ -2035,11 +2343,46 @@ impl Launcher {
         self.message = "Stopping the app...".into();
     }
 
-    /// The active OpenXR runtime back as it was before monado-service (openxr_take).
+    /// The active OpenXR runtime back as it was before monado-service (openxr_take), and the OpenVR one (Xrizer).
     fn give_back_openxr(&mut self) {
         if let Err(e) = openxr_give_back(&openxr_active_file(), &openxr_saved_file(), &self.cfg.manifest()) {
             eprintln!("can't put the active OpenXR runtime back: {e}");
         }
+        self.give_back_openvr();
+    }
+
+    /// With Use Xrizer: Xrizer first in OpenVR's runtime list while Monado runs (openvr_take).
+    fn take_openvr(&mut self) {
+        let x = PathBuf::from(&self.cfg.xrizer_path);
+        if self.cfg.use_xrizer && is_xrizer(&x) {
+            if let Err(e) = openvr_take(&openvr_paths_file(), &openvr_saved_file(), &x) {
+                self.message = format!("Couldn't make Xrizer the OpenVR runtime: {e}");
+            }
+        }
+    }
+
+    /// OpenVR's runtime list back as it was before Monado put Xrizer first (openvr_take).
+    fn give_back_openvr(&mut self) {
+        if let Err(e) = openvr_give_back(&openvr_paths_file(), &openvr_saved_file(), Path::new(&self.cfg.xrizer_path)) {
+            eprintln!("can't put OpenVR's runtime list back: {e}");
+        }
+    }
+
+    /// Detect Xrizer: where it is, kept in the config; Use Xrizer can be checked once it's found.
+    fn detect_xrizer(&mut self) {
+        let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+        match detect_xrizer(&home, &openvr_paths_file()) {
+            Some(p) => {
+                self.cfg.xrizer_path = p.to_string_lossy().into();
+                self.message = format!("Xrizer found: {}", p.display());
+            }
+            None => {
+                self.cfg.xrizer_path.clear();
+                self.cfg.use_xrizer = false;
+                self.message = "Xrizer not found (looked for bin/linux64/vrclient.so in /opt/xrizer, ~/.local/share/xrizer, ~/xrizer, its build folder target/release and OpenVR's runtime list).".into();
+            }
+        }
+        let _ = save_config(&self.cfg);
     }
 
     fn reap(&mut self) {
@@ -2955,7 +3298,7 @@ impl Launcher {
                 if ui
                     .add_enabled(!st.service, egui::Button::new("Set Custom Play Area"))
                     .on_hover_text("How to open SteamVR's Room Setup in the headset: set the floor, then trace your play area (starts SteamVR if needed).")
-                    .on_disabled_hover_text("Stop monado-service first: SteamVR needs the headset.")
+                    .on_disabled_hover_text("Stop Monado OpenXR first: SteamVR needs the headset.")
                     .clicked()
                 {
                     self.set_custom_play_area(steamvr);
@@ -2963,7 +3306,7 @@ impl Launcher {
                 if ui
                     .add_enabled(!st.service, egui::Button::new("Set Custom Play Area (legacy)"))
                     .on_hover_text("SteamVR's older desktop Room Setup tool (starts SteamVR if needed).")
-                    .on_disabled_hover_text("Stop monado-service first: SteamVR needs the headset.")
+                    .on_disabled_hover_text("Stop Monado OpenXR first: SteamVR needs the headset.")
                     .clicked()
                 {
                     self.set_custom_play_area_legacy(steamvr);
@@ -2975,14 +3318,45 @@ impl Launcher {
             theme::note(ui, "Runs Monado's own OpenXR service instead of SteamVR, for native OpenXR apps.");
             ui.horizontal(|ui| {
                 let running = st.service || self.service.is_some();
-                if ui.add_enabled(!running, theme::primary("Start monado-service")).clicked() {
+                if ui.add_enabled(!running, theme::primary("Start Monado OpenXR")).clicked() {
                     self.start_service();
                 }
-                if ui.add_enabled(running, egui::Button::new("Stop monado-service")).clicked() {
+                if ui.add_enabled(running, egui::Button::new("Stop Monado OpenXR")).clicked() {
                     self.stop_service();
                 }
                 let state = if st.service { "Running" } else if self.service.is_some() { "Starting" } else { "Stopped" };
                 ui.label(egui::RichText::new(state).color(if st.service { theme::LIT } else { theme::SLATE }).font(theme::bold(14.0)));
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Detect Xrizer")
+                    .on_hover_text("Looks for Xrizer on this PC. Xrizer runs OpenVR (SteamVR) games on an OpenXR runtime, here Monado.")
+                    .clicked()
+                {
+                    self.detect_xrizer();
+                }
+                let found = !self.cfg.xrizer_path.is_empty();
+                let mut use_xrizer = found && self.cfg.use_xrizer;
+                let running = st.service || self.service.is_some();
+                if ui
+                    .add_enabled(found, egui::Checkbox::new(&mut use_xrizer, "Use Xrizer"))
+                    .on_hover_text("On: while Monado OpenXR runs, Xrizer is the OpenVR runtime, so SteamVR games (OpenVR) run on Monado through it. Off (default): Monado runs OpenXR apps only. OpenVR's runtime list is put back when Monado stops.")
+                    .on_disabled_hover_text("Detect Xrizer first: it has to be installed.")
+                    .changed()
+                {
+                    self.cfg.use_xrizer = use_xrizer;
+                    let _ = save_config(&self.cfg);
+                    if running {
+                        if use_xrizer {
+                            self.take_openvr();
+                        } else {
+                            self.give_back_openvr();
+                        }
+                    }
+                }
+                if found {
+                    ui.label(egui::RichText::new(&self.cfg.xrizer_path).color(theme::SLATE));
+                }
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
