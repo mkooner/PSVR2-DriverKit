@@ -314,13 +314,15 @@ public:
 		//! The best position had more stray blobs in its outline than kClutterPerSr, and how many (per steradian).
 		bool stray_best = false;
 		double stray_density = 0;
-		//! Why the last update() took no pose: fewer than 2 LEDs matched, too little evidence, the next pose too close.
+		//! Why the last update() took no pose: fewer than 2 LEDs matched, too little evidence, the next pose too close,
+		//! or the best one turned down next to another device (kNearOtherM).
 		enum class Refused
 		{
 			NO,
 			TOO_FEW,
 			EVIDENCE,
 			MARGIN,
+			NEAR_OTHER,
 		} refused = Refused::NO;
 		//! Taken with a margin under kNeedOverNext.
 		bool graded = false;
@@ -1223,6 +1225,7 @@ private:
 		for (const View &view : views) {
 			head += view.p / (double)views.size();
 		}
+		double near_other_best = -1e16; // the best score turned down next to another device
 		for (Hypothesis &h : all) {
 			settle(views, information, rot_sigma, h);
 			if (!views.empty() && (h.p - head).norm() > kReachM) {
@@ -1237,6 +1240,9 @@ private:
 				if (apart < kMinApartM ||
 				    (unsure && apart < kNearOtherM && (double)h.m.size() < kNearOtherSeen * h.expected &&
 				     could_be_other(views, h, o, model))) {
+					if (h.score > -1e16 && h.m.size() >= 2) {
+						near_other_best = std::max(near_other_best, h.score);
+					}
 					h.score = -1e17;
 				}
 			}
@@ -1249,8 +1255,9 @@ private:
 			note.stray_density = best.stray;
 		}
 		if (best.m.size() < 2 || best.score < -1e16) {
-			note.refused = StrayNote::Refused::TOO_FEW;
-			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, 0, 0, 0, 0, "too_few");
+			note.refused = near_other_best > -1e16 ? StrayNote::Refused::NEAR_OTHER : StrayNote::Refused::TOO_FEW;
+			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, 0, 0, 0, 0,
+			      note.refused == StrayNote::Refused::NEAR_OTHER ? "near_other" : "too_few");
 			return false;
 		}
 		const double unseen = -best.miss;
