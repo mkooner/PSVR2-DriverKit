@@ -2905,24 +2905,6 @@ SensorFusion::processCameraSampleLocked(const constellation::CameraSample &sampl
 		result = CONSTELLATION_FUSION_SAMPLE_NEW_KEYFRAME;
 	}
 
-	/*
-	 * A keyframe holds at most one observation per camera (processCameraSampleTracedLocked relies on this). A sample
-	 * from a camera that already contributed to the keyframe it matched is a re-delivery: writing it again would give
-	 * that camera two observations while another camera of the mosaic got none, silently corrupting the keyframe's
-	 * coverage, and overrun the one-slot-per-camera array once every camera had written (the "keyframe is full" path
-	 * below only catches that extreme case). Drop the duplicate instead. Two exposures of one camera are never within
-	 * kKeyframeGroupingToleranceNs (1 ms, far below a frame), so this never rejects a legitimate observation.
-	 */
-	for (uint32_t i = 0; i < keyframe->num_observations; i++) {
-		if (keyframe->observations[i].camera_idx == sample.camera_index) {
-			SF_WARN(this,
-			        "Camera sample %u/%u at %" PRIi64 " re-delivered: camera %u already contributed to this "
-			        "keyframe, dropping the duplicate.",
-			        sample.mosaic_index, sample.camera_index, sample.timestamp_ns, sample.camera_index);
-			return CONSTELLATION_FUSION_SAMPLE_DROPPED_DUPLICATE_CAMERA;
-		}
-	}
-
 	// Write the sample of the found device
 	this->writeSampleToKeyframe(*keyframe, observation, sample.camera_index);
 
