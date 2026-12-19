@@ -106,6 +106,22 @@ constexpr RimRing kRings[] = {{kFovDeg, kSeenChance, kMissCost}, {82.0, 0.5, 0.6
 constexpr int kStrayMinBlobs = 3;
 //! Blobs this close (m) to another device's position are its LEDs, not stray lights.
 constexpr double kOtherDeviceM = 0.12;
+/*!
+ * Agreement over pictures (agree_enabled, off): a pose turned down for too little evidence in one exposure is taken once it
+ * has agreed with the carried state in kAgreePictures exposures in a row, with enough evidence between them, while it moved
+ * with the device: kAgreeMovedM at least, and kAgreeRatio times what its offset from the state changed. A wrong match on
+ * fixed lights stays behind when the hand moves. Between exposures (kAgreeGapNs at most) the offset may change by
+ * kAgreeStepM and kAgreeStepPerM of the way moved; never with stray lights in the outline, with the next pose too close, or
+ * after kAgreeMaxLostS.
+ *
+ * Replays of five recordings (2026-12-13 and 12-18): 22 of 135 such exposures found on the fast one, 13 of 457 on the calm
+ * ones, losses over 0.3 s 88 -> 85, none worse. With LEDs taken away, right within 3 cm: 2 LEDs in one camera 46.7 -> 56.2%,
+ * in two 31.9 -> 35.8, 3 LEDs 75.0 -> 77.1 and 64.0 -> 68.0. Over 5 cm off in all of those tests 654 -> 646 exposures, but
+ * more with 2 LEDs in two cameras (38 -> 52) and 4 in one (3 -> 6): off for that. Not headset-tested.
+ */
+constexpr int kAgreePictures = 2, kAgreeMaxPictures = 12;
+constexpr double kAgreeMovedM = 0.005, kAgreeRatio = 3.0, kAgreeStepM = 0.005, kAgreeStepPerM = 0.3, kAgreeMaxLostS = 1.2;
+constexpr int64_t kAgreeGapNs = 60 * 1000 * 1000;
 //! Degraded one-LED tracking: the carried prediction must be this fresh (s since the last full pose) for its
 //! bearing to be trusted, and the LED the prediction puts on the blob must be within this angle (rad) of it.
 constexpr double kDegradedMaxSinceS = 0.5, kDegradedMaxAngRad = 0.05;
@@ -316,6 +332,8 @@ public:
 	//! more LEDs; this only helps the prediction with the one bearing and claims no fix, so the loss is not
 	//! masked. Off until simulated against ground truth (see find() and degrade_correct()).
 	bool degraded_enabled = false;
+	//! Take a pose with too little evidence once it agreed with the state over several exposures (kAgreePictures). Off.
+	bool agree_enabled = false;
 
 	//! What the last update() saw of stray lights, for the log (read from the thread that called it).
 	struct StrayNote
@@ -1074,6 +1092,43 @@ public:
 		show();
 	}
 
+	//! A pose turned down for its evidence, its offset from the carried state, and where both were (kAgreePictures).
+	struct Pending
+	{
+		int64_t ts;
+		Vector3d offset, at, predicted;
+		double evidence;
+	};
+	std::deque<Pending> pending;
+
+	//! Whether @p best has agreed with the carried state over the last exposures while the device moved (kAgreePictures).
+	bool
+	agrees_over_pictures(int64_t ts, const Hypothesis &best, double evidence, double need, double since)
+	{
+		if (since > kAgreeMaxLostS) {
+			return false;
+		}
+		const Vector3d offset = best.p - p;
+		if (!pending.empty()) {
+			const Pending &last = pending.back();
+			const double step = kAgreeStepM + kAgreeStepPerM * (p - last.predicted).norm();
+			if (ts - last.ts > kAgreeGapNs || (offset - last.offset).norm() > step) {
+				pending.clear();
+			}
+		}
+		pending.push_back({ts, offset, best.p, p, evidence});
+		double sum = 0;
+		for (const Pending &e : pending) {
+			sum += e.evidence;
+		}
+		if (pending.size() > (size_t)kAgreeMaxPictures) {
+			pending.pop_front();
+		}
+		const double moved = (best.p - pending.front().at).norm();
+		const double drift = (offset - pending.front().offset).norm();
+		return pending.size() >= (size_t)kAgreePictures && sum >= need && moved >= kAgreeMovedM && moved >= kAgreeRatio * drift;
+	}
+
 	//! One exposure, every camera. True with @p out when the device was found; its blobs are marked used then.
 	bool
 	update(int64_t ts,
@@ -1354,7 +1409,10 @@ private:
 			stray = std::max(stray, all[i].stray);
 		}
 		const double margin = stray > 0 ? kNeedOverNext : need_over_next(since);
-		if (!sure && best.score - unseen <= need) {
+		const bool little = !sure && best.score - unseen <= need;
+		const bool agreed = agree_enabled && little && stray == 0 && best.score - next > margin &&
+		                    agrees_over_pictures(ts, best, best.score - unseen, need, since);
+		if (little && !agreed) {
 			note.refused = StrayNote::Refused::EVIDENCE;
 			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, "evidence");
 			return false;
@@ -1374,8 +1432,9 @@ private:
 			}
 			probation--;
 		}
-		trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, sure ? "taken_sure" : "taken");
+		trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, unseen, next, need, margin, sure ? "taken_sure" : agreed ? "taken_agreed" : "taken");
 
+		pending.clear();
 		correct(views, best);
 		if (!running_) {
 			return false;

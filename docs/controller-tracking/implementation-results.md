@@ -919,3 +919,30 @@ snap is still unproven (replay shows 0 jumps) and needs the hardware run. The pr
 tighter, honest prediction through the one-LED window — whether that removes the snap is for a
 PSVR2 attach to decide. Priorities still open: multi-camera triangulation of a shared LED, and the
 smooth validated reacquisition blend back to full optical.
+
+## Agreement over pictures — an option, off (2026-12-19)
+
+The joint model turns a pose down when one exposure has too little evidence for it, nearly always with 2 or 3 LEDs matched.
+Where the true pose is known most of those are right (within 3 cm: 89% on the dynamic recording, 72% on the calm ones), but
+lowering the bar (`kNeedBase`) is not the way: of what it would let in, 5% is over 5 cm off, 17% with stray lights.
+
+`T_CONSTELLATION_AGREE` (default off) takes such a pose once it agreed with the motion sensor in two or more exposures in a
+row while the hand moved, the matched position moving with the hand and not staying behind as fixed lights do
+(`joint_estimator.hpp`, `kAgreePictures`).
+
+| model on | off | on |
+|---|---|---|
+| losses over 0.3 s, five recordings | 88 | 85 |
+| of them on the dynamic one | 12 | 10 |
+| turned down with 2+ LEDs, now found (dynamic / calm) | — | 22 of 135 / 13 of 457 |
+| 2 LEDs in one / two cameras, right | 46.7 / 31.9% | 56.2 / 35.8% |
+| 3 LEDs in one / two cameras, right | 75.0 / 64.0% | 77.1 / 68.0% |
+| over 5 cm off, stray lights / both hidden | 353 / 204 | 343 / 204 |
+| over 5 cm off, 2 LEDs in two cameras | 38 (25 events) | **52** (22) |
+| over 5 cm off, 4 LEDs in one camera | 3 (2) | **6** (2) |
+
+Bad fixes, jumps and unit tests the same, no measurable cost. Off because of the two cases in bold, and not headset-tested.
+Off is byte-identical to the code before it (95 replays).
+
+Most losses aren't this: inside the losses of 0.1-1.2 s, at most 3 LEDs could be in view in 78% of the exposures (dynamic)
+and 57% (calm); in 16 and 34% four or more should have been and 0-3 were seen (covered by the hand, or dark).

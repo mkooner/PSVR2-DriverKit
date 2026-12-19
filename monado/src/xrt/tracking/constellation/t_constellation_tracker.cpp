@@ -103,6 +103,12 @@ DEBUG_GET_ONCE_NUM_OPTION(constellation_joint, "T_CONSTELLATION_JOINT", 1)
  * Off until simulated against ground truth (psvr2-test); see joint_estimator.hpp find()/degrade_correct().
  */
 DEBUG_GET_ONCE_BOOL_OPTION(constellation_degraded, "T_CONSTELLATION_DEGRADED", false)
+/*
+ * A pose the joint model turns down for too little evidence (2 or 3 LEDs) is taken once it agreed with the motion sensor over
+ * several exposures while the device moved. Off: better with few LEDs, but more wrong poses in two of eight tests; see
+ * joint_estimator.hpp kAgreePictures.
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(constellation_agree, "T_CONSTELLATION_AGREE", false)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_search_every, "T_CONSTELLATION_LOST_SEARCH_EVERY", 4)
 /*
  * While this camera's searches for a lost device keep finding nothing, it searches for it less often: every
@@ -4458,6 +4464,7 @@ Device::Device(ConstellationTracker *tracker,
 	if (debug_get_num_option_constellation_joint() > 0) {
 		this->joint = std::make_unique<joint::Estimator>();
 		this->joint->degraded_enabled = debug_get_bool_option_constellation_degraded();
+		this->joint->agree_enabled = debug_get_bool_option_constellation_agree();
 		std::vector<joint::Led> leds;
 		for (size_t i = 0; i < this->params.led_model.led_count; i++) {
 			// The model's LEDs were turned to OpenCV axes; the estimator works in OpenXR's.
