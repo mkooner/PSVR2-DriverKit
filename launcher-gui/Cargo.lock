@@ -2617,10 +2617,15 @@ dependencies = [
  "eframe",
  "json5",
  "ksni",
+ "libc",
+ "log",
  "png",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
+ "wayland-client",
+ "winit",
 ]
 
 [[package]]
