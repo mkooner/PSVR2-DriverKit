@@ -73,6 +73,8 @@ struct Result
 	Quaterniond orientation;
 	std::vector<Match> matches;
 	int expected = 0;
+	//! True when this is a degraded one-LED bearing correction (find()), not a full optical pose.
+	bool degraded = false;
 };
 
 // Blob positions are good to this much of the picture (px at the centre), and the LEDs to this much on the device.
@@ -104,6 +106,9 @@ constexpr RimRing kRings[] = {{kFovDeg, kSeenChance, kMissCost}, {82.0, 0.5, 0.6
 constexpr int kStrayMinBlobs = 3;
 //! Blobs this close (m) to another device's position are its LEDs, not stray lights.
 constexpr double kOtherDeviceM = 0.12;
+//! Degraded one-LED tracking: the carried prediction must be this fresh (s since the last full pose) for its
+//! bearing to be trusted, and the LED the prediction puts on the blob must be within this angle (rad) of it.
+constexpr double kDegradedMaxSinceS = 0.5, kDegradedMaxAngRad = 0.05;
 //! Evidence needed (log-likelihood) over "not seen" in no space at all, and over the next different pose.
 constexpr double kNeedBase = 6.0, kNeedOverNext = 10.0;
 /*!
@@ -305,6 +310,12 @@ public:
 	{
 		trace_id = id;
 	}
+
+	//! Degraded optical tracking: when exactly one LED is measured and the carried prediction is still fresh,
+	//! steer the state across that LED's ray instead of refusing the exposure. A full pose still needs two or
+	//! more LEDs; this only helps the prediction with the one bearing and claims no fix, so the loss is not
+	//! masked. Off until simulated against ground truth (see find() and degrade_correct()).
+	bool degraded_enabled = false;
 
 	//! What the last update() saw of stray lights, for the log (read from the thread that called it).
 	struct StrayNote
@@ -885,6 +896,49 @@ private:
 		Ptd = P6(15, 15);
 	}
 
+	//! Degraded: the bearing of the single measured LED @p m0, anchored to the carried pose (p, q). Ties the
+	//! blob to the LED the prediction projects onto it — facing the camera and within kDegradedMaxAngRad of it,
+	//! as on_led_of() errs — then applies the same across-the-ray correction correct() makes for a full match,
+	//! with no hypothesis offset, so the state is nudged toward the ray and range and the rest stay at the
+	//! prediction. Reports the match it settled on. Returns false when no LED confidently explains the blob
+	//! (clutter, or the prediction has drifted too far to say which LED it was): then nothing is corrected.
+	bool
+	degrade_correct(const std::vector<View> &views, const Match &m0, Match &out_match)
+	{
+		const View &view = views[(size_t)m0.view];
+		if (m0.blob < 0 || (size_t)m0.blob >= view.rays.size()) {
+			return false;
+		}
+		const Vector3d &ray = view.rays[(size_t)m0.blob];
+		const Matrix3d R = q.toRotationMatrix();
+		int found_led = -1;
+		double best_ang = kDegradedMaxAngRad;
+		for (int li = 0; li < (int)leds.size(); li++) {
+			const Vector3d X = view.R.transpose() * (p + R * leds[(size_t)li].position - view.p);
+			const double d = X.norm();
+			// In front of the camera and facing it, as on_led_of(): err towards not correcting.
+			if (d < 0.03 || X.z() >= 0 || (X / d).dot(view.R.transpose() * R * leds[(size_t)li].normal) >= 0) {
+				continue;
+			}
+			const double ang = (ray - X / d).norm();
+			if (ang < best_ang) {
+				best_ang = ang;
+				found_led = li;
+			}
+		}
+		if (found_led < 0) {
+			return false;
+		}
+		out_match = Match{m0.view, m0.blob, found_led};
+		Hypothesis h;
+		h.p = p;
+		h.q = q;
+		h.m.push_back(out_match);
+		h.expected = 1;
+		correct(views, h);
+		return running_;
+	}
+
 public:
 	void
 	set_leds(std::vector<Led> l)
@@ -1263,6 +1317,24 @@ private:
 			note.stray_density = best.stray;
 		}
 		if (best.m.size() < 2 || best.score < -1e16) {
+			// Degraded optical tracking: exactly one LED measured and the prediction still fresh. Refusing throws
+			// the one bearing away; instead steer the state across its ray (range stays uncertain) and claim no
+			// full fix, so the loss is not masked. degrade_correct ties the blob to the LED the carried pose puts
+			// there, or declines when that is not confident.
+			if (degraded_enabled && best.m.size() == 1 && best.score > -1e16 && since < kDegradedMaxSinceS) {
+				Match dm{};
+				if (degrade_correct(views, best.m[0], dm)) {
+					out.position = p;
+					out.orientation = q;
+					out.matches.clear();
+					out.matches.push_back(dm);
+					out.expected = 1;
+					out.degraded = true;
+					trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, 0, 0, 0, 0,
+					      "degraded");
+					return false;
+				}
+			}
 			note.refused = near_other_best > -1e16 ? StrayNote::Refused::NEAR_OTHER : StrayNote::Refused::TOO_FEW;
 			trace(ts, views, since, radius, rot_sigma, information, predicted, sure, all, proposed, 0, 0, 0, 0,
 			      note.refused == StrayNote::Refused::NEAR_OTHER ? "near_other" : "too_few");

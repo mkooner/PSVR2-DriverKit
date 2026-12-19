@@ -97,6 +97,12 @@ DEBUG_GET_ONCE_BOOL_OPTION(constellation_far_few_light, "T_CONSTELLATION_FAR_FEW
  * other (it relies on that), 2 = always, 0 = the per-camera tracker alone, as before.
  */
 DEBUG_GET_ONCE_NUM_OPTION(constellation_joint, "T_CONSTELLATION_JOINT", 1)
+/*
+ * Degraded optical tracking: when the joint model measures exactly one LED and its prediction is still fresh, steer
+ * the state across that LED's ray instead of refusing the exposure, claiming no full fix (the loss is not masked).
+ * Off until simulated against ground truth (psvr2-test); see joint_estimator.hpp find()/degrade_correct().
+ */
+DEBUG_GET_ONCE_BOOL_OPTION(constellation_degraded, "T_CONSTELLATION_DEGRADED", false)
 DEBUG_GET_ONCE_NUM_OPTION(constellation_tracker_lost_search_every, "T_CONSTELLATION_LOST_SEARCH_EVERY", 4)
 /*
  * While this camera's searches for a lost device keep finding nothing, it searches for it less often: every
@@ -4451,6 +4457,7 @@ Device::Device(ConstellationTracker *tracker,
 
 	if (debug_get_num_option_constellation_joint() > 0) {
 		this->joint = std::make_unique<joint::Estimator>();
+		this->joint->degraded_enabled = debug_get_bool_option_constellation_degraded();
 		std::vector<joint::Led> leds;
 		for (size_t i = 0; i < this->params.led_model.led_count; i++) {
 			// The model's LEDs were turned to OpenCV axes; the estimator works in OpenXR's.

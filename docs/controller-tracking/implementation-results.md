@@ -850,3 +850,72 @@ Caveats: one 57 s probe (not gameplay), dev1-specific, ~3 episodes — enough to
 mechanism, not enough to tune a fix. No code change made; gate left at 70°, blob filter
 unchanged. Next step is a decision: A/B the depth gate (needs a rebuild) vs wait for a
 representative gameplay recording with real near-field volume.
+
+### Fix 2e resolved: blob-size handling is inert; the loss is the one-LED collapse (2026-12-18)
+
+The blob-size question from the first look is settled by measurement, and the answer redirects
+the fix.
+
+**Blob-size handling is not the lever — three independent nulls.**
+- The matching gate that refuses a blob wider than 4× the LED's projected radius
+  (`find_best_matching_led`, pose_metrics.c; `multi_camera_match`, t_constellation_tracker.cpp)
+  was made tunable (`T_CONSTELLATION_BLOB_SIZE_GATE`) and swept 4 / 6 / 8 / off on the Dec 18
+  dynamic set, model-on: **md5-identical fix state** at every value (dev1 unchanged at 86%). With
+  the gate off, `T_CONSTELLATION_MAX_BLOB_PX=0` (keep every blob) was already byte-identical
+  (above). Every pixel-size check in the tracker is one of those two; the lost-search paths
+  (single-camera P3P, multi-camera, two-light) select free blobs by count and proximity, never by
+  size. The knob was reverted — nothing to fix here, and nothing that could regress far range.
+- The big close-range blobs (120–154 px, brightness 0.64–0.69 against 0.30 typical — saturated)
+  are real but **unmatched** (`dev=255`): the matcher never had a usable pose to place them on.
+
+**The mechanism is the visible-LED collapse, not blob rejection.** Joining the replay's per-frame
+fix state to the dataset (3262/3262 frames aligned), dev1-lost frames are overwhelmingly ones
+where no dev1 blob is matched from any camera; the earlier timeline (count 18→1, lone blob
+58–118 px) is the same story. At close range the controller's visible LED count collapses to ~1,
+and one blob cannot solve a pose (P3P needs ≥3, a full solve ≥4–5). The joint estimator refuses
+it (`best.m.size() < 2`, `find()`), so the one bearing is thrown away and the prediction coasts
+uncorrected.
+
+### Degraded optical tracking: one LED as a bearing, not a constellation (2026-12-18)
+
+The fix follows the design — do not make one LED a fake constellation; make it a valid partial
+measurement that maintains the estimate. The joint estimator is already most of it: a 16-D EKF
+(position, velocity, rotation, gyro/accel bias, camera-clock shift) carried by the IMU every
+exposure and corrected by the LEDs. Its measurement update is **already bearing-only** — each
+matched LED contributes a residual `B·(ray_blob − u)` on the 2-D basis perpendicular to the line
+of sight `u`, so one LED constrains position across the ray and leaves range to the prior, and
+the EKF covariance then inflates exactly the dimension the LED cannot constrain. What was missing
+is that `find()` refuses fewer than two matches.
+
+`T_CONSTELLATION_DEGRADED` (default off) adds, at the refusal: when **exactly one** LED is
+measured (`best.m.size() == 1`) and the carried prediction is fresh (`since < 0.5 s`), tie the
+blob to the LED the prediction projects onto it (facing the camera, within 0.05 rad — as
+`on_led_of()` errs), and apply that LED's across-the-ray correction with **no hypothesis offset**
+(the state is nudged toward the ray; range, velocity and rotation stay at the prediction). It
+claims **no full fix** (`find()` still returns false, `seen_ns` unmoved), so the loss is not
+masked; the corrected pose is reported as `Result.degraded`. The calibrated accept/refuse margins
+(`kNeedBase`, `kMarginSeen`…), the `kGiveUpS` cutoff, the 2-LED floor for full poses and the hold
+model are untouched — a separate soft path, not a relaxation.
+
+**Simulated, since replay cannot show it.** Model-on replay reproduces neither the live snaps nor
+a degraded fix (it claims none), so the mechanism is proven on a ground-truth simulation
+(`tests_joint_estimator.cpp`): track with all LEDs on exact IMU, then collapse to one visible LED
+for 0.4 s under a fresh accelerometer bias the estimator has not yet learned. Over that window —
+- the one-LED bearing cut the coast's mean position error **2.08 cm → 0.21 cm** (~10×), firing on
+  **24/24** exposures;
+- it claimed **0** full fixes and left rotation to the IMU (worst **1.7°**);
+- with the prediction stale (>0.5 s) it corrects **nothing** — the freshness gate holds.
+
+**No regression, both sets, model-on** (the binding protocol):
+- Dynamic (Dec 18): dev1 **86% → 87%** fixes, 0 bad, 0 jumps — the corrected state lets the next
+  full solves land slightly better.
+- Calm (Dec 13 ×4): fix%, bad fixes and jumps **identical** off vs on (degraded is inert without a
+  near-field collapse).
+- Degraded off is **md5-identical** to baseline; the two new ctest cases pass. The pre-existing
+  `:176` "other device" failure is unchanged and unrelated — the branch is gated off there.
+
+Caveats: the ~10× is a simulated collapse with a clean single LED, not gameplay; the felt recovery
+snap is still unproven (replay shows 0 jumps) and needs the hardware run. The proven benefit is a
+tighter, honest prediction through the one-LED window — whether that removes the snap is for a
+PSVR2 attach to decide. Priorities still open: multi-camera triangulation of a shared LED, and the
+smooth validated reacquisition blend back to full optical.
