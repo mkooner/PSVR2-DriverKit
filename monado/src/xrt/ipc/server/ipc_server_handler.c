@@ -28,6 +28,9 @@
 
 #ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_FD
 #include <time.h>
+#ifdef XRT_OS_LINUX
+#include <sys/socket.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -387,6 +390,20 @@ copy_app_name(volatile struct ipc_client_state *ics, char *out_name, size_t size
 	out_name[size - 1] = '\0';
 }
 
+//! The client's process: the socket's word for it (right in a container with process ids of its own too), else the client's.
+static int64_t
+client_pid(volatile struct ipc_client_state *ics)
+{
+#ifdef XRT_OS_LINUX
+	struct ucred cred = {0};
+	socklen_t size = sizeof(cred);
+	if (getsockopt(ics->imc.ipc_handle, SOL_SOCKET, SO_PEERCRED, &cred, &size) == 0 && cred.pid > 0) {
+		return cred.pid;
+	}
+#endif
+	return ics->client_state.pid;
+}
+
 xrt_result_t
 ipc_handle_system_compositor_get_view_config(volatile struct ipc_client_state *ics,
                                              enum xrt_view_type view_type,
@@ -403,7 +420,8 @@ ipc_handle_system_compositor_get_view_config(volatile struct ipc_client_state *i
 	char name[sizeof(ics->client_state.info.application_name)];
 	copy_app_name(ics, name, sizeof(name));
 	uint32_t percent = 0;
-	if (ipc_app_sizes_apply(name, ics->server->xsysd->static_roles.head, out_view_config, &percent)) {
+	const struct xrt_device *head = ics->server->xsysd->static_roles.head;
+	if (ipc_app_sizes_apply(name, client_pid(ics), head, out_view_config, &percent)) {
 		IPC_INFO(ics->server, "App '%s' has a render size of its own: %u%%, %ux%u per eye", name, percent,
 		         out_view_config->views[0].recommended.width_pixels,
 		         out_view_config->views[0].recommended.height_pixels);
