@@ -45,6 +45,18 @@ comp_multi_create_system_compositor(struct xrt_compositor_native *xcn,
                                     bool do_warm_start,
                                     struct xrt_system_compositor **out_xsysc);
 
+//! Sets the recommended size of the native compositor's view configs to @p percent of the display's.
+typedef void (*comp_multi_render_scale_callback_func_t)(struct xrt_compositor_native *xcn, uint32_t percent);
+
+/*!
+ * How the native compositor's recommended size is changed (xrt_multi_compositor_control::set_render_scale); without it
+ * that isn't supported. Never called at the same time as the view config callback.
+ *
+ * @public @memberof multi_system_compositor
+ */
+void
+comp_multi_set_render_scale_callback(struct xrt_system_compositor *xsysc, comp_multi_render_scale_callback_func_t callback);
+
 struct xrt_passthrough_source;
 
 /*!

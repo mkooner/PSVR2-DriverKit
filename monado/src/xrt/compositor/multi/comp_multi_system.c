@@ -837,7 +837,30 @@ system_compositor_get_view_config(struct xrt_system_compositor *xsc,
 {
 	struct multi_system_compositor *msc = multi_system_compositor(xsc);
 
-	return msc->get_view_config_callback(msc->xcn, view_type, out_view_config);
+	os_mutex_lock(&msc->list_and_timing_lock);
+	xrt_result_t xret = msc->get_view_config_callback(msc->xcn, view_type, out_view_config);
+	os_mutex_unlock(&msc->list_and_timing_lock);
+
+	return xret;
+}
+
+static xrt_result_t
+system_compositor_set_render_scale(struct xrt_system_compositor *xsc, uint32_t percent)
+{
+	struct multi_system_compositor *msc = multi_system_compositor(xsc);
+
+	if (percent < XRT_RENDER_SCALE_PERCENT_MIN || percent > XRT_RENDER_SCALE_PERCENT_MAX) {
+		return XRT_ERROR_INVALID_ARGUMENT;
+	}
+
+	os_mutex_lock(&msc->list_and_timing_lock);
+	const bool supported = msc->set_render_scale_callback != NULL;
+	if (supported) {
+		msc->set_render_scale_callback(msc->xcn, percent);
+	}
+	os_mutex_unlock(&msc->list_and_timing_lock);
+
+	return supported ? XRT_SUCCESS : XRT_ERROR_NOT_IMPLEMENTED;
 }
 
 static void
@@ -903,6 +926,7 @@ comp_multi_create_system_compositor(struct xrt_compositor_native *xcn,
 	msc->xmcc.notify_lost = system_compositor_notify_lost;
 	msc->xmcc.notify_display_refresh_changed = system_compositor_notify_display_refresh_changed;
 	msc->xmcc.session_get_running_state = system_compositor_session_get_running_state;
+	msc->xmcc.set_render_scale = system_compositor_set_render_scale;
 	msc->base.xmcc = &msc->xmcc;
 	msc->base.info = *xsci;
 	msc->upaf = upaf;
@@ -929,6 +953,16 @@ comp_multi_create_system_compositor(struct xrt_compositor_native *xcn,
 	*out_xsysc = &msc->base;
 
 	return XRT_SUCCESS;
+}
+
+void
+comp_multi_set_render_scale_callback(struct xrt_system_compositor *xsysc, comp_multi_render_scale_callback_func_t callback)
+{
+	struct multi_system_compositor *msc = multi_system_compositor(xsysc);
+
+	os_mutex_lock(&msc->list_and_timing_lock);
+	msc->set_render_scale_callback = callback;
+	os_mutex_unlock(&msc->list_and_timing_lock);
 }
 
 void

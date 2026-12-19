@@ -2443,7 +2443,19 @@ struct xrt_multi_compositor_control
 	xrt_result_t (*session_get_running_state)(struct xrt_system_compositor *xsc,
 	                                          struct xrt_compositor *xc,
 	                                          struct xrt_compositor_session_running_state *out_running_state);
+
+	/*!
+	 * Set the size views are recommended to be rendered at, for the apps that start from now on: an app asks for it
+	 * once (xrt_system_compositor::get_view_config), those already running aren't told and keep theirs.
+	 *
+	 * @param percent Of the display's size, XRT_RENDER_SCALE_PERCENT_MIN to XRT_RENDER_SCALE_PERCENT_MAX.
+	 */
+	xrt_result_t (*set_render_scale)(struct xrt_system_compositor *xsc, uint32_t percent);
 };
+
+//! What xrt_multi_compositor_control::set_render_scale takes.
+#define XRT_RENDER_SCALE_PERCENT_MIN 50
+#define XRT_RENDER_SCALE_PERCENT_MAX 200
 
 /*!
  * The system compositor handles composition for a system.
@@ -2647,6 +2659,26 @@ xrt_syscomp_session_get_running_state(struct xrt_system_compositor *xsc,
 	}
 
 	return xsc->xmcc->session_get_running_state(xsc, xc, out_running_state);
+}
+
+/*!
+ * @copydoc xrt_multi_compositor_control::set_render_scale
+ *
+ * Helper for calling through the function pointer.
+ *
+ * If the system compositor @p xsc does not implement @ref xrt_multi_compositor_control,
+ * this returns @ref XRT_ERROR_MULTI_SESSION_NOT_IMPLEMENTED.
+ *
+ * @public @memberof xrt_system_compositor
+ */
+XRT_NONNULL_ALL static inline xrt_result_t
+xrt_syscomp_set_render_scale(struct xrt_system_compositor *xsc, uint32_t percent)
+{
+	if (xsc->xmcc == NULL) {
+		return XRT_ERROR_MULTI_SESSION_NOT_IMPLEMENTED;
+	}
+
+	return xsc->xmcc->set_render_scale(xsc, percent);
 }
 
 /*!

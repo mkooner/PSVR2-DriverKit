@@ -112,5 +112,11 @@
 		"out": [
 			{"name": "view_config", "type": "struct xrt_view_config"}
 		]
+	},
+
+	"system_compositor_set_render_scale": {
+		"in": [
+			{"name": "percent", "type": "uint32_t"}
+		]
 	}
 }
