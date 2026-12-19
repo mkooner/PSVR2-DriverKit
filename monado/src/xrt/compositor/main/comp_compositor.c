@@ -1097,13 +1097,12 @@ static void
 compositor_set_render_scale(struct xrt_compositor_native *xcn, uint32_t percent)
 {
 	struct comp_compositor *c = container_of(xcn, struct comp_compositor, base.base);
-	const double scale = percent / 100.0;
 
-	c->settings.viewport_scale = scale;
+	c->settings.viewport_scale = percent / 100.0;
 	for (uint32_t i = 0; i < c->view_configs[0].view_count; i++) {
 		const struct xrt_view *view = &c->xdev->hmd->views[i];
-		c->view_configs[0].views[i].recommended.width_pixels = (uint32_t)(view->display.w_pixels * scale);
-		c->view_configs[0].views[i].recommended.height_pixels = (uint32_t)(view->display.h_pixels * scale);
+		c->view_configs[0].views[i].recommended.width_pixels = view->display.w_pixels * percent / 100;
+		c->view_configs[0].views[i].recommended.height_pixels = view->display.h_pixels * percent / 100;
 	}
 
 	COMP_INFO(c, "Render size for apps from now on: %u%%, %ux%u per eye", percent,
