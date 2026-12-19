@@ -93,7 +93,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	endif()
 endif()
 if(TARGET ipc_server)
-	list(APPEND tests tests_ipc_thread_shutdown)
+	list(APPEND tests tests_ipc_app_sizes tests_ipc_thread_shutdown)
 endif()
 if(XRT_FEATURE_RECOLOR_CAMERA)
 	list(APPEND tests tests_recolor_room)
@@ -410,6 +410,8 @@ if(XRT_HAVE_VULKAN AND XRT_HAVE_D3D12)
 endif()
 
 if(TARGET ipc_server)
+	target_sources(tests_ipc_app_sizes PRIVATE ../src/xrt/ipc/server/ipc_server_app_sizes.c)
+	target_link_libraries(tests_ipc_app_sizes PRIVATE ipc_shared aux_util aux_math base)
 	target_sources(
 		tests_ipc_thread_shutdown
 		PRIVATE ../src/xrt/ipc/server/ipc_server_thread_shutdown.c

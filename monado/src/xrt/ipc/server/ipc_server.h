@@ -475,6 +475,9 @@ struct ipc_server
 		struct os_mutex lock;
 	} global_state;
 
+	//! Held while the apps seen are written (ipc_server_app_sizes.h), and nothing else.
+	struct os_mutex apps_seen_lock;
+
 	/*!
 	 * Callbacks for server events.
 	 */

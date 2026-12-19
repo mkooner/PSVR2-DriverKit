@@ -17,6 +17,7 @@
 #include "util/u_trace_marker.h"
 
 #include "server/ipc_server.h"
+#include "server/ipc_server_app_sizes.h"
 #include "server/ipc_server_handle_helpers.h"
 #include "server/ipc_server_objects.h"
 #include "ipc_server_generated.h"
@@ -26,6 +27,7 @@
 #include "xrt/xrt_results.h"
 
 #ifdef XRT_GRAPHICS_SYNC_HANDLE_IS_FD
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -378,6 +380,13 @@ ipc_handle_system_compositor_get_info(volatile struct ipc_client_state *ics,
 	return XRT_SUCCESS;
 }
 
+static void
+copy_app_name(volatile struct ipc_client_state *ics, char *out_name, size_t size)
+{
+	memcpy(out_name, (const char *)ics->client_state.info.application_name, size);
+	out_name[size - 1] = '\0';
+}
+
 xrt_result_t
 ipc_handle_system_compositor_get_view_config(volatile struct ipc_client_state *ics,
                                              enum xrt_view_type view_type,
@@ -385,7 +394,22 @@ ipc_handle_system_compositor_get_view_config(volatile struct ipc_client_state *i
 {
 	IPC_TRACE_MARKER();
 
-	return xrt_syscomp_get_view_config(ics->server->xsysc, view_type, out_view_config);
+	xrt_result_t xret = xrt_syscomp_get_view_config(ics->server->xsysc, view_type, out_view_config);
+	if (xret != XRT_SUCCESS) {
+		return xret;
+	}
+
+	// A size of its own goes before everyone's. An app asks once, as it starts.
+	char name[sizeof(ics->client_state.info.application_name)];
+	copy_app_name(ics, name, sizeof(name));
+	uint32_t percent = 0;
+	if (ipc_app_sizes_apply(name, ics->server->xsysd->static_roles.head, out_view_config, &percent)) {
+		IPC_INFO(ics->server, "App '%s' has a render size of its own: %u%%, %ux%u per eye", name, percent,
+		         out_view_config->views[0].recommended.width_pixels,
+		         out_view_config->views[0].recommended.height_pixels);
+	}
+
+	return XRT_SUCCESS;
 }
 
 xrt_result_t
@@ -437,8 +461,7 @@ ipc_handle_session_create(volatile struct ipc_client_state *ics,
 	// The headset's button is a passthrough switch for WayVR only. The client's own flag isn't used.
 	struct xrt_session_info session_info = *xsi;
 	char name[sizeof(ics->client_state.info.application_name)];
-	memcpy(name, (const char *)ics->client_state.info.application_name, sizeof(name));
-	name[sizeof(name) - 1] = '\0';
+	copy_app_name(ics, name, sizeof(name));
 	session_info.is_wayvr = xsi->is_overlay && strcmp(name, "wayvr") == 0;
 	session_info.is_models = xsi->is_overlay && strcmp(name, IPC_MODELS_APP_NAME) == 0;
 	snprintf(session_info.application_name, sizeof(session_info.application_name), "%s", name);
@@ -450,6 +473,13 @@ ipc_handle_session_create(volatile struct ipc_client_state *ics,
 
 	ics->client_state.session_overlay = xsi->is_overlay;
 	ics->client_state.z_order = xsi->z_order;
+
+	// For the list of apps to give a render size of their own.
+	if (!xsi->is_overlay) {
+		os_mutex_lock(&ics->server->apps_seen_lock);
+		ipc_app_sizes_note_seen(name, (int64_t)time(NULL));
+		os_mutex_unlock(&ics->server->apps_seen_lock);
+	}
 
 	// Either we didn't ask for a native compositor or we got one.
 	assert(xcn_ptr == NULL || xcn != NULL);

@@ -190,6 +190,8 @@ teardown_all(struct ipc_server *s)
 
 	u_process_destroy(s->process);
 
+	os_mutex_destroy(&s->apps_seen_lock);
+
 	// Destroyed last.
 	os_mutex_destroy(&s->global_state.lock);
 }
@@ -324,6 +326,14 @@ init_all(struct ipc_server *s,
 	if (ret < 0) {
 		IPC_ERROR(s, "Global state lock mutex failed to init!");
 		// Do not call teardown_all here, os_mutex_destroy will assert.
+		return XRT_ERROR_SYNC_PRIMITIVE_CREATION_FAILED;
+	}
+
+	// Nor should this.
+	ret = os_mutex_init(&s->apps_seen_lock);
+	if (ret < 0) {
+		IPC_ERROR(s, "Apps seen lock mutex failed to init!");
+		os_mutex_destroy(&s->global_state.lock);
 		return XRT_ERROR_SYNC_PRIMITIVE_CREATION_FAILED;
 	}
 
