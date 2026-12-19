@@ -389,6 +389,18 @@ ipc_handle_system_compositor_get_view_config(volatile struct ipc_client_state *i
 }
 
 xrt_result_t
+ipc_handle_system_compositor_set_render_scale(volatile struct ipc_client_state *ics, uint32_t percent)
+{
+	IPC_TRACE_MARKER();
+
+	if (ics->server->xsysc == NULL) {
+		return XRT_ERROR_IPC_FAILURE;
+	}
+
+	return xrt_syscomp_set_render_scale(ics->server->xsysc, percent);
+}
+
+xrt_result_t
 ipc_handle_session_create(volatile struct ipc_client_state *ics,
                           const struct xrt_session_info *xsi,
                           bool create_native_compositor)

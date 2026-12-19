@@ -36,6 +36,7 @@ typedef enum op_mode
 	MODE_RECENTER,
 	MODE_GET_BRIGHTNESS,
 	MODE_SET_BRIGHTNESS,
+	MODE_RENDER_SCALE,
 } op_mode_t;
 
 
@@ -302,11 +303,37 @@ set_brightness(struct ipc_connection *ipc_c, int device_id, const char *value)
 	return 0;
 }
 
+int
+set_render_scale(struct ipc_connection *ipc_c, int percent)
+{
+	if (percent < XRT_RENDER_SCALE_PERCENT_MIN || percent > XRT_RENDER_SCALE_PERCENT_MAX) {
+		PE("The render scale is %d to %d percent.\n", XRT_RENDER_SCALE_PERCENT_MIN, XRT_RENDER_SCALE_PERCENT_MAX);
+		return 1;
+	}
+
+	xrt_result_t r = ipc_call_system_compositor_set_render_scale(ipc_c, (uint32_t)percent);
+	if (r != XRT_SUCCESS) {
+		PE("Failed to set the render scale (%d).\n", r);
+		return 1;
+	}
+
+	// What an app starting now gets.
+	struct xrt_view_config view_config = {0};
+	r = ipc_call_system_compositor_get_view_config(ipc_c, XRT_VIEW_TYPE_STEREO, &view_config);
+	if (r == XRT_SUCCESS) {
+		P("Apps started from now on: %ux%u per eye\n", view_config.views[0].recommended.width_pixels,
+		  view_config.views[0].recommended.height_pixels);
+	}
+
+	return 0;
+}
+
 enum LongOptions
 {
 	OPTION_DEVICE = 1,
 	OPTION_GET_BRIGHTNESS,
 	OPTION_SET_BRIGHTNESS,
+	OPTION_RENDER_SCALE,
 };
 
 int
@@ -324,6 +351,7 @@ main(int argc, char *argv[])
 	    {"device", required_argument, NULL, OPTION_DEVICE},
 	    {"get-brightness", no_argument, NULL, OPTION_GET_BRIGHTNESS},
 	    {"set-brightness", required_argument, NULL, OPTION_SET_BRIGHTNESS},
+	    {"render-scale", required_argument, NULL, OPTION_RENDER_SCALE},
 	    {NULL, 0, NULL, 0},
 	};
 
@@ -357,6 +385,11 @@ main(int argc, char *argv[])
 			op_mode = MODE_SET_BRIGHTNESS;
 			break;
 		}
+		case OPTION_RENDER_SCALE: {
+			s_val = atoi(optarg);
+			op_mode = MODE_RENDER_SCALE;
+			break;
+		}
 		case '?':
 			if (optopt == 's') {
 				PE("Option -s requires an id to set.\n");
@@ -370,6 +403,7 @@ main(int argc, char *argv[])
 				   "primary device\n");
 				PE("    --get-brightness: Get current display brightness in percent\n");
 				PE("    --set-brightness <[+-]brightness[%%]>: Set display brightness\n");
+				PE("    --render-scale <percent>: Set the size apps started from now on render at\n");
 			} else {
 				PE("Option `\\x%x' unknown.\n", optopt);
 			}
@@ -414,6 +448,7 @@ main(int argc, char *argv[])
 	case MODE_RECENTER: exit(recenter_local_spaces(&ipc_c)); break;
 	case MODE_GET_BRIGHTNESS: exit(get_brightness(&ipc_c, device_val)); break;
 	case MODE_SET_BRIGHTNESS: exit(set_brightness(&ipc_c, device_val, brightness)); break;
+	case MODE_RENDER_SCALE: exit(set_render_scale(&ipc_c, s_val)); break;
 	default: P("Unrecognised operation mode.\n"); exit(1);
 	}
 

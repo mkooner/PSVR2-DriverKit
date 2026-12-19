@@ -18,6 +18,7 @@
 
 #include "os/os_time.h"
 
+#include "math/m_api.h"
 #include "util/u_misc.h"
 #include "util/u_pacing.h"
 #include "util/u_time.h"
@@ -591,6 +592,19 @@ null_compositor_get_view_config(struct xrt_compositor_native *xcn,
 	return XRT_ERROR_UNSUPPORTED_VIEW_TYPE;
 }
 
+static void
+null_compositor_set_render_scale(struct xrt_compositor_native *xcn, uint32_t percent)
+{
+	struct null_compositor *c = container_of(xcn, struct null_compositor, base.base);
+
+	// The display's size is the most it takes.
+	for (uint32_t i = 0; i < c->view_configs[0].view_count; i++) {
+		struct xrt_view_config_properties *view = &c->view_configs[0].views[i];
+		view->recommended.width_pixels = MIN(view->max.width_pixels * percent / 100, view->max.width_pixels);
+		view->recommended.height_pixels = MIN(view->max.height_pixels * percent / 100, view->max.height_pixels);
+	}
+}
+
 /*
  *
  * 'Exported' functions.
@@ -663,6 +677,10 @@ null_compositor_create_system(struct xrt_device *xdev, struct xrt_system_composi
 	XRT_MAYBE_UNUSED xrt_result_t xret = u_pa_factory_create(&upaf);
 	assert(xret == XRT_SUCCESS && upaf != NULL);
 
-	return comp_multi_create_system_compositor(&c->base.base, upaf, null_compositor_get_view_config, &c->sys_info,
-	                                           false, out_xsysc);
+	xret = comp_multi_create_system_compositor(&c->base.base, upaf, null_compositor_get_view_config, &c->sys_info, false,
+	                                           out_xsysc);
+	if (xret == XRT_SUCCESS) {
+		comp_multi_set_render_scale_callback(*out_xsysc, null_compositor_set_render_scale);
+	}
+	return xret;
 }

@@ -347,7 +347,9 @@ struct multi_system_compositor
 	//! Base interface.
 	struct xrt_system_compositor base;
 
+	//! Both called with @ref list_and_timing_lock held: the one changes what the other gives out.
 	comp_multi_view_config_callback_func_t get_view_config_callback;
+	comp_multi_render_scale_callback_func_t set_render_scale_callback;
 
 	//! Extra functions to handle multi client.
 	struct xrt_multi_compositor_control xmcc;

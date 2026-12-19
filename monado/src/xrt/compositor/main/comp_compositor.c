@@ -1092,6 +1092,25 @@ compositor_get_view_config(struct xrt_compositor_native *xcn,
 	return XRT_ERROR_UNSUPPORTED_VIEW_TYPE;
 }
 
+//! As XRT_COMPOSITOR_SCALE_PERCENTAGE at the start, for the apps that start from now on.
+static void
+compositor_set_render_scale(struct xrt_compositor_native *xcn, uint32_t percent)
+{
+	struct comp_compositor *c = container_of(xcn, struct comp_compositor, base.base);
+	const double scale = percent / 100.0;
+
+	c->settings.viewport_scale = scale;
+	for (uint32_t i = 0; i < c->view_configs[0].view_count; i++) {
+		const struct xrt_view *view = &c->xdev->hmd->views[i];
+		c->view_configs[0].views[i].recommended.width_pixels = (uint32_t)(view->display.w_pixels * scale);
+		c->view_configs[0].views[i].recommended.height_pixels = (uint32_t)(view->display.h_pixels * scale);
+	}
+
+	COMP_INFO(c, "Render size for apps from now on: %u%%, %ux%u per eye", percent,
+	          c->view_configs[0].views[0].recommended.width_pixels,
+	          c->view_configs[0].views[0].recommended.height_pixels);
+}
+
 xrt_result_t
 comp_main_create_system_compositor(struct xrt_device *xdev,
                                    const struct comp_target_factory *ctf,
@@ -1330,6 +1349,7 @@ comp_main_create_system_compositor(struct xrt_device *xdev,
 	xret = comp_multi_create_system_compositor(&c->base.base, upaf, compositor_get_view_config, sys_info,
 	                                           !c->deferred_surface, out_xsysc);
 	if (xret == XRT_SUCCESS) {
+		comp_multi_set_render_scale_callback(*out_xsysc, compositor_set_render_scale);
 		if (c->passthrough != NULL) {
 			comp_multi_set_passthrough_source(*out_xsysc, xdev->hmd->passthrough);
 		}
