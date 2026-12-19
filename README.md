@@ -12,7 +12,8 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 **[Download the latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest)** ·
 **[Website: PSVR2 Linux driver documentation](https://mkooner.github.io/PSVR2-DriverKit/)** ·
 [Installation guide](docs/psvr2-installation.md) · [Compatibility](docs/compatibility.md) ·
-[Troubleshooting](docs/troubleshooting.md) · [Report a problem](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose)
+[Troubleshooting](docs/troubleshooting.md) · [Report a problem](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose) ·
+**[Discord](https://discord.gg/hBH6unnwT)**
 
 ![PSVR2-DriverKit, Compile Driver tab](docs/images/driverkit-compile.png)
 
@@ -276,6 +277,7 @@ Windows support isn't planned until the Linux version is stable.
 
 Contributions, test reports and hardware reports are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Please follow the
 [code of conduct](CODE_OF_CONDUCT.md); report security problems as described in [SECURITY.md](SECURITY.md).
+- **Questions, or to get in touch:** [our Discord server](https://discord.gg/hBH6unnwT).
 - **Bugs and installation problems:** [bug report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml). Logs are required; the form says where they are.
 - **Feature requests:** [feature request](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=feature_request.yml).
 
