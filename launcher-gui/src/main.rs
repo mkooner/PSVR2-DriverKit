@@ -1522,6 +1522,62 @@ mod compile_tests {
         std::env::set_var("HOME", real_home);
     }
 
+    /// SteamVR's compositor launcher wherever Steam is, without a folder in Settings; a folder that's gone isn't used.
+    #[test]
+    fn compositor_launcher_found_wherever_steam_is() {
+        let _turn = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let keys = ["HOME", "XDG_CONFIG_HOME", "VR_PATHREG_OVERRIDE", "STEAM_ROOT"];
+        let saved: Vec<_> = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+        keys[1..].iter().for_each(|k| std::env::remove_var(k));
+        let dir = std::env::temp_dir().join(format!("dk-comp-{}", std::process::id()));
+        let put = |vr: PathBuf| {
+            let l = vr.join("bin/linux64/vrcompositor-launcher");
+            fs::create_dir_all(l.parent().unwrap()).unwrap();
+            fs::write(&l, "").unwrap();
+            fs::canonicalize(l).unwrap()
+        };
+        for (i, steam) in [
+            ".local/share/Steam",
+            ".steam/debian-installation", // Debian, Ubuntu, Linux Mint
+            ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+            "snap/steam/common/.local/share/Steam",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let home = dir.join(format!("h{i}"));
+            std::env::set_var("HOME", &home);
+            assert_eq!(compositor_launcher("", ""), None);
+            let l = put(home.join(steam).join("steamapps/common/SteamVR"));
+            assert_eq!(compositor_launcher("", ""), Some(l.clone()), "{steam}");
+            assert_eq!(compositor_launcher("", "/gone/SteamVR"), Some(l), "{steam}");
+        }
+        // In a library on another drive, then where SteamVR says it is, then in the folder from Settings.
+        let home = dir.join("drive");
+        std::env::set_var("HOME", &home);
+        let apps = home.join(".steam/debian-installation/steamapps");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join("libraryfolders.vdf"), format!("\t\t\"path\"\t\t\"{}\"\n", dir.join("games").display())).unwrap();
+        let on_drive = put(dir.join("games/steamapps/common/SteamVR"));
+        assert_eq!(compositor_launcher("", ""), Some(on_drive));
+        let told = put(dir.join("told/SteamVR"));
+        fs::create_dir_all(home.join(".config/openvr")).unwrap();
+        fs::write(home.join(".config/openvr/openvrpaths.vrpath"), serde_json::json!({"runtime": [dir.join("told/SteamVR")]}).to_string()).unwrap();
+        assert_eq!(compositor_launcher("", ""), Some(told));
+        let set = put(dir.join("set/SteamVR"));
+        assert_eq!(compositor_launcher("", &dir.join("set/SteamVR").display().to_string()), Some(set.clone()));
+        // Without the capability it's the regular priority; why, when that isn't known.
+        assert!(high_priority_state(None).unwrap_err().starts_with("SteamVR not found"));
+        assert_ne!(high_priority_state(Some(&set)), Ok(true));
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Register replaces Sony's PS VR2 driver with ours and keeps the others; Unregister removes only ours. Run in a
     /// The registration file is found where SteamVR looks for it, replaced in one step and through a symlink, and a
     /// runtime that isn't SteamVR is said.
@@ -1720,8 +1776,8 @@ struct Launcher {
     /// A file/folder dialog open on its own thread (rfd's dialogs wait until they close; on the UI thread the window
     /// stopped answering and GNOME offered to force-quit DriverKit). Its result, picked up by apply_picked.
     picker: Arc<Mutex<PickerState>>,
-    /// SteamVR's high-priority GPU queue state (getcap), checked at most every 5 s.
-    high_priority: Option<(Instant, Option<bool>)>,
+    /// SteamVR's compositor launcher and its high-priority GPU queue state, checked at most every 5 s.
+    compositor: Option<(Instant, Option<PathBuf>, Result<bool, &'static str>)>,
     /// Headset modes picked since SteamVR's own settings were last written.
     modes_to_steamvr: bool,
     /// A render size picked while Monado runs, still to be sent to it (render_scale_to_monado).
@@ -1908,7 +1964,7 @@ impl Launcher {
             deps: Arc::new(Mutex::new(DepsState::default())),
             releases: Arc::new(Mutex::new(ReleasesState::default())),
             picker: Arc::new(Mutex::new(PickerState::default())),
-            high_priority: None,
+            compositor: None,
             modes_to_steamvr: false,
             scale_to_monado: false,
             saved_scale: 0,
@@ -2085,6 +2141,16 @@ impl Launcher {
             }
             Err(e) => self.message = format!("Couldn't start {}: {e}", script.display()),
         }
+    }
+
+    /// SteamVR's compositor launcher, and whether it may use the high-priority GPU queue.
+    fn compositor(&mut self) -> (Option<PathBuf>, Result<bool, &'static str>) {
+        if self.compositor.as_ref().is_none_or(|(t, ..)| t.elapsed() > Duration::from_secs(5)) {
+            let launcher = compositor_launcher(&self.cfg.steam_root, &self.cfg.steamvr_dir);
+            let state = high_priority_state(launcher.as_deref());
+            self.compositor = Some((Instant::now(), launcher, state));
+        }
+        self.compositor.as_ref().map(|(_, l, s)| (l.clone(), *s)).unwrap()
     }
 
     /// SteamVR's chaperone file (<SteamVR config>/chaperone_info.vrchap), where the driver keeps its rooms (universes
@@ -2946,31 +3012,36 @@ fn setting_value(key: &str, v: i64) -> serde_json::Value {
     }
 }
 
-/// SteamVR's settings file (<SteamVR config>/steamvr.vrsettings, the config folder from openvrpaths.vrpath).
-/// SteamVR's vrcompositor-launcher (SteamVR's folder from Settings, else in Steam's default library).
-fn compositor_launcher(steam_root: &str, steamvr_dir: &str) -> PathBuf {
-    let dir = if !steamvr_dir.trim().is_empty() {
-        PathBuf::from(steamvr_dir.trim())
-    } else {
-        let root = if steam_root.trim().is_empty() {
-            PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/Steam")
-        } else {
-            PathBuf::from(steam_root.trim())
-        };
-        root.join("steamapps/common/SteamVR")
-    };
-    dir.join("bin/linux64/vrcompositor-launcher")
-}
-
-/// Whether SteamVR's compositor launcher has CAP_SYS_NICE (getcap); None if that can't be checked.
-fn high_priority_state(launcher: &Path) -> Option<bool> {
-    if !launcher.exists() {
-        return None;
+/// SteamVR's vrcompositor-launcher: in the SteamVR folder from Settings, else where SteamVR says it is (openvrpaths.vrpath),
+/// else in any Steam library, as openvr_paths.py's find-steamvr. Steam isn't in ~/.local/share/Steam everywhere: on Debian,
+/// Ubuntu and Linux Mint its package installs to ~/.steam/debian-installation.
+fn compositor_launcher(steam_root: &str, steamvr_dir: &str) -> Option<PathBuf> {
+    let (root, dir) = (steam_root.trim(), steamvr_dir.trim());
+    let mut dirs = vec![];
+    if !dir.is_empty() {
+        dirs.push(PathBuf::from(dir));
     }
-    let out = Command::new("getcap").arg(launcher).output().ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).to_lowercase().contains("cap_sys_nice"))
+    let libs = if root.is_empty() {
+        let told = fs::read_to_string(openvrpaths_file()).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        dirs.extend(told.iter().filter_map(|v| v["runtime"].as_array()).flatten().filter_map(|r| r.as_str()).map(PathBuf::from));
+        vec![]
+    } else {
+        steam_libraries(Path::new(root))
+    };
+    dirs.extend(libs.into_iter().chain(all_steam_libraries()).map(|l| l.join("steamapps/common/SteamVR")));
+    dirs.into_iter().map(|d| d.join("bin/linux64/vrcompositor-launcher")).find(|l| l.is_file())
 }
 
+/// Whether SteamVR's compositor launcher has CAP_SYS_NICE (getcap), or why that isn't known.
+fn high_priority_state(launcher: Option<&Path>) -> Result<bool, &'static str> {
+    let launcher = launcher.ok_or("SteamVR not found: install it in Steam, or set its folder in Settings")?;
+    // Debian keeps getcap in /usr/sbin, which isn't in a user's PATH there.
+    let out = ["getcap", "/usr/sbin/getcap", "/sbin/getcap"].iter().find_map(|g| Command::new(g).arg(launcher).output().ok());
+    let out = out.ok_or("getcap isn't installed: press Install dependencies")?;
+    Ok(String::from_utf8_lossy(&out.stdout).to_lowercase().contains("cap_sys_nice"))
+}
+
+/// SteamVR's settings file (<SteamVR config>/steamvr.vrsettings, the config folder from openvrpaths.vrpath).
 fn steamvr_settings_file(steam_root: &str) -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_default();
     let from_vrpath = fs::read_to_string(openvrpaths_file())
@@ -3506,6 +3577,7 @@ impl Launcher {
                         self.cfg.steam_root = root.display().to_string();
                     }
                     self.cfg.steamvr_dir = vr.map(|v| v.display().to_string()).unwrap_or_default();
+                    self.compositor = None;
                     let saved = save_config(&self.cfg).map(|_| " (saved)").unwrap_or(" (couldn't save the settings)");
                     self.message = format!("{note}{saved}");
                 }
@@ -4147,11 +4219,7 @@ impl Launcher {
             ui.add_space(8.0);
             // The GPU queue SteamVR's compositor may use: CAP_SYS_NICE on its launcher, changed only when the user presses
             // a button (never by default). Games aren't affected.
-            let launcher = compositor_launcher(&self.cfg.steam_root, &self.cfg.steamvr_dir);
-            if self.high_priority.is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(5)) {
-                self.high_priority = Some((Instant::now(), high_priority_state(&launcher)));
-            }
-            let state = self.high_priority.map(|(_, s)| s).unwrap_or(None);
+            let (launcher, state) = self.compositor();
             let mut wanted = None;
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("GPU queue:").font(theme::bold(14.0)));
@@ -4160,23 +4228,23 @@ impl Launcher {
                     (false, "Regular Priority", "Takes the CAP_SYS_NICE capability away from SteamVR's compositor launcher again: SteamVR renders at the same priority as games, without reprojection, so frames a game misses can flicker. Asks for your password."),
                 ] {
                     if ui
-                        .add_enabled(state == Some(!high), egui::Button::new(name).selected(state == Some(high)))
+                        .add_enabled(state == Ok(!high), egui::Button::new(name).selected(state == Ok(high)))
                         .on_hover_text(about)
-                        .on_disabled_hover_text(if state.is_some() { "In use now." } else { "Can't check: install getcap (Install dependencies) or set SteamVR's folder in Settings." })
+                        .on_disabled_hover_text(state.err().unwrap_or("In use now."))
                         .clicked()
                     {
                         wanted = Some(high);
                     }
                 }
-                if state.is_none() {
-                    ui.label(egui::RichText::new("unknown").color(theme::SLATE));
-                }
             });
-            if let Some(high) = wanted {
+            if let Err(why) = state {
+                theme::note(ui, &format!("{why}."));
+            }
+            if let (Some(high), Some(launcher)) = (wanted, launcher) {
                 let change = if high { "CAP_SYS_NICE=eip" } else { "-r" };
                 self.message = match Command::new("pkexec").args(["setcap", change]).arg(&launcher).status() {
                     Ok(s) if s.success() => {
-                        self.high_priority = None; // check again now
+                        self.compositor = None; // check again now
                         format!("GPU queue: {} for SteamVR's compositor. Restart SteamVR.", if high { "High Priority" } else { "Regular Priority" })
                     }
                     Ok(s) if matches!(s.code(), Some(126) | Some(127)) => "Not changed: the password wasn't given.".to_string(),
@@ -4307,7 +4375,7 @@ impl Launcher {
             );
             ui.add_space(4.0);
             let program = eye_calibration::program(&self.cfg.monado_build);
-            let steamxr = compositor_launcher(&self.cfg.steam_root, &self.cfg.steamvr_dir);
+            let steamxr = self.compositor().0.unwrap_or_default();
             let steamxr = steamxr.ancestors().nth(3).unwrap_or(Path::new("")).join("steamxr_linux64.json");
             let runtime = eye_calibration::runtime(st.steamvr, st.service, &steamxr, &self.cfg.manifest());
             let why = if !program.exists() {
