@@ -4,10 +4,13 @@
 //! SteamVR with our Monado plugin, monado-service, and any OpenXR app on monado-service, shows the environment an app
 //! needs to use Monado, and keeps the driver settings we use (with their defaults) switchable.
 
+mod app_settings;
 mod background;
 mod battery;
 mod eye_calibration;
 mod theme;
+mod wayland_drop;
+mod window;
 mod wayvr_bindings;
 mod wayvr_watch;
 
@@ -272,6 +275,9 @@ struct Config {
     refresh_hz: String,
     #[serde(default = "default_render_scale")]
     render_scale: u32,
+    /// Launcher tab, App Settings: apps with a render size and arguments of their own.
+    #[serde(default)]
+    apps: Vec<app_settings::AppSettings>,
     settings: Vec<Setting>,
     /// Steam's install folder and SteamVR's (found with "Detect Steam"); empty: the launch script's defaults.
     #[serde(default)]
@@ -340,6 +346,7 @@ impl Default for Config {
             monado_build: format!("{install}/build"),
             refresh_hz: default_refresh(),
             render_scale: DEFAULT_RENDER_SCALE,
+            apps: Vec::new(),
             settings,
             steam_root: String::new(),
             steamvr_dir: String::new(),
@@ -1691,6 +1698,14 @@ struct Launcher {
     wayvr: Arc<Mutex<Option<Child>>>,
     app_path: String,
     app_args: String,
+    /// The app whose arguments were last put in @ref app_args from its App Settings.
+    args_of: String,
+    /// The App Settings pop-up, while it's open.
+    app_settings: Option<app_settings::Dialog>,
+    /// Files dropped on the window, and whether some are being dragged over it (Window): for App Settings while it's open, else
+    /// for the App field.
+    dropped: Vec<PathBuf>,
+    drag_over: bool,
     message: String,
     /// Set Custom Play Area: the "put on your headset" prompt, while shown.
     headset_prompt: bool,
@@ -1881,6 +1896,10 @@ impl Launcher {
             wayvr: Arc::new(Mutex::new(None)),
             app_path: String::new(),
             app_args: String::new(),
+            args_of: String::new(),
+            app_settings: None,
+            dropped: Vec::new(),
+            drag_over: false,
             message: String::new(),
             headset_prompt: false,
             saved_at: None,
@@ -2370,7 +2389,7 @@ impl Launcher {
             self.message = "monado-service didn't come up within 20 s (see its log).".into();
             return;
         }
-        let args: Vec<&str> = self.app_args.split_whitespace().collect();
+        let args = app_settings::split_args(&self.app_args);
         let dir = Path::new(&path).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
         match Command::new(&path).args(&args).current_dir(dir).env("XR_RUNTIME_JSON", self.cfg.manifest()).spawn() {
             Ok(c) => {
@@ -2546,10 +2565,11 @@ fn short_date(iso: &str) -> String {
 }
 
 /// The Compile tab's Version list (list_releases, on a thread when the tab is first shown or on Refresh).
-/// What a dialog picks: the OpenXR app to launch, or the install folder.
+/// What a dialog picks: the OpenXR app to launch, one for App Settings, or the install folder.
 #[derive(Clone, Copy, PartialEq)]
 enum PickFor {
     App,
+    AppSettings,
     InstallDir,
 }
 
@@ -3053,10 +3073,32 @@ fn copy_row(ui: &mut egui::Ui, text: &str) {
 struct Window {
     app: Rc<RefCell<Launcher>>,
     back: Rc<RefCell<background::Background>>,
+    /// Files dropped on it on Wayland, and text to paste; whether listening for them was tried.
+    link: Rc<RefCell<window::Link>>,
+    drops_asked: bool,
+}
+
+/// Listening for dropped files on the window's Wayland connection; None on X11.
+fn wayland_drops(frame: &eframe::Frame, ctx: &egui::Context) -> Option<wayland_drop::Drops> {
+    use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    let ctx = ctx.clone();
+    match frame.display_handle().ok()?.as_raw() {
+        // SAFETY: the window's display, and Window drops what listens on it before the window goes (on_exit).
+        RawDisplayHandle::Wayland(h) => unsafe { wayland_drop::Drops::new(h.display.as_ptr(), move || ctx.request_repaint()) },
+        _ => None,
+    }
 }
 
 impl eframe::App for Window {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn on_exit(&mut self) {
+        self.link.borrow_mut().drops = None; // before its window
+    }
+
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        input.events.extend(self.link.borrow_mut().pasted.drain(..).filter(|t| !t.is_empty()).map(egui::Event::Paste));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let mut app = self.app.borrow_mut();
         {
@@ -3077,11 +3119,32 @@ impl eframe::App for Window {
             let text = app.tray_text();
             back.set_text(text);
             // The screenshot mode ends with its window.
-            if ctx.input(|i| i.viewport().close_requested()) && !app.quit && app.screenshot.is_none() && !app.closing(back.tray_shown()) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if ctx.input(|i| i.viewport().close_requested()) {
+                if !app.quit && app.screenshot.is_none() && !app.closing(back.tray_shown()) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                } else {
+                    self.link.borrow_mut().closed = true;
+                }
             }
         }
+        // Dropped files, for App Settings or the App field: from the window library on X11, from us on Wayland.
+        let (mut files, mut over) = ctx.input(|i| (i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>(), !i.raw.hovered_files.is_empty()));
+        if !self.drops_asked {
+            self.drops_asked = true;
+            self.link.borrow_mut().drops = wayland_drops(frame, &ctx);
+        }
+        let wanted = app.app_settings.is_some() || app.tab == Tab::Launcher;
+        if let Some(d) = &mut self.link.borrow_mut().drops {
+            let (f, o) = d.poll(wanted, ctx.input(|i| i.focused));
+            files.extend(f);
+            over |= o;
+        }
+        if wanted {
+            app.dropped.extend(files);
+        }
+        app.drag_over = over && wanted;
         app.draw(ui);
+        app.app_settings_ui(&ctx);
         app.close_prompt(&ctx);
         app.reload_prompt(&ctx);
     }
@@ -3344,7 +3407,7 @@ impl Launcher {
         let dir = self.cfg.install_dir.clone();
         thread::spawn(move || {
             let r = match what {
-                PickFor::App => rfd::FileDialog::new().pick_file(),
+                PickFor::App | PickFor::AppSettings => rfd::FileDialog::new().pick_file(),
                 PickFor::InstallDir => rfd::FileDialog::new().set_directory(&dir).pick_folder(),
             };
             let mut p = state.lock().unwrap();
@@ -3359,13 +3422,68 @@ impl Launcher {
         let picked = self.picker.lock().unwrap().picked.take();
         match picked {
             Some((PickFor::App, p)) => self.app_path = p.display().to_string(),
+            Some((PickFor::AppSettings, p)) => {
+                if let Some(d) = &mut self.app_settings {
+                    d.add(&[p], self.cfg.render_scale);
+                }
+            }
             Some((PickFor::InstallDir, p)) => self.cfg.install_dir = p.display().to_string(),
             None => {}
         }
     }
 
+    /// The App Settings pop-up, over everything.
+    fn app_settings_ui(&mut self, ctx: &egui::Context) {
+        let picking = self.picker.lock().unwrap().open;
+        let Some(dialog) = &mut self.app_settings else { return };
+        let dropped = std::mem::take(&mut self.dropped);
+        dialog.add(&dropped, self.cfg.render_scale);
+        match dialog.ui(ctx, self.drag_over, picking) {
+            app_settings::Action::None => {}
+            app_settings::Action::Browse => self.open_picker(ctx, PickFor::AppSettings),
+            app_settings::Action::Close => self.app_settings = None,
+            app_settings::Action::Save => {
+                self.cfg.apps = dialog.apps.clone();
+                match save_config(&self.cfg).and_then(|_| app_settings::write_sizes(&app_settings::sizes_file(), &self.cfg.apps)) {
+                    Ok(()) => dialog.now_saved(),
+                    Err(e) => dialog.note = Some((format!("Couldn't save: {e}"), true)),
+                }
+                self.args_of.clear(); // the app in the tab may be one of them
+            }
+        }
+    }
+
+    /// An app dropped on the tab, into the App field.
+    fn take_dropped_app(&mut self) {
+        if self.app_settings.is_some() {
+            return;
+        }
+        if let Some(p) = std::mem::take(&mut self.dropped).first() {
+            match app_settings::check_app(p) {
+                Ok(()) => {
+                    self.app_path = p.display().to_string();
+                    self.message.clear();
+                }
+                Err(e) => self.message = e,
+            }
+        }
+    }
+
+    /// The arguments an app has in App Settings, once it's the one in the App field.
+    fn fill_arguments(&mut self) {
+        if self.args_of == self.app_path {
+            return;
+        }
+        self.args_of = self.app_path.clone();
+        if let Some(a) = app_settings::find(&self.cfg.apps, &self.app_path) {
+            self.app_args = a.args.clone();
+        }
+    }
+
     fn launcher_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         self.apply_picked();
+        self.take_dropped_app();
+        self.fill_arguments();
         let steamvr = st.steamvr || self.steamvr.is_some();
         self.headset_modes(ui, steamvr, st.service || self.service.is_some());
         self.modes_into_steamvr(steamvr);
@@ -3477,7 +3595,14 @@ impl Launcher {
             ui.horizontal(|ui| {
                 ui.label("App");
                 let w = (ui.available_width() - 100.0).max(200.0);
-                ui.add(egui::TextEdit::singleline(&mut self.app_path).hint_text("Path to an OpenXR app").desired_width(w));
+                let field = ui.add(egui::TextEdit::singleline(&mut self.app_path).hint_text("Path to an OpenXR app, or drop one here").desired_width(w));
+                // Files dragged over the tab go here, wherever they're let go: lit, and brought into view.
+                if self.drag_over && self.app_settings.is_none() {
+                    field.scroll_to_me(None);
+                    ui.painter().rect(field.rect, egui::CornerRadius::same(8), theme::TILE, egui::Stroke::new(2.0, theme::LIT), egui::StrokeKind::Outside);
+                    let text = ui.painter().layout_no_wrap("Drop it to pick it".into(), egui::FontId::proportional(14.0), theme::GRAPHITE);
+                    ui.painter().galley(egui::pos2(field.rect.left() + 8.0, field.rect.center().y - text.size().y / 2.0), text, theme::GRAPHITE);
+                }
                 let picking = self.picker.lock().unwrap().open;
                 if ui.add_enabled(!picking, egui::Button::new("Browse...")).clicked() {
                     self.open_picker(ui.ctx(), PickFor::App);
@@ -3495,6 +3620,9 @@ impl Launcher {
                 }
                 if ui.add_enabled(running, egui::Button::new("Stop app")).clicked() {
                     self.stop_app();
+                }
+                if ui.button("App Settings").on_hover_text("A render size and arguments of its own for an app.").clicked() {
+                    self.app_settings = Some(app_settings::Dialog::new(&self.cfg.apps));
                 }
             });
             ui.add_space(6.0);
@@ -4397,9 +4525,10 @@ fn main() -> eframe::Result<()> {
     }
     // --background: start without a window (e.g. with the desktop).
     let mut window = !args.iter().any(|a| a == "--background");
+    let mut events = None;
     loop {
         if window {
-            show_window(height, &app, &back, &wake)?;
+            show_window(&mut events, height, &app, &back, &wake)?;
             let reload = app.borrow_mut().reload.take();
             if let Some(new) = reload {
                 let e = replace_with(&new);
@@ -4421,6 +4550,7 @@ fn main() -> eframe::Result<()> {
 
 /// Until the window is closed.
 fn show_window(
+    events: &mut Option<winit::event_loop::EventLoop<eframe::UserEvent>>,
     height: f32,
     app: &Rc<RefCell<Launcher>>,
     back: &Rc<RefCell<background::Background>>,
@@ -4431,13 +4561,17 @@ fn show_window(
         ..Default::default()
     };
     let (app, back, wake2) = (app.clone(), back.clone(), wake.clone());
-    let result = eframe::run_native(
-        "PSVR2-DriverKit",
+    let link = Rc::new(RefCell::new(window::Link::default()));
+    let link2 = link.clone();
+    let result = window::run(
+        events,
         options,
+        &link,
         Box::new(move |cc| {
             app.borrow_mut().attach(cc);
             wake2.set(Some(cc.egui_ctx.clone()));
-            Ok(Box::new(Window { app, back }))
+            link2.borrow_mut().ctx = Some(cc.egui_ctx.clone());
+            Ok(Box::new(Window { app, back, link: link2, drops_asked: false }))
         }),
     );
     wake.set(None);
