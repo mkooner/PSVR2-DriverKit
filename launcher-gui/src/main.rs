@@ -3978,7 +3978,7 @@ impl Launcher {
                 }
                 let checking = self.check.lock().unwrap().running;
                 if ui
-                    .add_enabled(!running && !checking, egui::Button::new("Check"))
+                    .add_enabled(!running && !checking, egui::Button::new("Check for Updates"))
                     .on_hover_text("Is the installed build the latest on GitHub, is there a newer one, or is nothing installed yet?")
                     .clicked()
                 {
