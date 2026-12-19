@@ -1250,6 +1250,38 @@ mod compile_tests {
         assert_eq!((render_size(100), render_size(140), render_size(50), render_size(200)), ((2000, 2040), (2800, 2856), (1000, 1020), (4000, 4080)));
     }
 
+    /// A new render size for the running monado-service: the option monado-ctl gets, and what's said when the driver is
+    /// older than it, the service refuses, or isn't reached (asked again while it starts).
+    #[test]
+    fn render_size_to_the_running_monado() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dk-scale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ctl = |name: &str, body: &str| {
+            let p = dir.join(name);
+            fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let got = dir.join("got");
+        let ok = ctl("ok", &format!("echo \"$@\" > '{}'", got.display()));
+        assert_eq!(send_render_scale(&ok, 70, 1), Ok(()));
+        assert_eq!(fs::read_to_string(&got).unwrap().trim(), "--render-scale 70");
+        let old = send_render_scale(&ctl("old", "echo 'Option `\\x0 unknown.' >&2; exit 1"), 70, 3).unwrap_err();
+        assert!(old.contains("Restart Monado") && old.contains("compile the driver again"), "{old}");
+        let refused = send_render_scale(&ctl("refused", "echo 'Failed to set the render scale (-29).' >&2; exit 1"), 70, 3).unwrap_err();
+        assert_eq!(refused, "Restart Monado to use the new render size.");
+        // Not reached at first (it is starting), then it is.
+        let n = dir.join("n");
+        let late = ctl("late", &format!("echo x >> '{0}'; [ $(wc -l < '{0}') -ge 3 ] || exit 255", n.display()));
+        assert_eq!(send_render_scale(&late, 70, 5), Ok(()));
+        assert_eq!(fs::read_to_string(&n).unwrap().lines().count(), 3);
+        assert!(send_render_scale(&ctl("never", "exit 255"), 70, 2).is_err());
+        assert!(send_render_scale(&dir.join("missing"), 70, 2).unwrap_err().contains("monado-ctl"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// The controls themselves, with a mouse: opening the list and picking a rate, dragging the slider end to end.
     #[test]
     fn mode_controls_with_a_mouse() {
@@ -1677,6 +1709,12 @@ struct Launcher {
     high_priority: Option<(Instant, Option<bool>)>,
     /// Headset modes picked since SteamVR's own settings were last written.
     modes_to_steamvr: bool,
+    /// A render size picked while Monado runs, still to be sent to it (render_scale_to_monado).
+    scale_to_monado: bool,
+    /// The render size last saved: only a new one is sent.
+    saved_scale: u32,
+    /// Sending it, on its own thread, and how it went.
+    live_scale: Arc<Mutex<LiveScale>>,
     /// --screenshot <file.png> [launcher|settings|compile]: render one tab, save it, quit (for checking the design).
     screenshot: Option<(PathBuf, Instant, bool)>,
     /// The device pictures (assets/): headset, left and right Sense controller.
@@ -1853,6 +1891,9 @@ impl Launcher {
             picker: Arc::new(Mutex::new(PickerState::default())),
             high_priority: None,
             modes_to_steamvr: false,
+            scale_to_monado: false,
+            saved_scale: 0,
+            live_scale: Arc::default(),
             screenshot: None,
             reg_cache: None,
             pictures: [None, None, None],
@@ -3147,6 +3188,39 @@ impl Launcher {
     }
 }
 
+/// A render size on its way to the running monado-service, and what came of the last one.
+#[derive(Default)]
+struct LiveScale {
+    sending: bool,
+    done: Option<Result<u32, String>>,
+}
+
+/// Tells the running monado-service the size games started from now on render at (monado-ctl, from the same build as the
+/// service). Games already running keep theirs. A service still starting can't be reached yet: asked again every half
+/// second, @p tries times.
+fn send_render_scale(ctl: &Path, percent: u32, tries: u32) -> Result<(), String> {
+    let restart = "Restart Monado to use the new render size";
+    for n in 1..=tries {
+        let out = Command::new(ctl)
+            .args(["--render-scale", &percent.to_string()])
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|_| format!("{restart} (this driver has no monado-ctl: compile it again)."))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        // 1: it answered, or this monado-ctl doesn't know the option (compiled before 2026-12-19). Else: not reached.
+        if out.status.code() == Some(1) {
+            let old = String::from_utf8_lossy(&out.stderr).contains("unknown");
+            return Err(format!("{restart}{}", if old { " (compile the driver again to change it while Monado runs)." } else { "." }));
+        }
+        if n < tries {
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
+    Err(format!("{restart}."))
+}
+
 /// What was done with the Headset Modes controls in this frame, and where they are.
 struct ModeControls {
     /// A choice to save: a refresh rate, or a size once the slider is let go (not at every step of a drag).
@@ -3186,11 +3260,17 @@ fn mode_controls(ui: &mut egui::Ui, refresh_hz: &mut String, render_scale: &mut 
 }
 
 impl Launcher {
-    /// Headset Modes: the refresh rate and render size SteamVR and monado-service use from their next start.
-    fn headset_modes(&mut self, ui: &mut egui::Ui, running: bool) {
+    /// Headset Modes: the refresh rate and render size SteamVR and monado-service use from their next start. A new render
+    /// size also goes to a running monado-service, for the games started after it.
+    fn headset_modes(&mut self, ui: &mut egui::Ui, steamvr: bool, monado: bool) {
+        if self.saved_scale == 0 {
+            self.saved_scale = self.cfg.render_scale;
+        }
         let picked = theme::section(ui, "Headset Modes", |ui| {
-            theme::note(ui, if running {
-                "For both SteamVR and Monado. Restart the one that's running to use a change."
+            theme::note(ui, if monado {
+                "For both SteamVR and Monado. The next game you start uses a new render size. Restart Monado to use a new refresh rate."
+            } else if steamvr {
+                "For both SteamVR and Monado. Restart SteamVR to use a change."
             } else {
                 "For both SteamVR and Monado, from their next start."
             });
@@ -3202,7 +3282,38 @@ impl Launcher {
             if let Err(e) = saved {
                 self.message = format!("Couldn't save the headset modes: {e}");
             }
+            self.scale_to_monado |= monado && self.cfg.render_scale != self.saved_scale;
+            self.saved_scale = self.cfg.render_scale;
         }
+        self.render_scale_to_monado(ui.ctx(), monado);
+    }
+
+    /// A newly picked render size to the running monado-service, one at a time, the last one picked last.
+    fn render_scale_to_monado(&mut self, ctx: &egui::Context, monado: bool) {
+        let mut live = self.live_scale.lock().unwrap();
+        match live.done.take() {
+            Some(Ok(percent)) if monado => {
+                let (w, h) = render_size(percent);
+                self.message = format!("The next game you start on Monado renders at {w} x {h} per eye ({percent}%). Games already open keep their size.");
+            }
+            Some(Err(e)) if monado => self.message = e,
+            _ => {}
+        }
+        if !monado {
+            self.scale_to_monado = false; // it's read at its next start
+        }
+        if !self.scale_to_monado || live.sending {
+            return;
+        }
+        self.scale_to_monado = false;
+        live.sending = true;
+        let ctl = Path::new(&self.cfg.monado_build).join("src/xrt/targets/ctl/monado-ctl");
+        let (percent, state, ctx) = (self.cfg.render_scale, self.live_scale.clone(), ctx.clone());
+        thread::spawn(move || {
+            let r = send_render_scale(&ctl, percent, 20).map(|_| percent);
+            *state.lock().unwrap() = LiveScale { sending: false, done: Some(r) };
+            ctx.request_repaint();
+        });
     }
 
     /// Newly picked modes into SteamVR's own settings, once SteamVR is closed.
@@ -3256,7 +3367,7 @@ impl Launcher {
     fn launcher_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         self.apply_picked();
         let steamvr = st.steamvr || self.steamvr.is_some();
-        self.headset_modes(ui, steamvr || st.service || self.service.is_some());
+        self.headset_modes(ui, steamvr, st.service || self.service.is_some());
         self.modes_into_steamvr(steamvr);
         theme::section(ui, "SteamVR with our driver", |ui| {
             theme::note(ui, "Starts SteamVR with the PS VR2 driver. Games you start from Steam then run in the headset.");
