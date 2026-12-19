@@ -11,11 +11,20 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -56,10 +65,10 @@ struct ConfigDir
 };
 
 int
-percent_of(const char *name)
+percent_of(const char *name, int64_t pid = 0)
 {
 	uint32_t p = 0;
-	return ipc_app_sizes_get(name, &p) ? (int)p : -1;
+	return ipc_app_sizes_get(name, pid, &p) ? (int)p : -1;
 }
 
 } // namespace
@@ -112,33 +121,162 @@ TEST_CASE("an app's own render size in its view config")
 	uint32_t p = 0;
 
 	fill(4000, 4080);
-	CHECK(ipc_app_sizes_apply("A", &head, &vc, &p));
+	CHECK(ipc_app_sizes_apply("A", 0, &head, &vc, &p));
 	CHECK(p == 70);
 	for (int i = 0; i < 2; i++) {
 		CHECK(vc.views[i].recommended.width_pixels == 1400);
 		CHECK(vc.views[i].recommended.height_pixels == 1428);
 	}
-	CHECK(ipc_app_sizes_apply("B", &head, &vc, &p));
+	CHECK(ipc_app_sizes_apply("B", 0, &head, &vc, &p));
 	CHECK(vc.views[1].recommended.width_pixels == 4000);
 	CHECK(vc.views[1].recommended.height_pixels == 4080);
 
 	// 720 * 0.7 is a little under 504 in floating point.
 	hmd.views[0].display.w_pixels = 640;
 	hmd.views[0].display.h_pixels = 720;
-	CHECK(ipc_app_sizes_apply("A", &head, &vc, &p));
+	CHECK(ipc_app_sizes_apply("A", 0, &head, &vc, &p));
 	CHECK(vc.views[0].recommended.width_pixels == 448);
 	CHECK(vc.views[0].recommended.height_pixels == 504);
 
 	fill(3000, 3060); // never over the most the compositor takes
-	CHECK(ipc_app_sizes_apply("B", &head, &vc, &p));
+	CHECK(ipc_app_sizes_apply("B", 0, &head, &vc, &p));
 	CHECK(vc.views[0].recommended.width_pixels == 3000);
 	CHECK(vc.views[0].recommended.height_pixels == 3060);
 
 	fill(4000, 4080); // without one of its own the config stays what it was
-	CHECK_FALSE(ipc_app_sizes_apply("C", &head, &vc, &p));
+	CHECK_FALSE(ipc_app_sizes_apply("C", 0, &head, &vc, &p));
 	CHECK(vc.views[0].recommended.width_pixels == 2000);
-	CHECK_FALSE(ipc_app_sizes_apply("A", nullptr, &vc, &p));
+	CHECK_FALSE(ipc_app_sizes_apply("A", 0, nullptr, &vc, &p));
 }
+
+#ifdef __linux__
+
+namespace {
+
+//! A process started as given, until the end of the scope.
+struct Process
+{
+	pid_t pid = 0;
+	Process(const fs::path &file, std::vector<std::string> argv, const fs::path &cwd = {}, std::vector<std::string> env = {})
+	{
+		int ready[2];
+		REQUIRE(pipe2(ready, O_CLOEXEC) == 0);
+		pid = fork();
+		if (pid == 0) {
+			if (!cwd.empty() && chdir(cwd.c_str()) != 0) {
+				_exit(1);
+			}
+			std::vector<char *> a, e;
+			for (auto &x : argv) {
+				a.push_back(x.data());
+			}
+			for (auto &x : env) {
+				e.push_back(x.data());
+			}
+			a.push_back(nullptr);
+			e.push_back(nullptr);
+			execve(file.c_str(), a.data(), e.data());
+			_exit(1);
+		}
+		close(ready[1]);
+		char c;
+		CHECK(read(ready[0], &c, 1) == 0); // closed by the exec: it runs now
+		close(ready[0]);
+	}
+	~Process()
+	{
+		kill(pid, SIGKILL);
+		waitpid(pid, nullptr, 0);
+	}
+	//! The process it started itself (waits for it).
+	pid_t
+	child() const
+	{
+		const std::string p = "/proc/" + std::to_string(pid) + "/task/" + std::to_string(pid) + "/children";
+		for (int i = 0; i < 500; i++) {
+			pid_t c = 0;
+			std::ifstream(p) >> c;
+			if (c != 0) {
+				return c;
+			}
+			usleep(10 * 1000);
+		}
+		return 0;
+	}
+};
+
+} // namespace
+
+TEST_CASE("an app's own render size by its file")
+{
+	ConfigDir dir;
+	const fs::path games = dir.base / "My Games";
+	fs::create_directories(games / "sub");
+	auto program = [&](const char *name) {
+		fs::copy_file("/bin/sleep", games / name);
+		return games / name;
+	};
+	const fs::path game = program("game"), other = program("other"), inner = program("inner"), exe = program("Game & Co.exe");
+	const fs::path launcher = games / "launcher.sh", appimage = games / "A.AppImage";
+	std::ofstream(launcher) << "#!/bin/sh\n'" << inner.string() << "' 100\necho\n";
+	fs::permissions(launcher, fs::perms::owner_all);
+	std::ofstream(appimage) << "x";
+	fs::create_symlink(game, games / "link");
+	dir.sizes(R"({"apps": [{"name": "by name", "percent": 60}, {"percent": 55}, {"path": 3, "percent": 55}, {"path": "", "percent": 55},
+	    {"path": ")" + games.string() + R"(", "percent": 55}, {"path": "/not/there", "percent": 55},
+	    {"path": ")" + (games / "link").string() + R"(", "percent": 70}, {"path": ")" + launcher.string() + R"(", "percent": 80},
+	    {"path": ")" + exe.string() + R"(", "percent": 90}, {"path": ")" + appimage.string() + R"(", "percent": 110}]})");
+
+	// Itself, through a link in the list, whatever it calls itself.
+	const Process a(game, {"something", "100"});
+	CHECK(percent_of("Any Name", a.pid) == 70);
+	CHECK(percent_of("", a.pid) == 70);
+	CHECK(percent_of("by name", a.pid) == 60); // a name goes first
+	// Not in the list, or gone, or not known.
+	const Process b(other, {other.string(), "100"});
+	CHECK(percent_of("x", b.pid) == -1);
+	CHECK(percent_of("x", 0) == -1);
+	CHECK(percent_of("x", -1) == -1);
+	CHECK(percent_of("x", 0x7fffffff) == -1);
+
+	// What a script started, and the script itself.
+	const Process c(launcher, {launcher.string()});
+	REQUIRE(c.child() != 0);
+	CHECK(percent_of("x", c.pid) == 80);
+	CHECK(percent_of("x", c.child()) == 80);
+	// From its folder.
+	const Process c2("/bin/sh", {"sh", "./launcher.sh"}, games);
+	CHECK(percent_of("x", c2.child()) == 80);
+	// A game with a size of its own under a launcher with one: the nearest.
+	std::ofstream(launcher) << "#!/bin/sh\n'" << game.string() << "' 100\necho\n";
+	const Process c3(launcher, {launcher.string()});
+	REQUIRE(c3.child() != 0);
+	CHECK(percent_of("x", c3.pid) == 80);
+	CHECK(percent_of("x", c3.child()) == 70);
+
+	// As Wine shows a Windows program: Z:, or a drive that is a link in its prefix.
+	std::string win = exe.string();
+	std::replace(win.begin(), win.end(), '/', '\\');
+	const Process d(other, {"Z:" + win, "100"});
+	CHECK(percent_of("x", d.pid) == 90);
+	const fs::path prefix = dir.base / "pfx";
+	fs::create_directories(prefix / "dosdevices");
+	fs::create_directory_symlink(games, prefix / "dosdevices" / "s:");
+	const Process e(other, {"S:\\Game & Co.exe", "100"}, {}, {"A=b", "WINEPREFIX=" + prefix.string()});
+	CHECK(percent_of("x", e.pid) == 90);
+	const Process e2(other, {"S:\\Game & Co.exe", "100"}); // no prefix to look in
+	CHECK(percent_of("x", e2.pid) == -1);
+
+	// From inside an AppImage.
+	const Process f(other, {"/tmp/.mount_A/usr/bin/a", "100"}, {}, {"APPIMAGE=" + appimage.string()});
+	CHECK(percent_of("x", f.pid) == 110);
+
+	// The file given to another program as a relative name further on isn't what it runs.
+	const Process g(other, {"viewer", "100", "0", "0", "My Games/game"}, dir.base);
+	CHECK(percent_of("x", g.pid) == -1);
+}
+
+#endif
 
 TEST_CASE("the apps seen")
 {
