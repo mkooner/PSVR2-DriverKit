@@ -39,6 +39,9 @@ Refresh rate and render size are in the Launcher tab's **Headset Modes**, for St
 | Refresh rate | 90 Hz | 90 or 120 Hz. SteamVR's own refresh rate is set to match. |
 | Render size per eye | 100% | 50 to 200% of the panel's 2000×2040 per eye. Lower it on slower GPUs. SteamVR's own resolution is set to 100% so games get this size; a game's own resolution in SteamVR still applies. |
 
+SteamVR uses a change from its next start. Monado uses a new render size for the next game you start, without a
+restart (games already open keep theirs); a new refresh rate needs Monado restarted.
+
 The others are in DriverKit's Settings tab. The SteamVR driver reads them when SteamVR starts:
 
 | Setting | Default | What it does |
