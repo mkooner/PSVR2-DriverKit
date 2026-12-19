@@ -18,8 +18,14 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
 ## Run an OpenXR app
 
-**From DriverKit:** Launcher tab → **Start Monado OpenXR**, then **Launch app** and pick the app. OpenXR games
-started from Steam find it too: while it runs it is the system's active OpenXR runtime (put back when it stops).
+**From DriverKit:** Launcher tab → **Start Monado OpenXR**, then pick the app with **Browse...**, or drop it
+on the tab, and press **Launch app**. OpenXR games started from Steam find it too: while it runs it is the system's active
+OpenXR runtime (put back when it stops).
+
+**Settings for one app:** **App Settings**, next to Stop app, gives an app its own render size, which goes before the Render
+size slider, and the arguments Launch app starts it with. Add apps by dropping them in or with Browse..., then press
+**Save**. A new size is used the next time the app starts. Windows games (`.exe`) work too, also when Steam starts them; set
+their arguments where you start them.
 
 **OpenVR (SteamVR) games on Monado:** these need [Xrizer](https://github.com/Supreeeme/xrizer), which runs OpenVR
 games on an OpenXR runtime. Install it, then in the Launcher tab click **Detect Xrizer** and check **Use Xrizer**
