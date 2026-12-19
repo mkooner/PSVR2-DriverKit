@@ -240,8 +240,9 @@ fi
 # and back, a bright/dark flicker (a user's Arc A750, 2026-11-23: 1134 timeouts in 2 minutes, 0 reprojected).
 # Only reported: DriverKit's GPU queue buttons (Compile Driver tab) change it when the user chooses to.
 LAUNCHER="$STEAMVR/bin/linux64/vrcompositor-launcher"
-if command -v getcap >/dev/null && [ -f "$LAUNCHER" ]; then
-	if getcap "$LAUNCHER" 2>/dev/null | grep -qi cap_sys_nice; then
+GETCAP="$(PATH="$PATH:/usr/sbin:/sbin" command -v getcap)" || GETCAP="" # Debian: not in a user's PATH
+if [ -n "$GETCAP" ] && [ -f "$LAUNCHER" ]; then
+	if "$GETCAP" "$LAUNCHER" 2>/dev/null | grep -qi cap_sys_nice; then
 		echo "  [ok] SteamVR may use a high-priority GPU queue (async reprojection)"
 	else
 		echo "  [??] SteamVR may not use a high-priority GPU queue: no reprojection, so a game's missed frames flicker"
