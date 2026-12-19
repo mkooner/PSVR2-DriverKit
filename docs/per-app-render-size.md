@@ -1,7 +1,7 @@
 # A render size for one app (Monado)
 
-For developers: the part in monado-service is done, DriverKit has no controls for it yet. Monado only; SteamVR has its own
-resolution per game.
+In DriverKit: Launcher → **App Settings**. Drop an app in or browse to it, set its render size and arguments, and press
+**Save**. Monado only; SteamVR has its own resolution per game. The rest of this page is for developers.
 
 An app asks monado-service once, as it starts, what size to render at. It gets, in this order:
 
@@ -16,10 +16,15 @@ Both files are in `$XDG_CONFIG_HOME/monado`, or `~/.config/monado` without it. E
 ## `app_render_sizes.json`: written by DriverKit, only read by Monado
 
 ```json
-{"version": 1, "apps": [{"name": "The Wind Waker HD", "percent": 70}]}
+{"version": 1, "apps": [{"path": "/games/Blade & Sorcery/BladeAndSorcery.exe", "percent": 70},
+                        {"name": "The Wind Waker HD", "percent": 80}]}
 ```
 
-- `name`: exactly as in `apps_seen.json` (upper and lower case, spaces).
+- `path`: the app's file, in full. This is what App Settings writes. It counts for the process that asks and for the
+  programs that started it, the nearest first, so a launcher's entry also holds for the game it starts. Native programs,
+  scripts, AppImages and Windows programs (`.exe`) under Wine or Proton are recognised.
+- `name`: exactly as in `apps_seen.json` (upper and lower case, spaces). It goes before a path. DriverKit doesn't write
+  these, and keeps the ones it finds.
 - `percent`: 50 to 200, of the headset's 2000 x 2040 per eye, as the slider. Anything else is ignored, with a line in the
   log, and the app follows the slider.
 - An app that should follow the slider is left out.
@@ -36,10 +41,10 @@ Both files are in `$XDG_CONFIG_HOME/monado`, or `~/.config/monado` without it. E
 - Overlays (WayVR, the hands and controllers over it) aren't in it, and neither are programs that only connect.
 - A game and its launcher can be two apps ("WWHD VR launcher", then "The Wind Waker HD").
 
-## For the controls
+## Good to know
 
-- A game is in the list once it has run on Monado.
 - A change is used the next time that game starts.
+- DriverKit keeps the arguments in its own settings. Monado doesn't need them.
 - The log has `App '...' has a render size of its own: 70%, 1400x1428 per eye` when one is used.
 
-Code: `monado/src/xrt/ipc/server/ipc_server_app_sizes.h`. Tests: `tests_ipc_app_sizes`.
+Code: `monado/src/xrt/ipc/server/ipc_server_app_sizes.h`, `launcher-gui/src/app_settings.rs`. Tests: `tests_ipc_app_sizes`.
