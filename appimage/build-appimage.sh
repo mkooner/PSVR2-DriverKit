@@ -63,14 +63,18 @@ done
 echo "   glibc $NEEDS or newer, no paths of this PC"
 
 echo "== Assembling the AppDir"
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications"
 install -m 755 "$BIN" "$APPDIR/usr/bin/PSVR2-DriverKit"
 install -m 755 "$HERE/AppRun" "$APPDIR/AppRun"
 install -m 644 "$HERE/PSVR2-DriverKit.desktop" "$APPDIR/PSVR2-DriverKit.desktop"
 install -m 644 "$HERE/PSVR2-DriverKit.desktop" "$APPDIR/usr/share/applications/PSVR2-DriverKit.desktop"
-install -m 644 "$ROOT/launcher-gui/assets/headset.png" "$APPDIR/psvr2-driverkit.png"
-install -m 644 "$ROOT/launcher-gui/assets/headset.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/psvr2-driverkit.png"
-install -m 644 "$ROOT/launcher-gui/assets/headset.png.license" "$APPDIR/psvr2-driverkit.png.license"
+install -m 644 "$ROOT/launcher-gui/assets/icon/256.png" "$APPDIR/psvr2-driverkit.png"
+for n in 16 22 24 32 48 64 128 256 512; do
+	install -D -m 644 "$ROOT/launcher-gui/assets/icon/$n.png" "$APPDIR/usr/share/icons/hicolor/${n}x$n/apps/psvr2-driverkit.png"
+done
+# The device pictures inside the app are other people's.
+mkdir -p "$APPDIR/usr/share/licenses/psvr2-driverkit"
+install -m 644 "$ROOT"/launcher-gui/assets/*.png.license "$APPDIR/usr/share/licenses/psvr2-driverkit/"
 
 TOOL="$TOOLS/appimagetool-x86_64.AppImage"
 if [ ! -x "$TOOL" ]; then

@@ -429,6 +429,35 @@ HAND_TRACKING_BUILT="$HAND_TRACKING"
 RECOLOR_BUILT="$RECOLOR"
 EOF
 echo "  $CONF_DIR/driver.env"
+
+# DriverKit in the app menu, with its icon: Wayland's taskbars only have a window's icon from there. Only written over our
+# own entry (X-PSVR2-DriverKit), and gone from the menu when the install folder is (TryExec).
+install_menu_entry() {
+	local app="$KIT/PSVR2-DriverKit" data="${XDG_DATA_HOME:-$HOME/.local/share}" entry f n
+	entry="$data/applications/PSVR2-DriverKit.desktop"
+	[ -x "$app" ] && [ -f "$REPO/launcher-gui/assets/icon/256.png" ] && [ -f "$REPO/appimage/PSVR2-DriverKit.desktop" ] || return 0
+	if [ -e "$entry" ] && ! grep -q '^X-PSVR2-DriverKit=' "$entry"; then
+		echo "  note: $entry isn't ours, left as it is"
+		return 0
+	fi
+	for f in "$REPO"/launcher-gui/assets/icon/[0-9]*.png; do
+		n="$(basename "$f" .png)"
+		install -D -m 644 "$f" "$data/icons/hicolor/${n}x$n/apps/psvr2-driverkit.png" || return 0
+	done
+	mkdir -p "$data/applications"
+	python3 -I - "$REPO/appimage/PSVR2-DriverKit.desktop" "$entry" "$app" <<'PY' && echo "  menu entry: $entry"
+import os, re, sys
+src, entry, app = sys.argv[1:]
+text = app.replace("\\", "\\\\")  # a desktop file's strings have escapes, and Exec has its own quoting on top
+run = re.sub(r'(["`$\\])', r"\\\1", app).replace("\\", "\\\\").replace("%", "%%")
+lines = [l for l in open(src, encoding="utf-8").read().splitlines() if not l.startswith(("Exec=", "TryExec="))]
+lines += [f'Exec="{run}"', f"TryExec={text}", "X-PSVR2-DriverKit=1"]
+with open(entry + ".part", "w", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n")
+os.replace(entry + ".part", entry)
+PY
+}
+install_menu_entry || echo "  note: DriverKit's menu entry couldn't be written"
 echo "DONE plugin: $PLUGIN"
 echo "DONE monado-service: $BUILD/src/xrt/targets/service/monado-service"
 echo "DONE OpenXR runtime: $BUILD/openxr_monado-dev.json"

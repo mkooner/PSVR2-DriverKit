@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<!-- PSVR2-DriverKit app icon for 16 to 32 pixels and the tray: fewer shapes, a bigger prompt. Drawn from scratch, no logos. -->
+<defs><linearGradient id="app" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f7bff"/><stop offset="1" stop-color="#144696"/></linearGradient></defs>
+<rect x="16" y="16" width="992" height="992" rx="220" fill="url(#app)"/>
+<path d="M424 840C450 800 574 800 600 840C616 872 556 962 512 962C468 962 408 872 424 840Z" fill="#ff6b35"/>
+<path d="M512 330C670 330 806 344 880 388C924 414 940 446 940 500V664C804 722 654 738 512 738C370 738 220 722 84 664V500C84 446 100 414 144 388C218 344 354 330 512 330Z" fill="#070b2c"/>
+<path d="M84 650C220 706 370 722 512 722C654 722 804 706 940 650C942 770 908 852 836 882C764 908 662 900 606 866C574 846 552 826 512 826C472 826 450 846 418 866C362 900 260 908 188 882C116 852 82 770 84 650Z" fill="#f4f6ff"/>
+<path d="M92 318C112 178 316 100 512 100C708 100 912 178 932 318C936 366 900 382 866 362C748 310 632 292 512 292C392 292 276 310 158 362C124 382 88 366 92 318Z" fill="#f4f6ff"/>
+<g fill="none" stroke="#b8ffd9" stroke-width="88" stroke-linecap="round" stroke-linejoin="round"><path d="M292 444L390 528L292 612"/><path d="M512 612H724"/></g>
+</svg>
