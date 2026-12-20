@@ -191,47 +191,16 @@ fn listen(socket: &Path, tx: Sender<Msg>, wake: Wake) -> bool {
     true
 }
 
-/// A visor, light with a dark edge so it shows on any bar, at the sizes trays ask for (ARGB, the highest byte first).
+/// The app's icon, drawn simpler for small sizes, at the ones trays ask for (ARGB, the highest byte first).
 fn icons() -> Vec<ksni::Icon> {
-    [22usize, 32, 48, 64].iter().map(|&n| icon(n)).collect()
-}
-
-fn icon(n: usize) -> ksni::Icon {
-    // How far a point (the icon is -1 to 1) is outside the visor: a rounded box, without a nose at the bottom.
-    let visor = |x: f32, y: f32| {
-        let (qx, qy) = (x.abs() - 0.60, y.abs() - 0.22);
-        let body = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - 0.28;
-        let nose = 0.24 - x.hypot((y - 0.56) * 0.9);
-        body.max(nose)
+    let files: [&[u8]; 4] =
+        [include_bytes!("../assets/icon/22.png"), include_bytes!("../assets/icon/32.png"), include_bytes!("../assets/icon/tray-48.png"), include_bytes!("../assets/icon/tray-64.png")];
+    let icon = |png: &[u8]| {
+        let i = eframe::icon_data::from_png_bytes(png).ok()?;
+        let data = i.rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+        Some(ksni::Icon { width: i.width as i32, height: i.height as i32, data })
     };
-    const S: usize = 4;
-    let mut data = Vec::with_capacity(n * n * 4);
-    for y in 0..n {
-        for x in 0..n {
-            let (mut sum, mut alpha) = ([0f32; 3], 0f32);
-            for k in 0..S * S {
-                let at = |v: usize, sub: usize| (v as f32 + (sub as f32 + 0.5) / S as f32) / n as f32 * 2.0 - 1.0;
-                let (px, py) = (at(x, k % S), at(y, k / S));
-                let d = visor(px, py);
-                let color = if d < -0.12 {
-                    // The two lenses, in the app's blue.
-                    let lens = (px.abs() - 0.40).hypot(py + 0.06) < 0.20;
-                    if lens { [42.0, 122.0, 255.0] } else { [244.0, 246.0, 250.0] }
-                } else {
-                    [28.0, 34.0, 48.0]
-                };
-                if d < 0.0 {
-                    alpha += 1.0;
-                    for c in 0..3 {
-                        sum[c] += color[c];
-                    }
-                }
-            }
-            data.push((alpha / (S * S) as f32 * 255.0).round() as u8);
-            data.extend(sum.map(|c| if alpha > 0.0 { (c / alpha).round() as u8 } else { 0 }));
-        }
-    }
-    ksni::Icon { width: n as i32, height: n as i32, data }
+    files.into_iter().filter_map(icon).collect()
 }
 
 /// The tray icon and the door for another DriverKit. Works without either (no session bus, no runtime folder).
@@ -299,11 +268,12 @@ mod tests {
             assert!(i.data.chunks(4).filter(|p| p[0] > 200).count() > i.data.len() / 4 / 10, "something to see");
             assert!(i.data.chunks(4).any(|p| p[0] == 0), "see-through around it");
         }
-        // ARGB: a lens is blue, the corner nothing.
-        let b = icon(64);
-        let at = |x: usize, y: usize| &b.data[(y * 64 + x) * 4..][..4];
+        // ARGB: the corner nothing, the visor dark, its prompt green, the band above it white.
+        let at = |x: usize, y: usize| &i[3].data[(y * 64 + x) * 4..][..4];
         assert_eq!(at(0, 0)[0], 0);
-        assert_eq!(at(19, 30), [255, 42, 122, 255]);
+        assert_eq!(at(40, 28), [255, 7, 11, 44]);
+        assert_eq!(at(38, 38), [255, 184, 255, 217]);
+        assert_eq!(at(32, 12), [255, 244, 246, 255]);
     }
 
     #[test]

@@ -6,3 +6,4 @@ Exec=PSVR2-DriverKit
 Icon=psvr2-driverkit
 Categories=Game;Utility;
 Terminal=false
+StartupWMClass=PSVR2-DriverKit

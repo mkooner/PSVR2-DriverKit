@@ -4691,8 +4691,15 @@ fn show_window(
     back: &Rc<RefCell<background::Background>>,
     wake: &background::Wake,
 ) -> eframe::Result<()> {
+    // The icon is for X11. Wayland's taskbars take the menu entry's, found by the app id (build-driver.sh installs it).
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/256.png")).unwrap_or_default();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, height]).with_min_inner_size([720.0, 520.0]).with_title("PSVR2-DriverKit"),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([980.0, height])
+            .with_min_inner_size([720.0, 520.0])
+            .with_title("PSVR2-DriverKit")
+            .with_app_id("PSVR2-DriverKit")
+            .with_icon(icon),
         ..Default::default()
     };
     let (app, back, wake2) = (app.clone(), back.clone(), wake.clone());
