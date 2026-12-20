@@ -58,6 +58,42 @@ mode_order_rate_path()
 	return "/tmp/psvr2-driverkit-" + std::to_string((unsigned)getuid()) + "/steamvr-refresh-hz";
 }
 
+//! What the layer did, for the log (it writes to the same path).
+inline std::string
+mode_order_log_path()
+{
+	const std::string rate = mode_order_rate_path();
+	return rate.substr(0, rate.rfind('/')) + "/display.log";
+}
+
+//! How much of it is in the log already.
+inline std::streamoff &
+mode_order_log_done()
+{
+	static std::streamoff done = 0;
+	return done;
+}
+
+//! Puts the layer's new lines in our log, looking once a second (RunFrame).
+inline void
+mode_order_forward_log(int64_t now_ns)
+{
+	static int64_t next_ns = 0;
+	if (now_ns < next_ns) {
+		return;
+	}
+	next_ns = now_ns + 1000000000;
+	std::ifstream f(mode_order_log_path());
+	if (!f || !f.seekg(mode_order_log_done())) {
+		return;
+	}
+	std::string line;
+	while (std::getline(f, line) && !f.eof()) { // a line without its end is still being written
+		log("ovrn: SteamVR's compositor: %s\n", line.c_str());
+		mode_order_log_done() += (std::streamoff)line.size() + 1;
+	}
+}
+
 //! Vulkan's per-user implicit layer folder.
 inline std::string
 mode_order_manifest_path()
@@ -135,6 +171,8 @@ mode_order_setup(bool steamvr_display, double refresh_hz)
 	const std::string lib = mode_order_layer_library();
 	const std::string manifest = mode_order_manifest_path();
 	const std::string rate = mode_order_rate_path();
+	unlink(mode_order_log_path().c_str()); // the last session's
+	mode_order_log_done() = 0;
 	if (lib.empty() || access(lib.c_str(), R_OK) != 0 || manifest.empty()) {
 		log("ovrn: display mode order layer: not in this build, SteamVR keeps its own mode order\n");
 		return;

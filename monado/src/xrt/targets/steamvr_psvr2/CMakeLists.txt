@@ -34,12 +34,22 @@ endif()
 # The Vulkan layer for SteamVR's compositor that keeps the headset's refresh rate (119.88 Hz was paced at 90, issue #10):
 # next to the driver, which registers it (ovrn_mode_order.hpp). Plain C, only libc and the Vulkan headers.
 find_path(OVRN_VULKAN_LAYER_INCLUDE vulkan/vk_layer.h)
+find_path(OVRN_XCB_INCLUDE xcb/randr.h)
 if(OVRN_VULKAN_LAYER_INCLUDE)
 	add_library(VkLayer_psvr2_display_mode_order MODULE display_mode_order_layer.c room_view_capture.c facet_event_query.c
 		renderer_fix.c
 		)
 	target_include_directories(VkLayer_psvr2_display_mode_order PRIVATE ${OVRN_VULKAN_LAYER_INCLUDE})
 	target_link_libraries(VkLayer_psvr2_display_mode_order PRIVATE m pthread ${CMAKE_DL_LIBS})
+	if(OVRN_XCB_INCLUDE)
+		# Frees the headset's display from an X11 desktop (only its headers; the libraries are opened when needed).
+		target_sources(
+			VkLayer_psvr2_display_mode_order
+			PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor/main/comp_x11_headset.c
+			)
+		target_include_directories(VkLayer_psvr2_display_mode_order PRIVATE ${OVRN_XCB_INCLUDE})
+		target_compile_definitions(VkLayer_psvr2_display_mode_order PRIVATE PSVR2_LAYER_X11)
+	endif()
 	set_target_properties(
 		VkLayer_psvr2_display_mode_order
 		PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${OVRN_DIR}/bin/linux64"

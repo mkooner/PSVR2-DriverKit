@@ -15,6 +15,9 @@
  * not direct mode): <runtime dir>/psvr2-driverkit/steamvr-refresh-hz. Everywhere else every call passes through.
  * The driver installs the manifest (ovrn_mode_order.hpp). PSVR2_MODE_ORDER_DISABLE=1 turns the layer off.
  *
+ * On X11 it also frees the headset's display when the desktop uses it as a monitor, in the call with which SteamVR takes the
+ * display (comp_x11_headset.h). Wayland has another call for that. What it did goes to the driver, which logs it.
+ *
  * It also fills in SteamVR's Facet renderer's two missing event queries in vrcompositor (facet_event_query.c), so
  * SteamVR's own Room View runs in driver direct mode.
  */
@@ -25,6 +28,9 @@
 #include "room_view_capture.h"
 #include "facet_event_query.h"
 #include "renderer_fix.h"
+#ifdef PSVR2_LAYER_X11
+#include "../../compositor/main/comp_x11_headset.h"
+#endif
 
 #include <math.h>
 #include <stddef.h>
@@ -36,6 +42,9 @@
 
 #define EXPORT __attribute__((visibility("default")))
 
+//! PFN_vkAcquireXlibDisplayEXT, without X11's headers.
+typedef VkResult(VKAPI_PTR *pfn_acquire_xlib_display)(VkPhysicalDevice pd, void *dpy, VkDisplayKHR display);
+
 struct inst
 {
 	void *key;
@@ -44,6 +53,7 @@ struct inst
 	PFN_vkDestroyInstance destroy;
 	PFN_vkGetDisplayModePropertiesKHR modes;
 	PFN_vkGetDisplayModeProperties2KHR modes2;
+	pfn_acquire_xlib_display acquire; // NULL: the extension isn't on
 };
 
 struct dev
@@ -244,6 +254,55 @@ layer_GetDisplayModeProperties2KHR(VkPhysicalDevice pd,
 	return r;
 }
 
+#ifdef PSVR2_LAYER_X11
+//! Beside the rate's file, for the driver (ovrn_mode_order.hpp mode_order_forward_log): vrcompositor's output isn't kept.
+static void
+log_to_driver(const char *line)
+{
+	fprintf(stderr, "PSVR2 display mode order layer: %s\n", line);
+	char path[512];
+	rate_path(path, sizeof(path));
+	char *slash = strrchr(path, '/');
+	if (slash == NULL || (size_t)(slash - path) + sizeof("/display.log") > sizeof(path)) {
+		return;
+	}
+	strcpy(slash, "/display.log");
+	FILE *f = fopen(path, "a");
+	if (f != NULL) {
+		fprintf(f, "%s\n", line);
+		fclose(f);
+	}
+}
+
+struct take_display
+{
+	pfn_acquire_xlib_display next;
+	VkPhysicalDevice pd;
+	void *dpy;
+	VkDisplayKHR display;
+};
+
+static int
+take_display(void *ptr)
+{
+	const struct take_display *t = (const struct take_display *)ptr;
+	return (int)t->next(t->pd, t->dpy, t->display);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+layer_AcquireXlibDisplayEXT(VkPhysicalDevice pd, void *dpy, VkDisplayKHR display)
+{
+	pthread_mutex_lock(&g_lock);
+	struct inst *in = find_inst(key_of(pd));
+	struct take_display take = {in != NULL ? in->acquire : NULL, pd, dpy, display};
+	pthread_mutex_unlock(&g_lock);
+	if (take.next == NULL) {
+		return VK_ERROR_INITIALIZATION_FAILED;
+	}
+	return (VkResult)x11_headset_take(NULL, take_display, &take, log_to_driver);
+}
+#endif
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 layer_CreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *alloc, VkInstance *out)
 {
@@ -276,6 +335,7 @@ layer_CreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbac
 		slot->destroy = (PFN_vkDestroyInstance)gipa(*out, "vkDestroyInstance");
 		slot->modes = (PFN_vkGetDisplayModePropertiesKHR)gipa(*out, "vkGetDisplayModePropertiesKHR");
 		slot->modes2 = (PFN_vkGetDisplayModeProperties2KHR)gipa(*out, "vkGetDisplayModeProperties2KHR");
+		slot->acquire = (pfn_acquire_xlib_display)gipa(*out, "vkAcquireXlibDisplayEXT");
 	}
 	pthread_mutex_unlock(&g_lock);
 	return VK_SUCCESS;
@@ -428,6 +488,15 @@ layer_GetInstanceProcAddr(VkInstance instance, const char *name)
 		if (strcmp(name, "vkGetDisplayModeProperties2KHR") == 0) {
 			return (PFN_vkVoidFunction)layer_GetDisplayModeProperties2KHR;
 		}
+#ifdef PSVR2_LAYER_X11
+		if (strcmp(name, "vkAcquireXlibDisplayEXT") == 0) {
+			pthread_mutex_lock(&g_lock);
+			struct inst *with = find_inst(key_of(instance));
+			const int on = with != NULL && with->acquire != NULL;
+			pthread_mutex_unlock(&g_lock);
+			return on ? (PFN_vkVoidFunction)layer_AcquireXlibDisplayEXT : NULL;
+		}
+#endif
 	}
 	if (instance == VK_NULL_HANDLE) {
 		return NULL;

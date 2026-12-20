@@ -77,6 +77,9 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_hand_view tests_ovrn_battery tests_ovrn_settings tests_ovrn_driver_log tests_xr_models)
 	if(OVRN_VULKAN_LAYER_INCLUDE)
 		list(APPEND tests tests_facet_event_query)
+		if(OVRN_XCB_INCLUDE)
+			list(APPEND tests tests_x11_headset)
+		endif()
 	endif()
 	if(XRT_BUILD_DRIVER_PSVR2)
 		list(APPEND tests tests_ovrn_camera)
@@ -292,6 +295,23 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	target_include_directories(tests_ovrn_battery PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
 	target_include_directories(tests_ovrn_settings PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
 	target_include_directories(tests_ovrn_driver_log PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
+	if(TARGET tests_x11_headset)
+		# The layer as SteamVR's compositor has it, its C as C.
+		target_sources(
+			tests_x11_headset
+			PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor/main/comp_x11_headset.c
+				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/display_mode_order_layer.c
+				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/room_view_capture.c
+				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/facet_event_query.c
+				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/renderer_fix.c
+			)
+		target_include_directories(
+			tests_x11_headset PRIVATE ${OVRN_VULKAN_LAYER_INCLUDE} ${OVRN_XCB_INCLUDE} ${PROJECT_SOURCE_DIR}/src/xrt
+						  ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+			)
+		target_compile_definitions(tests_x11_headset PRIVATE PSVR2_LAYER_X11)
+		target_link_libraries(tests_x11_headset PRIVATE xrt-external-openvr m pthread ${CMAKE_DL_LIBS})
+	endif()
 	if(TARGET tests_facet_event_query)
 		target_include_directories(tests_facet_event_query PRIVATE ${OVRN_VULKAN_LAYER_INCLUDE})
 		target_link_libraries(tests_facet_event_query PRIVATE pthread)
