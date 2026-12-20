@@ -212,6 +212,11 @@ tbody th { font-weight: 500; }
 .footer-grid li a { display: inline-block; padding-block: 0.2rem; color: inherit; }
 .small { font-size: 0.88rem; }
 
+@media (max-width: 70rem) { /* the menu and Download on one line */
+  .header-inner { column-gap: 1.2rem; }
+  .site-header nav { column-gap: 0.9rem; }
+  .nav { column-gap: 0.8rem; }
+}
 @media (max-width: 60rem) {
   .guide { grid-template-columns: minmax(0, 1fr); }
   .guide > *, .guide .crumbs, .guide .intro { grid-column: 1; }

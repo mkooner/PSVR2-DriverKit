@@ -9,11 +9,12 @@ app installs, compiles, registers and launches everything.
 Everything runs as native Linux code: no Windows, Wine or Sony Windows driver underneath. The same Monado-based PS VR2
 and Sense drivers serve both SteamVR games and native OpenXR apps.
 
+**[Join our Discord server](https://discord.gg/hBH6unnwT)** to ask questions, get help or talk to us.
+
 **[Download the latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest)** ·
 **[Website: PSVR2 Linux driver documentation](https://mkooner.github.io/PSVR2-DriverKit/)** ·
 [Installation guide](docs/psvr2-installation.md) · [Compatibility](docs/compatibility.md) ·
-[Troubleshooting](docs/troubleshooting.md) · [Report a problem](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose) ·
-**[Discord](https://discord.gg/hBH6unnwT)**
+[Troubleshooting](docs/troubleshooting.md) · [Report a problem](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose)
 
 ![PSVR2-DriverKit, Compile Driver tab](docs/images/driverkit-compile.png)
 
