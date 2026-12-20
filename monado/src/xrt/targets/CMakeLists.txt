@@ -53,6 +53,11 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	add_subdirectory(steamvr_hand_view)
 endif()
 
+# Windows OpenXR games in any Proton on monado-service (DriverKit's Proton VR setup).
+if(XRT_FEATURE_SERVICE AND XRT_HAVE_LINUX AND NOT ANDROID)
+	add_subdirectory(proton_vr_setup)
+endif()
+
 if(XRT_FEATURE_SERVICE
    AND XRT_HAVE_SDL2
    AND XRT_HAVE_VULKAN
