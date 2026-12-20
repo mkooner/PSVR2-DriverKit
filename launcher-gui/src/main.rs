@@ -949,29 +949,53 @@ fn bt_adapter(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().starts_with("hci")))
 }
 
-fn bt_controllers() -> (Option<bool>, Option<bool>) {
-    if !bt_adapter(Path::new("/sys/class/bluetooth")) {
-        return (None, None);
-    }
-    let Some(text) = bluetoothctl(&["devices"]) else { return (None, None) };
-    let mut left = None;
-    let mut right = None;
-    for line in text.lines() {
+/// The paired Sense controllers: address, name, and whether they're connected. None if @p ctl (bluetoothctl) doesn't answer.
+fn sense_controllers(ctl: &dyn Fn(&[&str]) -> Option<String>) -> Option<Vec<(String, String, bool)>> {
+    let mut found = vec![];
+    for line in ctl(&["devices"])?.lines() {
         // "Device AA:BB:CC:DD:EE:FF PlayStation VR2 Sense Controller (L)"
         let mut parts = line.splitn(3, ' ');
         let (Some(_), Some(mac), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
         if !name.contains("Sense Controller") {
             continue;
         }
-        let Some(info) = bluetoothctl(&["info", mac]) else { return (None, None) };
-        let connected = info.contains("Connected: yes");
-        if name.contains("(L)") {
-            left = Some(connected);
-        } else if name.contains("(R)") {
-            right = Some(connected);
+        found.push((mac.to_string(), name.to_string(), ctl(&["info", mac])?.contains("Connected: yes")));
+    }
+    Some(found)
+}
+
+fn bt_controllers() -> (Option<bool>, Option<bool>) {
+    if !bt_adapter(Path::new("/sys/class/bluetooth")) {
+        return (None, None);
+    }
+    let found = sense_controllers(&bluetoothctl).unwrap_or_default();
+    let of = |side: &str| found.iter().filter(|(_, name, _)| name.contains(side)).map(|(.., on)| *on).next_back();
+    (of("(L)"), of("(R)"))
+}
+
+/// Disconnects the Sense controllers that are on, which turns them off: new udev rules only count from when a controller
+/// connects, and it has no off switch (GitHub issue 11). Nothing else on Bluetooth is touched. Says what's left to do.
+fn turn_controllers_off(ctl: &dyn Fn(&[&str]) -> Option<String>, patience: Duration) -> &'static str {
+    const BY_HAND: &str = "If the controllers are on, turn Bluetooth off and on, then press PS on each.";
+    let Some(found) = sense_controllers(ctl) else { return BY_HAND };
+    let on: Vec<_> = found.iter().filter(|(.., on)| *on).collect();
+    for (mac, ..) in &on {
+        ctl(&["disconnect", mac]);
+    }
+    let end = Instant::now() + patience;
+    for (mac, ..) in &on {
+        while !ctl(&["info", mac]).is_some_and(|i| i.contains("Connected: no")) {
+            if Instant::now() >= end {
+                return BY_HAND;
+            }
+            thread::sleep(Duration::from_millis(200));
         }
     }
-    (left, right)
+    if on.is_empty() {
+        "Press PS on each controller to turn it on."
+    } else {
+        "The controllers were turned off, so the rules count for them: press PS on each to turn it on again."
+    }
 }
 
 /// SteamVR's chaperone file without a room drawn in Room Setup in the saved-room universe (5022): Some(new text),
@@ -1576,6 +1600,42 @@ mod compile_tests {
             }
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// After new udev rules only the Sense controllers that are on are disconnected; by hand when that doesn't work.
+    #[test]
+    fn controllers_turned_off_for_new_rules() {
+        use std::cell::RefCell;
+        let run = |on: &[&str], works: bool| {
+            let on = RefCell::new(on.iter().map(|m| m.to_string()).collect::<Vec<_>>());
+            let asked = RefCell::new(vec![]);
+            let left = turn_controllers_off(
+                &|a: &[&str]| {
+                    Some(match a {
+                        ["devices"] => "Device AA:01 PlayStation VR2 Sense Controller (L)\nDevice AA:02 PlayStation VR2 Sense Controller (R)\nDevice AA:03 My Headphones\n".into(),
+                        ["info", m] => format!("Device {m}\n\tConnected: {}\n", if on.borrow().iter().any(|o| o == m) { "yes" } else { "no" }),
+                        ["disconnect", m] => {
+                            asked.borrow_mut().push(m.to_string());
+                            if works {
+                                on.borrow_mut().retain(|o| o != m);
+                            }
+                            String::new()
+                        }
+                        other => panic!("{other:?}"),
+                    })
+                },
+                Duration::ZERO,
+            );
+            (asked.into_inner(), left)
+        };
+        let (asked, left) = run(&["AA:01", "AA:02", "AA:03"], true);
+        assert_eq!(asked, ["AA:01", "AA:02"], "not the headphones");
+        assert!(left.starts_with("The controllers were turned off"));
+        assert_eq!(run(&["AA:02", "AA:03"], true).0, ["AA:02"]);
+        let (asked, left) = run(&["AA:03"], true);
+        assert!(asked.is_empty() && left.starts_with("Press PS"));
+        assert!(run(&["AA:01"], false).1.contains("turn Bluetooth off and on"));
+        assert!(turn_controllers_off(&|_| None, Duration::ZERO).contains("turn Bluetooth off and on"));
     }
 
     /// Register replaces Sony's PS VR2 driver with ours and keeps the others; Unregister removes only ours. Run in a
@@ -2547,6 +2607,8 @@ struct DepsState {
     /// What's running, shown beside the spinner ("Installing dependencies...").
     busy: String,
     lines: Vec<String>,
+    /// After new udev rules: what's left to do with the controllers.
+    controllers: Option<&'static str>,
     /// Ok(what was done) or Err(why)
     result: Option<Result<String, String>>,
 }
@@ -3876,7 +3938,7 @@ impl Launcher {
             Some(0) => Ok(if st.lines.iter().any(|l| l.contains("everything is installed")) {
                 "Everything needed is already installed.".to_string()
             } else {
-                "Dependencies installed.".to_string()
+                format!("Dependencies installed. {}", st.controllers.unwrap_or_default()).trim_end().to_string()
             }),
             // pkexec: 126 = the password dialog was dismissed, 127 = not authorized
             Some(126) | Some(127) => Err("Not installed: the password wasn't given.".to_string()),
@@ -3885,8 +3947,8 @@ impl Launcher {
     }
 
     /// Set XR Hardware Rules: our copy of the xr-hardware udev rules (built into this app) as
-    /// /etc/udev/rules.d/70-xrhardware.rules, always, then udev reloads its rules and applies them to the devices already
-    /// connected. Install dependencies skips the rules when the file is already the same, and then didn't reload either:
+    /// /etc/udev/rules.d/70-xrhardware.rules, always, then udev reloads its rules and the controllers that are on are turned
+    /// off, so they connect with them. Install dependencies skips the rules when the file is already the same, and then didn't reload either:
     /// a user's controllers (2026-12-06) stayed unusable with "[ok] udev rules" until the rules were installed again.
     fn start_set_udev_rules(&mut self) {
         let rules = config_dir().join("udev").join("70-xrhardware.rules");
@@ -3897,7 +3959,7 @@ impl Launcher {
         let script = format!(
             "set -e; mkdir -p /etc/udev/rules.d; install -m 644 '{}' /etc/udev/rules.d/70-xrhardware.rules; \
              echo 'udev rules installed: /etc/udev/rules.d/70-xrhardware.rules'; udevadm control --reload-rules; \
-             udevadm trigger; echo 'udev reloaded and applied: turn the controllers off and on if they were on'",
+             udevadm trigger; echo 'udev reloaded'",
             rules.display()
         );
         if Command::new("pkexec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
@@ -3908,7 +3970,7 @@ impl Launcher {
             return;
         }
         run_as_root(self.deps.clone(), "Setting the XR hardware rules...", vec!["sh".into(), "-c".into(), script], None, |st, code| match code {
-            Some(0) => Ok("XR hardware rules set: turn the controllers off and on if they were on.".to_string()),
+            Some(0) => Ok(format!("XR hardware rules set. {}", st.controllers.unwrap_or_default()).trim_end().to_string()),
             Some(126) | Some(127) => Err("Not set: the password wasn't given.".to_string()),
             _ => Err(st.lines.last().cloned().unwrap_or_else(|| "Setting the XR hardware rules failed: see the output.".into())),
         });
@@ -4036,7 +4098,7 @@ impl Launcher {
                 }
                 if ui
                     .add_enabled(!running && !deps_running, egui::Button::new("Set XR Hardware Rules"))
-                    .on_hover_text("Installs our udev rules for the PS VR2 and the Sense controllers (/etc/udev/rules.d/70-xrhardware.rules) again, then reloads udev and applies them to the devices already connected. For controllers that connect but aren't found. Asks for your password.")
+                    .on_hover_text("Installs our udev rules for the PS VR2 and the Sense controllers (/etc/udev/rules.d/70-xrhardware.rules) again and turns off the Sense controllers that are on, because the rules only count from when they connect: press PS on each to turn it on again. For controllers that connect but aren't found. Asks for your password.")
                     .clicked()
                 {
                     self.start_set_udev_rules();
@@ -4496,6 +4558,11 @@ fn run_as_root(
         }
         let _ = err_thread.join();
         let mut code = child.wait().ok().and_then(|s| s.code());
+        // New udev rules (both scripts say so). Not under the lock: the window reads the state as it draws.
+        if state.lock().unwrap().lines.iter().any(|l| l.contains("udev rules installed")) && bt_adapter(Path::new("/sys/class/bluetooth")) {
+            let left = turn_controllers_off(&bluetoothctl, Duration::from_secs(5));
+            state.lock().unwrap().controllers = Some(left);
+        }
         // Then, if that worked, a step as you (not root), its output below the first's: recolor's packages.
         if let (Some(0), Some(then)) = (code, then) {
             let out = Command::new(&then[0]).args(&then[1..]).stdin(Stdio::null()).output();
