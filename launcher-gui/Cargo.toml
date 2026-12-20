@@ -2,8 +2,14 @@
 name = "psvr2-driverkit"
 version = "0.1.0"
 edition = "2021"
+# build-driver.sh reads it: with an older Rust it builds old-rust/Cargo.toml instead.
+rust-version = "1.92"
 description = "PSVR2-DriverKit: launcher for the PS VR2 Monado build: SteamVR, monado-service, OpenXR apps, settings"
 license = "BSL-1.0"
+
+[features]
+# For old-rust/Cargo.toml.
+old-egui = []
 
 [[bin]]
 name = "PSVR2-DriverKit"

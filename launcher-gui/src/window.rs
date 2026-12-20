@@ -36,6 +36,10 @@ pub fn run(events: &mut Option<EventLoop<UserEvent>>, options: eframe::NativeOpt
     };
     let window = eframe::create_native("PSVR2-DriverKit", options, create, events);
     events.run_app_on_demand(&mut Before { window, link: link.clone(), keys: ModifiersState::empty() })?;
+    // eframe 0.32 lets go of the window only now, and Wayland hears of that in the next round of events: without one the
+    // closed window stays on the screen while DriverKit runs in the tray.
+    #[cfg(feature = "old-egui")]
+    events.run_app_on_demand(&mut OneRound)?;
     if !link.borrow().closed {
         return Err(eframe::Error::AppCreation("The window ended by the error above.".into()));
     }
@@ -55,6 +59,17 @@ impl log::Log for Errors {
         }
     }
     fn flush(&self) {}
+}
+
+#[cfg(feature = "old-egui")]
+struct OneRound;
+
+#[cfg(feature = "old-egui")]
+impl ApplicationHandler<UserEvent> for OneRound {
+    fn resumed(&mut self, l: &ActiveEventLoop) {
+        l.exit();
+    }
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
 }
 
 struct Before<'a> {

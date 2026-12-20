@@ -23,6 +23,28 @@ pub const LIT: Color32 = Color32::from_rgb(0x5A, 0xB8, 0xFF); // connected: the 
 pub const HEALTHY: Color32 = Color32::from_rgb(0x3D, 0xDC, 0x84); // a connected controller's dot
 pub const FAULT: Color32 = Color32::from_rgb(0xFF, 0x7A, 0x7A); // errors
 
+/// One frame of a window without a screen, for tests.
+#[cfg(test)]
+pub fn run_ui(ctx: &egui::Context, input: egui::RawInput, draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+    #[cfg(not(feature = "old-egui"))]
+    return ctx.run_ui(input, draw);
+    #[cfg(feature = "old-egui")]
+    {
+        let mut draw = draw;
+        ctx.run(input, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, &mut draw);
+        })
+    }
+}
+
+/// All of the window.
+pub fn window_rect(ctx: &egui::Context) -> egui::Rect {
+    #[cfg(not(feature = "old-egui"))]
+    return ctx.content_rect();
+    #[cfg(feature = "old-egui")]
+    return ctx.screen_rect();
+}
+
 /// The first font file fontconfig resolves for one of these families (it falls back to any font, so the resolved
 /// family has to match).
 fn font_file(families: &[&str]) -> Option<Vec<u8>> {
@@ -118,7 +140,7 @@ pub fn install(ctx: &egui::Context) {
 
 /// The window's background: the picture's navy-to-blue gradient with the glow behind the headset.
 pub fn paint_background(ui: &egui::Ui) {
-    let rect = ui.ctx().content_rect();
+    let rect = window_rect(ui.ctx());
     let p = ui.ctx().layer_painter(egui::LayerId::background());
     let mut mesh = egui::Mesh::default();
     let mid = rect.top() + rect.height() * 0.45;

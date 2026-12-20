@@ -1,0 +1,41 @@
+# The same app for Rust 1.85 to 1.91 (Debian 13, for one): an older window library and what goes with it. build-driver.sh
+# picks this when the installed Rust is older than ../Cargo.toml's. The source is the same; old-egui switches the few
+# places where the window library differs.
+[package]
+name = "psvr2-driverkit"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "PSVR2-DriverKit: launcher for the PS VR2 Monado build: SteamVR, monado-service, OpenXR apps, settings"
+license = "BSL-1.0"
+
+[features]
+default = ["old-egui"]
+old-egui = []
+
+[[bin]]
+name = "PSVR2-DriverKit"
+path = "../src/main.rs"
+
+[dependencies]
+# As 0.34 has it by default (0.32 draws with OpenGL).
+eframe = { version = "0.32", default-features = false, features = ["accesskit", "default_fonts", "wayland", "x11", "wgpu"] }
+# Its graphics backends, which 0.34 turns on by itself: without one there is no window.
+wgpu = { version = "25", default-features = false, features = ["vulkan", "gles"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+json5 = "0.4"
+rfd = "0.15"
+png = "0.18"
+libc = "0.2"
+log = "0.4"
+raw-window-handle = "0.6"
+# The title bar with its text, which 0.34 turns on by itself.
+winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
+wayland-client = { version = "0.31", features = ["system"] }
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
+
+[profile.release]
+opt-level = 2
+
+[workspace]

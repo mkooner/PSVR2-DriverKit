@@ -7,8 +7,9 @@
 //! of a program's: one made while the program has no focus puts the one before it off the list for good. So this one takes
 //! both jobs, and main.rs asks it first when something is pasted.
 
+use std::fs::File;
 use std::io::Read;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -39,7 +40,7 @@ pub struct Drops {
     shared: Arc<Mutex<Shared>>,
     focused: bool,
     /// Closed to end the thread.
-    stop: Option<std::io::PipeWriter>,
+    stop: Option<File>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -85,7 +86,7 @@ impl Drops {
         let device = manager.get_data_device(&seat, &q, ());
         let shared = Arc::new(Mutex::new(Shared::default()));
         let mut state = State { shared: shared.clone(), wake: Arc::new(wake), offers: Vec::new(), over: None };
-        let (stopped, stop) = std::io::pipe().ok()?;
+        let (stopped, stop) = pipe().ok()?;
         let c = conn.clone();
         let thread = thread::Builder::new().name("dropped files".into()).spawn(move || listen(&c, &mut queue, &mut state, &stopped)).ok()?;
         Some(Drops { conn, queue: q, seat, manager, device, shared, focused: true, stop: Some(stop), thread: Some(thread) })
@@ -107,7 +108,7 @@ impl Drops {
 
     /// The copied text, to paste. None if this has none to give: the window library may.
     pub fn paste(&self) -> Option<String> {
-        let (read, write) = std::io::pipe().ok()?;
+        let (read, write) = pipe().ok()?;
         {
             let s = self.shared.lock().unwrap();
             let (offer, kind) = s.copied.as_ref()?;
@@ -135,7 +136,7 @@ impl Drop for Drops {
 
 /// The thread: waits for the compositor beside the window's own event loop (libwayland lets each take its queue's events),
 /// until @p stopped closes.
-fn listen(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State, stopped: &std::io::PipeReader) {
+fn listen(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State, stopped: &File) {
     loop {
         if queue.dispatch_pending(state).is_err() || conn.flush().is_err() {
             return;
@@ -153,8 +154,20 @@ fn listen(conn: &Connection, queue: &mut EventQueue<State>, state: &mut State, s
     }
 }
 
+/// A pipe, to read from and to write to (std::io::pipe needs Rust 1.87).
+fn pipe() -> std::io::Result<(File, File)> {
+    let mut fds = [0; 2];
+    // SAFETY: room for both ends, which are ours alone from here on.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok((File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])))
+    }
+}
+
 /// All that comes out of @p pipe, as text. None if its other end doesn't finish in @p time.
-fn read_for(mut pipe: std::io::PipeReader, time: Duration) -> Option<String> {
+fn read_for(mut pipe: File, time: Duration) -> Option<String> {
     let (end, mut all, mut part) = (Instant::now() + time, Vec::new(), [0; 4096]);
     loop {
         let left = end.saturating_duration_since(Instant::now()).as_millis() as i32;
@@ -207,7 +220,7 @@ impl Dispatch<WlDataDevice, ()> for State {
             wl_data_device::Event::Drop => {
                 let Some(offer) = state.set_over(None) else { return };
                 state.offers.retain(|(o, _)| *o != offer);
-                let Ok((read, write)) = std::io::pipe() else {
+                let Ok((read, write)) = pipe() else {
                     offer.destroy();
                     return;
                 };
@@ -297,13 +310,13 @@ mod tests {
     #[test]
     fn pasted_text_is_read_whole_or_not_at_all() {
         use std::io::Write;
-        let (r, mut w) = std::io::pipe().unwrap();
+        let (r, mut w) = pipe().unwrap();
         let long = "a line\r\n".repeat(20_000); // more than a pipe holds
         let t = thread::spawn(move || w.write_all(long.as_bytes()).unwrap());
         assert_eq!(read_for(r, Duration::from_secs(10)), Some("a line\n".repeat(20_000)));
         t.join().unwrap();
         // A program that never finishes doesn't stop the window.
-        let (r, mut w) = std::io::pipe().unwrap();
+        let (r, mut w) = pipe().unwrap();
         w.write_all(b"half").unwrap();
         assert_eq!(read_for(r, Duration::from_millis(30)), None);
     }

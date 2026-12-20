@@ -103,6 +103,15 @@ ARCH_RC=(curl)
 DEB_RC=(curl ca-certificates)
 FED_RC=(curl)
 
+# Someone with rustup has Rust from there: the distribution's cargo would be older, and Debian's and Ubuntu's takes rustup
+# off again. Run as root here, so it's the home of whoever asked.
+OWNER="$(id -un "${PKEXEC_UID:-${SUDO_UID:-$(id -u)}}" 2>/dev/null || true)"
+OWNER_HOME="$(getent passwd "$OWNER" 2>/dev/null | cut -d: -f6)"
+if [ -x "${OWNER_HOME:-$HOME}/.cargo/bin/rustup" ] || command -v rustup >/dev/null; then
+	for i in "${!DEB_BASE[@]}"; do [ "${DEB_BASE[$i]}" = cargo ] && unset "DEB_BASE[$i]"; done
+	for i in "${!FED_BASE[@]}"; do [ "${FED_BASE[$i]}" = cargo ] && unset "FED_BASE[$i]"; done
+fi
+
 if command -v pacman >/dev/null; then
 	FAMILY="Arch based"
 	PKGS=("${ARCH_BASE[@]}")
