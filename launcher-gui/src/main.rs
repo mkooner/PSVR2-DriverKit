@@ -15,6 +15,10 @@ mod wayvr_bindings;
 mod wayvr_watch;
 
 use eframe::egui;
+#[cfg(not(feature = "old-egui"))]
+use eframe::egui::Panel;
+#[cfg(feature = "old-egui")]
+use eframe::egui::TopBottomPanel as Panel;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -1329,7 +1333,7 @@ mod compile_tests {
                 ..Default::default()
             };
             let mut out = None;
-            let _ = ctx.run_ui(input, |ui| out = Some(mode_controls(ui, hz, scale)));
+            let _ = theme::run_ui(&ctx, input, |ui| out = Some(mode_controls(ui, hz, scale)));
             out.unwrap()
         };
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -1475,12 +1479,16 @@ mod compile_tests {
         let t = std::env::temp_dir().join(format!("driverkit-reload-{}", std::process::id()));
         fs::create_dir_all(t.join("kit")).unwrap();
         let dest = t.display().to_string();
-        assert_eq!(reload_target(&None), None);
-        assert_eq!(reload_target(&Some(Err("no".into()))), None);
-        assert_eq!(reload_target(&Some(Ok(dest.clone()))), None); // no DriverKit there
+        assert_eq!(reload_target(&None, &[]), None);
+        assert_eq!(reload_target(&Some(Err("no".into())), &[]), None);
+        assert_eq!(reload_target(&Some(Ok(dest.clone())), &[]), None); // no DriverKit there
         let app = t.join("kit").join("PSVR2-DriverKit");
         fs::write(&app, "").unwrap();
-        assert_eq!(reload_target(&Some(Ok(dest))), Some(app));
+        assert_eq!(reload_target(&Some(Ok(dest.clone())), &[]), Some(app));
+        // The one there is from before: nothing to start again.
+        let lines = ["DONE kit: /k", "WARNING: the DriverKit app wasn't updated: Rust 1.75 is too old, it needs 1.85 or newer"].map(String::from);
+        assert_eq!(app_not_updated(&lines).as_deref(), Some("Rust 1.75 is too old, it needs 1.85 or newer"));
+        assert_eq!(reload_target(&Some(Ok(dest)), &lines), None);
         assert!(!BuildState::default().reload_asked); // a new compile asks again
         let e = replace_with(&t.join("not there"));
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound); // and it goes on
@@ -2109,7 +2117,7 @@ impl Launcher {
         let mut b = self.build.lock().unwrap();
         if !b.running && b.result.is_some() && !b.reload_asked {
             b.reload_asked = true;
-            self.reload_ask = reload_target(&b.result);
+            self.reload_ask = reload_target(&b.result, &b.lines);
         }
     }
 
@@ -2798,8 +2806,16 @@ struct BuildState {
     reload_asked: bool,
 }
 
+/// Why a compile that worked left the DriverKit app as it was (build-driver.sh's last line: Rust too old, for one).
+fn app_not_updated(lines: &[String]) -> Option<String> {
+    lines.iter().rev().find_map(|l| l.strip_prefix("WARNING: the DriverKit app wasn't updated: ")).map(str::to_string)
+}
+
 /// The DriverKit a compile that worked has put in its kit.
-fn reload_target(result: &Option<Result<String, String>>) -> Option<PathBuf> {
+fn reload_target(result: &Option<Result<String, String>>, lines: &[String]) -> Option<PathBuf> {
+    if app_not_updated(lines).is_some() {
+        return None;
+    }
     let dest = result.as_ref()?.as_ref().ok()?;
     let app = Path::new(dest).join("kit").join("PSVR2-DriverKit");
     app.is_file().then_some(app)
@@ -3231,7 +3247,19 @@ impl eframe::App for Window {
         input.events.extend(self.link.borrow_mut().pasted.drain(..).filter(|t| !t.is_empty()).map(egui::Event::Paste));
     }
 
+    #[cfg(not(feature = "old-egui"))]
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.draw(ui, frame);
+    }
+
+    #[cfg(feature = "old-egui")]
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| self.draw(ui, frame));
+    }
+}
+
+impl Window {
+    fn draw(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let mut app = self.app.borrow_mut();
         {
@@ -3334,7 +3362,7 @@ impl Launcher {
                 self.headset_prompt = false;
             }
         }
-        egui::Panel::top("header")
+        Panel::top("header")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(20, 16)))
             .show_inside(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -3366,7 +3394,7 @@ impl Launcher {
                     }
                 });
             });
-        egui::Panel::bottom("message")
+        Panel::bottom("message")
             .frame(egui::Frame::new().fill(egui::Color32::from_rgba_premultiplied(0x02, 0x05, 0x28, 0xC0)).inner_margin(egui::Margin::symmetric(20, 8)))
             .show_inside(ui, |ui| {
                 let text = if self.message.is_empty() { "Ready." } else { self.message.as_str() };
@@ -3829,7 +3857,8 @@ impl Launcher {
         let log = Path::new(&dest).join("compile-output.log");
         self.message = format!("Compiling into {dest} (log {})", log.display());
         thread::spawn(move || {
-            let mut out = fs::File::create(&log).ok();
+            // All that is shown, errors too.
+            let out = Arc::new(Mutex::new(fs::File::create(&log).ok()));
             let mut cmd = Command::new("bash");
             cmd.arg(&script).args(["--dest", &dest]);
             cmd.arg(if hand_tracking { "--hand-tracking" } else { "--no-hand-tracking" });
@@ -3849,16 +3878,23 @@ impl Launcher {
                 Err(e) => {
                     let mut st = state.lock().unwrap();
                     st.running = false;
-                    st.result = Some(Err(format!("couldn't run {}: {e}", script.display())));
+                    let why = format!("couldn't run {}: {e}", script.display());
+                    if let Some(f) = out.lock().unwrap().as_mut() {
+                        let _ = writeln!(f, "ERROR: {why}");
+                    }
+                    st.result = Some(Err(why));
                     return;
                 }
             };
             let stderr = child.stderr.take();
-            let st2 = state.clone();
+            let (st2, out2) = (state.clone(), out.clone());
             let err_thread = thread::spawn(move || {
                 use std::io::BufRead;
                 if let Some(e) = stderr {
                     for line in std::io::BufReader::new(e).lines().map_while(Result::ok) {
+                        if let Some(f) = out2.lock().unwrap().as_mut() {
+                            let _ = writeln!(f, "{line}");
+                        }
                         st2.lock().unwrap().lines.push(line);
                     }
                 }
@@ -3867,7 +3903,7 @@ impl Launcher {
                 use std::io::BufRead;
                 let stdout = child.stdout.take().expect("piped stdout");
                 for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if let Some(f) = out.as_mut() {
+                    if let Some(f) = out.lock().unwrap().as_mut() {
                         let _ = writeln!(f, "{line}");
                     }
                     let mut st = state.lock().unwrap();
@@ -4186,7 +4222,10 @@ impl Launcher {
                             let _ = save_config(&self.cfg);
                             self.message = format!("Compiled into {dest}. SteamVR and monado-service now start from there.");
                         }
-                        ui.colored_label(theme::LIT, format!("Installed in {dest}. The new app is {}/PSVR2-DriverKit.", kit.display()));
+                        match app_not_updated(&tail) {
+                            None => ui.colored_label(theme::LIT, format!("Installed in {dest}. The new app is {}/PSVR2-DriverKit.", kit.display())),
+                            Some(why) => ui.colored_label(theme::LIT, format!("The driver is installed in {dest}. Warning: the DriverKit app wasn't updated, {why}. See below.")),
+                        };
                     }
                     Err(e) => {
                         ui.colored_label(theme::FAULT, e);

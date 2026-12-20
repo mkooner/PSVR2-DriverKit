@@ -63,6 +63,11 @@ DEST="$(cd "$DEST" && pwd)"
 REPO="$DEST/source"
 SRC="$REPO/monado"
 HERE="$REPO"
+# From a terminal the output goes into the same log as DriverKit's Compile Driver writes.
+if [ -t 1 ] && [ -z "${PSVR2_DK_LOGGED:-}" ]; then
+	PSVR2_DK_LOGGED=1 bash "$0" "${ORIG_ARGS[@]}" 2>&1 | tee "$DEST/compile-output.log"
+	exit "${PIPESTATUS[0]}"
+fi
 BUILD="$DEST/build"
 KIT="$DEST/kit"
 CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/PSVR2-DriverKit"
@@ -96,7 +101,7 @@ echo "  install: $DEST"
 echo "  hand tracking: $([ "$HAND_TRACKING" = 1 ] && echo "yes" || echo no)"
 echo "  recolor: $([ "$RECOLOR" = 1 ] && echo "yes (experimental)" || echo no)"
 
-TOOLS=(git cmake ninja python3 g++ cargo)
+TOOLS=(git cmake ninja python3 g++)
 if [ "$HAND_TRACKING" = 1 ] && ! { command -v curl && command -v sha256sum; } >/dev/null; then
 	echo "NOTE: curl or sha256sum isn't installed (Install dependencies adds them): building without hand tracking"
 	HAND_TRACKING=0
@@ -161,6 +166,63 @@ if [ -z "$REPO_REF" ] && [ -z "${PSVR2_DK_HANDED_OVER:-}" ] && [ -f "$REPO/build
 	done
 	PSVR2_DK_HANDED_OVER=1 exec bash "$REPO/build-driver.sh" "${HANDOVER_ARGS[@]}" --dest "$DEST"
 fi
+
+# Rust only builds the DriverKit app; the driver and Monado don't use it. The app builds with the current packages
+# (launcher-gui) from the Rust version its Cargo.toml names, and with older ones (launcher-gui/old-rust) from the one named
+# there. With anything older, or without Rust, the driver is still compiled and installed: only the app stays as it is, and
+# the end says so (APP_NOTE, APP_HOW).
+APP_NOTE=""
+APP_HOW=()
+version_of() { "$1" --version 2>/dev/null | sed -nE 's/^cargo ([0-9]+\.[0-9]+).*/\1/p' || true; }
+at_least() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; } # $1 >= $2
+needs_rust() { sed -nE 's/^rust-version = "([0-9.]+)"/\1/p' "$1" 2>/dev/null || true; }
+choose_rust() {
+	local new old c v
+	APP_DIR="$REPO/launcher-gui"
+	[ -f "$APP_DIR/Cargo.toml" ] || return 0
+	new="$(needs_rust "$APP_DIR/Cargo.toml")"
+	# Releases up to v0.5 don't say
+	[ -z "$new" ] && grep -A1 '^name = "eframe"' "$APP_DIR/Cargo.lock" 2>/dev/null | grep -q '"0\.34\.' && new=1.92
+	[ -n "$new" ] || return 0
+	old="$(needs_rust "$APP_DIR/old-rust/Cargo.toml")"
+	RUST_CARGO="$(command -v cargo || true)"
+	RUST_HAS="$([ -z "$RUST_CARGO" ] || version_of "$RUST_CARGO")"
+	if ! at_least "${RUST_HAS:-0}" "$new"; then
+		# A newer one beside it: rustup's (not in PATH before the next login), or Ubuntu's cargo-1.xx packages.
+		for c in "${CARGO_HOME:-$HOME/.cargo}/bin/cargo" /usr/lib/rust-*/bin/cargo; do
+			[ -x "$c" ] || continue
+			v="$(version_of "$c")"
+			[ -n "$v" ] && ! at_least "${RUST_HAS:-0}" "$v" && RUST_CARGO="$c" RUST_HAS="$v"
+		done
+	fi
+	if at_least "${RUST_HAS:-0}" "$new"; then
+		echo "  Rust $RUST_HAS"
+	elif [ -n "$old" ] && at_least "${RUST_HAS:-0}" "$old"; then
+		APP_DIR="$APP_DIR/old-rust"
+		echo "  Rust $RUST_HAS: building DriverKit with older packages (the current ones need Rust $new)"
+	else
+		c="$(command -v rustup || echo "${CARGO_HOME:-$HOME/.cargo}/bin/rustup")"
+		if [ -x "$c" ]; then
+			APP_HOW=("$c update stable" "$c default stable")
+		elif command -v apt-get >/dev/null && apt-cache show rustup >/dev/null 2>&1; then
+			APP_HOW=("sudo apt install rustup" "rustup default stable")
+		elif command -v pacman >/dev/null; then
+			APP_HOW=("sudo pacman -Syu --needed rust")
+		else
+			APP_HOW=("curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh")
+		fi
+		if [ -n "$RUST_HAS" ]; then
+			APP_NOTE="Rust $RUST_HAS is too old, it needs ${old:-$new} or newer"
+		else
+			APP_NOTE="Rust isn't installed or set up, it needs ${old:-$new} or newer"
+		fi
+		echo "WARNING: $APP_NOTE: compiling the driver, which doesn't use Rust, without updating the DriverKit app"
+		return 0
+	fi
+	# cargo takes the rustc it finds in PATH
+	[ "$RUST_CARGO" = "$(command -v cargo)" ] || PATH="$(dirname "$RUST_CARGO"):$PATH"
+}
+choose_rust
 
 echo "STEP 2/5 configure"
 # Only the PS VR2 drivers (headset, Sense controllers) plus the simulated ones the tests use; OpenCV, GStreamer, onnx,
@@ -365,10 +427,16 @@ for t in vrlaunch vrprobe vrframetiming vrposelog vrhandlog vrposeprobe vrdispla
 		echo "  note: tools/$t not built (see $KIT/tools/$t.build.log)"
 	fi
 done
-if [ -f "$REPO/launcher-gui/Cargo.toml" ]; then
-	CARGO_TARGET_DIR="$DEST/cargo-target" cargo build --release --manifest-path "$REPO/launcher-gui/Cargo.toml" \
-		>"$DEST/driverkit-build.log" 2>&1 || { tail -20 "$DEST/driverkit-build.log"; echo "ERROR: DriverKit didn't build (log: $DEST/driverkit-build.log)"; exit 1; }
-	cp -f "$DEST/cargo-target/release/PSVR2-DriverKit" "$KIT/"
+if [ -f "$REPO/launcher-gui/Cargo.toml" ] && [ -z "$APP_NOTE" ]; then
+	if CARGO_TARGET_DIR="$DEST/cargo-target" cargo build --release --manifest-path "${APP_DIR:-$REPO/launcher-gui}/Cargo.toml" \
+		>"$DEST/driverkit-build.log" 2>&1; then
+		# Not over the one that may be running
+		cp -f "$DEST/cargo-target/release/PSVR2-DriverKit" "$KIT/PSVR2-DriverKit.new"
+		mv -f "$KIT/PSVR2-DriverKit.new" "$KIT/PSVR2-DriverKit"
+	else
+		tail -20 "$DEST/driverkit-build.log"
+		APP_NOTE="it didn't build, see $DEST/driverkit-build.log"
+	fi
 fi
 
 if [ "$HAND_TRACKING" = 1 ]; then
@@ -462,3 +530,13 @@ echo "DONE plugin: $PLUGIN"
 echo "DONE monado-service: $BUILD/src/xrt/targets/service/monado-service"
 echo "DONE OpenXR runtime: $BUILD/openxr_monado-dev.json"
 echo "DONE kit: $KIT"
+if [ -n "$APP_NOTE" ]; then
+	echo
+	echo "The driver is compiled and installed. You can go on using the DriverKit app you have."
+	if [ ${#APP_HOW[@]} -gt 0 ]; then
+		echo "To update the app too, run this in a terminal, then press Compile Driver again:"
+		printf '    %s\n' "${APP_HOW[@]}"
+	fi
+	echo "This is also in $DEST/compile-output.log"
+	echo "WARNING: the DriverKit app wasn't updated: $APP_NOTE"
+fi

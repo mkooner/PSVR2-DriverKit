@@ -207,7 +207,7 @@ impl Dialog {
     /// Draws it over the window. @p over: files are being dragged over it; @p picking: the file dialog is open.
     pub fn ui(&mut self, ctx: &egui::Context, over: bool, picking: bool) -> Action {
         let mut action = Action::None;
-        let screen = ctx.content_rect();
+        let screen = crate::theme::window_rect(ctx);
         const MARGIN: f32 = 20.0;
         #[cfg(test)]
         {
@@ -489,7 +489,7 @@ mod tests {
             t += 0.1;
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), time: Some(t), events, ..Default::default() };
             let mut out = Action::None;
-            let _ = ctx.run_ui(input, |ui| out = dialog.ui(ui.ctx(), false, false));
+            let _ = crate::theme::run_ui(&ctx, input, |ui| out = dialog.ui(ui.ctx(), false, false));
             out
         };
         let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
