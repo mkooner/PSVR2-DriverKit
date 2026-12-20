@@ -9,6 +9,7 @@
 
 #include "util/u_startup_log.h"
 #include "ovrn_backend.hpp"
+#include "ovrn_brightness.hpp"
 #include "ovrn_controller.hpp"
 #include "ovrn_driver_log.hpp"
 #include "ovrn_hand.hpp"
@@ -90,6 +91,7 @@ public:
 			Cleanup();
 			return vr::VRInitError_Driver_Failed;
 		}
+		readBrightness(now_ns()); // the brightness last chosen in SteamVR, from the start
 		for (Hand hand : {Hand::Left, Hand::Right}) {
 			if (m_backend->hasController(hand)) {
 				addController(hand);
@@ -229,7 +231,14 @@ public:
 		if (m_hmd && now >= m_constructNextNs) {
 			readConstructRoomView(now);
 		}
+		if (now >= m_brightnessNextNs) {
+			readBrightness(now);
+		}
 		while (vr::VRServerDriverHost()->PollNextEvent(&event, sizeof(event))) {
+			if (event.eventType == vr::VREvent_SteamVRSectionSettingChanged) {
+				readBrightness(now); // the brightness slider is steamvr/analogGain
+				continue;
+			}
 			if (event.eventType == vr::VREvent_CameraSettingsHaveChanged) {
 				if (m_hmd) {
 					readConstructRoomView(now);
@@ -638,6 +647,34 @@ private:
 
 	int64_t m_constructNextNs = 0;
 	std::string m_constructLogged;
+
+	/*!
+	 * SteamVR's brightness slider (steamvr/analogGain, ovrn_brightness.hpp) on the headset (RunFrame thread): read
+	 * at the start, on VREvent_SteamVRSectionSettingChanged, and every 2 s in case that event isn't sent; sent to
+	 * the headset only when it changed (a USB command).
+	 */
+	void
+	readBrightness(int64_t now)
+	{
+		m_brightnessNextNs = now + 2000000000;
+		vr::EVRSettingsError err = vr::VRSettingsError_None;
+		const float gain = vr::VRSettings()->GetFloat(vr::k_pch_SteamVR_Section, "analogGain", &err);
+		// Not set in this SteamVR: leave the headset as it started.
+		if (err != vr::VRSettingsError_None) {
+			return;
+		}
+		const float brightness = brightness_from_analog_gain(gain);
+		if (brightness == m_brightness) {
+			return;
+		}
+		const bool ok = m_backend->setDisplayBrightness(brightness);
+		log("ovrn: SteamVR brightness %.2f -> headset brightness %.2f (step %d of %d)%s\n", gain, brightness,
+		    headset_brightness_step(brightness), kHeadsetBrightnessSteps, ok ? "" : ": couldn't set it");
+		m_brightness = brightness; // tried once per value, so a headset that refuses isn't asked every 2 s
+	}
+
+	int64_t m_brightnessNextNs = 0;
+	float m_brightness = -1.0f; //!< last brightness sent (-1: none yet)
 
 	std::unique_ptr<Hmd> m_hmd;
 	std::vector<std::unique_ptr<Controller>> m_controllers; //!< owned; added on the Init / RunFrame thread
