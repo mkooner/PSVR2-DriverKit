@@ -13,8 +13,10 @@ says which files to attach, for SteamVR, Monado and Compile Driver.
 
 ## The controllers aren't found
 
-- **udev rules missing:** the pre-flight list says `no udev rules for the PS VR2 and Sense controllers`. Run
-  **Install dependencies** (Compile Driver tab) or `./install-deps.sh`, then turn the controllers off and on.
+- **udev rules missing:** the pre-flight list says `no udev rules for the PS VR2 and Sense controllers`. Press
+  **Set XR Hardware Rules** (Compile Driver tab), then PS on each controller. The rules only count from when a controller
+  connects, so that button turns off the ones that are on. With `./install-deps.sh` from a terminal, turn Bluetooth off
+  and on yourself.
 - **Not connected:** `paired but not connected: press its PS button`. Press PS on each controller.
 - **Never paired:** hold **Create + PS** until the light flashes, and pair it in your Bluetooth settings.
 - **Tracking takes a few seconds:** hold both controllers in front of the headset. They need about 5 s to start.
