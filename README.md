@@ -131,7 +131,8 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | SteamVR on Linux (native Steam, not Flatpak or Snap) | Supported |
 | Monado / OpenXR | Supported (this repository's fork) |
 | GNOME, KDE Plasma and niri on Wayland | Works |
-| Sway / Hyprland Wayland, X11 | Expected (DRM leasing); untested |
+| X11 | Works (new; not confirmed with a headset yet, [tell us how it goes](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose)) |
+| Sway / Hyprland Wayland | Expected (DRM leasing); untested |
 | Arch-, Debian-, Fedora-based distributions | Automatic package install; used on CachyOS, Fedora and Bazzite |
 | NVIDIA | Works |
 | Intel Arc | Runs; no async reprojection; Room View can crash SteamVR (set Headset cameras to `off`) |

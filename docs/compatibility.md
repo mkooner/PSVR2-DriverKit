@@ -30,7 +30,7 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit> · Doesn't work on your
 | KDE Plasma Wayland | Works |
 | niri | Works |
 | Sway, Hyprland | Expected (DRM leasing); untested |
-| X11 | Expected; untested |
+| X11 | Works (new; not confirmed with a headset yet, [tell us how it goes](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose)) |
 
 See [Wayland](psvr2-wayland.md).
 
