@@ -16,12 +16,12 @@ compositor has to offer DRM leasing; on X11 the X server does.
 | KDE Plasma Wayland, niri | Works |
 | Sway, Hyprland and other compositors with DRM leasing | Expected to work (Valve lists them as supported); untested |
 | Compositors without DRM leasing | SteamVR can't use the headset |
-| X11 | Supported by SteamVR; untested |
+| X11 | Works (new; not confirmed with a headset yet, [tell us how it goes](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose)) |
 
 **On X11** only one thing at a time can have a display, and some desktops turn the headset on as a monitor when it wakes
 up. SteamVR then can't take it ("Failed to acquire xlib display" in `vrcompositor.txt`). Our driver turns the headset
 off as a monitor at that moment, for SteamVR and Monado, and leaves your other monitors alone. What it did is in the log,
-in lines that start with `X11:`. This hasn't been confirmed on a PC with X11 and a PS VR2 yet.
+in lines that start with `X11:`.
 
 Older guidance says GNOME Wayland lacks DRM leasing. Current GNOME has it: a GNOME Shell 51 session leased the
 headset to SteamVR without trouble.
