@@ -29,12 +29,13 @@
     <tr><th scope="row">Eye gaze</th><td><span class="status stable">Stable</span></td><td>For apps that use <code>XR_EXT_eye_gaze_interaction</code>.</td></tr>
     <tr><th scope="row">Hand tracking</th><td><span class="status stable">Works</span></td><td>Needs a driver compiled with hand tracking, which is the default.</td></tr>
     <tr><th scope="row">Passthrough</th><td><span class="status stable">Works</span></td><td>Off by default. Apps that ask for an alpha-blended background get your room behind them. <code>XR_FB_passthrough</code> isn't supported.</td></tr>
+    <tr><th scope="row">Windows OpenXR games (Proton)</th><td><span class="status part">Should work, untested</span></td><td>Start them from Steam while Monado runs, with any Proton. Valve's Proton and proton-cachyos only turn on OpenXR after an OpenVR runtime answers their VR setup, so DriverKit's Proton VR setup answers it while Monado runs. GE-Proton and UMU-Proton don't need it. Tell us how it goes.</td></tr>
   </tbody>
 </table></div>
 
 <h2>SteamVR or Monado?</h2>
-<p>Use <a href="{{root}}steamvr/">SteamVR</a> for games from Steam, for Windows games through Proton, and for Room View. Use
-  Monado for native Linux OpenXR apps and for your desktop in VR without SteamVR running. Only one of them can use the headset
+<p>Use <a href="{{root}}steamvr/">SteamVR</a> for SteamVR (OpenVR) games and for Room View. Use Monado for native Linux
+  OpenXR apps, Windows OpenXR games through Proton, and your desktop in VR, without SteamVR running. Only one of them can use the headset
   at a time, so close one before you start the other.</p>
 
 <h2>When you stop Monado</h2>
