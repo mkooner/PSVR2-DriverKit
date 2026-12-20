@@ -11,7 +11,7 @@ Each page is site/pages/<name>.html: a JSON front matter block in an HTML commen
     <h1>...</h1> ...
 
 Inside pages and the template, {{root}} is the site's root path (for example /PSVR2-DriverKit/), {{repo}} the
-repository URL. Front matter may also have "related" (paths linked at the end of the page) and "faq": true (its h2
+repository URL and {{discord}} the Discord invite. Front matter may also have "related" (paths linked at the end of the page) and "faq": true (its h2
 questions and their answers become FAQPage data). Every h2 gets an id and, on guides, a line in the contents list.
 The build writes each page to <path>index.html, plus 404.html, sitemap.xml, robots.txt, .nojekyll,
 CNAME (when site.json or --cname names a custom domain) and the assets.
@@ -196,7 +196,8 @@ def main():
     for group, hrefs in cfg["footer"]:
         items = "\n".join(f'        <li><a href="{root}{h}">{html.escape(labels[h])}</a></li>' for h in hrefs)
         if group == "Project":
-            items += (f'\n        <li><a href="{cfg["repo"]}">Source code on GitHub</a></li>'
+            items += (f'\n        <li><a href="{cfg["discord"]}">Discord server</a></li>'
+                      f'\n        <li><a href="{cfg["repo"]}">Source code on GitHub</a></li>'
                       f'\n        <li><a href="{cfg["repo"]}/issues/new/choose">Report a problem</a></li>')
         footer.append(f'    <nav aria-label="{group}">\n      <h2>{group}</h2>\n      <ul>\n{items}\n      </ul>\n    </nav>')
     # The social preview (rendered from site/assets/social-preview.svg) doubles as the Open Graph image.
@@ -217,7 +218,7 @@ def main():
             nav.append(f'        <li><a href="{root}{href}"{current}>{html.escape(label)}</a></li>')
         is404 = page["path"] == "404/"
         modified = last_modified([page["source"]])
-        body, headings = add_heading_ids(render(page["body"], {"root": root, "repo": cfg["repo"]}))
+        body, headings = add_heading_ids(render(page["body"], {"root": root, "repo": cfg["repo"], "discord": cfg["discord"]}))
         home_page = page["path"] == ""
         values = {
             "title": html.escape(page["title"]),
@@ -231,6 +232,7 @@ def main():
             "og_image_alt": html.escape(cfg["og_image_alt"]),
             "root": root,
             "repo": cfg["repo"],
+            "discord": cfg["discord"],
             "license_url": cfg["license_url"],
             "license_name": html.escape(cfg["license_name"]),
             "nav": "\n".join(nav),
