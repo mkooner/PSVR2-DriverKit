@@ -15,6 +15,10 @@
 
 #include "util/u_misc.h"
 
+#ifdef VK_USE_PLATFORM_XLIB_XRANDR_EXT
+#include "comp_x11_headset.h"
+#endif
+
 
 static inline struct vk_bundle *
 get_vk(struct comp_target_swapchain *cts)
@@ -316,13 +320,38 @@ comp_window_direct_connect(struct comp_target_swapchain *cts, Display **dpy)
 	return true;
 }
 
+struct take_display
+{
+	struct vk_bundle *vk;
+	Display *dpy;
+	VkDisplayKHR display;
+};
+
+static int
+take_display(void *ptr)
+{
+	struct take_display *t = (struct take_display *)ptr;
+	return t->vk->vkAcquireXlibDisplayEXT(t->vk->physical_device, t->dpy, t->display);
+}
+
+static void
+log_take_display(const char *line)
+{
+	U_LOG_I("%s", line);
+}
+
 VkResult
 comp_window_direct_acquire_xlib_display(struct comp_target_swapchain *cts, Display *dpy, VkDisplayKHR display)
 {
-	struct vk_bundle *vk = get_vk(cts);
+	struct take_display take = {get_vk(cts), dpy, display};
 	VkResult ret;
 
-	ret = vk->vkAcquireXlibDisplayEXT(vk->physical_device, dpy, display);
+	if (cts->base.c->xdev->name == XRT_DEVICE_PSVR2) {
+		// From the desktop too, if it uses the headset as a monitor.
+		ret = (VkResult)x11_headset_take(DisplayString(dpy), take_display, &take, log_take_display);
+	} else {
+		ret = (VkResult)take_display(&take);
+	}
 	if (ret != VK_SUCCESS) {
 		COMP_ERROR(cts->base.c, "vkAcquireXlibDisplayEXT: %s (0x%016" PRIx64 ")", vk_str_result(ret),
 		           (uint64_t)display);

@@ -151,6 +151,7 @@ public:
 		// The backend first (it reads the controllers), then their inputs and the room's universe to SteamVR.
 		const int64_t now = now_ns();
 		m_backend->runFrame(now);
+		mode_order_forward_log(now);
 		// A controller that connected after the start (the backend picks it up in runFrame).
 		for (Hand hand : {Hand::Left, Hand::Right}) {
 			if (m_live[(int)hand] == nullptr && m_backend->hasController(hand)) {
