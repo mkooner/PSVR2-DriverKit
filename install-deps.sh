@@ -67,7 +67,7 @@ install_udev_rules() {
 		udevadm control --reload-rules
 		udevadm trigger
 	fi
-	echo "  udev rules installed: $RULES_FILE (reconnect the controllers, or turn them off and on, if they were on)"
+	echo "  udev rules installed: $RULES_FILE (controllers that are on have to reconnect: DriverKit does that; from a terminal, turn Bluetooth off and on, then press PS on each)"
 }
 
 NAME="your system"

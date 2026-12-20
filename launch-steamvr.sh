@@ -232,8 +232,9 @@ done
 if [ -n "$rules" ]; then
 	echo "  [ok] udev rules for the PS VR2 and Sense controllers: $rules"
 else
-	echo "  [!!] no udev rules for the PS VR2 and Sense controllers: the controllers won't be found. Run DriverKit's"
-	echo "       Install dependencies (Compile Driver tab), or ./install-deps.sh, then turn the controllers off and on"
+	echo "  [!!] no udev rules for the PS VR2 and Sense controllers: the controllers won't be found. Press DriverKit's"
+	echo "       Set XR Hardware Rules (Compile Driver tab); or run ./install-deps.sh and turn Bluetooth off and on."
+	echo "       Then press PS on each controller"
 fi
 # SteamVR's high-priority GPU queue (CAP_SYS_NICE on vrcompositor-launcher, SteamVR's own setup step): without it the
 # compositor has no async reprojection, so a game's missed frames show as the screen dropping to SteamVR's fallback
