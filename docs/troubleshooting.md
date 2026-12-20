@@ -58,6 +58,12 @@ On Intel Arc, SteamVR's compositor can crash while it builds the camera view (a 
   `configure.log`, `compile.log`, `driverkit-build.log` and `compile-output.log` (everything Compile Driver showed),
   whichever exist.
 
+## SteamVR can't connect to the headset's display on X11
+
+SteamVR says it can't connect to the headset display, and `logs/vrcompositor.txt` in Steam's folder has
+`Failed to acquire xlib display`: the desktop uses the headset as a monitor. The driver turns it off there by itself
+(look for `X11:` in the driver's log). If that isn't enough, turn the headset off in your desktop's display settings.
+
 ## A game opens on the desktop instead of the headset
 
 - Start SteamVR **first**, wait for its home, then the game.
