@@ -13,6 +13,10 @@
 
 #include "main/comp_window_direct.h"
 
+#ifdef VK_USE_PLATFORM_WAYLAND_KHR
+#include <wayland-client.h>
+#endif
+
 
 /*
  *
@@ -446,10 +450,32 @@ check_vulkan_caps(struct comp_compositor *c, bool *out_detected)
 	return true;
 }
 
+//! On a Wayland desktop, where the desktop leases out the headset's display (comp_window_direct_wayland.c).
+static bool
+on_wayland(void)
+{
+#ifdef VK_USE_PLATFORM_WAYLAND_KHR
+	struct wl_display *display = wl_display_connect(NULL);
+	if (display != NULL) {
+		wl_display_disconnect(display);
+		return true;
+	}
+#endif
+	return false;
+}
+
 static bool
 detect(const struct comp_target_factory *ctf, struct comp_compositor *c)
 {
 	bool detected = false;
+
+	/*
+	 * NVIDIA lists the PS VR2 on Wayland too, where an X server (Xwayland) doesn't have its display to give, and this
+	 * is asked before the Wayland target gets its turn.
+	 */
+	if (c->xdev->name == XRT_DEVICE_PSVR2 && c->settings.nvidia_display == NULL && on_wayland()) {
+		return false;
+	}
 
 	if (!check_vulkan_caps(c, &detected)) {
 		return false;

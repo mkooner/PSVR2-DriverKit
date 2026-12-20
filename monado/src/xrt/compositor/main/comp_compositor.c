@@ -950,6 +950,16 @@ select_target_factory_by_detecting(struct comp_compositor *c, const struct comp_
 	return true; // Didn't detect a target, but that's ok.
 }
 
+/*!
+ * Whether this target puts the picture on a headset's own display. The others (a window on the desktop, debug images) are
+ * for working without a headset: with a real one it would stay dark while everything seems to run.
+ */
+static bool
+is_headset_display(const struct comp_target_factory *ctf)
+{
+	return strcmp(ctf->identifier, "direct_wayland") == 0 || strcmp(ctf->identifier, "x11_direct") == 0;
+}
+
 static bool
 compositor_init_window_pre_vulkan(struct comp_compositor *c, const struct comp_target_factory *selected_ctf)
 {
@@ -991,6 +1001,11 @@ compositor_init_window_pre_vulkan(struct comp_compositor *c, const struct comp_t
 			continue;
 		}
 
+		// Only its own display for a PS VR2 (the others can still be asked for, see comp_settings.c).
+		if (c->xdev->name == XRT_DEVICE_PSVR2 && !is_headset_display(ctf)) {
+			continue;
+		}
+
 		if (compositor_check_deferred(c, ctf)) {
 			return true;
 		}
@@ -998,6 +1013,13 @@ compositor_init_window_pre_vulkan(struct comp_compositor *c, const struct comp_t
 		if (compositor_try_window(c, ctf)) {
 			return true;
 		}
+	}
+
+	if (c->xdev->name == XRT_DEVICE_PSVR2) {
+		COMP_ERROR(c, "The PS VR2's display wasn't found, or something else uses it. Check that the headset is on and its "
+		              "DisplayPort cable is plugged into the graphics card, that SteamVR is closed, and that your desktop "
+		              "doesn't use the headset as a monitor (display settings).");
+		return false;
 	}
 
 	// Nothing worked, giving up.

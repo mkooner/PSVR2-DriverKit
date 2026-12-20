@@ -29,6 +29,7 @@ extern "C" {
  */
 XRT_MAYBE_UNUSED static const char *NV_DIRECT_ALLOWLIST[] = {
     "Sony SIE  HMD *08",           // PSVR
+    "Sony PS VR2",                 // PS VR2
     "HTC Corporation HTC-VIVE",    // HTC Vive
     "HTC Corporation VIVE Pro",    // HTC Vive Pro
     "Oculus VR Inc. Rift",         // DK1, DK2 and CV1
