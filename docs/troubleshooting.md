@@ -48,10 +48,15 @@ On Intel Arc, SteamVR's compositor can crash while it builds the camera view (a 
 ## Compile Driver fails
 
 - Run **Install dependencies** first. Missing packages are the usual cause.
+- **"the DriverKit app wasn't updated: Rust ... is too old"** is only a warning: the driver is compiled and installed, it
+  doesn't use Rust. The app needs Rust 1.85 or newer, and Linux Mint 22 and Ubuntu 24.04 install 1.75, so you go on using
+  the one you have. To update it too, run the commands shown (on those: `sudo apt install rustup`, then
+  `rustup default stable`) and press Compile Driver again.
 - Hand tracking needs OpenCV and onnxruntime. Without them (Ubuntu 24.04 has no onnxruntime package, for example) the
   driver is built without hand tracking, and Compile Driver's output says so.
 - Include the logs from the install folder (default `~/.local/share/PSVR2-DriverKit/`): `download.log`,
-  `configure.log`, `compile.log` and `driverkit-build.log`, whichever exist.
+  `configure.log`, `compile.log`, `driverkit-build.log` and `compile-output.log` (everything Compile Driver showed),
+  whichever exist.
 
 ## A game opens on the desktop instead of the headset
 
