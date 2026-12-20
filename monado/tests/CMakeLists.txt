@@ -98,6 +98,9 @@ endif()
 if(TARGET ipc_server)
 	list(APPEND tests tests_ipc_app_sizes tests_ipc_thread_shutdown)
 endif()
+if(TARGET psvr2_proton_vr_setup)
+	list(APPEND tests tests_proton_vr_setup)
+endif()
 if(XRT_FEATURE_RECOLOR_CAMERA)
 	list(APPEND tests tests_recolor_room)
 	if(XRT_HAVE_VULKAN AND XRT_MODULE_COMPOSITOR_MAIN)
@@ -135,6 +138,26 @@ endforeach()
 # For tests that require more than just aux_util, link those other libs down here.
 
 target_link_libraries(tests_cxx_wrappers PRIVATE xrt-interfaces)
+
+if(TARGET tests_proton_vr_setup)
+	# The Proton VR setup library as Proton loads it, built again with a socket name of its own: the test listens on
+	# that one, never on a running monado-service's. Its /proc/net/unix reading is also built into the test, with the
+	# service's real name.
+	set(PROTON_VR_SETUP_SRC ${PROJECT_SOURCE_DIR}/src/xrt/targets/proton_vr_setup/proton_vr_setup.c)
+	add_library(proton_vr_setup_test_module MODULE ${PROTON_VR_SETUP_SRC})
+	target_compile_definitions(proton_vr_setup_test_module PRIVATE PROTON_VR_SETUP_SOCKET="proton_vr_setup_test")
+	set_target_properties(proton_vr_setup_test_module PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
+	target_sources(tests_proton_vr_setup PRIVATE ${PROTON_VR_SETUP_SRC})
+	add_dependencies(tests_proton_vr_setup proton_vr_setup_test_module)
+	target_compile_definitions(
+		tests_proton_vr_setup
+		PRIVATE PROTON_VR_SETUP_SOCKET="${XRT_IPC_MSG_SOCK_FILENAME}"
+			PROTON_VR_SETUP_TEST_SOCKET_MAIN="${XRT_IPC_MSG_SOCK_FILENAME}"
+			PROTON_VR_SETUP_TEST_SOCKET="proton_vr_setup_test"
+			PROTON_VR_SETUP_TEST_MODULE="$<TARGET_FILE:proton_vr_setup_test_module>"
+		)
+	target_link_libraries(tests_proton_vr_setup PRIVATE ${CMAKE_DL_LIBS})
+endif()
 if(XRT_FEATURE_RECOLOR_CAMERA)
 	target_include_directories(
 		tests_recolor_room PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor ${PROJECT_SOURCE_DIR}/src/xrt/targets/recolor
