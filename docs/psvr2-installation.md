@@ -76,7 +76,9 @@ Run **Compile Driver** again. It updates the repository copy and rebuilds everyt
 ## Uninstalling
 
 DriverKit → Compile Driver tab → **Unregister**, then delete the install folder (default
-`~/.local/share/PSVR2-DriverKit`) and `~/.config/PSVR2-DriverKit`. If you no longer want the udev rules, remove
+`~/.local/share/PSVR2-DriverKit`) and `~/.config/PSVR2-DriverKit`. The app menu entry disappears with the folder; its
+files are `~/.local/share/applications/PSVR2-DriverKit.desktop` and `psvr2-driverkit.png` in
+`~/.local/share/icons/hicolor`. If you no longer want the udev rules, remove
 `/etc/udev/rules.d/70-xrhardware.rules`.
 
 ## Next
