@@ -742,16 +742,17 @@ fn detect_xrizer_from(home: &Path, vrpath: &Path, sys: &Path) -> Option<PathBuf>
     None
 }
 
-/// Puts @p xrizer first in OpenVR's runtime list (the rest kept after it), keeping the list as it was to put back
-/// (openvr_give_back): OpenVR games then run on Xrizer, which hands them to the active OpenXR runtime (Monado). Kept
-/// once: a second start doesn't overwrite it.
-fn openvr_take(vrpath: &Path, saved: &Path, xrizer: &Path) -> Result<(), String> {
+/// Puts @p runtime first in OpenVR's runtime list (the rest kept after it), keeping the list as it was to put back
+/// (openvr_give_back): Xrizer (OpenVR games then run on it, handed to the active OpenXR runtime, Monado) or DriverKit's
+/// Proton VR setup (Proton's VR setup then answered, so Windows OpenXR games in any Proton reach Monado). Kept once: a
+/// second start, or a switch from one to the other, doesn't overwrite it.
+fn openvr_take(vrpath: &Path, saved: &Path, runtime: &Path) -> Result<(), String> {
     let old = fs::read_to_string(vrpath).ok();
     let mut v: serde_json::Value = match &old {
         Some(text) => serde_json::from_str(text).map_err(|e| format!("{}: {e}", vrpath.display()))?,
         None => serde_json::json!({ "jsonid": "vrpathreg", "version": 1 }),
     };
-    let x = xrizer.to_string_lossy().to_string();
+    let x = runtime.to_string_lossy().to_string();
     let mut list: Vec<String> =
         v["runtime"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(String::from)).collect();
     if list.first() == Some(&x) {
@@ -777,9 +778,9 @@ fn openvr_take(vrpath: &Path, saved: &Path, xrizer: &Path) -> Result<(), String>
     replace_file(vrpath, &text).map_err(|e| format!("{}: {e}", vrpath.display()))
 }
 
-/// Puts back OpenVR's runtime list openvr_take kept, if Xrizer (@p xrizer) is still first: changed since (SteamVR
-/// registered itself again), it is left as it is. True if something was put back.
-fn openvr_give_back(vrpath: &Path, saved: &Path, xrizer: &Path) -> Result<bool, String> {
+/// Puts back OpenVR's runtime list openvr_take kept, if one of @p ours (Xrizer, the Proton VR setup) is still first:
+/// changed since (SteamVR registered itself again), it is left as it is. True if something was put back.
+fn openvr_give_back(vrpath: &Path, saved: &Path, ours: &[&Path]) -> Result<bool, String> {
     let Ok(what) = fs::read_to_string(saved) else {
         return Ok(false);
     };
@@ -788,7 +789,7 @@ fn openvr_give_back(vrpath: &Path, saved: &Path, xrizer: &Path) -> Result<bool, 
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
         .and_then(|v| v["runtime"].as_array().and_then(|a| a.first()).and_then(|r| r.as_str()).map(String::from));
     let mut restored = false;
-    if first.as_deref() == Some(&*xrizer.to_string_lossy()) {
+    if first.as_deref().is_some_and(|f| ours.iter().any(|o| !o.as_os_str().is_empty() && f == o.to_string_lossy())) {
         let (head, rest) = what.split_once('\n').unwrap_or((what.as_str(), ""));
         if head == "file" {
             replace_file(vrpath, rest).map_err(|e| e.to_string())?;
@@ -844,6 +845,28 @@ impl Config {
 
     fn manifest(&self) -> PathBuf {
         Path::new(&self.monado_build).join("openxr_monado-dev.json")
+    }
+
+    /// DriverKit's Proton VR setup in this build: an OpenVR runtime folder (bin/linux64/vrclient.so) that answers only
+    /// Proton's VR setup, from monado/src/xrt/targets/proton_vr_setup.
+    fn proton_vr_setup(&self) -> PathBuf {
+        Path::new(&self.monado_build).join("proton-vr-setup")
+    }
+
+    /// The OpenVR runtime while DriverKit's Monado runs: Xrizer with Use Xrizer, else the Proton VR setup if this
+    /// build has it (a build from before 2026-12-20 doesn't: the list is then left alone, as before).
+    fn openvr_for_monado(&self) -> Option<PathBuf> {
+        let x = PathBuf::from(&self.xrizer_path);
+        if self.use_xrizer && is_xrizer(&x) {
+            return Some(x);
+        }
+        let setup = self.proton_vr_setup();
+        setup.join("bin/linux64/vrclient.so").is_file().then_some(setup)
+    }
+
+    /// What DriverKit may have put first in OpenVR's runtime list (to know it's still ours when putting it back).
+    fn openvr_ours(&self) -> [PathBuf; 2] {
+        [PathBuf::from(&self.xrizer_path), self.proton_vr_setup()]
     }
 }
 
@@ -1159,21 +1182,85 @@ mod compile_tests {
         assert_eq!(v["external_drivers"][0], "/k/build/steamvr-monado-psvr2");
         openvr_take(&vrpath, &saved, &xrizer).unwrap(); // started again: Xrizer once, the first list kept
         assert_eq!(read()["runtime"].as_array().unwrap().len(), 2);
-        assert_eq!(openvr_give_back(&vrpath, &saved, &xrizer), Ok(true));
+        assert_eq!(openvr_give_back(&vrpath, &saved, &[&xrizer]), Ok(true));
         assert_eq!(fs::read_to_string(&vrpath).unwrap(), steam);
         assert!(!saved.exists());
-        assert_eq!(openvr_give_back(&vrpath, &saved, &xrizer), Ok(false));
+        assert_eq!(openvr_give_back(&vrpath, &saved, &[&xrizer]), Ok(false));
         // SteamVR registered itself again meanwhile: left as it is.
         openvr_take(&vrpath, &saved, &xrizer).unwrap();
         fs::write(&vrpath, steam).unwrap();
-        assert_eq!(openvr_give_back(&vrpath, &saved, &xrizer), Ok(false));
+        assert_eq!(openvr_give_back(&vrpath, &saved, &[&xrizer]), Ok(false));
         assert_eq!(fs::read_to_string(&vrpath).unwrap(), steam);
         // No list at all before: none after.
         fs::remove_file(&vrpath).unwrap();
         openvr_take(&vrpath, &saved, &xrizer).unwrap();
         assert_eq!(read()["runtime"][0], xrizer.to_string_lossy().to_string());
-        assert_eq!(openvr_give_back(&vrpath, &saved, &xrizer), Ok(true));
+        assert_eq!(openvr_give_back(&vrpath, &saved, &[&xrizer]), Ok(true));
         assert!(!vrpath.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Use Xrizer off: the Proton VR setup first in OpenVR's runtime list while Monado runs (if the build has it), Xrizer
+    /// with Use Xrizer; a switch between them while Monado runs keeps the list from before Monado, put back by either.
+    #[test]
+    fn proton_vr_setup_runtime_while_monado_runs() {
+        let dir = std::env::temp_dir().join(format!("dk-proton-vr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (vrpath, saved) = (dir.join("openvr/openvrpaths.vrpath"), dir.join("dk/openvrpaths.before-monado"));
+        let lib = |d: &Path| {
+            fs::create_dir_all(d.join("bin/linux64")).unwrap();
+            fs::write(d.join("bin/linux64/vrclient.so"), b"").unwrap();
+        };
+        let mut cfg = Config { monado_build: dir.join("build").to_string_lossy().into(), ..Default::default() };
+        let setup = cfg.proton_vr_setup();
+        assert_eq!(setup, dir.join("build/proton-vr-setup"));
+        // A build from before the Proton VR setup: nothing, the list is left alone.
+        assert_eq!(cfg.openvr_for_monado(), None);
+        lib(&setup);
+        assert_eq!(cfg.openvr_for_monado(), Some(setup.clone()));
+        // Use Xrizer wins, but only with Xrizer there.
+        let xrizer = dir.join("opt/xrizer");
+        cfg.xrizer_path = xrizer.to_string_lossy().into();
+        cfg.use_xrizer = true;
+        assert_eq!(cfg.openvr_for_monado(), Some(setup.clone()));
+        lib(&xrizer);
+        assert_eq!(cfg.openvr_for_monado(), Some(xrizer.clone()));
+        cfg.use_xrizer = false;
+        assert_eq!(cfg.openvr_for_monado(), Some(setup.clone()));
+
+        fs::create_dir_all(vrpath.parent().unwrap()).unwrap();
+        let steam = "{\n\t\"jsonid\": \"vrpathreg\",\n\t\"runtime\": [\"/home/u/.local/share/Steam/steamapps/common/SteamVR\"],\n\t\"version\": 1\n}\n";
+        fs::write(&vrpath, steam).unwrap();
+        let ours = cfg.openvr_ours();
+        let ours = [ours[0].as_path(), ours[1].as_path()];
+        let first = || {
+            serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&vrpath).unwrap()).unwrap()["runtime"][0]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        openvr_take(&vrpath, &saved, &setup).unwrap();
+        assert_eq!(first(), setup.to_string_lossy());
+        assert_eq!(openvr_give_back(&vrpath, &saved, &ours), Ok(true));
+        assert_eq!(fs::read_to_string(&vrpath).unwrap(), steam);
+        // Use Xrizer checked while Monado runs (give back, take Xrizer) and unchecked again: SteamVR's list at the end.
+        openvr_take(&vrpath, &saved, &setup).unwrap();
+        assert_eq!(openvr_give_back(&vrpath, &saved, &ours), Ok(true));
+        openvr_take(&vrpath, &saved, &xrizer).unwrap();
+        assert_eq!(first(), xrizer.to_string_lossy());
+        assert_eq!(openvr_give_back(&vrpath, &saved, &ours), Ok(true));
+        openvr_take(&vrpath, &saved, &setup).unwrap();
+        assert_eq!(openvr_give_back(&vrpath, &saved, &ours), Ok(true));
+        assert_eq!(fs::read_to_string(&vrpath).unwrap(), steam);
+        // Taken twice without giving back (a second start): the list from before Monado is still what comes back.
+        openvr_take(&vrpath, &saved, &setup).unwrap();
+        openvr_take(&vrpath, &saved, &xrizer).unwrap();
+        assert_eq!(openvr_give_back(&vrpath, &saved, &ours), Ok(true));
+        assert_eq!(fs::read_to_string(&vrpath).unwrap(), steam);
+        // An empty Xrizer path never counts as ours.
+        openvr_take(&vrpath, &saved, &setup).unwrap();
+        fs::write(&vrpath, "{\"runtime\":[\"\"],\"version\":1}\n").unwrap();
+        assert_eq!(openvr_give_back(&vrpath, &saved, &[Path::new(""), Path::new("/nowhere")]), Ok(false));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1999,11 +2086,12 @@ impl Launcher {
             }
         });
         let mut cfg = load_config();
-        // DriverKit ended (or crashed) with its monado-service the active OpenXR runtime (and Xrizer the OpenVR one):
-        // put them back.
+        // DriverKit ended (or crashed) with its monado-service the active OpenXR runtime (and Xrizer or the Proton VR
+        // setup the OpenVR one): put them back.
         if !process_running("monado-service") {
             let _ = openxr_give_back(&openxr_active_file(), &openxr_saved_file(), &cfg.manifest());
-            let _ = openvr_give_back(&openvr_paths_file(), &openvr_saved_file(), Path::new(&cfg.xrizer_path));
+            let ours = cfg.openvr_ours();
+            let _ = openvr_give_back(&openvr_paths_file(), &openvr_saved_file(), &[&ours[0], &ours[1]]);
         }
         // Xrizer found before but gone since (uninstalled, moved): Detect Xrizer again.
         if !cfg.xrizer_path.is_empty() && !is_xrizer(Path::new(&cfg.xrizer_path)) {
@@ -2179,6 +2267,8 @@ impl Launcher {
             self.message = "Stop Monado OpenXR first: it holds the headset.".into();
             return;
         }
+        // OpenVR's runtime list SteamVR's again, if a Monado that ended without DriverKit seeing it left ours first.
+        self.give_back_openvr();
         // SteamVR has no controller models of ours.
         place_wayvr_watch(false);
         let script = Path::new(&self.cfg.test_kit).join("launch-steamvr.sh");
@@ -2549,19 +2639,19 @@ impl Launcher {
         self.give_back_openvr();
     }
 
-    /// With Use Xrizer: Xrizer first in OpenVR's runtime list while Monado runs (openvr_take).
+    /// While Monado runs, first in OpenVR's runtime list (openvr_take): Xrizer with Use Xrizer, else the Proton VR setup.
     fn take_openvr(&mut self) {
-        let x = PathBuf::from(&self.cfg.xrizer_path);
-        if self.cfg.use_xrizer && is_xrizer(&x) {
-            if let Err(e) = openvr_take(&openvr_paths_file(), &openvr_saved_file(), &x) {
-                self.message = format!("Couldn't make Xrizer the OpenVR runtime: {e}");
+        if let Some(runtime) = self.cfg.openvr_for_monado() {
+            if let Err(e) = openvr_take(&openvr_paths_file(), &openvr_saved_file(), &runtime) {
+                self.message = format!("Couldn't make {} the OpenVR runtime: {e}", runtime.display());
             }
         }
     }
 
-    /// OpenVR's runtime list back as it was before Monado put Xrizer first (openvr_take).
+    /// OpenVR's runtime list back as it was before Monado put Xrizer or the Proton VR setup first (openvr_take).
     fn give_back_openvr(&mut self) {
-        if let Err(e) = openvr_give_back(&openvr_paths_file(), &openvr_saved_file(), Path::new(&self.cfg.xrizer_path)) {
+        let ours = self.cfg.openvr_ours();
+        if let Err(e) = openvr_give_back(&openvr_paths_file(), &openvr_saved_file(), &[&ours[0], &ours[1]]) {
             eprintln!("can't put OpenVR's runtime list back: {e}");
         }
     }
@@ -3735,18 +3825,16 @@ impl Launcher {
                 let running = st.service || self.service.is_some();
                 if ui
                     .add_enabled(found, egui::Checkbox::new(&mut use_xrizer, "Use Xrizer"))
-                    .on_hover_text("On: while Monado OpenXR runs, Xrizer is the OpenVR runtime, so SteamVR games (OpenVR) run on Monado through it. Off (default): Monado runs OpenXR apps only. OpenVR's runtime list is put back when Monado stops.")
+                    .on_hover_text("On: while Monado OpenXR runs, Xrizer is the OpenVR runtime, so SteamVR games (OpenVR) run on Monado through it. Off (default): Monado runs OpenXR apps; Windows OpenXR games in any Proton reach it through DriverKit's Proton VR setup, which runs no OpenVR games. OpenVR's runtime list is put back when Monado stops.")
                     .on_disabled_hover_text("Detect Xrizer first: it has to be installed.")
                     .changed()
                 {
                     self.cfg.use_xrizer = use_xrizer;
                     let _ = save_config(&self.cfg);
                     if running {
-                        if use_xrizer {
-                            self.take_openvr();
-                        } else {
-                            self.give_back_openvr();
-                        }
+                        // Xrizer, or the Proton VR setup in its place (the list as it was before Monado kept).
+                        self.give_back_openvr();
+                        self.take_openvr();
                     }
                 }
                 if found {
