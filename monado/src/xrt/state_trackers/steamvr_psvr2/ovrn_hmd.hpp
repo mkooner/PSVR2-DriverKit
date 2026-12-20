@@ -52,6 +52,34 @@ public:
 	}
 
 	/*!
+	 * SteamVR's Video > Refresh Rate (steamvr/preferredRefreshRate) set to the rate the panel runs at, before
+	 * SteamVR's compositor picks its frame rate. The panel's rate is DriverKit's headset mode (PSVR2_REFRESH_HZ),
+	 * chosen when the driver starts; SteamVR's own saved choice won otherwise: 2026-12-20 16:44, DriverKit at
+	 * 119.88 Hz, SteamVR's setting 89.91, and SteamVR paced its frames for 90 Hz on the 119.88 Hz panel ("Updated
+	 * HMD Prop_DisplayFrequency_Float to 90.000000"): ghosting and judder, also in the dashboard.
+	 */
+	void
+	matchSteamVRRefreshRate()
+	{
+		vr::EVRSettingsError err = vr::VRSettingsError_None;
+		const float saved = vr::VRSettings()->GetFloat(vr::k_pch_SteamVR_Section, "preferredRefreshRate", &err);
+		const float want = (float)m_display.refresh_hz;
+		if (err == vr::VRSettingsError_None && std::fabs(saved - want) < 0.01f) {
+			return;
+		}
+		err = vr::VRSettingsError_None;
+		vr::VRSettings()->SetFloat(vr::k_pch_SteamVR_Section, "preferredRefreshRate", want, &err);
+		if (err == vr::VRSettingsError_None) {
+			log("ovrn: SteamVR's Refresh Rate setting %.2f -> %.2f Hz, the headset's (DriverKit's headset "
+			    "mode)\n",
+			    saved, want);
+		} else {
+			log("ovrn: couldn't set SteamVR's Refresh Rate setting to %.2f Hz (error %d)\n", want,
+			    (int)err);
+		}
+	}
+
+	/*!
 	 * SteamVR's compositor rewrites Prop_DisplayFrequency_Float once it has the display; if that isn't the rate the
 	 * driver runs at (PSVR2_REFRESH_HZ), frames are paced and poses predicted for the wrong refresh: judder. Checked
 	 * once a second, logged when it changes.
@@ -656,6 +684,7 @@ protected:
 			props->SetBoolProperty(m_container, vr::Prop_DriverProvidedChaperoneVisibility_Bool, true);
 		}
 		props->SetFloatProperty(m_container, vr::Prop_DisplayFrequency_Float, (float)m_display.refresh_hz);
+		matchSteamVRRefreshRate();
 		if (!m_display.available_rates.empty()) {
 			std::vector<float> rates = m_display.available_rates;
 			props->SetProperty(m_container, vr::Prop_DisplayAvailableFrameRates_Float_Array, rates.data(),

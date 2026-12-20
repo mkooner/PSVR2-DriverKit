@@ -206,7 +206,15 @@ struct FakeSettings : IVRSettings
 		std::lock_guard<std::mutex> l(g_mutex);
 		g_ints[std::string(section) + "/" + key] = value;
 	}
-	void SetFloat(const char *, const char *, float, EVRSettingsError *) override {}
+	void
+	SetFloat(const char *section, const char *key, float value, EVRSettingsError *e) override
+	{
+		std::lock_guard<std::mutex> l(g_mutex);
+		g_floats[std::string(section) + "/" + key] = value;
+		if (e != nullptr) {
+			*e = VRSettingsError_None;
+		}
+	}
 	void SetString(const char *, const char *, const char *, EVRSettingsError *) override {}
 	bool
 	GetBool(const char *section, const char *key, EVRSettingsError *e) override
@@ -682,6 +690,38 @@ main(int argc, char **argv)
 	// earlier session that ended without Cleanup left its settings (opaque style, roomView 1) and its notes of the
 	// user's (style 2 "Colored Ghosts", camera on, no roomView key): those are put back once at Init. SteamVR's
 	// Room View shown / hidden events leave the game running.
+	// --refresh: SteamVR's saved Refresh Rate (steamvr/preferredRefreshRate) set to the headset's rate at
+	// activation (the simulated headset runs at 90 Hz), so SteamVR doesn't pace frames for another rate than the
+	// panel's.
+	if (argc > 1 && !strcmp(argv[1], "--refresh")) {
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			g_floats["steamvr/preferredRefreshRate"] = 119.88f;
+		}
+		check(provider->Init(&context) == VRInitError_None, "Init succeeds");
+		std::vector<Added> added;
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			added = g_added;
+		}
+		for (uint32_t i = 0; i < added.size(); i++) {
+			if (added[i].cls == TrackedDeviceClass_HMD) {
+				added[i].driver->Activate(i);
+			}
+		}
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			check(std::fabs(g_floats["steamvr/preferredRefreshRate"] - 90.0f) < 0.01f,
+			      "refresh: SteamVR's Refresh Rate setting set to the headset's 90 Hz");
+			check(g_logText.find("ovrn: SteamVR's Refresh Rate setting 119.88 -> 90.00 Hz") !=
+			          std::string::npos,
+			      "refresh: the change is logged");
+		}
+		provider->Cleanup();
+		check(dlclose(lib) == 0, "the driver unloads");
+		printf("%s\n", g_fails ? "FAILED" : "all checks passed");
+		return g_fails ? 1 : 0;
+	}
 	// --brightness: SteamVR's brightness slider (steamvr/analogGain) read at Init and on SteamVR's settings event,
 	// sent to the headset once per value (the simulated headset can't set it, which the log says), clamped to 0..1.
 	if (argc > 1 && !strcmp(argv[1], "--brightness")) {
