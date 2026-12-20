@@ -188,6 +188,8 @@ struct FakeProperties : IVRProperties
 std::map<std::string, bool> g_bools;
 //! Integer settings the driver wrote ("section/key").
 std::map<std::string, int32_t> g_ints;
+//! Float settings the driver reads (steamvr/analogGain, the brightness slider).
+std::map<std::string, float> g_floats;
 
 struct FakeSettings : IVRSettings
 {
@@ -227,12 +229,14 @@ struct FakeSettings : IVRSettings
 		return it != g_ints.end() ? it->second : 0;
 	}
 	float
-	GetFloat(const char *, const char *, EVRSettingsError *e) override
+	GetFloat(const char *section, const char *key, EVRSettingsError *e) override
 	{
+		std::lock_guard<std::mutex> l(g_mutex);
+		auto it = g_floats.find(std::string(section) + "/" + key);
 		if (e != nullptr) {
-			*e = VRSettingsError_UnsetSettingHasNoDefault;
+			*e = it != g_floats.end() ? VRSettingsError_None : VRSettingsError_UnsetSettingHasNoDefault;
 		}
-		return 0;
+		return it != g_floats.end() ? it->second : 0;
 	}
 	void
 	GetString(const char *, const char *, char *value, uint32_t len, EVRSettingsError *e) override
@@ -676,8 +680,46 @@ main(int argc, char **argv)
 
 	// --see-through: the headset button toggles SteamVR's Room View; SteamVR's camera settings stay the user's. An
 	// earlier session that ended without Cleanup left its settings (opaque style, roomView 1) and its notes of the
-	// user's (style 2 "Colored Ghosts", camera on, no roomView key): those are put back once at Init. SteamVR's Room
-	// View shown / hidden events leave the game running.
+	// user's (style 2 "Colored Ghosts", camera on, no roomView key): those are put back once at Init. SteamVR's
+	// Room View shown / hidden events leave the game running.
+	// --brightness: SteamVR's brightness slider (steamvr/analogGain) read at Init and on SteamVR's settings event,
+	// sent to the headset once per value (the simulated headset can't set it, which the log says), clamped to 0..1.
+	if (argc > 1 && !strcmp(argv[1], "--brightness")) {
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			g_floats["steamvr/analogGain"] = 0.6f;
+		}
+		check(provider->Init(&context) == VRInitError_None, "Init succeeds");
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			check(g_logText.find(
+			          "ovrn: SteamVR brightness 0.60 -> headset brightness 0.60 (step 18 of 31): couldn't "
+			          "set it") != std::string::npos,
+			      "brightness: SteamVR's setting read at Init");
+		}
+		{
+			VREvent_t ev = {};
+			ev.eventType = VREvent_SteamVRSectionSettingChanged;
+			std::lock_guard<std::mutex> l(g_mutex);
+			g_floats["steamvr/analogGain"] = 1.3f; // SteamVR's own default, above the range
+			g_events.push_back(ev);
+		}
+		provider->RunFrame();
+		provider->RunFrame(); // the same value again: not sent again
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			const std::string line =
+			    "ovrn: SteamVR brightness 1.30 -> headset brightness 1.00 (step 31 of 31)";
+			const size_t first = g_logText.find(line);
+			check(first != std::string::npos,
+			      "brightness: a slider change reaches the driver, clamped to the range");
+			check(g_logText.find(line, first + 1) == std::string::npos, "brightness: sent once per value");
+		}
+		provider->Cleanup();
+		check(dlclose(lib) == 0, "the driver unloads");
+		printf("%s\n", g_fails ? "FAILED" : "all checks passed");
+		return g_fails ? 1 : 0;
+	}
 	if (argc > 1 && !strcmp(argv[1], "--see-through")) {
 		{
 			std::lock_guard<std::mutex> l(g_mutex);

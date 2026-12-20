@@ -11,6 +11,7 @@
 
 #include "xrt/xrt_config_drivers.h"
 #include "ovrn_backend.hpp"
+#include "ovrn_brightness.hpp"
 #include "ovrn_settings.hpp"
 #include "ovrn_bluetooth.hpp"
 
@@ -577,8 +578,10 @@ public:
 				d.bool_props.push_back({vr::Prop_DisplayAllowNightMode_Bool, true});
 				d.bool_props.push_back({vr::Prop_DisplaySupportsAnalogGain_Bool, true});
 				d.float_props = {
-				    {vr::Prop_DisplayMinAnalogGain_Float, 0.0f},  {vr::Prop_DisplayMaxAnalogGain_Float, 1.0f},
-				    {vr::Prop_DashboardScale_Float, 0.9f},        {vr::Prop_IpdUIRangeMinMeters_Float, 0.059f},
+				    {vr::Prop_DisplayMinAnalogGain_Float, kAnalogGainMin},
+				    {vr::Prop_DisplayMaxAnalogGain_Float, kAnalogGainMax},
+				    {vr::Prop_DashboardScale_Float, 0.9f},
+				    {vr::Prop_IpdUIRangeMinMeters_Float, 0.059f},
 				    {vr::Prop_IpdUIRangeMaxMeters_Float, 0.072f},
 				};
 			}
@@ -1310,6 +1313,15 @@ public:
 		m_cameraFn = nullptr;
 	}
 #endif
+
+	bool
+	setDisplayBrightness(float brightness) override
+	{
+		if (m_head == NULL || m_head->set_brightness == NULL) {
+			return false;
+		}
+		return xrt_device_set_brightness(m_head, brightness, false) == XRT_SUCCESS;
+	}
 
 	void
 	roomSetupEvent(uint32_t event_type) override

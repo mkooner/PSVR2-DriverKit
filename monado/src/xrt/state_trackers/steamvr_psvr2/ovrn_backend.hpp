@@ -406,6 +406,16 @@ public:
 	virtual void
 	cameraStop()
 	{}
+	/*!
+	 * The headset's display brightness, 0 to 1 (SteamVR's brightness slider, ovrn_brightness.hpp), RunFrame thread.
+	 * False if it couldn't be set.
+	 */
+	virtual bool
+	setDisplayBrightness(float brightness)
+	{
+		(void)brightness;
+		return false;
+	}
 	//! SteamVR's Room Setup events (VREvent_ChaperoneRoomSetupStarting / ...Committed), RunFrame thread.
 	virtual void
 	roomSetupEvent(uint32_t event_type)
