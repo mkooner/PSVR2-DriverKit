@@ -62,5 +62,11 @@
   <li>Start SteamVR first and wait for its home before you start a game.</li>
 </ul>
 
+<h2>Update the DriverKit app on Linux Mint 22 and Ubuntu 24.04</h2>
+<p>These install an old Rust, so Compile Driver installs the driver but warns that it didn't update the DriverKit app. The
+  driver works without it. To update the app too, run these and press Compile Driver again:</p>
+<pre data-copy><code>sudo apt install rustup
+rustup default stable</code></pre>
+
 <h2>Get the latest version</h2>
 <p>The driver improves often. Press Compile Driver again to update it, and Check to see whether a newer version is out.</p>
