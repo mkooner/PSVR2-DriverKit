@@ -1,6 +1,0 @@
-# PSVR2-DriverKit: only for "Sense controllers as a gamepad for flat games" (Settings tab). DriverKit's Set XR Hardware Rules
-# installs this file while that is on and removes it while it's off: without it the controllers are as they always were.
-# Linux also gives each Sense controller a gamepad of its own, and Steam took the two as two gamepads with a guessed layout
-# (half the buttons for a game). This hides them; the driver, which reads the controllers through hidraw, gives flat games
-# one gamepad with both instead. After 70-xrhardware.rules: it takes the access that file gives away.
-SUBSYSTEM=="input", KERNEL=="event*|js*", KERNELS=="0005:054C:0E45.*|0005:054C:0E46.*", ENV{ID_INPUT_JOYSTICK}="", TAG-="uaccess", OWNER="root", GROUP="root", MODE="0600"
