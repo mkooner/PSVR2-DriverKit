@@ -12,6 +12,7 @@
 #include "util/u_debug.h"
 #include "hg_sync.hpp"
 #include "hg_gesture_geometry.hpp"
+#include "hg_mp_crop_dump.hpp"
 #include "hg_stereographic_unprojection.hpp"
 #include <algorithm>
 #include <atomic>
@@ -1321,6 +1322,7 @@ mediapipe_run(keypoint_estimation_run_info &info, const projection_instructions 
 
 	// Contrast stretch (1st to 99th percentile over the crop); the same gray in all three channels. (Measured over the
 	// crop's middle only, or CLAHE first: the dim left hand was rejected more, 51-52% vs 35%; 2026-11-24.)
+	int lo = 0, hi = 255; // kept out of the block for the crop dump below (MERCURY_MP_CROP_DUMP)
 	{
 		XRT_TRACE_IDENT(convert_format);
 		int hist[256] = {0};
@@ -1329,7 +1331,7 @@ mediapipe_run(keypoint_estimation_run_info &info, const projection_instructions 
 		for (int i = 0; i < n; i++) {
 			hist[px[i]]++;
 		}
-		int lo = 0, hi = 255, acc = 0;
+		int acc = 0;
 		for (int v = 0; v < 256; v++) {
 			acc += hist[v];
 			if (acc >= n / 100) {
@@ -1394,6 +1396,35 @@ mediapipe_run(keypoint_estimation_run_info &info, const projection_instructions 
 		px_coord[i].depth_relative_to_midpxm = len > 1e-3f ? (z - z9) / len : 0.0f;
 		px_coord[i].confidence_depth = hgt->tuneable_values.mediapipe_depth_conf;
 	}
+
+	/*
+	 * Development: MERCURY_MP_CROP_DUMP=<file> appends every MediaPipe model input and its output summaries as one
+	 * record — the dataset harvest for the fine-tuning pipeline (psvr2-test hands/finetune; dataset_build.py parses
+	 * it). The record carries the exact uint8 crop the stretch above consumed plus its lo/hi, from which the float
+	 * input rebuilds bit-identically (hg_mp_crop_dump.hpp pins the layout and the formula). Every call dumps,
+	 * presence included — the weak regimes are training and evaluation material. Default off; debug-only.
+	 */
+	{
+		static FILE *crop_dump = getenv("MERCURY_MP_CROP_DUMP") ? fopen(getenv("MERCURY_MP_CROP_DUMP"), "wb") : nullptr;
+		static std::mutex crop_dump_mutex;
+		if (crop_dump != nullptr && !crop.empty() && crop.channels() == 1) {
+			mp_crop_record rec = {};
+			rec.ts = hgt->current_frame_timestamp;
+			rec.hand = (int8_t)info.hand_idx;
+			rec.view = (int8_t)view_idx;
+			rec.presence = present;
+			rec.handedness = handedness[0];
+			rec.lo = (uint8_t)lo;
+			rec.hi = (uint8_t)hi;
+			rec.landmarks = pts;
+			rec.world = world;
+			rec.crop = crop.ptr<uint8_t>(0);
+			std::lock_guard<std::mutex> lock(crop_dump_mutex);
+			write_mp_crop_record(crop_dump, rec);
+			fflush(crop_dump);
+		}
+	}
+
 	for (size_t i = 0; i < ARRAY_SIZE(output_tensors); i++) {
 		wrap.api->ReleaseValue(output_tensors[i]);
 	}
