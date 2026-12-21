@@ -18,6 +18,7 @@
 #include "tracking/t_hand_tracking.h"
 #include "util/u_box_iou.hpp"
 #include "hg_detection_select.hpp"
+#include "hg_joint_flags.hpp"
 #include "util/u_hand_tracking.h"
 #include "math/m_vec2.h"
 #include "util/u_misc.h"
@@ -49,6 +50,11 @@ DEBUG_GET_ONCE_BOOL_OPTION(mercury_finger_trust, "MERCURY_FINGER_TRUST", false)
 //! 60 Hz); the rationale for 10 is undocumented — the Tier-2 harness sweeps 4/6/8/10 and a default flip
 //! needs real footage.
 DEBUG_GET_ONCE_NUM_OPTION(mercury_num_frames_before_display, "MERCURY_NUM_FRAMES_BEFORE_DISPLAY", 10)
+//! A3/4b: set the per-joint validity from the stereo agreement (hg_joint_flags.hpp). Default off: the
+//! flags stay uniform as today. The 0.5 default is a CANDIDATE (agreement 0.5 <=> miss > 12 mm); the
+//! Tier-2 harness sweeps it and a flip needs real footage.
+DEBUG_GET_ONCE_BOOL_OPTION(mercury_joint_flags, "MERCURY_JOINT_FLAGS", false)
+DEBUG_GET_ONCE_FLOAT_OPTION(mercury_joint_flags_min, "MERCURY_JOINT_FLAGS_MIN", 0.5)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_palm_in_view, "MERCURY_PALM_IN_VIEW", true)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_off_picture, "MERCURY_OFF_PICTURE", true)
 //! The hand size from many good frames (hg_hand_size_learn.hpp) instead of the first ones.
@@ -759,6 +765,35 @@ measure_stereo(struct HandTracking *hgt)
 			const Eigen::Vector3f a = p0.dirs.col(i).matrix(), b = back * Eigen::Vector3f(p1.dirs.col(i).matrix());
 			hgt->stereo[hand][i] =
 			    meet({{0, 0, 0}, {a.x(), a.y(), a.z()}}, {{origin.x(), origin.y(), origin.z()}, {b.x(), b.y(), b.z()}});
+		}
+	}
+}
+
+/*!
+ * A3/4b (MERCURY_JOINT_FLAGS): honest per-joint flags from the stereo agreement. Clears the two VALID
+ * bits (keeping TRACKED: xrt's "was tracked, not valid now") on the thresholded joints whose meeting
+ * is valid and below the threshold. The palm, the wrist, the metacarpals and the hand_pose are never
+ * touched: the skeleton degrades per joint while the hand and its features stay up (ovrn_hand_gate.hpp).
+ * The keypoint index is the mapping hand_joint_set_to_eigen_21 reads: 1 + f*4 + (c-1).
+ */
+static void
+apply_joint_trust_flags(struct HandTracking *hgt, int hand, struct xrt_hand_joint_set *set)
+{
+	if (!debug_get_bool_option_mercury_joint_flags()) {
+		return;
+	}
+	const float min_agreement = debug_get_float_option_mercury_joint_flags_min();
+	for (int f = 0; f < 5; f++) {
+		for (int c = 1; c < 5; c++) {
+			const int keypoint = 1 + f * 4 + (c - 1);
+			const Meeting &m = hgt->stereo[hand][keypoint];
+			if (clears_flags(m.valid, m.miss, min_agreement)) {
+				enum xrt_space_relation_flags &flags =
+				    set->values.hand_joint_set_default[joints_5x5_to_26[f][c]].relation.relation_flags;
+				flags = (enum xrt_space_relation_flags)((int)flags &
+				                                        ~(XRT_SPACE_RELATION_POSITION_VALID_BIT |
+				                                          XRT_SPACE_RELATION_ORIENTATION_VALID_BIT));
+			}
 		}
 	}
 }
@@ -1594,6 +1629,7 @@ callback_process_unsafe(HandTracking *hgt,
 
 		put_in_set->hand_pose.pose = hgt->hand_pose_camera_offset;
 		put_in_set->hand_pose.relation_flags = valid_flags_ht;
+		apply_joint_trust_flags(hgt, hand_idx, put_in_set); // A3/4b: per-joint flags, MERCURY_JOINT_FLAGS
 
 		Eigen::Array<float, 3, 21> asf = {};
 

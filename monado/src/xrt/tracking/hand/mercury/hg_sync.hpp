@@ -16,6 +16,7 @@
 #include "hg_fine_image.hpp"
 #include "hg_hand_size_learn.hpp"
 #include "hg_joint_trust.hpp"
+#include "hg_joint_map.hpp"
 #include "hg_stereo_joints.hpp"
 #include "hg_background_job.hpp"
 #include "hg_mark_filter.hpp"
@@ -87,44 +88,6 @@ static const cv::Scalar PINK(255, 0, 255);
 static const cv::Scalar GREEN(0, 255, 0);
 
 static const cv::Scalar colors[2] = {YELLOW, RED};
-
-constexpr enum xrt_hand_joint joints_5x5_to_26[5][5] = {
-    {
-        XRT_HAND_JOINT_WRIST,
-        XRT_HAND_JOINT_THUMB_METACARPAL,
-        XRT_HAND_JOINT_THUMB_PROXIMAL,
-        XRT_HAND_JOINT_THUMB_DISTAL,
-        XRT_HAND_JOINT_THUMB_TIP,
-    },
-    {
-        XRT_HAND_JOINT_INDEX_METACARPAL,
-        XRT_HAND_JOINT_INDEX_PROXIMAL,
-        XRT_HAND_JOINT_INDEX_INTERMEDIATE,
-        XRT_HAND_JOINT_INDEX_DISTAL,
-        XRT_HAND_JOINT_INDEX_TIP,
-    },
-    {
-        XRT_HAND_JOINT_MIDDLE_METACARPAL,
-        XRT_HAND_JOINT_MIDDLE_PROXIMAL,
-        XRT_HAND_JOINT_MIDDLE_INTERMEDIATE,
-        XRT_HAND_JOINT_MIDDLE_DISTAL,
-        XRT_HAND_JOINT_MIDDLE_TIP,
-    },
-    {
-        XRT_HAND_JOINT_RING_METACARPAL,
-        XRT_HAND_JOINT_RING_PROXIMAL,
-        XRT_HAND_JOINT_RING_INTERMEDIATE,
-        XRT_HAND_JOINT_RING_DISTAL,
-        XRT_HAND_JOINT_RING_TIP,
-    },
-    {
-        XRT_HAND_JOINT_LITTLE_METACARPAL,
-        XRT_HAND_JOINT_LITTLE_PROXIMAL,
-        XRT_HAND_JOINT_LITTLE_INTERMEDIATE,
-        XRT_HAND_JOINT_LITTLE_DISTAL,
-        XRT_HAND_JOINT_LITTLE_TIP,
-    },
-};
 
 namespace ROIProvenance {
 	enum ROIProvenance

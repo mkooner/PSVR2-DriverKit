@@ -62,6 +62,7 @@ if(XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_hand_size_learn)
 	list(APPEND tests tests_hand_joint_trust)
 	list(APPEND tests tests_hand_display_gate)
+	list(APPEND tests tests_hand_joint_flags)
 	list(APPEND tests tests_hand_stereo_joints)
 	list(APPEND tests tests_hand_background_job)
 endif()
@@ -303,6 +304,9 @@ if(XRT_BUILD_DRIVER_HANDTRACKING)
 		)
 	target_include_directories(
 		tests_hand_display_gate PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_include_directories(
+		tests_hand_joint_flags PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)
 	target_include_directories(
 		tests_hand_background_job PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
