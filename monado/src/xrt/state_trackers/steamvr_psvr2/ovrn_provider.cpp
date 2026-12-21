@@ -431,7 +431,7 @@ private:
 			const auto still = [](float v) { return v > -0.3f && v < 0.3f; };
 			if (m_onMenus && !menus && pad::idle(in)) {
 				m_onMenus = false;
-			} else if (!m_onMenus && menus && now - m_menusSinceNs >= 150000000 && pad::idle(in) && still(in.lx) &&
+			} else if (!m_onMenus && menus && now - m_menusSinceNs >= 60000000 && pad::idle(in) && still(in.lx) &&
 			           still(in.ly) && still(in.rx) && still(in.ry)) {
 				m_onMenus = true;
 			}

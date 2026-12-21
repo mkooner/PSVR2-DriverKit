@@ -824,6 +824,39 @@ TEST_CASE("the laser: which panels are the dashboard's, and where a controller p
 	CHECK(std::fabs(ray.vDirection.v[2]) < 1e-5f);
 }
 
+TEST_CASE("the laser stays on the dashboard's panels until it has clearly left")
+{
+	OnMenus m;
+	int64_t t = 1000 * ms;
+	auto run = [&](int for_ms, bool panel, bool game) {
+		bool on = false;
+		for (int64_t e = t + for_ms * ms; t < e; t += 10 * ms) {
+			on = m.update(t, true, panel, game);
+		}
+		return on;
+	};
+	CHECK_FALSE(run(100, true, false)); // SteamVR hasn't said anything
+	m.cameOn(t, true);
+	CHECK(run(10, false, false)); // at once, seen or not
+	CHECK(run(1000, true, false));
+	CHECK(run(400, false, false)); // looks that miss
+	CHECK(run(100, true, false));
+	CHECK_FALSE(run(600, false, false)); // it left, for nothing
+	m.back(t);
+	CHECK(run(500, true, false));
+	CHECK(run(100, false, true)); // past the game's screen
+	CHECK_FALSE(run(100, false, true));
+	m.cameOn(t, true);
+	CHECK(run(2500, false, false)); // a panel we never see it on
+	CHECK_FALSE(run(700, false, false));
+	m.cameOn(t, true);
+	CHECK(run(100, true, true)); // the panel in front of the screen
+	m.cameOn(t, false); // SteamVR: on the game's
+	CHECK_FALSE(run(10, true, false));
+	m.cameOn(t, true);
+	CHECK_FALSE(m.update(t, false, true, false)); // the dashboard closed
+}
+
 TEST_CASE("connects only to a SteamVR that has been up for a while")
 {
 	Ready r;
