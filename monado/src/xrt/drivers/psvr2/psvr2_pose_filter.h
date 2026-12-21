@@ -32,6 +32,36 @@ extern "C" {
 
 #define PSVR2_POSE_FILTER_HISTORY 1024
 
+/*!
+ * psvr2_pose_filter_settle. Measured on a worn headset (2026-11-17 19:12, 58 s): standing, SLAM changed the speed the motion
+ * sensors give by at most 7.7 cm/s within 0.15 s; a slide of 10 cm/s or more changes it by 14 and up. The motion sensors'
+ * acceleration (rms) is 0.2 m/s^2 standing and 1.9 walking.
+ */
+#define PSVR2_SETTLE_WINDOW 10
+//! Speed (m/s) SLAM may put in within 0.15 s while the head is still; more is a slide.
+#define PSVR2_SETTLE_SLIDE_M_S 0.10f
+//! The head is still below this acceleration (m/s^2, rms with a time constant of 0.15 s), and really moves above the second;
+//! and only below this speed (m/s) without what SLAM put in: walking steadily has little acceleration.
+#define PSVR2_SETTLE_STILL_M_S2 0.6f
+#define PSVR2_SETTLE_STILL_M_S 0.10f
+//! Still for this long before a slide is looked for: right after a walk the motion sensors' speed is off.
+#ifndef PSVR2_SETTLE_STILL_NS
+#define PSVR2_SETTLE_STILL_NS (500 * U_TIME_1MS_IN_NS)
+#endif
+//! Nor before the accelerometer has run this long: its gravity estimate starts from one sample.
+#define PSVR2_SETTLE_WARM_NS (5 * U_TIME_1S_IN_NS)
+//! This long after a restart, a speed up to this (m/s) without acceleration is a slide that began while the head moved.
+#ifndef PSVR2_SETTLE_AFTER_NS
+#define PSVR2_SETTLE_AFTER_NS (2 * U_TIME_1S_IN_NS)
+#endif
+#define PSVR2_SETTLE_AFTER_M_S 0.40f
+#define PSVR2_SETTLE_MOVES_M_S2 1.0f
+//! SLAM is believed again once it moved with the motion sensors to this over PSVR2_SETTLE_WINDOW updates (1/6 s) ...
+#define PSVR2_SETTLE_AGREE_M 0.005f
+//! ... and at the latest after this long. Meanwhile the speed fades with this time constant (s): the sensors drift.
+#define PSVR2_SETTLE_MAX_NS (3 * U_TIME_1S_IN_NS)
+#define PSVR2_SETTLE_FADE_S 0.35f
+
 struct psvr2_pose_filter_params
 {
 	/*!
@@ -226,6 +256,31 @@ struct psvr2_pose_filter
 	} pos_history[PSVR2_POSE_FILTER_HISTORY];
 	uint32_t pos_history_next;
 	uint32_t pos_history_count;
+
+	//! SLAM slides while the head is still (psvr2_pose_filter_settle).
+	struct
+	{
+		bool active;
+		timepoint_ns start, prev_ts;
+		//! When the acceleration was last above the still limit, and the last restart (0: none).
+		timepoint_ns moved_ts, restart_ts;
+		timepoint_ns accel_ts; //!< the first with the accelerometer
+		//! Added to every SLAM position since: what it slid is left out for good.
+		struct xrt_vec3 offset;
+		struct xrt_vec3 prev_raw, prev_ours;
+		//! How far SLAM moved beyond what the motion sensors say, for each of the last updates.
+		struct xrt_vec3 extra[PSVR2_SETTLE_WINDOW];
+		uint32_t n;
+		//! Mean square of the acceleration without gravity.
+		float accel_sq;
+		//! The speed SLAM's last corrections put into v_imu, and when.
+		struct
+		{
+			timepoint_ns ts;
+			struct xrt_vec3 dv;
+		} put_in[16];
+		uint32_t put_in_next;
+	} settle;
 };
 
 void
@@ -265,6 +320,17 @@ psvr2_pose_filter_push_slam(struct psvr2_pose_filter *f,
 //! Get the filtered pose at @p at_ts. Returns false until both a SLAM pose and gyro data have arrived.
 bool
 psvr2_pose_filter_get(const struct psvr2_pose_filter *f, timepoint_ns at_ts, struct xrt_space_relation *out_relation);
+
+/*!
+ * The headset's tracking (SLAM) can slide away while the head is still, most of all in the second or more after it started
+ * over (2026-12-21 00:08: 11 restarts in 95 s, 16 cm in the second after one with the gyro at 2 deg/s; the view and the
+ * controllers, placed from the head, went with it). Call for every SLAM pose, before psvr2_pose_filter_push_slam, with
+ * @p restarted at a restart. While the motion sensors say the head is still and SLAM says it moves, @p pose gets the position
+ * the motion sensors give; when the head really moves SLAM is followed again, from where the head is. The orientation is left
+ * alone. Only with the accelerometer-aided position. Returns whether the position is held.
+ */
+bool
+psvr2_pose_filter_settle(struct psvr2_pose_filter *f, timepoint_ns ts, bool restarted, struct xrt_pose *pose);
 
 /*!
  * Carries the head position across the headset's SLAM resets (see psvr2_slam_carry_push).
