@@ -148,7 +148,7 @@ fn default_settings() -> Vec<Setting> {
         value("OVRN_LEGACY_CONTROLLER", "Legacy games' controllers",
               "What games without SteamVR Input (legacy games such as Skyrim VR) are shown: touch (the default, Oculus Touch, as Sony's driver), vive (Vive controllers), knuckles (Index controllers) or native (the PS VR2 Sense as it is). The headset always stays the PS VR2. A game's own binding in SteamVR's controller settings still wins.", "touch", true).steamvr(),
         toggle("OVRN_THEATER_GAMEPAD", "Sense controllers as a gamepad for flat games",
-               "Off (default): the Sense controllers are normal VR controllers everywhere. On Steam's theater screen the laser is the mouse and the trigger clicks. On: while a flat (non-VR) game is on that screen, both controllers are one ordinary gamepad instead, and don't work as the mouse there: Cross, Circle, Square and Triangle as A, B, X and Y, Create and Options as Back and Start, L2/R2 as triggers. D-pad: hold L1 and R1 and move the right stick. PS opens the dashboard, where they're VR controllers again until you close it. VR games are the same either way. After changing this, press Set XR Hardware Rules (Compile Driver tab), press PS on both controllers and restart SteamVR.", false).steamvr(),
+               "On: play flat games on the theater screen with the Sense controllers as a gamepad. Options is the menu button. D-pad: hold both grips and move the right stick. Point at the dashboard to click it. Off: point and click like a mouse. Restart SteamVR after changing it.", false).steamvr(),
         toggle("OVRN_CAMERA_HALF", "Lighter camera picture (slower PCs)",
                "Off (default): the see-through and Room View picture at the cameras' full size (2032x1016). On: half size (1016x508), a quarter of the data SteamVR copies to the graphics card 60 times a second; the same views, less sharp. For PCs where the see-through view stutters.", false).steamvr(),
         value("OVRN_CAMERA_MODE", "Headset cameras in SteamVR",
@@ -4570,11 +4570,7 @@ impl Launcher {
                         }
                         ui.vertical(|ui| {
                             if s.key == "OVRN_THEATER_GAMEPAD" && s.enabled != self.gamepad_rules {
-                                ui.add(egui::Label::new(egui::RichText::new(if s.enabled {
-                                    "Not ready: press Set XR Hardware Rules (Compile Driver tab), then PS on both controllers."
-                                } else {
-                                    "The gamepad's hardware rule is still installed: press Set XR Hardware Rules (Compile Driver tab), then PS on both controllers, for the controllers to be exactly as without it."
-                                }).strong().size(12.0)).wrap());
+                                ui.add(egui::Label::new(egui::RichText::new("Press Save settings and enter your password, then PS on both controllers.").strong().size(12.0)).wrap());
                             }
                             ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
                         });
@@ -4593,6 +4589,12 @@ impl Launcher {
                     Ok(()) => {
                         self.saved_at = Some(Instant::now());
                         self.message = format!("Saved {}", config_path().display());
+                        // The gamepad's hardware rule goes with its setting: nobody should have to know of it.
+                        let on = self.cfg.settings.iter().any(|s| s.key == "OVRN_THEATER_GAMEPAD" && s.enabled);
+                        if on != gamepad_rules_installed(Path::new("/etc/udev/rules.d")) && !self.deps.lock().unwrap().running {
+                            self.gamepad_rules_at = None;
+                            self.start_set_udev_rules();
+                        }
                     }
                     Err(e) => self.message = format!("Couldn't save: {e}"),
                 }
