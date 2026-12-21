@@ -481,7 +481,8 @@ fi
 # RECORD_CAMERA=1: record the bottom camera pair continuously (30/s, ~30 MB/s) for the offline hand tracking prototype
 # (hands/hand_replay). RECORD_CAMERA_HZ changes the rate.
 if [ "${RECORD_CAMERA:-0}" = 1 ]; then
-	export PSVR2_RECORD_CAMERA="$LOGDIR/camera-$STAMP.pv2c"
+	# PSVR2_RECORD_CAMERA already set: write there (a caller that picked the file, e.g. hands/record_session.py).
+	export PSVR2_RECORD_CAMERA="${PSVR2_RECORD_CAMERA:-$LOGDIR/camera-$STAMP.pv2c}"
 	export PSVR2_RECORD_CAMERA_HZ="${RECORD_CAMERA_HZ:-30}"
 	echo "  RECORD_CAMERA=1: camera transfers to $PSVR2_RECORD_CAMERA at up to ${PSVR2_RECORD_CAMERA_HZ}/s"
 fi
