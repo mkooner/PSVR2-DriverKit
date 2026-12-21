@@ -328,6 +328,10 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/display_mode_order_layer.c
 				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/room_view_capture.c
 				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/facet_event_query.c
+				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/overlay_rate.c
+				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/theater_feed.c
+				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/theater_capture.c
+				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/theater_portal.c
 				${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_psvr2/renderer_fix.c
 			)
 		target_include_directories(
@@ -335,6 +339,9 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 						  ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
 			)
 		target_compile_definitions(tests_x11_headset PRIVATE PSVR2_LAYER_X11)
+		if(OVRN_XCB_DRI3_INCLUDE AND OVRN_XCB_DAMAGE_INCLUDE)
+			target_compile_definitions(tests_x11_headset PRIVATE TF_CAPTURE)
+		endif()
 		target_link_libraries(tests_x11_headset PRIVATE xrt-external-openvr m pthread ${CMAKE_DL_LIBS})
 	endif()
 	if(TARGET tests_facet_event_query)

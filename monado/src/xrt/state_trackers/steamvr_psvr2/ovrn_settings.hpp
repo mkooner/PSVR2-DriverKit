@@ -218,6 +218,32 @@ direct_mode_wanted(std::string *out_source)
 }
 
 /*!
+ * The Sense controllers as one gamepad for flat games on Steam's theater screen (ovrn_gamepad.hpp), off by
+ * default. OVRN_THEATER_GAMEPAD=1 or 0 (tests, DriverKit's launch), else THEATER_GAMEPAD=1 in DriverKit's settings file.
+ */
+inline bool
+theater_gamepad_wanted()
+{
+	const char *env = getenv("OVRN_THEATER_GAMEPAD");
+	if (env != nullptr && env[0] != '\0') {
+		return strcmp(env, "1") == 0;
+	}
+	return driverkit_setting("THEATER_GAMEPAD") == "1";
+}
+
+/*!
+ * Flat games in Steam's theater screen at their own rate (theater_feed.c in SteamVR's compositor) instead of Steam's 30
+ * pictures a second: always, not a setting. Where it can't (a Wayland game, no shared buffer layout) Steam's picture stays.
+ * OVRN_THEATER_FULL_RATE=0 turns it off, to find out whether a problem comes from it.
+ */
+inline bool
+theater_full_rate_wanted()
+{
+	const char *env = getenv("OVRN_THEATER_FULL_RATE");
+	return env == nullptr || strcmp(env, "0") != 0;
+}
+
+/*!
  * Test switch (OVRN_DIRECT_MODE_CAMERA=1, off by default): offer the headset cameras in direct mode anyway, to test
  * whether the SteamVRLinuxFixes layer's Facet event-query patch (keep the layer with OVRN_LINUX_FIXES=1) lets
  * SteamVR's camera views run under Facet (SteamVR-for-Linux #909). Without the patch SteamVR's compositor aborts.

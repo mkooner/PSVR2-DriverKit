@@ -28,6 +28,8 @@
 #include "room_view_capture.h"
 #include "facet_event_query.h"
 #include "renderer_fix.h"
+#include "overlay_rate.h"
+#include "theater_feed.h"
 #ifdef PSVR2_LAYER_X11
 #include "../../compositor/main/comp_x11_headset.h"
 #endif
@@ -260,7 +262,6 @@ layer_GetDisplayModeProperties2KHR(VkPhysicalDevice pd,
 	return r;
 }
 
-#ifdef PSVR2_LAYER_X11
 //! Beside the rate's file, for the driver (ovrn_mode_order.hpp mode_order_forward_log): vrcompositor's output isn't kept.
 static void
 log_to_driver(const char *line)
@@ -280,6 +281,7 @@ log_to_driver(const char *line)
 	}
 }
 
+#ifdef PSVR2_LAYER_X11
 struct take_display
 {
 	pfn_acquire_xlib_display next;
@@ -312,6 +314,7 @@ layer_AcquireXlibDisplayEXT(VkPhysicalDevice pd, void *dpy, VkDisplayKHR display
 static VKAPI_ATTR VkResult VKAPI_CALL
 layer_CreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *alloc, VkInstance *out)
 {
+	tf_game_unpaced(log_to_driver); // a game Steam shows on its theater screen (theater_feed.h)
 	VkLayerInstanceCreateInfo *chain = (VkLayerInstanceCreateInfo *)info->pNext;
 	while (chain != NULL && !(chain->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO &&
 	                          chain->function == VK_LAYER_LINK_INFO)) {
@@ -392,7 +395,16 @@ layer_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const Vk
 	if (create == NULL) {
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
-	const VkResult r = create(pd, info, alloc, out);
+	// Theater feed (theater_feed.c, vrcompositor only, while the driver has it on): the extensions for sharing GPU buffers.
+	VkDeviceCreateInfo with = *info;
+	pthread_mutex_lock(&g_lock);
+	const struct inst *pi = find_inst(key_of(pd));
+	const VkInstance instance = pi != NULL ? pi->handle : VK_NULL_HANDLE;
+	const PFN_vkGetInstanceProcAddr inst_gipa = pi != NULL ? pi->gipa : NULL;
+	pthread_mutex_unlock(&g_lock);
+	const char **names = tf_device_extensions(pd, instance, inst_gipa, &with);
+	const VkResult r = create(pd, &with, alloc, out);
+	free(names);
 	if (r != VK_SUCCESS) {
 		return r;
 	}
@@ -404,7 +416,7 @@ layer_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const Vk
 		slot->destroy = (PFN_vkDestroyDevice)gdpa(*out, "vkDestroyDevice");
 	}
 	pthread_mutex_unlock(&g_lock);
-	// Room View capture (measurement, trigger file only): the device's memory types for its read-back buffer.
+	// Room View capture (measurement, while the driver has it on): the device's memory types for its read-back buffer.
 	VkPhysicalDeviceMemoryProperties mp;
 	memset(&mp, 0, sizeof(mp));
 	pthread_mutex_lock(&g_lock);
@@ -417,6 +429,7 @@ layer_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const Vk
 		gmp(pd, &mp);
 	}
 	rvc_device_created(*out, gdpa, set_data, &mp);
+	tf_device_created(*out, gdpa, set_data, &mp);
 	fq_device_created(*out, gdpa);
 	return VK_SUCCESS;
 }
@@ -436,6 +449,7 @@ layer_DestroyDevice(VkDevice device, const VkAllocationCallbacks *alloc)
 	pthread_mutex_unlock(&g_lock);
 	rvc_device_destroyed(device);
 	fq_device_destroyed(device);
+	tf_device_destroyed(device);
 	if (destroy != NULL) {
 		destroy(device, alloc);
 	}
@@ -466,7 +480,10 @@ layer_GetDeviceProcAddr(VkDevice device, const char *name)
 	}
 	// Facet's event queries (queue submits, only once patched), in front of the capture's and the next layer's.
 	const PFN_vkVoidFunction facet = fq_device_proc(device, name, inner);
-	return facet != NULL ? facet : inner;
+	// New pictures a second per screen (overlay_rate.c, vrcompositor only): the screens' mipmap-pass labels.
+	PFN_vkVoidFunction rate = ofr_device_proc(device, name, facet != NULL ? facet : inner, log_to_driver);
+	// Theater feed (theater_feed.c, vrcompositor only, while the driver has it on).
+	return tf_device_proc(device, name, rate, log_to_driver);
 }
 
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
@@ -511,7 +528,9 @@ layer_GetInstanceProcAddr(VkInstance instance, const char *name)
 	struct inst *in = find_inst(key_of(instance));
 	PFN_vkGetInstanceProcAddr next = in != NULL ? in->gipa : NULL;
 	pthread_mutex_unlock(&g_lock);
-	return next != NULL ? next(instance, name) : NULL;
+	// The screens' mipmap-pass labels, also when looked up through the instance (overlay_rate.c, vrcompositor only).
+	return tf_instance_proc(name, ofr_instance_proc(name, next != NULL ? next(instance, name) : NULL, log_to_driver),
+	                        log_to_driver);
 }
 
 EXPORT VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL

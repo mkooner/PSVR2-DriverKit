@@ -8,6 +8,8 @@
 #include "compositor/main/comp_x11_headset.h"
 
 #include "ovrn_mode_order.hpp"
+#include "ovrn_settings.hpp"
+#include "targets/steamvr_psvr2/overlay_rate.h"
 
 #include <vulkan/vk_layer.h>
 
@@ -568,4 +570,210 @@ TEST_CASE("through the layer, in SteamVR's compositor")
 	rmdir((std::string(dir) + "/.local/state").c_str());
 	rmdir((std::string(dir) + "/.local").c_str());
 	rmdir(dir);
+}
+
+/*
+ * New pictures a second per screen (overlay_rate.c): a fake device whose debug-label function the counter wraps, the
+ * compositor's "MIP Gen (<screen>)" labels for a flat game's screen a known number of times each second, other labels
+ * that aren't screens, and the 5 s line.
+ */
+namespace {
+std::vector<std::string> g_rate_lines;
+int g_next_labels = 0;
+VKAPI_ATTR void VKAPI_CALL
+fake_begin_label(VkCommandBuffer, const VkDebugUtilsLabelEXT *)
+{
+	g_next_labels++;
+}
+void
+rate_line(const char *line)
+{
+	g_rate_lines.emplace_back(line);
+}
+} // namespace
+
+TEST_CASE("the theater screen's settings reach SteamVR's compositor")
+{
+	char dir[] = "/tmp/theater-setting-XXXXXX";
+	REQUIRE(mkdtemp(dir) != nullptr);
+	const std::string home = dir, old_home = getenv("HOME") != nullptr ? getenv("HOME") : "";
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	const std::string old_xdg = xdg != nullptr ? xdg : "";
+	setenv("HOME", dir, 1);
+	unsetenv("XDG_CONFIG_HOME");
+	unsetenv("OVRN_THEATER_FULL_RATE");
+	SteamVrLog log;
+	vr::VRDriverContext() = &log;
+	const std::string file = home + "/.local/state/psvr2-driverkit/theater-feed";
+	REQUIRE(ovrn::mode_order_mkdirs(home + "/.config/PSVR2-DriverKit/settings.conf"));
+
+	CHECK(ovrn::theater_full_rate_wanted()); // always, unless a start turns it off
+	setenv("OVRN_THEATER_FULL_RATE", "0", 1);
+	CHECK_FALSE(ovrn::theater_full_rate_wanted());
+	unsetenv("OVRN_THEATER_FULL_RATE");
+
+	CHECK_FALSE(ovrn::theater_gamepad_wanted()); // no settings file: off
+	std::ofstream(home + "/.config/PSVR2-DriverKit/settings.conf") << "DIRECT_MODE=0\nTHEATER_GAMEPAD=1\n";
+	CHECK(ovrn::theater_gamepad_wanted());
+	ovrn::theater_feed_setup(true, true);
+	CHECK(ovrn::mode_order_read(file) == "valve.steam.desktopgame\n");
+	ovrn::theater_feed_setup(false, true); // only the gamepad: the layer watches the screen
+	CHECK(ovrn::mode_order_read(file) == "valve.steam.desktopgame\n\nwatch\n");
+	ovrn::theater_feed_setup(false, false); // turned off: the last session's goes
+	CHECK(access(file.c_str(), F_OK) != 0);
+
+	vr::VRDriverContext() = nullptr;
+	setenv("HOME", old_home.c_str(), 1);
+	if (xdg != nullptr) {
+		setenv("XDG_CONFIG_HOME", old_xdg.c_str(), 1);
+	}
+	unlink((home + "/.config/PSVR2-DriverKit/settings.conf").c_str());
+	for (const char *d : {"/.config/PSVR2-DriverKit", "/.config", "/.local/state/psvr2-driverkit", "/.local/state", "/.local", ""}) {
+		rmdir((home + d).c_str());
+	}
+}
+
+TEST_CASE("new pictures a second per screen, in SteamVR's compositor")
+{
+	void *table = &table; // a dispatchable object is a pointer to its dispatch table; device and command buffer share it
+	struct
+	{
+		void *t;
+	} dev_obj = {table}, cmd_obj = {table};
+	VkDevice device = reinterpret_cast<VkDevice>(&dev_obj);
+	VkCommandBuffer cmd = reinterpret_cast<VkCommandBuffer>(&cmd_obj);
+	auto inner = reinterpret_cast<PFN_vkVoidFunction>(fake_begin_label);
+	char dir[] = "/tmp/ofr_label_XXXXXX";
+	REQUIRE(mkdtemp(dir) != nullptr);
+	const std::string old_home = getenv("HOME") != nullptr ? getenv("HOME") : "";
+	setenv("HOME", dir, 1);
+	const std::string state = std::string(dir) + "/.local/state/psvr2-driverkit";
+	const std::string trigger = state + "/present-rate";
+
+	SECTION("anywhere else, nothing is wrapped")
+	{
+		ofr_reset_for_tests();
+		REQUIRE(prctl(PR_SET_NAME, "someapp") == 0);
+		CHECK(ofr_device_proc(device, "vkCmdBeginDebugUtilsLabelEXT", inner, rate_line) == inner);
+	}
+	SECTION("without the trigger file, handed through")
+	{
+		ofr_reset_for_tests();
+		REQUIRE(prctl(PR_SET_NAME, "vrcompositor") == 0);
+		CHECK(ofr_device_proc(device, "vkCmdBeginDebugUtilsLabelEXT", inner, rate_line) == inner);
+	}
+	SECTION("a game's screen at its rate, second by second")
+	{
+		REQUIRE(system(("mkdir -p " + state + " && touch " + trigger).c_str()) == 0);
+		ofr_reset_for_tests();
+		g_rate_lines.clear();
+		g_next_labels = 0;
+		REQUIRE(prctl(PR_SET_NAME, "vrcompositor") == 0);
+		auto begin = reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
+		    ofr_device_proc(device, "vkCmdBeginDebugUtilsLabelEXT", inner, rate_line));
+		REQUIRE(reinterpret_cast<void *>(begin) != reinterpret_cast<void *>(fake_begin_label));
+		CHECK(ofr_device_proc(device, "vkCmdDraw", inner, rate_line) == inner); // nothing else is wrapped
+
+		VkDebugUtilsLabelEXT game = {}, bar = {}, other = {};
+		game.sType = bar.sType = other.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
+		game.pLabelName = "MIP Gen (Wronski) valve.steam.desktop";
+		bar.pLabelName = "MIP Gen (valve.steam.gamepadui.bar)";
+		other.pLabelName = "Mip downsample";
+		const int64_t t0 = 1000LL * 1000000000;
+		const int per_second[1] = {30};
+		int calls = 0;
+		for (int sec = 0; sec < 1; sec++) {
+			for (int i = 0; i < per_second[sec]; i++) {
+				ofr_set_time_for_tests(t0 + sec * 1000000000LL + i * 30000000LL);
+				begin(cmd, &game);
+				begin(cmd, &other);
+				calls += 2;
+			}
+			begin(cmd, &bar);
+			calls++;
+		}
+		CHECK(g_next_labels == calls); // every label still reaches the next layer
+		CHECK(g_rate_lines.empty());   // nothing until the 5 s are over
+		ofr_set_time_for_tests(t0 + 1000000000LL + 1000);
+		begin(cmd, &game);
+		REQUIRE(g_rate_lines.size() == 1);
+		CHECK(g_rate_lines[0] ==
+		      "new pictures a second by screen (1 s): valve.steam.desktop 30; valve.steam.gamepadui.bar 1");
+		ofr_reset_for_tests();
+	}
+	ofr_reset_for_tests();
+	unlink(trigger.c_str());
+	REQUIRE(system(("rm -rf " + std::string(dir)).c_str()) == 0);
+	setenv("HOME", old_home.c_str(), 1);
+}
+
+/*
+ * Frames presented a second in a game (overlay_rate.c): vkQueuePresentKHR wrapped only outside vrcompositor and only
+ * while the trigger file exists, counted per second, one line per 5 s, every present still handed on.
+ */
+namespace {
+int g_presents_passed = 0;
+VKAPI_ATTR VkResult VKAPI_CALL
+fake_present(VkQueue, const VkPresentInfoKHR *)
+{
+	g_presents_passed++;
+	return VK_SUCCESS;
+}
+} // namespace
+
+TEST_CASE("frames presented a second in a game, with the trigger file")
+{
+	void *table = &table;
+	struct
+	{
+		void *t;
+	} dev_obj = {table}, queue_obj = {table};
+	VkDevice device = reinterpret_cast<VkDevice>(&dev_obj);
+	VkQueue queue = reinterpret_cast<VkQueue>(&queue_obj);
+	auto inner = reinterpret_cast<PFN_vkVoidFunction>(fake_present);
+	char dir[] = "/tmp/ofr_present_XXXXXX";
+	REQUIRE(mkdtemp(dir) != nullptr);
+	const std::string old_home = getenv("HOME") != nullptr ? getenv("HOME") : "";
+	setenv("HOME", dir, 1);
+	const std::string state = std::string(dir) + "/.local/state/psvr2-driverkit";
+	const std::string trigger = state + "/present-rate";
+	REQUIRE(prctl(PR_SET_NAME, "Hades.exe") == 0);
+
+	SECTION("without the trigger file, handed through")
+	{
+		ofr_reset_for_tests();
+		CHECK(ofr_device_proc(device, "vkQueuePresentKHR", inner, rate_line) == inner);
+	}
+	SECTION("with it, counted second by second")
+	{
+		REQUIRE(system(("mkdir -p " + state + " && touch " + trigger).c_str()) == 0);
+		ofr_reset_for_tests();
+		g_rate_lines.clear();
+		g_presents_passed = 0;
+		auto present = reinterpret_cast<PFN_vkQueuePresentKHR>(
+		    ofr_device_proc(device, "vkQueuePresentKHR", inner, rate_line));
+		REQUIRE(reinterpret_cast<void *>(present) != reinterpret_cast<void *>(fake_present));
+		CHECK(ofr_device_proc(device, "vkCmdBeginDebugUtilsLabelEXT", inner, rate_line) == inner); // game: no labels
+		const int64_t t0 = 2000LL * 1000000000;
+		const int per_second[1] = {60};
+		int calls = 0;
+		for (int sec = 0; sec < 1; sec++) {
+			for (int i = 0; i < per_second[sec]; i++) {
+				ofr_set_time_for_tests(t0 + sec * 1000000000LL + i * 16000000LL);
+				CHECK(present(queue, nullptr) == VK_SUCCESS);
+				calls++;
+			}
+		}
+		CHECK(g_presents_passed == calls);
+		CHECK(g_rate_lines.empty());
+		ofr_set_time_for_tests(t0 + 1000000000LL + 1000);
+		present(queue, nullptr);
+		REQUIRE(g_rate_lines.size() == 1);
+		CHECK(g_rate_lines[0] == "frames presented a second by Hades.exe (pid " + std::to_string(getpid()) +
+		                             ", 1 s): 60");
+	}
+	ofr_reset_for_tests();
+	unlink(trigger.c_str());
+	REQUIRE(system(("rm -rf " + std::string(dir)).c_str()) == 0);
+	setenv("HOME", old_home.c_str(), 1);
 }

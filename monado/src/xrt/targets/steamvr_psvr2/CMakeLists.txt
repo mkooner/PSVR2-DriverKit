@@ -36,11 +36,34 @@ endif()
 find_path(OVRN_VULKAN_LAYER_INCLUDE vulkan/vk_layer.h)
 find_path(OVRN_XCB_INCLUDE xcb/randr.h)
 if(OVRN_VULKAN_LAYER_INCLUDE)
-	add_library(VkLayer_psvr2_display_mode_order MODULE display_mode_order_layer.c room_view_capture.c facet_event_query.c
+	add_library(VkLayer_psvr2_display_mode_order MODULE display_mode_order_layer.c room_view_capture.c facet_event_query.c overlay_rate.c theater_feed.c theater_capture.c theater_portal.c
 		renderer_fix.c
 		)
 	target_include_directories(VkLayer_psvr2_display_mode_order PRIVATE ${OVRN_VULKAN_LAYER_INCLUDE})
 	target_link_libraries(VkLayer_psvr2_display_mode_order PRIVATE m pthread ${CMAKE_DL_LIBS})
+	# Theater feed (flat games at their own rate): the game's X11 window. Only the headers; the libraries are opened when
+	# needed. Debian and Ubuntu have them in packages of their own: without them the driver builds, without the feed.
+	find_path(OVRN_XCB_DRI3_INCLUDE xcb/dri3.h)
+	find_path(OVRN_XCB_DAMAGE_INCLUDE xcb/damage.h)
+	if(OVRN_XCB_DRI3_INCLUDE AND OVRN_XCB_DAMAGE_INCLUDE)
+		target_include_directories(
+			VkLayer_psvr2_display_mode_order PRIVATE ${OVRN_XCB_DRI3_INCLUDE} ${OVRN_XCB_DAMAGE_INCLUDE}
+			)
+		target_compile_definitions(VkLayer_psvr2_display_mode_order PRIVATE TF_CAPTURE)
+	else()
+		message(STATUS "xcb/dri3.h or xcb/damage.h not found (Debian, Ubuntu: libxcb-dri3-dev libxcb-damage0-dev): flat games "
+			       "in SteamVR's theater stay at Steam's 30 pictures a second"
+			)
+	endif()
+	# Theater feed for Wayland games: only the headers; the libraries are opened when it's needed.
+	find_package(PkgConfig QUIET)
+	if(PKG_CONFIG_FOUND)
+		pkg_check_modules(TF_PORTAL QUIET libpipewire-0.3 dbus-1)
+	endif()
+	if(TF_PORTAL_FOUND)
+		target_include_directories(VkLayer_psvr2_display_mode_order SYSTEM PRIVATE ${TF_PORTAL_INCLUDE_DIRS})
+		set_source_files_properties(theater_portal.c PROPERTIES COMPILE_DEFINITIONS TF_PORTAL)
+	endif()
 	if(OVRN_XCB_INCLUDE)
 		# Frees the headset's display from an X11 desktop (only its headers; the libraries are opened when needed).
 		target_sources(

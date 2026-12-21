@@ -12,6 +12,7 @@
 #include "ovrn_brightness.hpp"
 #include "ovrn_controller.hpp"
 #include "ovrn_driver_log.hpp"
+#include "ovrn_gamepad.hpp"
 #include "ovrn_hand.hpp"
 #include "ovrn_hmd.hpp"
 #include "ovrn_interface.h"
@@ -82,6 +83,8 @@ public:
 		if (strcmp(m_backend->name(), "sim") != 0 && !(mode_order != nullptr && strcmp(mode_order, "0") == 0)) {
 			mode_order_setup(m_backend->directMode() == nullptr, m_backend->display().refresh_hz);
 			room_view_capture_setup();
+			m_padWanted = theater_gamepad_wanted();
+			theater_feed_setup(theater_full_rate_wanted(), m_padWanted);
 		}
 		// After the backend: in driver direct mode there's no camera for SteamVR (ovrn_hmd.hpp setupCamera).
 		applySeeThroughSettings(m_backend->directMode() != nullptr && !Hmd::directCameraPage(m_backend.get()) &&
@@ -114,6 +117,7 @@ public:
 		if (m_running.exchange(false) && m_poseThread.joinable()) {
 			m_poseThread.join();
 		}
+		m_gamepad.remove("SteamVR is closing");
 		m_live[0] = m_live[1] = nullptr;
 		m_liveHands[0] = m_liveHands[1] = nullptr;
 		for (auto &c : m_controllers) {
@@ -164,6 +168,7 @@ public:
 				log("ovrn: %s controller added to SteamVR after the start\n", hand == Hand::Left ? "left" : "right");
 			}
 		}
+		updateGamepad(now); // before their inputs: a press goes to the game or to SteamVR
 		for (auto &c : m_controllers) {
 			c->updateInputs();
 		}
@@ -267,6 +272,7 @@ public:
 			}
 			if (event.eventType == vr::VREvent_DashboardActivated || event.eventType == vr::VREvent_DashboardDeactivated) {
 				const bool open = event.eventType == vr::VREvent_DashboardActivated;
+				m_dashboardOpen = open;
 				for (auto &h : m_hands) {
 					h->setDashboard(open);
 				}
@@ -293,6 +299,9 @@ public:
 				const bool state = event.eventType == vr::VREvent_SceneApplicationStateChanged;
 				log("ovrn: SteamVR's scene application %s (process %u)\n", state ? "state changed" : "changed",
 				    state ? 0 : event.data.process.pid);
+				if (!state) {
+					m_vrGame = event.data.process.pid != 0;
+				}
 				if (m_hmd) {
 					if (!state) {
 						m_hmd->setScene(event.data.process.pid != 0);
@@ -359,6 +368,120 @@ public:
 	}
 
 private:
+	/*!
+	 * The Sense controllers as one gamepad (ovrn_gamepad.hpp): there while no VR game runs, so Steam knows it before a flat
+	 * game starts; its buttons go to the game only while Steam's theater screen is up and the dashboard, whose laser uses
+	 * the same buttons, is closed. Meanwhile SteamVR gets no button but PS. RunFrame thread.
+	 */
+	void
+	updateGamepad(int64_t now)
+	{
+		if (!m_padWanted) {
+			return;
+		}
+		if (now >= m_theaterNextNs) {
+			m_theaterNextNs = now + 250000000;
+			const bool up = access(theater_screen_path().c_str(), F_OK) == 0;
+			if (up != m_theaterUp) {
+				m_theaterUp = up;
+				log("ovrn: Steam's theater screen %s\n", up ? "is up" : "is gone");
+			}
+		}
+		const bool any = m_backend->hasController(Hand::Left) || m_backend->hasController(Hand::Right);
+		if (!any || (m_vrGame && !m_theaterUp)) {
+			m_gamepad.remove(any ? "a VR game is running" : "no Sense controller is on");
+			setControllersAway(false);
+			return;
+		}
+		m_gamepad.add(now);
+		const bool playing = m_gamepad.present() && m_theaterUp && !m_dashboardOpen;
+		if (m_gamepad.present()) {
+			m_gamepad.update(sense(), playing);
+		}
+		setControllersAway(playing);
+	}
+
+	//! The controllers are the game's gamepad and not SteamVR's (Controller::setButtonsAway), or SteamVR's again.
+	void
+	setControllersAway(bool away)
+	{
+		if (away != m_away) {
+			m_away = away;
+			log("ovrn: the Sense controllers' buttons go to %s\n", away ? "the game (PS: SteamVR)" : "SteamVR");
+		}
+		for (auto &c : m_controllers) {
+			c->setButtonsAway(away); // every time: a controller may have been added since
+		}
+	}
+
+	//! Both controllers' buttons and sticks now; a controller that's off has none pressed.
+	pad::Sense
+	sense()
+	{
+		pad::Sense s = {};
+		for (Hand hand : {Hand::Left, Hand::Right}) {
+			if (!m_backend->hasController(hand)) {
+				continue;
+			}
+			std::vector<std::string> &names = m_padInputs[(int)hand];
+			if (names.empty()) {
+				std::string haptic;
+				for (const InputDesc &d : m_backend->controllerInputDescs(hand, &haptic)) {
+					names.push_back(d.path);
+				}
+			}
+			std::vector<float> v(names.size(), 0.0f);
+			const size_t n = m_backend->controllerInputs(hand, v.data(), v.size());
+			for (size_t i = 0; i < n && i < names.size(); i++) {
+				const std::string &p = names[i];
+				const bool on = v[i] > 0.5f;
+				if (p == "/input/cross/click") {
+					s.cross = on;
+				} else if (p == "/input/circle/click") {
+					s.circle = on;
+				} else if (p == "/input/square/click") {
+					s.square = on;
+				} else if (p == "/input/triangle/click") {
+					s.triangle = on;
+				} else if (p == "/input/l1/value") {
+					s.l1 = on;
+				} else if (p == "/input/r1/value") {
+					s.r1 = on;
+				} else if (p == "/input/left_stick/click") {
+					s.l3 = on;
+				} else if (p == "/input/right_stick/click") {
+					s.r3 = on;
+				} else if (p == "/input/create/click") {
+					s.create = on;
+				} else if (p == "/input/options/click") {
+					s.options = on;
+				} else if (p == "/input/l2/value") {
+					s.l2 = v[i];
+				} else if (p == "/input/r2/value") {
+					s.r2 = v[i];
+				} else if (p == "/input/left_stick/x") {
+					s.lx = v[i];
+				} else if (p == "/input/left_stick/y") {
+					s.ly = v[i];
+				} else if (p == "/input/right_stick/x") {
+					s.rx = v[i];
+				} else if (p == "/input/right_stick/y") {
+					s.ry = v[i];
+				}
+			}
+		}
+		return s;
+	}
+
+	Gamepad m_gamepad;
+	bool m_padWanted = false;
+	bool m_theaterUp = false;    //!< Steam's theater screen shows a game
+	bool m_dashboardOpen = false;
+	bool m_away = false;         //!< the controllers are the gamepad now
+	bool m_vrGame = false;       //!< a VR game (or SteamVR's home) runs
+	int64_t m_theaterNextNs = 0;
+	std::vector<std::string> m_padInputs[2]; //!< the backend's input paths, in its order
+
 	static constexpr const char *kAsyncSection = "steamvr";
 	static constexpr const char *kAsyncKey = "enableLinuxVulkanAsync";
 	//! Our own note in SteamVR's settings that we set kAsyncKey, so a session that ended without Cleanup (a crash)
