@@ -1000,6 +1000,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	 * no change where there were no mid-session resets. Resets not carried over replace the tracking world, which the
 	 * SteamVR room calibration has to know (psvr2_get_slam_reset_count).
 	 */
+	bool restarted = false;
 	{
 		enum psvr2_slam_carry_event event;
 		float jump_m;
@@ -1008,6 +1009,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 		const bool lying = hmd->proximity_sensor == 0 && max_dps < 60.0f;
 		hmd->last_slam_pose.position =
 		    psvr2_slam_carry_push(&hmd->slam_carry, vts_ns, &hmd->last_slam_pose.position, lying, &event, &jump_m);
+		restarted = event != PSVR2_SLAM_CARRY_NONE; // each steps SLAM's position somewhere else
 		if (event != PSVR2_SLAM_CARRY_NONE) {
 			hmd->slam_reset_max_gyro = 0.0f;
 			static const char *what[] = {
@@ -1066,6 +1068,19 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 			           start.position.x, start.position.y, start.position.z, yaw * 180.0f / (float)M_PI);
 		}
 		math_pose_transform(&hmd->recenter_pose, &hmd->pose, &hmd->pose);
+	}
+
+	// Before anything uses the pose: the view, the controllers' cameras and the room all get the same position.
+	if (hmd->use_pose_filter) {
+		const bool held = psvr2_pose_filter_settle(&hmd->pose_filter, vts_ns, restarted, &hmd->pose);
+		if (held && !hmd->slam_held) {
+			hmd->slam_held_since = vts_ns;
+		} else if (!held && hmd->slam_held) {
+			const struct xrt_vec3 *off = &hmd->pose_filter.settle.offset;
+			PSVR2_INFO(hmd, "SLAM slid with the head still: position held %.2f s, slides left out so far %.1f %.1f %.1f cm",
+			           time_ns_to_s(vts_ns - hmd->slam_held_since), off->x * 100.0f, off->y * 100.0f, off->z * 100.0f);
+		}
+		hmd->slam_held = held;
 	}
 
 	// Copied under the lock for the constellation tracker's camera placement below.

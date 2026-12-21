@@ -12,6 +12,7 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <random>
 #include <vector>
@@ -146,4 +147,49 @@ TEST_CASE("psvr2_pose_filter: no velocity while the position is held without SLA
 	xrt_space_relation r;
 	REQUIRE(psvr2_pose_filter_get(&f, t, &r));
 	CHECK(m_vec3_len(r.linear_velocity) < 0.001f);
+}
+
+TEST_CASE("psvr2_pose_filter: a slide of SLAM with the head still is left out, a real move is followed")
+{
+	psvr2_pose_filter_params params;
+	psvr2_pose_filter_default_params(&params);
+	params.accel_enable = true;
+	params.pos_blend_ns = 100000000;
+	// 12 s: a restart at 8 s, or none; SLAM slides 20 cm/s for 1 s then; or the head really moves 30 cm at 8 s.
+	auto end = [&](bool restart, bool slides, bool moves) {
+		psvr2_pose_filter f;
+		psvr2_pose_filter_init(&f, &params);
+		const xrt_vec3 zero = {0, 0, 0};
+		double x = 0, v = 0, most = 0;
+		int64_t next = 0;
+		for (int64_t t = 0; t < 12LL * 1000000000; t += kImuStep) {
+			const double s = t * 1e-9, u = s - 8.0;
+			const double acc = moves && u >= 0 && u < 0.6 ? (u < 0.3 ? 10.0 / 3 : -10.0 / 3) : 0.0;
+			v += acc * kImuStep * 1e-9;
+			x += v * kImuStep * 1e-9;
+			psvr2_pose_filter_push_gyro(&f, t, &zero);
+			xrt_vec3 a = {(float)acc, 9.81f, 0.0f};
+			psvr2_pose_filter_push_accel(&f, t, &a);
+			if (t >= next) {
+				const double slide = slides ? 0.2 * std::min(std::max(u, 0.0), 1.0) : 0.0;
+				xrt_pose p = {{0, 0, 0, 1}, {(float)(x + slide), 1.6f, 0.0f}};
+				psvr2_pose_filter_settle(&f, t, restart && u >= 0 && u < kSlamStep * 1e-9, &p);
+				psvr2_pose_filter_push_slam(&f, t, &p, nullptr);
+				next += kSlamStep;
+			}
+			xrt_space_relation r;
+			if (psvr2_pose_filter_get(&f, t, &r)) {
+				most = std::max(most, std::fabs(r.pose.position.x - x));
+			}
+		}
+		xrt_space_relation r;
+		psvr2_pose_filter_get(&f, 12LL * 1000000000, &r);
+		return std::pair<double, double>(std::fabs(r.pose.position.x - x), most);
+	};
+	CHECK(end(true, true, false).first < 0.01);  // after a restart
+	CHECK(end(false, true, false).first < 0.05); // without one, noticed once it's fast
+	CHECK(end(true, false, false).first < 0.002);
+	CHECK(end(false, false, true).first < 0.01);
+	CHECK(end(false, false, true).second < 0.05);
+	CHECK(end(true, false, true).second < 0.08);
 }

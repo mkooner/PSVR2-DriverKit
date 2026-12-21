@@ -238,6 +238,9 @@ struct psvr2_hmd
 
 	//! Carries the position across mid-session SLAM resets; its world_changes are psvr2_get_slam_reset_count.
 	struct psvr2_slam_carry slam_carry;
+	//! SLAM slides: the position comes from the motion sensors (psvr2_pose_filter_settle), and since when.
+	bool slam_held;
+	timepoint_ns slam_held_since;
 	//! The fastest turn (rad/s) since its last reset: whether the headset lay still.
 	float slam_reset_max_gyro;
 
