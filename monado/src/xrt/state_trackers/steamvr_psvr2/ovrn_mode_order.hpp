@@ -47,10 +47,19 @@ mode_order_layer_library()
 	return p.substr(0, slash) + "/libVkLayer_psvr2_display_mode_order.so";
 }
 
-//! Where the wanted rate goes (the layer reads the same path).
+/*!
+ * Where the wanted rate goes (the layer reads the same path): in the home folder, which the driver and SteamVR's
+ * compositor see alike. Started through Steam, the driver (vrserver) runs in Steam's runtime container, where
+ * XDG_RUNTIME_DIR is a private folder, while Steam starts vrcompositor on the host (it needs cap_sys_nice): with the file
+ * in the runtime folder (until 2026-12-20) the layer never saw it and stayed idle, and SteamVR paced 120 Hz at 90.
+ */
 inline std::string
 mode_order_rate_path()
 {
+	const char *home = getenv("HOME");
+	if (home != nullptr && home[0] == '/') {
+		return std::string(home) + "/.local/state/psvr2-driverkit/steamvr-refresh-hz";
+	}
 	const char *runtime = getenv("XDG_RUNTIME_DIR");
 	if (runtime != nullptr && runtime[0] != '\0') {
 		return std::string(runtime) + "/psvr2-driverkit/steamvr-refresh-hz";
