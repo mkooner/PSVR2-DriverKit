@@ -147,6 +147,8 @@ fn default_settings() -> Vec<Setting> {
               "Side of the square play area SteamVR gets until you draw your own room (Launcher tab: Set Custom Play Area opens Room Setup; Set Default Play Area goes back to this size).", "2", true).steamvr(),
         value("OVRN_LEGACY_CONTROLLER", "Legacy games' controllers",
               "What games without SteamVR Input (legacy games such as Skyrim VR) are shown: touch (the default, Oculus Touch, as Sony's driver), vive (Vive controllers), knuckles (Index controllers) or native (the PS VR2 Sense as it is). The headset always stays the PS VR2. A game's own binding in SteamVR's controller settings still wins.", "touch", true).steamvr(),
+        toggle("OVRN_THEATER_GAMEPAD", "Sense controllers as a gamepad for flat games",
+               "Experimental, off by default. On: while a flat (non-VR) game is on Steam's theater screen, both Sense controllers are one ordinary gamepad: Cross, Circle, Square and Triangle as A, B, X and Y, Create and Options as Back and Start, L2/R2 as triggers. D-pad: hold L1 and R1 and move the right stick. Their buttons go to the game there; the PS button opens the dashboard, where they work in SteamVR as always until you close it. In VR games nothing changes. Press Set XR Hardware Rules once so Steam doesn't also see the two controllers as two half gamepads. Takes effect when SteamVR starts next.", false).steamvr(),
         toggle("OVRN_CAMERA_HALF", "Lighter camera picture (slower PCs)",
                "Off (default): the see-through and Room View picture at the cameras' full size (2032x1016). On: half size (1016x508), a quarter of the data SteamVR copies to the graphics card 60 times a second; the same views, less sharp. For PCs where the see-through view stutters.", false).steamvr(),
         value("OVRN_CAMERA_MODE", "Headset cameras in SteamVR",
@@ -504,14 +506,15 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nTHEATER_GAMEPAD={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
         value_of("OVRN_CAMERA_MODE"),
         if on("OVRN_DIRECT_MODE") { 1 } else { 0 },
         if on("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") { 1 } else { 0 },
-        if on("RECOLOR_CAMERA") { 1 } else { 0 }
+        if on("RECOLOR_CAMERA") { 1 } else { 0 },
+        if on("OVRN_THEATER_GAMEPAD") { 1 } else { 0 }
     );
     let path = config_dir().join("settings.conf");
     if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
@@ -3266,7 +3269,7 @@ const PACKAGES: [(&str, &str); 3] = [
     ("Arch / CachyOS / Manjaro",
      "sudo pacman -S --needed base-devel git cmake ninja python pkgconf eigen vulkan-headers vulkan-icd-loader glslang shaderc libusb systemd-libs libjpeg-turbo ceres-solver suitesparse google-glog gflags jsoncpp libx11 libxcb libxrandr wayland wayland-protocols libdrm zlib patchelf libcap rust"),
     ("Debian / Ubuntu",
-     "sudo apt install build-essential git cmake ninja-build python3 pkg-config libeigen3-dev libvulkan-dev glslang-tools glslc libusb-1.0-0-dev libudev-dev libjpeg-dev libceres-dev libsuitesparse-dev libgoogle-glog-dev libgflags-dev libjsoncpp-dev libx11-dev libx11-xcb-dev libxcb-randr0-dev libxrandr-dev libwayland-dev wayland-protocols libdrm-dev zlib1g-dev patchelf libcap2-bin cargo"),
+     "sudo apt install build-essential git cmake ninja-build python3 pkg-config libeigen3-dev libvulkan-dev glslang-tools glslc libusb-1.0-0-dev libudev-dev libjpeg-dev libceres-dev libsuitesparse-dev libgoogle-glog-dev libgflags-dev libjsoncpp-dev libx11-dev libx11-xcb-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-damage0-dev libxrandr-dev libwayland-dev wayland-protocols libdrm-dev zlib1g-dev patchelf libcap2-bin cargo"),
     ("Fedora",
      "sudo dnf install gcc-c++ git cmake ninja-build python3 pkgconf-pkg-config eigen3-devel vulkan-loader-devel vulkan-headers glslang glslc libusb1-devel systemd-devel libjpeg-turbo-devel ceres-solver-devel suitesparse-devel glog-devel gflags-devel jsoncpp-devel libX11-devel libxcb-devel libXrandr-devel wayland-devel wayland-protocols-devel libdrm-devel zlib-devel patchelf libcap cargo openblas-openmp"),
 ];
