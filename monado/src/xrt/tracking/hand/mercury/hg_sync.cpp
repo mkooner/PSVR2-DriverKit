@@ -595,14 +595,14 @@ dispatch_and_process_hand_detections(struct HandTracking *hgt)
 void
 hand_joint_set_to_eigen_21(const xrt_hand_joint_set &set, Eigen::Array<float, 3, 21> &out)
 {
-	int acc_idx = 0;
-
-	out.col(acc_idx++) = map_vec3(set.values.hand_joint_set_default[XRT_HAND_JOINT_WRIST].relation.pose.position);
+	// Keypoint 0: the wrist. The finger joints follow in stereo_keypoint order — the enumeration
+	// apply_joint_trust_flags reads, so the two can never drift apart.
+	out.col(0) = map_vec3(set.values.hand_joint_set_default[XRT_HAND_JOINT_WRIST].relation.pose.position);
 	for (int finger = 0; finger < 5; finger++) {
 		for (int joint = 1; joint < 5; joint++) {
 			xrt_hand_joint j = joints_5x5_to_26[finger][joint];
 			const xrt_vec3 &jp = set.values.hand_joint_set_default[j].relation.pose.position;
-			out.col(acc_idx++) = map_vec3(jp);
+			out.col(stereo_keypoint(finger, joint)) = map_vec3(jp);
 		}
 	}
 }
@@ -774,7 +774,8 @@ measure_stereo(struct HandTracking *hgt)
  * bits (keeping TRACKED: xrt's "was tracked, not valid now") on the thresholded joints whose meeting
  * is valid and below the threshold. The palm, the wrist, the metacarpals and the hand_pose are never
  * touched: the skeleton degrades per joint while the hand and its features stay up (ovrn_hand_gate.hpp).
- * The keypoint index is the mapping hand_joint_set_to_eigen_21 reads: 1 + f*4 + (c-1).
+ * The keypoint index is stereo_keypoint (hg_joint_flags.hpp) — the enumeration hand_joint_set_to_eigen_21
+ * writes, so the hook and the fit can never drift apart.
  */
 static void
 apply_joint_trust_flags(struct HandTracking *hgt, int hand, struct xrt_hand_joint_set *set)
@@ -785,7 +786,7 @@ apply_joint_trust_flags(struct HandTracking *hgt, int hand, struct xrt_hand_join
 	const float min_agreement = debug_get_float_option_mercury_joint_flags_min();
 	for (int f = 0; f < 5; f++) {
 		for (int c = 1; c < 5; c++) {
-			const int keypoint = 1 + f * 4 + (c - 1);
+			const int keypoint = stereo_keypoint(f, c);
 			const Meeting &m = hgt->stereo[hand][keypoint];
 			if (clears_flags(m.valid, m.miss, min_agreement)) {
 				enum xrt_space_relation_flags &flags =
