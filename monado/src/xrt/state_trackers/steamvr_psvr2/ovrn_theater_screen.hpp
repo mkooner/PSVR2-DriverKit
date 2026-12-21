@@ -25,6 +25,22 @@
 
 namespace ovrn {
 
+/*!
+ * Whether SteamVR's scene application @p pid (0: none) is a VR game: anything but SteamVR's own programs (SteamVR Home, the
+ * room setup, the tutorial: <SteamVR>/tools/...). One that can't be looked up counts as a game. @p proc: see TheaterScreen.
+ */
+inline bool
+scene_is_vr_game(uint32_t pid, const std::string &proc = "/proc")
+{
+	if (pid == 0) {
+		return false;
+	}
+	std::ifstream f(proc + "/" + std::to_string(pid) + "/cmdline", std::ios::binary);
+	std::string program;
+	std::getline(f, program, '\0');
+	return program.find("/SteamVR/tools/") == std::string::npos;
+}
+
 //! RunFrame's thread.
 class TheaterScreen
 {

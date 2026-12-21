@@ -11,6 +11,7 @@
 #include "ovrn_settings.hpp"
 #include "ovrn_theater_screen.hpp"
 #include "targets/steamvr_psvr2/overlay_rate.h"
+#include "targets/steamvr_psvr2/theater_feed.h"
 
 #include <vulkan/vk_layer.h>
 
@@ -20,6 +21,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -637,6 +639,57 @@ TEST_CASE("the theater screen's settings reach SteamVR's compositor")
 	}
 }
 
+TEST_CASE("only a game in theater mode runs free of Steam's capture")
+{
+	char dir[] = "/tmp/theater-mode-XXXXXX";
+	REQUIRE(mkdtemp(dir) != nullptr);
+	const std::string home = dir, state = home + "/.local/state/psvr2-driverkit";
+	const std::string feed = state + "/theater-feed", screen = state + "/theater-screen";
+	const char *key = "valve.steam.desktopgame.";
+	const auto show = [&](const std::string &id) { REQUIRE(ovrn::mode_order_write(screen, key + id + "\n1\n")); };
+	// What a game Steam starts with this ID gets, in a process of its own.
+	const auto gets_switch = [&](const char *id) {
+		const pid_t pid = fork();
+		if (pid == 0) {
+			setenv("HOME", dir, 1);
+			unsetenv("SteamStreamingAllowGameVsync");
+			id != nullptr ? setenv("SteamGameId", id, 1) : unsetenv("SteamGameId");
+			tf_game_unpaced(nullptr);
+			_exit(getenv("SteamStreamingAllowGameVsync") != nullptr ? 1 : 0);
+		}
+		int status = -1;
+		REQUIRE(pid > 0);
+		REQUIRE(waitpid(pid, &status, 0) == pid);
+		REQUIRE(WIFEXITED(status));
+		return WEXITSTATUS(status) == 1;
+	};
+	REQUIRE(ovrn::mode_order_write(feed, "valve.steam.desktopgame\n"));
+
+	CHECK_FALSE(gets_switch("1145360")); // no theater: nobody, flat or VR
+	CHECK_FALSE(gets_switch("438100"));
+	show("1145360");
+	CHECK(gets_switch("1145360"));
+	CHECK_FALSE(gets_switch("438100"));  // a VR game while another game's screen is up
+	CHECK_FALSE(gets_switch("145360"));  // only ends like it
+	CHECK_FALSE(gets_switch("11453601")); // only starts like it
+	CHECK_FALSE(gets_switch(nullptr));   // not started by Steam
+	show("4207589967"); // a game added to Steam by hand: its SteamGameId is 4207589967 << 32 | 0x02000000
+	CHECK(gets_switch("18071461303276273664"));
+	CHECK_FALSE(gets_switch("18071461298981306368")); // another one, without a screen (4207589966)
+	REQUIRE(ovrn::mode_order_write(feed, "valve.steam.desktopgame\n\nwatch\n"));
+	CHECK_FALSE(gets_switch("18071461303276273664")); // only the gamepad is on
+	REQUIRE(ovrn::mode_order_write(feed, "valve.steam.desktopgame\n"));
+	const timespec old[2] = {{time(nullptr) - 10, 0}, {time(nullptr) - 10, 0}};
+	REQUIRE(utimensat(AT_FDCWD, screen.c_str(), old, 0) == 0);
+	CHECK_FALSE(gets_switch("18071461303276273664")); // left behind by a compositor that crashed
+
+	unlink(feed.c_str());
+	unlink(screen.c_str());
+	for (const char *d : {"/.local/state/psvr2-driverkit", "/.local/state", "/.local", ""}) {
+		rmdir((home + d).c_str());
+	}
+}
+
 TEST_CASE("a flat game is on Steam's theater screen")
 {
 	char dir[] = "/tmp/theater-screen-XXXXXX";
@@ -680,7 +733,15 @@ TEST_CASE("a flat game is on Steam's theater screen")
 	REQUIRE(ovrn::mode_order_write(file, "valve.steam.desktopgame.77\n0\n"));
 	CHECK_FALSE(other.up(2 * s));
 
-	for (const char *p : {"10", "11", "12", "13"}) {
+	// What SteamVR runs as its scene: a VR game, or something of its own.
+	process("20", "/s/common/SteamVR/tools/steamvr_environments/game/bin/linuxsteamrt64/steamtours" + std::string(1, '\0'));
+	process("21", "Z:\\s\\common\\VRChat\\VRChat.exe" + std::string(1, '\0'));
+	CHECK_FALSE(ovrn::scene_is_vr_game(0, proc));
+	CHECK_FALSE(ovrn::scene_is_vr_game(20, proc)); // SteamVR Home
+	CHECK(ovrn::scene_is_vr_game(21, proc));
+	CHECK(ovrn::scene_is_vr_game(22, proc)); // can't be looked up
+
+	for (const char *p : {"10", "11", "12", "13", "20", "21"}) {
 		unlink((proc + "/" + p + "/cmdline").c_str());
 		rmdir((proc + "/" + p).c_str());
 	}

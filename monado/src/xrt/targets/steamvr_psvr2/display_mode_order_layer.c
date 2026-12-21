@@ -314,7 +314,7 @@ layer_AcquireXlibDisplayEXT(VkPhysicalDevice pd, void *dpy, VkDisplayKHR display
 static VKAPI_ATTR VkResult VKAPI_CALL
 layer_CreateInstance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *alloc, VkInstance *out)
 {
-	tf_game_unpaced(log_to_driver); // a game Steam shows on its theater screen (theater_feed.h)
+	tf_game_unpaced(log_to_driver); // only a game in theater mode (theater_feed.h)
 	VkLayerInstanceCreateInfo *chain = (VkLayerInstanceCreateInfo *)info->pNext;
 	while (chain != NULL && !(chain->sType == VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO &&
 	                          chain->function == VK_LAYER_LINK_INFO)) {
@@ -396,6 +396,7 @@ layer_CreateDevice(VkPhysicalDevice pd, const VkDeviceCreateInfo *info, const Vk
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
 	// Theater feed (theater_feed.c, vrcompositor only, while the driver has it on): the extensions for sharing GPU buffers.
+	tf_game_unpaced(log_to_driver); // again: theater mode may have opened since the instance
 	VkDeviceCreateInfo with = *info;
 	pthread_mutex_lock(&g_lock);
 	const struct inst *pi = find_inst(key_of(pd));

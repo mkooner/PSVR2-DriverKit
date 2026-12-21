@@ -316,6 +316,9 @@ public:
 				const bool state = event.eventType == vr::VREvent_SceneApplicationStateChanged;
 				log("ovrn: SteamVR's scene application %s (process %u)\n", state ? "state changed" : "changed",
 				    state ? 0 : event.data.process.pid);
+				if (!state) {
+					m_vrGame = scene_is_vr_game(event.data.process.pid);
+				}
 				if (m_hmd) {
 					if (!state) {
 						m_hmd->setScene(event.data.process.pid != 0);
@@ -384,8 +387,9 @@ public:
 private:
 	/*!
 	 * The Sense controllers as one gamepad (ovrn_gamepad.hpp), only with the setting on; without it nothing here happens and
-	 * they're SteamVR's alone. There while a controller is on, so Steam knows it before a flat game starts. While one is on
-	 * Steam's theater screen the buttons are the game's, and SteamVR's only while the laser is on the dashboard's own panels:
+	 * they're SteamVR's alone. There only while a flat game is on Steam's theater screen and no VR game runs: VR is the
+	 * default, and a VR game never sees a gamepad of ours, only the VR controllers (the user's rule, 2026-12-21). While it's
+	 * there the buttons are the game's, and SteamVR's only while the laser is on the dashboard's own panels:
 	 * the screen is in the dashboard, and a game played with it open had no buttons (2026-12-20). The hand renderer says where
 	 * the laser is; without it they're all the game's. PS is always SteamVR's. RunFrame thread.
 	 */
@@ -404,10 +408,18 @@ private:
 			}
 		}
 		const bool any = m_backend->hasController(Hand::Left) || m_backend->hasController(Hand::Right);
+		const bool flat = m_theaterUp && !m_vrGame;
+		if (!any || !flat) {
+			m_gamepad.remove(!any ? "no Sense controller is on" : m_vrGame ? "a VR game is running" : "theater mode is closed");
+		}
 		if (!any) {
-			m_gamepad.remove("no Sense controller is on");
+			m_halvesNextNs = 0; // looked at again when one is on
 			setControllersAway(false);
 			return;
+		}
+		if (flat != m_flat) {
+			m_flat = flat;
+			m_halvesNextNs = 0;
 		}
 		if (!m_gamepad.present() && now >= m_halvesNextNs) {
 			m_halvesNextNs = now + 2000000000;
@@ -419,12 +431,12 @@ private:
 					    "Set XR Hardware Rules in DriverKit once; then turn the controllers off and on)\n");
 				}
 			}
-			if (!visible) {
+			if (!visible && flat) {
 				m_gamepad.add(now);
 			}
 		}
 		const pad::Sense in = sense();
-		if (!m_theaterUp) {
+		if (!flat) {
 			m_onMenus = false;
 			m_menusSinceNs = 0;
 		} else {
@@ -439,7 +451,7 @@ private:
 				m_onMenus = true;
 			}
 		}
-		const bool playing = m_gamepad.present() && m_theaterUp && !m_onMenus;
+		const bool playing = m_gamepad.present() && flat && !m_onMenus;
 		if (m_gamepad.present()) {
 			m_gamepad.update(in, playing);
 		}
@@ -532,6 +544,8 @@ private:
 	bool m_padWanted = false;
 	bool m_psDown[2] = {}; //!< only for the log
 	bool m_theaterUp = false;    //!< Steam's theater screen shows a game
+	bool m_vrGame = false;       //!< a VR game runs (scene_is_vr_game)
+	bool m_flat = false;         //!< the last frame's: a flat game in theater mode, and no VR game
 	TheaterScreen m_theater{theater_screen_path()};
 	bool m_onMenus = false;      //!< the laser is on the dashboard's panels: the buttons are SteamVR's
 	int64_t m_menusSinceNs = 0;
