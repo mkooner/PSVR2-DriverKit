@@ -148,7 +148,7 @@ fn default_settings() -> Vec<Setting> {
         value("OVRN_LEGACY_CONTROLLER", "Legacy games' controllers",
               "What games without SteamVR Input (legacy games such as Skyrim VR) are shown: touch (the default, Oculus Touch, as Sony's driver), vive (Vive controllers), knuckles (Index controllers) or native (the PS VR2 Sense as it is). The headset always stays the PS VR2. A game's own binding in SteamVR's controller settings still wins.", "touch", true).steamvr(),
         toggle("OVRN_THEATER_GAMEPAD", "Sense controllers as a gamepad for flat games",
-               "On: play flat games on the theater screen with the Sense controllers as a gamepad. Options is the menu button. D-pad: hold both grips and move the right stick. Point at the dashboard to click it. Off: point and click like a mouse. Restart SteamVR after changing it.", false).steamvr(),
+               "On: play flat games on the theater screen with the Sense controllers as a gamepad. Options is the menu button. D-pad: hold both grips and move the right stick.", false).steamvr(),
         toggle("OVRN_CAMERA_HALF", "Lighter camera picture (slower PCs)",
                "Off (default): the see-through and Room View picture at the cameras' full size (2032x1016). On: half size (1016x508), a quarter of the data SteamVR copies to the graphics card 60 times a second; the same views, less sharp. For PCs where the see-through view stutters.", false).steamvr(),
         value("OVRN_CAMERA_MODE", "Headset cameras in SteamVR",
