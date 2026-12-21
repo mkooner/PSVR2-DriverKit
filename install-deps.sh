@@ -82,7 +82,7 @@ ARCH_BASE=(base-devel git cmake ninja python pkgconf eigen vulkan-headers vulkan
 	wayland-protocols libdrm zlib patchelf libcap rust)
 DEB_BASE=(build-essential git cmake ninja-build python3 pkg-config libeigen3-dev libvulkan-dev glslang-tools glslc
 	libusb-1.0-0-dev libudev-dev libjpeg-dev libceres-dev libsuitesparse-dev libgoogle-glog-dev libgflags-dev
-	libjsoncpp-dev libx11-dev libx11-xcb-dev libxcb-randr0-dev libxrandr-dev libwayland-dev wayland-protocols libdrm-dev
+	libjsoncpp-dev libx11-dev libx11-xcb-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-damage0-dev libxrandr-dev libwayland-dev wayland-protocols libdrm-dev
 	zlib1g-dev patchelf libcap2-bin cargo)
 FED_BASE=(gcc-c++ git cmake ninja-build python3 pkgconf-pkg-config eigen3-devel vulkan-loader-devel vulkan-headers
 	glslang glslc libusb1-devel systemd-devel libjpeg-turbo-devel ceres-solver-devel suitesparse-devel glog-devel
