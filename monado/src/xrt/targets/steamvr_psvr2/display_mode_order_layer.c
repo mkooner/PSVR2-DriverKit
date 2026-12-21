@@ -12,7 +12,7 @@
  * Listed after the other modes, the wanted mode is found as the closer one and its rate is kept.
  *
  * Active only inside vrcompositor and only while the driver has written the wanted rate (SteamVR drives the display,
- * not direct mode): <runtime dir>/psvr2-driverkit/steamvr-refresh-hz. Everywhere else every call passes through.
+ * not direct mode): ~/.local/state/psvr2-driverkit/steamvr-refresh-hz. Everywhere else every call passes through.
  * The driver installs the manifest (ovrn_mode_order.hpp). PSVR2_MODE_ORDER_DISABLE=1 turns the layer off.
  *
  * On X11 it also frees the headset's display when the desktop uses it as a monitor, in the call with which SteamVR takes the
@@ -100,12 +100,18 @@ find_dev(void *key)
 	return NULL;
 }
 
-//! The wanted rate's file, as the driver writes it (ovrn_mode_order.hpp mode_order_rate_path).
+/*!
+ * The wanted rate's file, as the driver writes it (ovrn_mode_order.hpp mode_order_rate_path): in the home folder, as
+ * the driver runs in Steam's runtime container (its own XDG_RUNTIME_DIR) and vrcompositor on the host.
+ */
 static void
 rate_path(char *out, size_t size)
 {
+	const char *home = getenv("HOME");
 	const char *runtime = getenv("XDG_RUNTIME_DIR");
-	if (runtime != NULL && runtime[0] != '\0') {
+	if (home != NULL && home[0] == '/') {
+		snprintf(out, size, "%s/.local/state/psvr2-driverkit/steamvr-refresh-hz", home);
+	} else if (runtime != NULL && runtime[0] != '\0') {
 		snprintf(out, size, "%s/psvr2-driverkit/steamvr-refresh-hz", runtime);
 	} else {
 		snprintf(out, size, "/tmp/psvr2-driverkit-%u/steamvr-refresh-hz", (unsigned)getuid());

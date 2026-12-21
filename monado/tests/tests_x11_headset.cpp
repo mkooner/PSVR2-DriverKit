@@ -497,13 +497,17 @@ TEST_CASE("through the layer, in SteamVR's compositor")
 {
 	char dir[] = "/tmp/x11-layer-XXXXXX";
 	REQUIRE(mkdtemp(dir) != nullptr);
-	const std::string ours = std::string(dir) + "/psvr2-driverkit";
+	// Where the driver writes the wanted rate and the layer reads it: the home folder, which Steam's runtime container
+	// (the driver) and the host (vrcompositor) share.
+	const std::string ours = std::string(dir) + "/.local/state/psvr2-driverkit";
+	REQUIRE(mkdir((std::string(dir) + "/.local").c_str(), 0700) == 0);
+	REQUIRE(mkdir((std::string(dir) + "/.local/state").c_str(), 0700) == 0);
 	REQUIRE(mkdir(ours.c_str(), 0700) == 0);
 	std::ofstream(ours + "/steamvr-refresh-hz") << "119.880\n";
 	Server s({{1, {"DP-0", MONITOR, 11}}, {4, {"DP-4", PS_VR2, 12}}});
 	Vulkan v{&s, 4, 1};
 	g_vulkan = &v;
-	setenv("XDG_RUNTIME_DIR", dir, 1);
+	setenv("HOME", dir, 1);
 	setenv("DISPLAY", s.path().c_str(), 1);
 
 	VkLayerInstanceLink link = {};
@@ -561,5 +565,7 @@ TEST_CASE("through the layer, in SteamVR's compositor")
 		unlink((ours + f).c_str());
 	}
 	rmdir(ours.c_str());
+	rmdir((std::string(dir) + "/.local/state").c_str());
+	rmdir((std::string(dir) + "/.local").c_str());
 	rmdir(dir);
 }
