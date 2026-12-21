@@ -1137,7 +1137,7 @@ good_for_size(struct HandTracking *hgt, int hand)
 		}
 	}
 	std::nth_element(miss.begin(), miss.begin() + 10, miss.end());
-	return miss[10] < 0.004f && hgt->last_frame_hand_detected[hand] && hgt->hand_tracked_for_num_frames[hand] >= 10;
+	return miss[10] < 0.004f && hgt->last_frame_hand_detected[hand] && hgt->display_gate.frames[hand] >= 10;
 }
 
 static void
@@ -1617,7 +1617,7 @@ callback_process_unsafe(HandTracking *hgt,
 			g.fit_palm_m = gesture::palmWidth(lm).value;
 		}
 		hgt->history_hands[hand_idx].push_back(asf);
-		hgt->hand_tracked_for_num_frames[hand_idx]++;
+		hgt->display_gate.tracked(hand_idx);
 	}
 
 	const int64_t stage_fit_ns = (int64_t)os_monotonic_get_ns();
@@ -1673,7 +1673,7 @@ callback_process_unsafe(HandTracking *hgt,
 			hgt->views[0].regions_of_interest_this_frame[hand_idx].found = false;
 			hgt->views[1].regions_of_interest_this_frame[hand_idx].found = false;
 			hgt->history_hands[hand_idx].clear();
-			hgt->hand_tracked_for_num_frames[hand_idx] = 0;
+			hgt->display_gate.lost(hand_idx);
 		}
 	}
 
@@ -1785,8 +1785,8 @@ callback_process_unsafe(HandTracking *hgt,
 	}
 
 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
-		// Don't send the hand to OpenXR until it's been tracked for 4 frames
-		if (hgt->hand_tracked_for_num_frames[hand_idx] < hgt->tuneable_values.num_frames_before_display) {
+		// Don't send the hand to OpenXR until it's been tracked for num_frames_before_display frames (default 10)
+		if (!hgt->display_gate.displayable(hand_idx, hgt->tuneable_values.num_frames_before_display)) {
 			out_xrt_hands[hand_idx]->is_active = false;
 		}
 	}

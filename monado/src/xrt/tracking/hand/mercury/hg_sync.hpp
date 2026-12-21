@@ -11,6 +11,7 @@
 #pragma once
 
 #include "hg_interface.h"
+#include "hg_display_gate.hpp"
 #include "hg_track_check.hpp"
 #include "hg_fine_image.hpp"
 #include "hg_hand_size_learn.hpp"
@@ -340,7 +341,7 @@ public:
 	HistoryBuffer<uint64_t, 2> history_timestamps = {};
 
 	// It'd be a staring contest between your hand and the heat death of the universe!
-	uint64_t hand_tracked_for_num_frames[2] = {0, 0};
+	DisplayGate display_gate;
 
 
 	// left hand, right hand
