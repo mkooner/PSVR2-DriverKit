@@ -348,7 +348,7 @@ run(const std::string &config_path, const std::string &profile)
 		vr::VREvent_t event;
 		while (sys->PollNextEvent(&event, sizeof(event))) {
 			clicks.event(event, over);
-			panel.event(event, over);
+			panel.event(event, over, share::nowNs());
 			if (event.eventType == vr::VREvent_Quit) {
 				sys->AcknowledgeQuit_Exiting();
 				quit = true;
@@ -392,7 +392,7 @@ run(const std::string &config_path, const std::string &profile)
 		const bool dashboard = over->IsDashboardVisible();
 		const bool off = !config.shownWith(dashboard);
 		const uint32_t laser = dashboard ? over->GetPrimaryDashboardDevice() : share::kNoDevice;
-		back.put(now, laser, panel.onMenus(dashboard, laser, over, sys, models));
+		back.put(now, laser, panel.onMenus(now, dashboard, laser, over, sys, models));
 		clicks.menu(now, dashboard, laser, hands[0].joints, hands[1].joints, over, sys);
 		V eye[2], up;
 		if (head.bPoseIsValid) {

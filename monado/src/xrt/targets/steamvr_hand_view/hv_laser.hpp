@@ -6,12 +6,15 @@
  *         dashboard) the driver gives the buttons to SteamVR then, and to the game everywhere else.
  *
  * SteamVR says which panel the laser came on (VREvent_OverlayFocusChanged, which knows what's in front), but not that it
- * left one: a panel stays the "hover target" until another is. So it's on one while the controller also points at it.
+ * left one for no other. So we look along the controller too, but only to tell that it left: SteamVR's word that it came on
+ * a panel counts at once, and a single look that misses doesn't end it (2026-12-21: it did, and of 3 s on the dashboard's bar
+ * SteamVR had the buttons for a tenth of a second).
  */
 #pragma once
 
 #include <openvr.h>
 
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -42,42 +45,117 @@ rayOfPart(const vr::HmdMatrix34_t &device, const vr::HmdMatrix34_t &part)
 	return ray;
 }
 
+//! On the panels or not, from what's known each pass. Plain logic, tested on its own.
+class OnMenus
+{
+public:
+	static constexpr int64_t kMs = 1000000;
+	static constexpr int64_t kLeftNs = 500 * kMs;     //!< not seen on the panel for this long: it left
+	static constexpr int64_t kUnseenNs = 3000 * kMs;  //!< a panel we never see it on: SteamVR's word alone, for this long
+	static constexpr int64_t kGameNs = 150 * kMs;     //!< seen on the game's screen instead for this long
+
+	//! SteamVR: the laser came on a panel, the dashboard's (@p menu) or another.
+	void
+	cameOn(int64_t now, bool menu)
+	{
+		m_on = menu;
+		m_since = now;
+		m_seen = 0;
+		m_game = 0;
+	}
+
+	//! Once a pass: whether the controller points at that panel, and at the game's screen.
+	bool
+	update(int64_t now, bool there, bool panel, bool game)
+	{
+		if (!there) {
+			m_on = false; // the panel or the dashboard is gone
+		}
+		if (!m_on) {
+			return false;
+		}
+		m_seen = panel ? now : m_seen;
+		m_game = !game || panel ? 0 : m_game != 0 ? m_game : now;
+		if ((m_seen != 0 && now - m_seen > kLeftNs) || (m_seen == 0 && now - m_since > kUnseenNs) ||
+		    (m_game != 0 && now - m_game > kGameNs)) {
+			m_on = false;
+		}
+		// (Back on the same panel SteamVR says nothing: seeing it there is enough.)
+		return m_on;
+	}
+
+	//! It was on this panel and left; seen on it again.
+	void
+	back(int64_t now)
+	{
+		m_on = true;
+		m_since = m_seen = now;
+		m_game = 0;
+	}
+
+	bool
+	on() const
+	{
+		return m_on;
+	}
+
+private:
+	bool m_on = false;
+	int64_t m_since = 0, m_seen = 0, m_game = 0;
+};
+
 class LaserPanel
 {
 public:
 	void
-	event(const vr::VREvent_t &e, vr::IVROverlay *over)
+	event(const vr::VREvent_t &e, vr::IVROverlay *over, int64_t now)
 	{
-		if (e.eventType != vr::VREvent_OverlayFocusChanged || e.data.overlay.overlayHandle == m_panel) {
+		if (e.eventType != vr::VREvent_OverlayFocusChanged) {
 			return;
 		}
-		char key[vr::k_unVROverlayMaxKeyLength] = {};
-		vr::EVROverlayError err = vr::VROverlayError_None;
-		over->GetOverlayKey(e.data.overlay.overlayHandle, key, sizeof(key), &err);
-		m_panel = e.data.overlay.overlayHandle;
-		m_key = err == vr::VROverlayError_None ? key : "";
+		if (e.data.overlay.overlayHandle != m_panel) {
+			char key[vr::k_unVROverlayMaxKeyLength] = {};
+			vr::EVROverlayError err = vr::VROverlayError_None;
+			over->GetOverlayKey(e.data.overlay.overlayHandle, key, sizeof(key), &err);
+			m_panel = e.data.overlay.overlayHandle;
+			m_key = err == vr::VROverlayError_None ? key : "";
+			if (m_key.rfind("valve.steam.desktopgame.", 0) == 0 && isdigit((unsigned char)m_key.back())) {
+				m_screen = m_panel;
+			}
+		}
+		m_state.cameOn(now, isMenu(m_key));
 	}
 
 	//! Once a pass; @p device has the laser.
 	bool
-	onMenus(bool dashboard, uint32_t device, vr::IVROverlay *over, vr::IVRSystem *sys, vr::IVRRenderModels *models)
+	onMenus(int64_t now, bool dashboard, uint32_t device, vr::IVROverlay *over, vr::IVRSystem *sys,
+	        vr::IVRRenderModels *models)
 	{
-		bool on = false;
+		const bool there = dashboard && isMenu(m_key) && over->IsOverlayVisible(m_panel);
+		bool panel = false, game = false;
 		vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
-		if (dashboard && device < vr::k_unMaxTrackedDeviceCount && isMenu(m_key) && over->IsOverlayVisible(m_panel)) {
+		if (there && device < vr::k_unMaxTrackedDeviceCount) {
 			sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0, poses, device + 1);
-			vr::VROverlayIntersectionResults_t hit;
 			if (poses[device].bPoseIsValid) {
 				const vr::VROverlayIntersectionParams_t ray =
 				    rayOfPart(poses[device].mDeviceToAbsoluteTracking, tipOf(device, sys, models));
-				on = over->ComputeOverlayIntersection(m_panel, &ray, &hit);
+				vr::VROverlayIntersectionResults_t hit;
+				panel = over->ComputeOverlayIntersection(m_panel, &ray, &hit);
+				game = m_screen != vr::k_ulOverlayHandleInvalid &&
+				       over->ComputeOverlayIntersection(m_screen, &ray, &hit);
 			}
 		}
-		if (on != m_on && m_lines < 400) {
-			m_lines++;
-			std::fprintf(stderr, "hand view: laser %s the dashboard's panels (%s)\n", on ? "on" : "off", m_key.c_str());
+		bool on = m_state.update(now, there, panel, game);
+		if (!on && there && panel) {
+			m_state.back(now);
+			on = true;
 		}
-		m_on = on;
+		if (on != m_told && m_lines < 400) {
+			m_lines++;
+			std::fprintf(stderr, "hand view: %.2f s laser %s the dashboard's panels (%s%s)\n", (double)now / 1e9,
+			             on ? "on" : "off", m_key.c_str(), panel ? ", seen there" : game ? ", seen on the game" : "");
+		}
+		m_told = on;
 		return on;
 	}
 
@@ -106,7 +184,9 @@ private:
 	std::string m_key;
 	uint32_t m_device = vr::k_unTrackedDeviceIndexInvalid;
 	vr::HmdMatrix34_t m_tip = {};
-	bool m_on = false;
+	vr::VROverlayHandle_t m_screen = vr::k_ulOverlayHandleInvalid; //!< the game's
+	OnMenus m_state;
+	bool m_told = false;
 	int m_lines = 0;
 };
 
