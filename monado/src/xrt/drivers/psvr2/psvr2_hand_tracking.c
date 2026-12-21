@@ -11,6 +11,7 @@
 #include "psvr2_hand_depth.h"
 #include "psvr2_hand_glide.h"
 #include "psvr2_ht_fit_trust.h"
+#include "psvr2_ht_hold.h"
 #include "psvr2_interface.h"
 
 #include "xrt/xrt_frame.h"
@@ -1074,7 +1075,7 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 	 * results arriving less than 11 ms apart returned the previous pose for the new one, which the caller then pushed
 	 * into glide under the new time and marked handled, so the new result was lost (a stall, then a jump).
 	 */
-	if (f->last_ns != 0 && ts - f->last_ns > hold_ns + 100 * U_TIME_1MS_IN_NS) {
+	if (psvr2_ht_filter_restart(f->last_ns, ts, hold_ns)) {
 		memset(f, 0, sizeof(*f));
 	}
 	float dt = f->last_ns != 0 ? (float)(ts - f->last_ns) / 1e9f : 1.0f / 90.0f;
@@ -1262,9 +1263,7 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		const int64_t hold_ns = (int64_t)h->prof.hold_ms * U_TIME_1MS_IN_NS;
 		os_mutex_lock(&h->pose_lock);
 		h->stats_queries[hand]++;
-		const bool hold = hold_ns > 0 && h->last_found_ns[hand] != 0 &&
-		                  at_timestamp_ns - h->last_found_ns[hand] <= hold_ns &&
-		                  at_timestamp_ns >= h->last_found_ns[hand];
+		const bool hold = psvr2_ht_hold(hold_ns, h->last_found_ns[hand], at_timestamp_ns);
 		if (hold) {
 			// The last found hand, where it was in the room, stands in for a moment (no velocity: it stays put).
 			*out_value = h->last_found[hand];
