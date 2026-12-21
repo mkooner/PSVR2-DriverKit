@@ -85,6 +85,9 @@ public:
 			mode_order_setup(m_backend->directMode() == nullptr, m_backend->display().refresh_hz);
 			room_view_capture_setup();
 			m_padWanted = theater_gamepad_wanted();
+			if (!hide_half_gamepads(m_padWanted)) {
+				log("ovrn: theater gamepad: %s: %s\n", kHideHalvesFlag, strerror(errno));
+			}
 			theater_feed_setup(theater_full_rate_wanted(), m_padWanted);
 		} else if (getenv("OVRN_SIM_SENSE") != nullptr) {
 			m_padWanted = theater_gamepad_wanted(); // the harness's gamepad test
@@ -413,7 +416,7 @@ private:
 				m_halvesVisible = visible;
 				if (visible) {
 					log("ovrn: theater gamepad: not made: Steam still sees the two Sense controllers as two gamepads (press "
-					    "Set XR Hardware Rules in DriverKit once, then turn the controllers on again)\n");
+					    "Set XR Hardware Rules in DriverKit once; then turn the controllers off and on)\n");
 				}
 			}
 			if (!visible) {

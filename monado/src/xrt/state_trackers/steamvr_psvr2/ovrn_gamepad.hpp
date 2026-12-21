@@ -147,6 +147,26 @@ static_assert(map(grips(true, false, 0.0f, 1.0f), none).lb && map(grips(true, fa
 } // namespace pad
 
 /*!
+ * Our udev rules (udev/70-xrhardware.rules) hide the two gamepads Linux makes of the Sense controllers while this file is
+ * there, looked at when a controller connects. DriverKit keeps it too; it's gone after a restart of the PC, and SteamVR can
+ * start without DriverKit.
+ */
+constexpr const char *kHideHalvesFlag = "/dev/shm/psvr2-sense-gamepad";
+
+inline bool
+hide_half_gamepads(bool hide)
+{
+	if (!hide) {
+		return unlink(kHideHalvesFlag) == 0 || errno == ENOENT;
+	}
+	const int fd = open(kHideHalvesFlag, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+	if (fd >= 0) {
+		close(fd);
+	}
+	return fd >= 0;
+}
+
+/*!
  * Whether programs can still open the gamepad Linux makes of a Sense controller (our udev rules aren't installed, or the
  * controller hasn't reconnected since): Steam then has those, and another one would only be a third.
  */
