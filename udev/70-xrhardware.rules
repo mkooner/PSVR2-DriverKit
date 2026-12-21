@@ -169,6 +169,11 @@ KERNELS=="0005:054C:0E45.*", TAG+="uaccess", ENV{ID_xrhardware}="1"
 ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0e46", TAG+="uaccess", ENV{ID_xrhardware}="1"
 KERNELS=="0005:054C:0E46.*", TAG+="uaccess", ENV{ID_xrhardware}="1"
 
+# PSVR2-DriverKit: Linux also gives each Sense controller a gamepad of its own, and Steam took the two as two gamepads with a
+# guessed layout (half the buttons for a game). They're hidden from programs; the driver, which reads the controllers through
+# hidraw above, gives flat games one gamepad with both instead. After the lines above: it takes the access they give away.
+SUBSYSTEM=="input", KERNEL=="event*|js*", KERNELS=="0005:054C:0E45.*|0005:054C:0E46.*", ENV{ID_INPUT_JOYSTICK}="", TAG-="uaccess", OWNER="root", GROUP="root", MODE="0600"
+
 
 # LG 360 VR R-100 - USB
 ATTRS{idVendor}=="1004", ATTRS{idProduct}=="6374", TAG+="uaccess", ENV{ID_xrhardware}="1"

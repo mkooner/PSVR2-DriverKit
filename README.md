@@ -88,6 +88,12 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **PS VR2 input profiles and bindings:** Sense controller bindings for SteamVR and for older games.
 - **Room setup in the headset:** draw your play area from the dashboard's Playspace menu, like Steam Frame.
 - **Room View and the wall camera,** switched on with one button in DriverKit.
+- **Flat games in Steam's theater screen at their own frame rate:** Steam shows a non-VR game there at 30 pictures a second
+  and holds the game itself to that; here a 60 fps game runs and shows at 60, up to the headset's refresh rate. For X11
+  games, which Proton games are by default; Wayland games stay at Steam's 30. Tested on NVIDIA.
+- **The Sense controllers as one gamepad for flat games** on that screen (experimental, off by default): both sticks, all buttons, L2/R2 as analog
+  triggers, Create and Options as Back and Start; hold L1 and R1 and move the right stick for the D-pad. Press Set XR
+  Hardware Rules once after updating, so Steam no longer sees two half gamepads.
 - **The PS VR2 and Sense controller models and icons** in SteamVR, when Sony's PlayStation VR2 App is installed (see
   the install guide).
 

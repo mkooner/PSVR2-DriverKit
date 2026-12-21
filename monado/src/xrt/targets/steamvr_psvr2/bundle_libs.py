@@ -460,7 +460,10 @@ def main():
         if not dry:
             dst = os.path.join(out_dir, name)
             if os.path.abspath(src) != os.path.abspath(dst):
-                shutil.copy2(os.path.realpath(src), dst)
+                # A new file in its place, never written over: SteamVR or Steam may have the old one loaded, and a library
+                # that changes under a running program crashes it (2026-12-20).
+                shutil.copy2(os.path.realpath(src), dst + ".new")
+                os.replace(dst + ".new", dst)
             if runpath_to_rpath(dst):
                 repathed.append(name)
     if not dry:

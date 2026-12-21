@@ -12,6 +12,7 @@
 #include "ovrn_hand_skeleton.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -34,6 +35,17 @@ public:
 	hand() const
 	{
 		return m_hand;
+	}
+
+	/*!
+	 * While the controllers are the gamepad of a flat game (ovrn_gamepad.hpp) SteamVR gets none of their buttons but PS,
+	 * which opens the dashboard and gives it the others back: a press goes to one of the two, never to both. They stay
+	 * tracked and visible throughout. RunFrame thread.
+	 */
+	void
+	setButtonsAway(bool away)
+	{
+		m_away = away;
 	}
 
 	//! The pose for now with its velocities: SteamVR predicts controllers itself (as ALVR, Controller.cpp:202-268).
@@ -79,6 +91,7 @@ public:
 		m_values.resize(m_handles.size());
 		const size_t n = m_backend->controllerInputs(m_hand, m_values.data(), m_values.size());
 		for (size_t i = 0; i < n && i < m_handles.size(); i++) {
+			withheld(i);
 			if (m_kinds[i] == InputKind::Boolean) {
 				vr::VRDriverInput()->UpdateBooleanComponent(m_handles[i], m_values[i] > 0.5f, 0.0);
 			} else {
@@ -290,6 +303,28 @@ private:
 		}
 		return "the profile's default";
 	}
+
+	//! Input @p i while the buttons are away (setButtonsAway): let go, and after it until it really is.
+	void
+	withheld(size_t i)
+	{
+		if (i >= m_paths.size() || m_withheld.size() != m_paths.size()) {
+			m_withheld.assign(m_paths.size(), false);
+			return;
+		}
+		const std::string &p = m_paths[i];
+		const bool ps = p == "/input/left_ps/click" || p == "/input/right_ps/click";
+		if (m_away && !ps) {
+			m_withheld[i] = true;
+		} else if (std::fabs(m_values[i]) < 0.15f) {
+			m_withheld[i] = false;
+		}
+		if (m_withheld[i]) {
+			m_values[i] = 0.0f;
+		}
+	}
+	bool m_away = false;
+	std::vector<bool> m_withheld; //!< by input
 
 	//! Notes whether input @p i ever moved from its first value (RunFrame thread).
 	void

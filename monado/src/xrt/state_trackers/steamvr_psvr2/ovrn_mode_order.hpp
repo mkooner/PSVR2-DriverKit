@@ -246,4 +246,32 @@ room_view_capture_setup()
 	    out.c_str());
 }
 
+//! There while Steam's theater screen shows a game; written by the layer in SteamVR's compositor (theater_feed.c).
+inline std::string
+theater_screen_path()
+{
+	const std::string rate = mode_order_rate_path();
+	return rate.substr(0, rate.rfind('/')) + "/theater-screen";
+}
+
+/*!
+ * Steam's theater screen (theater_feed.c, in the same layer). @p full_rate: flat games there at their own rate. @p watch:
+ * tell the driver when the screen is up (the gamepad). Either writes the layer's file with the screen's overlay key, and
+ * its third line says when it's only to watch; neither removes it. SteamVR's compositor reads it when it starts.
+ */
+inline void
+theater_feed_setup(bool full_rate, bool watch)
+{
+	const std::string rate = mode_order_rate_path();
+	const std::string file = rate.substr(0, rate.rfind('/')) + "/theater-feed";
+	unlink(theater_screen_path().c_str()); // a last session's
+	if (!full_rate && !watch) {
+		unlink(file.c_str());
+		return;
+	}
+	const bool ok = mode_order_write(file, full_rate ? "valve.steam.desktopgame\n" : "valve.steam.desktopgame\n\nwatch\n");
+	log("ovrn: flat games in Steam's theater screen: at %s rate%s\n", full_rate ? "their own" : "Steam's",
+	    ok && mode_order_layer_registered() ? "" : " (the layer could not be set up)");
+}
+
 } // namespace ovrn
