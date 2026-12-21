@@ -662,6 +662,15 @@ hand_tracking_on() {
 	esac
 }
 
+# "Sense controllers as a gamepad for flat games": the driver then needs the hand renderer to know where the laser points.
+theater_gamepad_on() {
+	case "${OVRN_THEATER_GAMEPAD:-}" in
+	"") grep -qx 'THEATER_GAMEPAD=1' "${XDG_CONFIG_HOME:-$HOME/.config}/PSVR2-DriverKit/settings.conf" 2>/dev/null ;;
+	0) return 1 ;;
+	*) return 0 ;;
+	esac
+}
+
 # SteamVR's Qt (5.5) was built for OpenSSL 1.0. Started on the host it loads the system's OpenSSL 3 or 4 instead, and
 # where /etc/ssl/certs has no hash links (xxxxxxxx.0) it then reads every certificate and crashes: vrmonitor dies a
 # second after the start and takes SteamVR with it (probably GitHub issue 4, 2026-11-29). Prints the library path for
@@ -827,11 +836,12 @@ if ! pgrep -x vrserver >/dev/null; then
 else
 	echo "  vrserver running (pid $(pgrep -x vrserver | head -1))"
 	wayvr_start
-	# 3D hands in SteamVR's dashboard (psvr2-hand-view, next to the plugin's build), whenever hand tracking is on. It waits
+	# 3D hands in SteamVR's dashboard (psvr2-hand-view, next to the plugin's build), whenever hand tracking or the gamepad for
+	# flat games is on (it tells the driver where the laser points). It waits
 	# for the driver's hands, so it can't start SteamVR, and ends with it. Settings: hand-view.conf in DriverKit's config.
 	HAND_VIEW_PID=""
 	# HAND_VIEW=veil, shadow, glass, skin, natural, clay, shell or ink: with that profile, unless hand-view.conf picks one (PROFILE=); 0: none.
-	case "${HAND_VIEW:-$(hand_tracking_on && echo 1 || echo 0)}" in
+	case "${HAND_VIEW:-$( { hand_tracking_on || theater_gamepad_on; } && echo 1 || echo 0)}" in
 	1) HAND_VIEW_PROFILE=veil ;;
 	veil | shadow | glass | skin | natural | clay | shell | ink) HAND_VIEW_PROFILE="$HAND_VIEW" ;;
 	0) HAND_VIEW_PROFILE="" ;;
