@@ -14,6 +14,18 @@
 namespace xrt::tracking::hand::mercury {
 
 /*
+ * The stereo-array index of keypoint (f, c): the enumeration hand_joint_set_to_eigen_21 walks and
+ * apply_joint_trust_flags reads — keypoint 0 is the wrist, then per finger f and mapping column c
+ * (1-4): 1 + f*4 + (c-1). The single source both share, so the hook and the fit can never drift on
+ * which joint's miss clears which flags.
+ */
+inline int
+stereo_keypoint(int f, int c)
+{
+	return 1 + f * 4 + (c - 1);
+}
+
+/*
  * The joints stereo observes and may invalidate: the 21-keypoint mapping's finger joints (each row's
  * columns 1-4 of joints_5x5_to_26) — 20 of them. Never thresholded: the palm (0), the wrist (1: the
  * skeleton drops the whole hand when it is invalid — ovrn_hand_joints.hpp's convert) and the four

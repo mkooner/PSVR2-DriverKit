@@ -52,6 +52,24 @@ TEST_CASE("thresholdable: exactly the 20 mapped finger joints, each once through
 	CHECK(thresholded == 20);
 }
 
+TEST_CASE("stereo_keypoint: the shared enumeration covers 1..20 exactly once, each on a thresholdable joint")
+{
+	bool seen[21] = {};
+	for (int f = 0; f < 5; f++) {
+		for (int c = 1; c < 5; c++) {
+			const int k = stereo_keypoint(f, c);
+			CHECK(k >= 1);
+			CHECK(k <= 20);
+			CHECK(!seen[k]);
+			seen[k] = true;
+			CHECK(thresholdable(joints_5x5_to_26[f][c]));
+		}
+	}
+	for (int k = 1; k <= 20; k++) {
+		CHECK(seen[k]);
+	}
+}
+
 TEST_CASE("clears_flags: no meeting never clears, the 0.3 floor never clears, 0.5 clears past 12 mm")
 {
 	CHECK(!clears_flags(false, 0.5f, 0.5f)); // no meeting this frame: kept (decision 5)
