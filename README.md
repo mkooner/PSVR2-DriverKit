@@ -94,7 +94,8 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **The Sense controllers as one gamepad for flat games** on that screen, off by default (Settings tab). Off, they're normal
   VR controllers there too: the laser is the mouse and the trigger clicks. On, they play the flat game, and click the
   dashboard's buttons only while the laser is on them: both sticks, all buttons, L2/R2 as analog triggers, Options as the menu button (Start), Create as Back;
-  hold L1 and R1 and move the right stick for the D-pad. Press Set XR Hardware Rules once after updating (it asks for your
+  hold L1 and R1 and move the right stick for the D-pad. The gamepad is only there while a flat game is on that screen; VR
+  games always get the VR controllers. Press Set XR Hardware Rules once after updating (it asks for your
   password); after that turning it on or off needs none, only PS on both controllers and a restart of SteamVR.
 - **The PS VR2 and Sense controller models and icons** in SteamVR, when Sony's PlayStation VR2 App is installed (see
   the install guide).

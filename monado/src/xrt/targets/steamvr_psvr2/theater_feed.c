@@ -234,23 +234,45 @@ active(void)
 	return g_on;
 }
 
-static pthread_once_t g_game_once = PTHREAD_ONCE_INIT;
-static tf_log_fn g_game_log = NULL;
+/*!
+ * Whether Steam's theater screen shows the game @p game_id (SteamGameId) now: the layer in SteamVR's compositor keeps the
+ * screen's file (screen_tell) with its key, "valve.steam.desktopgame.<app ID>", and touches it every second.
+ */
+static int
+game_in_theater(const char *home, const char *game_id)
+{
+	// A game added to Steam by hand: SteamGameId is 64 bits, the app ID in the screen's key is the upper half.
+	unsigned long long id = strtoull(game_id, NULL, 10);
+	if (id > 0xffffffffull) {
+		id >>= 32;
+	}
+	char path[512], want[64], key[160] = "";
+	snprintf(path, sizeof(path), "%s/.local/state/psvr2-driverkit/theater-screen", home);
+	snprintf(want, sizeof(want), "valve.steam.desktopgame.%llu\n", id);
+	struct stat st;
+	FILE *f = id != 0 ? fopen(path, "re") : NULL;
+	if (f == NULL) {
+		return 0;
+	}
+	const int fresh = fstat(fileno(f), &st) == 0 && llabs((long long)(time(NULL) - st.st_mtime)) <= 3;
+	const int same = fgets(key, sizeof(key), f) != NULL && strcmp(key, want) == 0;
+	fclose(f);
+	return fresh && same;
+}
 
-static void
-game_unpaced(void)
+void
+tf_game_unpaced(tf_log_fn log)
 {
 	const char *home = getenv("HOME");
 	const char *id = getenv("SteamGameId");
-	if (home == NULL || id == NULL || id[0] == '\0' || strcmp(id, "250820") == 0 ||
-	    getenv("SteamStreamingAllowGameVsync") != NULL) {
+	if (home == NULL || id == NULL || getenv("SteamStreamingAllowGameVsync") != NULL || !game_in_theater(home, id)) {
 		return;
 	}
 	char path[512];
 	snprintf(path, sizeof(path), "%s/.local/state/psvr2-driverkit/theater-feed", home);
 	// (With "watch" on its third line only the gamepad is on: games are left as they are.)
 	char line1[128], line2[128], line3[32] = "";
-	FILE *f = fopen(path, "r");
+	FILE *f = fopen(path, "re");
 	const int on = f != NULL && fgets(line1, sizeof(line1), f) != NULL &&
 	               (fgets(line2, sizeof(line2), f) == NULL || fgets(line3, sizeof(line3), f) == NULL ||
 	                strncmp(line3, "watch", 5) != 0);
@@ -260,18 +282,11 @@ game_unpaced(void)
 	if (!on || setenv("SteamStreamingAllowGameVsync", "1", 0) != 0) {
 		return;
 	}
-	if (g_game_log != NULL) {
+	if (log != NULL) {
 		char line[128];
-		snprintf(line, sizeof(line), "tf game %s: not held to the rate of Steam's capture", id);
-		g_game_log(line);
+		snprintf(line, sizeof(line), "tf game %s: in theater mode, not held to the rate of Steam's capture", id);
+		log(line);
 	}
-}
-
-void
-tf_game_unpaced(tf_log_fn log)
-{
-	g_game_log = log;
-	pthread_once(&g_game_once, game_unpaced);
 }
 
 static int64_t

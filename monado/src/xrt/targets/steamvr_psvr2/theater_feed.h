@@ -32,14 +32,17 @@ tf_device_created(VkDevice device,
                   const VkPhysicalDeviceMemoryProperties *mp);
 
 /*!
- * In a game Steam started, before its first Vulkan instance: the game isn't held to the rate of Steam's own capture.
+ * In a game that's in theater mode: it isn't held to the rate of Steam's own capture. Every game is left as it is unless
+ * Steam's theater screen is open for that very game (its app ID): a VR game never gets anything.
  *
  * While Steam shows a flat game on its theater screen, its overlay (gameoverlayrenderer.so, in the game) copies the game's
  * frames at 30 a second, and by default puts the game to sleep after each copy until the next one is due: the game itself
  * then draws 30 (2026-12-20, Hades: 30 whenever Steam's capture ran, 60 whenever it didn't). The overlay has its own
  * switch for that, SteamStreamingAllowGameVsync in the game's environment, read each time a capture starts: with it, it
- * copies a frame when one is due and lets the game run. Set here, only while the driver has the feature on, and only when the
- * environment doesn't have it. Every other process: nothing.
+ * copies a frame when one is due and lets the game run.
+ *
+ * Called for each Vulkan instance and device a program makes. Steam opens the screen first: with Hades (Proton) 6 of 6 times
+ * 1 to 5 s before the game's own instance, on a window of Proton's (2026-12-20 and 21).
  */
 void
 tf_game_unpaced(tf_log_fn log);

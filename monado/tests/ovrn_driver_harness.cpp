@@ -17,6 +17,7 @@
 #include <cstdarg>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <linux/uinput.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <chrono>
@@ -85,7 +86,13 @@ ioctl(int fd, unsigned long request, ...) noexcept
 	va_start(l, request);
 	void *arg = va_arg(l, void *);
 	va_end(l);
-	return g_uinput >= 0 && fd == g_uinput ? 0 : (int)syscall(SYS_ioctl, fd, request, arg);
+	if (g_uinput >= 0 && fd == g_uinput) {
+		if (request == UI_DEV_DESTROY) {
+			g_uinput = -1; // unplugged
+		}
+		return 0;
+	}
+	return (int)syscall(SYS_ioctl, fd, request, arg);
 }
 extern "C" __attribute__((visibility("default"))) ssize_t
 write(int fd, const void *data, size_t size)
@@ -837,11 +844,35 @@ main(int argc, char **argv)
 		const bool on = !gamepad_off;
 		put(buttons, "");
 		run(50);
-		check((g_uinput >= 0) == on, on ? "gamepad: made" : "gamepad off: none is made");
+		check(g_uinput < 0, "gamepad: no theater mode: there's none");
+		const auto scene = [](uint32_t pid) {
+			std::lock_guard<std::mutex> l(g_mutex);
+			VREvent_t e = {};
+			e.eventType = VREvent_SceneApplicationChanged;
+			e.data.process.pid = pid;
+			g_events.push_back(e);
+		};
+		scene((uint32_t)getpid());
+		run(300);
+		press("/input/cross/click 1\n");
+		check(g_uinput < 0 && steamvr("/input/cross/click") == 1.0f, "gamepad: a VR game: none, the controllers are VR controllers");
+		scene(0);
+		run(50);
 		press("/input/cross/click 1\n/input/r2/value 1\n");
 		check(steamvr("/input/cross/click") == 1.0f && g_pad.empty(), "gamepad: no game: the buttons are SteamVR's");
 		put(screen, "valve.steam.desktopgame.1145360\n1\n");
+		put(buttons, "");
 		run(300);
+		check((g_uinput >= 0) == on, on ? "gamepad: made when theater mode opens" : "gamepad off: none is made");
+		scene((uint32_t)getpid());
+		run(50);
+		press("/input/cross/click 1\n");
+		check(g_uinput < 0 && steamvr("/input/cross/click") == 1.0f && g_pad.empty(),
+		      "gamepad: a VR game starts with the flat one still open: gone, VR controllers again");
+		scene(0);
+		put(buttons, "");
+		run(300);
+		check((g_uinput >= 0) == on, on ? "gamepad: back when the VR game has ended" : "gamepad off: still none");
 		for (int open = 0; open < 2; open++) {
 			if (open == 1) {
 				event(VREvent_DashboardActivated);
@@ -914,6 +945,7 @@ main(int argc, char **argv)
 		unlink(screen.c_str());
 		run(350);
 		check(!on || steamvr("/input/r2/value") == 0.0f, "gamepad: the game ended: its press isn't one for SteamVR");
+		check(g_uinput < 0, "gamepad: theater mode closed: gone");
 		press("/input/r2/value 1\n");
 		check(steamvr("/input/r2/value") == 1.0f && g_pad.empty(), "gamepad: after the game the buttons are SteamVR's again");
 		provider->Cleanup();
