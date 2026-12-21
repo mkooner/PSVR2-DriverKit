@@ -63,6 +63,7 @@ install_udev_rules() {
 	fi
 	mkdir -p /etc/udev/rules.d
 	install -m 644 "$RULES_SRC" "$RULES_FILE"
+	rm -f /etc/udev/rules.d/71-psvr2-sense-gamepad.rules # (one version of 2026-12-20 had a rule there, now in the file above)
 	if command -v udevadm >/dev/null; then
 		udevadm control --reload-rules
 		udevadm trigger

@@ -485,7 +485,12 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     fs::write(&p, serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    write_driver_settings(cfg)
+    write_driver_settings(cfg)?;
+    if cfg!(test) { Ok(()) } else { set_gamepad_flag(Path::new(GAMEPAD_FLAG), wants_gamepad(cfg)).map_err(|e| format!("{GAMEPAD_FLAG}: {e}")) }
+}
+
+fn wants_gamepad(cfg: &Config) -> bool {
+    cfg.settings.iter().any(|s| s.key == "OVRN_THEATER_GAMEPAD" && s.enabled)
 }
 
 /// The settings the SteamVR driver reads itself at start (<config>/PSVR2-DriverKit/settings.conf, KEY=VALUE), so they
@@ -1830,20 +1835,41 @@ mod tests {
     use super::without_drawn_room;
 
     #[test]
-    fn the_gamepad_rule_is_seen_in_either_file() {
+    fn the_gamepad_needs_its_rule_once_and_then_only_a_file() {
         use super::*;
         let dir = std::env::temp_dir().join(format!("driverkit-pad-rule-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
-        let (main, own) = (dir.join("70-xrhardware.rules"), dir.join("71-psvr2-sense-gamepad.rules"));
+        let (rules, flag) = (dir.join("70-xrhardware.rules"), dir.join("flag"));
         assert!(!gamepad_rules_installed(&dir));
-        fs::write(&main, UDEV_RULES).unwrap();
-        assert!(!gamepad_rules_installed(&dir), "the normal rules hide nothing");
-        fs::write(&main, format!("{UDEV_RULES}\n{GAMEPAD_RULES}")).unwrap(); // as the first version had it
-        assert!(gamepad_rules_installed(&dir));
-        fs::write(&main, UDEV_RULES).unwrap();
-        fs::write(&own, GAMEPAD_RULES).unwrap();
-        assert!(gamepad_rules_installed(&dir));
+        fs::write(&rules, UDEV_RULES.replace(GAMEPAD_FLAG, "/x")).unwrap(); // an older version's
+        assert!(!gamepad_rules_installed(&dir) && gamepad_rules_old(&dir));
+        fs::write(&rules, UDEV_RULES).unwrap();
+        assert!(gamepad_rules_installed(&dir) && !gamepad_rules_old(&dir));
+        fs::write(dir.join("71-psvr2-sense-gamepad.rules"), "").unwrap();
+        assert!(gamepad_rules_old(&dir));
+        for on in [true, true, false, false, true] {
+            set_gamepad_flag(&flag, on).unwrap();
+            assert_eq!(flag.exists(), on);
+        }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Saving a setting and compiling must never ask for a password (user, 2026-12-21).
+    #[test]
+    fn saving_and_compiling_never_run_anything_as_root() {
+        let script = include_str!("../../build-driver.sh");
+        for l in script.lines().map(str::trim) {
+            // (It may tell what to install: APP_HOW is only printed.)
+            assert!(l.starts_with('#') || l.starts_with("APP_HOW=") || !(l.contains("sudo ") || l.contains("pkexec")), "{l}");
+        }
+        let src = include_str!("main.rs");
+        for (from, to) in [("theme::primary(\"Save settings\")", "ui.button(\"Restore defaults\")"), ("fn start_compile(", "\n    }\n")] {
+            let at = src.rfind(from).unwrap();
+            let end = at + src[at..].find(to).unwrap();
+            for word in ["run_as_root", "pkexec", "start_set_udev_rules", "start_install_deps"] {
+                assert!(!src[at..end].contains(word), "{word} in {from}");
+            }
+        }
     }
 
     #[test]
@@ -1952,9 +1978,13 @@ struct Launcher {
     check: Arc<Mutex<CheckState>>,
     /// The Compile tab's Install dependencies (install-deps.sh through pkexec).
     deps: Arc<Mutex<DepsState>>,
-    /// The gamepad's hardware rule is installed (gamepad_rules_installed), looked at once a second on the Settings tab.
+    /// The installed rules know the gamepad setting's file (gamepad_rules_installed), looked at once a second on the Settings tab.
     gamepad_rules: bool,
+    /// A rule of 2026-12-20/21 is installed that hides them whatever the setting is (gamepad_rules_old).
+    gamepad_rules_old: bool,
     gamepad_rules_at: Option<Instant>,
+    /// The gamepad setting as last saved.
+    gamepad_saved: bool,
     /// The Compile tab's Version list: the releases on GitHub.
     releases: Arc<Mutex<ReleasesState>>,
     /// A file/folder dialog open on its own thread (rfd's dialogs wait until they close; on the UI thread the window
@@ -2127,6 +2157,9 @@ impl Launcher {
             cfg.xrizer_path.clear();
             cfg.use_xrizer = false;
         }
+        // Gone with the last shutdown: back before a controller connects.
+        let gamepad_saved = wants_gamepad(&cfg);
+        let _ = set_gamepad_flag(Path::new(GAMEPAD_FLAG), gamepad_saved);
         Launcher {
             cfg,
             tab: Tab::Launcher,
@@ -2148,7 +2181,9 @@ impl Launcher {
             check: Arc::new(Mutex::new(CheckState::default())),
             deps: Arc::new(Mutex::new(DepsState::default())),
             gamepad_rules: false,
+            gamepad_rules_old: false,
             gamepad_rules_at: None,
+            gamepad_saved,
             releases: Arc::new(Mutex::new(ReleasesState::default())),
             picker: Arc::new(Mutex::new(PickerState::default())),
             compositor: None,
@@ -4105,34 +4140,25 @@ impl Launcher {
     /// /etc/udev/rules.d/70-xrhardware.rules, always, then udev reloads its rules and the controllers that are on are turned
     /// off, so they connect with them. Install dependencies skips the rules when the file is already the same, and then didn't reload either:
     /// a user's controllers (2026-12-06) stayed unusable with "[ok] udev rules" until the rules were installed again.
-    /// With them the rule for "Sense controllers as a gamepad for flat games": there only while that is on.
+    /// The only place (with Install dependencies) that asks for a password: saving a setting never does.
     fn start_set_udev_rules(&mut self) {
         let rules = config_dir().join("udev").join("70-xrhardware.rules");
-        let pad_rules = config_dir().join("udev").join("71-psvr2-sense-gamepad.rules");
-        let gamepad = self.cfg.settings.iter().any(|s| s.key == "OVRN_THEATER_GAMEPAD" && s.enabled);
-        // The driver reads the saved setting: the rule and it have to be of the same choice.
-        if let Err(e) = save_config(&self.cfg) {
-            self.message = format!("Couldn't save the settings: {e}");
-            return;
-        }
-        if let Err(e) = fs::create_dir_all(config_dir().join("udev"))
-            .and_then(|_| fs::write(&rules, UDEV_RULES))
-            .and_then(|_| fs::write(&pad_rules, GAMEPAD_RULES))
-        {
+        if let Err(e) = fs::create_dir_all(config_dir().join("udev")).and_then(|_| fs::write(&rules, UDEV_RULES)) {
             self.message = format!("Can't write {}: {e}", rules.display());
             return;
         }
-        const PAD: &str = "/etc/udev/rules.d/71-psvr2-sense-gamepad.rules";
-        let pad = if gamepad { format!("install -m 644 '{}' {PAD}", pad_rules.display()) } else { format!("rm -f {PAD}") };
+        self.gamepad_rules_at = None;
+        // (71: the version of 2026-12-20 had the gamepad's rule there.)
         let script = format!(
-            "set -e; mkdir -p /etc/udev/rules.d; install -m 644 '{}' /etc/udev/rules.d/70-xrhardware.rules; {pad}; \
+            "set -e; mkdir -p /etc/udev/rules.d; install -m 644 '{}' /etc/udev/rules.d/70-xrhardware.rules; \
+             rm -f /etc/udev/rules.d/71-psvr2-sense-gamepad.rules; \
              echo 'udev rules installed: /etc/udev/rules.d/70-xrhardware.rules'; udevadm control --reload-rules; \
              udevadm trigger; echo 'udev reloaded'",
             rules.display()
         );
         if Command::new("pkexec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             self.message = format!(
-                "pkexec isn't installed: run this in a terminal instead: sudo install -m 644 {} /etc/udev/rules.d/70-xrhardware.rules && sudo {pad} && sudo udevadm control --reload-rules && sudo udevadm trigger",
+                "pkexec isn't installed: run this in a terminal instead: sudo install -m 644 {} /etc/udev/rules.d/70-xrhardware.rules && sudo udevadm control --reload-rules && sudo udevadm trigger",
                 rules.display()
             );
             return;
@@ -4499,7 +4525,9 @@ impl Launcher {
 
     fn settings_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         if self.gamepad_rules_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-            self.gamepad_rules = gamepad_rules_installed(Path::new("/etc/udev/rules.d"));
+            let dir = Path::new("/etc/udev/rules.d");
+            self.gamepad_rules = gamepad_rules_installed(dir) && !gamepad_rules_old(dir);
+            self.gamepad_rules_old = gamepad_rules_old(dir);
             self.gamepad_rules_at = Some(Instant::now());
         }
         theme::section(ui, "Window", |ui| {
@@ -4569,8 +4597,8 @@ impl Launcher {
                             }
                         }
                         ui.vertical(|ui| {
-                            if s.key == "OVRN_THEATER_GAMEPAD" && s.enabled != self.gamepad_rules {
-                                ui.add(egui::Label::new(egui::RichText::new("Press Save settings and enter your password, then PS on both controllers.").strong().size(12.0)).wrap());
+                            if s.key == "OVRN_THEATER_GAMEPAD" && !self.gamepad_rules && (s.enabled || self.gamepad_rules_old) {
+                                ui.add(egui::Label::new(egui::RichText::new("One-time setup: press Set XR Hardware Rules (Compile Driver tab).").strong().size(12.0)).wrap());
                             }
                             ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
                         });
@@ -4589,11 +4617,13 @@ impl Launcher {
                     Ok(()) => {
                         self.saved_at = Some(Instant::now());
                         self.message = format!("Saved {}", config_path().display());
-                        // The gamepad's hardware rule goes with its setting: nobody should have to know of it.
-                        let on = self.cfg.settings.iter().any(|s| s.key == "OVRN_THEATER_GAMEPAD" && s.enabled);
-                        if on != gamepad_rules_installed(Path::new("/etc/udev/rules.d")) && !self.deps.lock().unwrap().running {
-                            self.gamepad_rules_at = None;
-                            self.start_set_udev_rules();
+                        // The rule is looked at when a controller connects: off with them, unless SteamVR is using them.
+                        let on = wants_gamepad(&self.cfg);
+                        if on != self.gamepad_saved {
+                            self.gamepad_saved = on;
+                            if !st.steamvr && bt_adapter(Path::new("/sys/class/bluetooth")) {
+                                thread::spawn(|| turn_controllers_off(&bluetoothctl, Duration::from_secs(5)));
+                            }
                         }
                     }
                     Err(e) => self.message = format!("Couldn't save: {e}"),
@@ -4782,15 +4812,34 @@ const DEPS_SCRIPT: &str = include_str!("../../install-deps.sh");
 const RECOLOR_SCRIPT: &str = include_str!("../../install-recolor.sh");
 /// Our copy of Monado's xr-hardware udev rules (udev/70-xrhardware.rules), installed by install-deps.sh.
 const UDEV_RULES: &str = include_str!("../../udev/70-xrhardware.rules");
-/// Hides the two gamepads Linux makes of the Sense controllers: only while they're one gamepad for flat games.
-const GAMEPAD_RULES: &str = include_str!("../../udev/71-psvr2-sense-gamepad.rules");
+/// Our rules hide the two gamepads Linux makes of the Sense controllers while this file is there, so they needn't change
+/// with the setting. In memory only: made again when DriverKit or the SteamVR driver starts.
+const GAMEPAD_FLAG: &str = "/dev/shm/psvr2-sense-gamepad";
 
-/// Whether that rule is installed: as its own file, or in 70-xrhardware.rules, where the version of 2026-12-20 had it.
-fn gamepad_rules_installed(dir: &Path) -> bool {
+/// Makes or removes it. No password: anyone may write there.
+fn set_gamepad_flag(flag: &Path, on: bool) -> std::io::Result<()> {
+    if on {
+        fs::write(flag, "")
+    } else {
+        match fs::remove_file(flag) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// The versions of 2026-12-20 and 21 hid them without looking at that file, in either of these.
+fn gamepad_rules_old(dir: &Path) -> bool {
     dir.join("71-psvr2-sense-gamepad.rules").exists()
         || fs::read_to_string(dir.join("70-xrhardware.rules")).is_ok_and(|s| {
-            s.lines().any(|l| l.starts_with("SUBSYSTEM==\"input\"") && l.contains("054C:0E45") && l.contains("MODE=\"0600\""))
+            s.lines().any(|l| l.starts_with("SUBSYSTEM==\"input\"") && l.contains("054C:0E45") && !l.contains(GAMEPAD_FLAG))
         })
+}
+
+/// Whether the installed rules look at that file (rules from before 2026-12-21 don't).
+fn gamepad_rules_installed(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("70-xrhardware.rules"))
+        .is_ok_and(|s| s.lines().any(|l| l.starts_with("SUBSYSTEM==\"input\"") && l.contains(GAMEPAD_FLAG)))
 }
 const REPO_WEB: &str = "github.com/mkooner/PSVR2-DriverKit";
 
