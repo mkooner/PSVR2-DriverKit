@@ -9,6 +9,7 @@
 
 #include "ovrn_mode_order.hpp"
 #include "ovrn_settings.hpp"
+#include "ovrn_theater_screen.hpp"
 #include "targets/steamvr_psvr2/overlay_rate.h"
 
 #include <vulkan/vk_layer.h>
@@ -19,6 +20,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -542,6 +544,7 @@ TEST_CASE("through the layer, in SteamVR's compositor")
 	// The driver puts it in SteamVR's log, each line once.
 	SteamVrLog log;
 	vr::VRDriverContext() = &log;
+	vr::OpenVRInternal_ModuleServerDriverContext().Clear(); // it keeps the log of the test before
 	ovrn::mode_order_forward_log(1000000000);
 	CHECK(log.text.find("ovrn: SteamVR's compositor: X11: the desktop uses the PS VR2 (DP-4)") != std::string::npos);
 	const std::string once = log.text;
@@ -604,6 +607,7 @@ TEST_CASE("the theater screen's settings reach SteamVR's compositor")
 	unsetenv("OVRN_THEATER_FULL_RATE");
 	SteamVrLog log;
 	vr::VRDriverContext() = &log;
+	vr::OpenVRInternal_ModuleServerDriverContext().Clear(); // it keeps the log of the test before
 	const std::string file = home + "/.local/state/psvr2-driverkit/theater-feed";
 	REQUIRE(ovrn::mode_order_mkdirs(home + "/.config/PSVR2-DriverKit/settings.conf"));
 
@@ -631,6 +635,58 @@ TEST_CASE("the theater screen's settings reach SteamVR's compositor")
 	for (const char *d : {"/.config/PSVR2-DriverKit", "/.config", "/.local/state/psvr2-driverkit", "/.local/state", "/.local", ""}) {
 		rmdir((home + d).c_str());
 	}
+}
+
+TEST_CASE("a flat game is on Steam's theater screen")
+{
+	char dir[] = "/tmp/theater-screen-XXXXXX";
+	REQUIRE(mkdtemp(dir) != nullptr);
+	const std::string d = dir, file = d + "/screen", proc = d + "/proc";
+	const auto process = [&](const char *pid, const std::string &line) {
+		REQUIRE(ovrn::mode_order_write(proc + "/" + pid + "/cmdline", line));
+	};
+	const auto args = [](const char *a, const char *b, const char *c) {
+		return std::string(a) + '\0' + b + '\0' + c + '\0' + "--" + '\0';
+	};
+	const auto screen = [&](const char *seen) {
+		REQUIRE(ovrn::mode_order_write(file, std::string("valve.steam.desktopgame.1145360\n") + seen + "\n"));
+	};
+	const int64_t s = 1000000000;
+	process("10", args("/x/reaper", "SteamLaunch", "AppId=250820")); // SteamVR
+	process("11", args("/x/reaper", "SteamLaunch", "AppId=11453601")); // starts like it, another game
+	process("12", args("/x/reaper", "SteamLaunch", "AppId=1145360"));
+
+	ovrn::TheaterScreen t(file, proc);
+	CHECK_FALSE(t.up(0)); // no screen
+	screen("1");
+	CHECK(t.up(1 * s));
+	screen("0");
+	CHECK(t.up(9 * s)); // a still picture: the game runs, its buttons stay its own
+	unlink((proc + "/12/cmdline").c_str());
+	CHECK_FALSE(t.up(10 * s)); // it ended; the screen's images are still there
+	screen("1");
+	CHECK_FALSE(t.up(12 * s)); // and its last pictures don't count
+	process("13", args("/x/reaper", "SteamLaunch", "AppId=1145360"));
+	CHECK(t.up(14 * s)); // started again
+
+	const timespec old[2] = {{time(nullptr) - 10, 0}, {time(nullptr) - 10, 0}};
+	REQUIRE(utimensat(AT_FDCWD, file.c_str(), old, 0) == 0);
+	CHECK_FALSE(t.up(15 * s)); // the compositor crashed and left the file
+
+	// A game Steam runs some other way: what the compositor sees decides.
+	REQUIRE(ovrn::mode_order_write(file, "valve.steam.desktopgame.77\n1\n"));
+	ovrn::TheaterScreen other(file, proc);
+	CHECK(other.up(1 * s));
+	REQUIRE(ovrn::mode_order_write(file, "valve.steam.desktopgame.77\n0\n"));
+	CHECK_FALSE(other.up(2 * s));
+
+	for (const char *p : {"10", "11", "12", "13"}) {
+		unlink((proc + "/" + p + "/cmdline").c_str());
+		rmdir((proc + "/" + p).c_str());
+	}
+	unlink(file.c_str());
+	rmdir(proc.c_str());
+	rmdir(dir);
 }
 
 TEST_CASE("new pictures a second per screen, in SteamVR's compositor")

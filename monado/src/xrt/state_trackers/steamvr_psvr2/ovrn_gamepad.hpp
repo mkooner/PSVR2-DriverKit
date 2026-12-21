@@ -15,6 +15,7 @@
 
 #include "ovrn_log.hpp"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <linux/uinput.h>
 #include <sys/ioctl.h>
@@ -22,7 +23,9 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
 
 namespace ovrn {
 namespace pad {
@@ -142,6 +145,40 @@ static_assert(map(grips(true, false, 0.0f, 1.0f), none).lb && map(grips(true, fa
 } // namespace check
 
 } // namespace pad
+
+/*!
+ * Whether programs can still open the gamepad Linux makes of a Sense controller (our udev rules aren't installed, or the
+ * controller hasn't reconnected since): Steam then has those, and another one would only be a third.
+ */
+inline bool
+half_gamepads_visible()
+{
+	bool visible = false;
+	DIR *dir = opendir("/sys/class/input");
+	for (const dirent *e = dir != nullptr ? readdir(dir) : nullptr; e != nullptr && !visible; e = readdir(dir)) {
+		if (strncmp(e->d_name, "event", 5) != 0) {
+			continue;
+		}
+		unsigned id[2] = {};
+		const char *names[2] = {"vendor", "product"};
+		for (int i = 0; i < 2; i++) {
+			const std::string path = std::string("/sys/class/input/") + e->d_name + "/device/id/" + names[i];
+			FILE *f = fopen(path.c_str(), "r");
+			if (f != nullptr) {
+				if (fscanf(f, "%x", &id[i]) != 1) {
+					id[i] = 0;
+				}
+				fclose(f);
+			}
+		}
+		visible = id[0] == 0x054c && (id[1] == 0x0e45 || id[1] == 0x0e46) &&
+		          access((std::string("/dev/input/") + e->d_name).c_str(), R_OK) == 0;
+	}
+	if (dir != nullptr) {
+		closedir(dir);
+	}
+	return visible;
+}
 
 //! The gamepad as Linux and Steam see it. RunFrame's thread.
 class Gamepad
