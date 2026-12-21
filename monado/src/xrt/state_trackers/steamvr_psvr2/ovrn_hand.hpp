@@ -34,6 +34,7 @@
 #include "ovrn_dash_click.hpp"
 #include "ovrn_dash_fist.hpp"
 #include "ovrn_hand_aim.hpp"
+#include "ovrn_hand_gate.hpp"
 #include "ovrn_hand_share.hpp"
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
@@ -474,13 +475,14 @@ private:
 
 	/*!
 	 * The tip pose (the dashboard's laser) follows the index knuckle in the palm's frame, smoothed (0.1 s) so the
-	 * laser's origin doesn't shake with the joints; it keeps the palm's direction (along the hand).
+	 * laser's origin doesn't shake with the joints; it keeps the palm's direction (along the hand). Gated on the
+	 * palm and wrist only (features_up, A3/4a): a doubted fingertip flag must not take the laser down.
 	 */
 	void
 	updateTip(const skel::Joints &in_palm)
 	{
 		using namespace skel::detail;
-		if (!in_palm.valid[7]) {
+		if (!features_up(in_palm)) {
 			return;
 		}
 		const float a = 0.1f; // per frame at ~90 Hz: about 0.1 s
@@ -496,7 +498,7 @@ private:
 	updateAim(const HandJoints &j, int64_t now_ns, const gest::Sample &sample, bool mp_on)
 	{
 		TrackedPose head;
-		if (!j.joint_valid[7] || !m_backend->headPose(now_ns, &head) || !head.position_valid) {
+		if (!features_up(j) || !m_backend->headPose(now_ns, &head) || !head.position_valid) {
 			return;
 		}
 		const auto v = [](const Vec3 &p) { return aim::V{(float)p.x, (float)p.y, (float)p.z}; };
@@ -1025,8 +1027,9 @@ private:
 		m_palmAngle = NAN;
 		TrackedPose head;
 		static const int kW = 1, kI = 7, kM = 12, kR = 17, kL = 22; // OpenXR joints: wrist, proximal (knuckles)
-		if (m_backend->headPose(now_ns, &head) && head.position_valid && j.joint_valid[0] && j.joint_valid[kW] &&
-		    j.joint_valid[kI] && j.joint_valid[kM] && j.joint_valid[kR] && j.joint_valid[kL]) {
+		// The gate is the palm and wrist only (features_up, A3/4a); the constants below stay for the
+		// palm centre and normal's positions.
+		if (m_backend->headPose(now_ns, &head) && head.position_valid && features_up(j)) {
 			using namespace skel::detail;
 			const Pose &palm = j.joint[0];
 			const V inner = rotate(Q{(float)palm.orientation.w, (float)palm.orientation.x, (float)palm.orientation.y,
@@ -1090,7 +1093,8 @@ private:
 
 	/*!
 	 * The poke pose (/pose/poke) in the hand's frame: at the index fingertip (Mercury's joint), its -Z along the last
-	 * two index segments (distal weighted more), its +Y toward the back of the hand.
+	 * two index segments (distal weighted more), its +Y toward the back of the hand. Gated on the palm and wrist only
+	 * (features_up, A3/4a): a doubted fingertip keeps the poke up by design (the design's decision 2).
 	 */
 	void
 	updatePoke(const skel::Joints &in_palm)
@@ -1098,7 +1102,7 @@ private:
 		using namespace gest::micro;
 		using GV = gest::micro::Vec3;
 		static const int kPip = 8, kDip = 9, kTip = 10; // OpenXR: index intermediate (PIP), distal (DIP), tip
-		if (!in_palm.valid[kPip] || !in_palm.valid[kDip] || !in_palm.valid[kTip]) {
+		if (!features_up(in_palm)) {
 			return;
 		}
 		const auto v = [](const skel::detail::V &a) { return GV{a.x, a.y, a.z}; };
