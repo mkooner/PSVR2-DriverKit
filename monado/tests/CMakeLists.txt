@@ -313,7 +313,7 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 		tests_hand_view PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_hand_view
 				${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
 		)
-	target_link_libraries(tests_hand_view PRIVATE rt Threads::Threads)
+	target_link_libraries(tests_hand_view PRIVATE xrt-external-openvr rt Threads::Threads)
 	target_include_directories(tests_xr_models PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_hand_view)
 	target_link_libraries(tests_xr_models PRIVATE xrt-external-cjson aux_util)
 	target_include_directories(tests_ovrn_battery PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
@@ -382,6 +382,7 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	# Offline check of the native PS VR2 SteamVR driver: loads the built driver as vrserver does, with a fake SteamVR.
 	add_executable(ovrn_driver_harness ovrn_driver_harness.cpp)
 	target_link_libraries(ovrn_driver_harness PRIVATE xrt-external-openvr ${CMAKE_DL_LIBS})
+	set_target_properties(ovrn_driver_harness PROPERTIES ENABLE_EXPORTS TRUE) # its /dev/uinput (--gamepad)
 	add_dependencies(ovrn_driver_harness driver_monado_psvr2)
 	target_compile_definitions(
 		ovrn_driver_harness

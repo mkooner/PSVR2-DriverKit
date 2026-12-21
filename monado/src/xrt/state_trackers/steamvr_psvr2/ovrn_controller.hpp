@@ -38,9 +38,8 @@ public:
 	}
 
 	/*!
-	 * While the controllers are the gamepad of a flat game (ovrn_gamepad.hpp) SteamVR gets none of their buttons but PS,
-	 * which opens the dashboard and gives it the others back: a press goes to one of the two, never to both. They stay
-	 * tracked and visible throughout. RunFrame thread.
+	 * While the controllers are the gamepad of a flat game (ovrn_gamepad.hpp) SteamVR gets none of their buttons but PS: a
+	 * press goes to one of the two, never to both. They stay tracked and visible throughout. RunFrame thread.
 	 */
 	void
 	setButtonsAway(bool away)

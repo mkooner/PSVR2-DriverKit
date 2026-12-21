@@ -50,7 +50,7 @@ The others are in DriverKit's Settings tab. The SteamVR driver reads them when S
 | Headset cameras in SteamVR | on | `on`, `noimages` or `off` (for Intel Arc, see [troubleshooting](troubleshooting.md)). |
 | Lighter camera picture | off | Half-size camera picture for slower PCs. |
 | Hand tracking | on | While a controller is off. Needs a driver compiled with hand tracking (the default). |
-| Sense controllers as a gamepad | off | Off: normal VR controllers everywhere; on Steam's theater screen the laser is the mouse and the trigger clicks. On: while a flat game is on that screen they're one gamepad and not the mouse; PS opens the dashboard, where they're SteamVR's again. Hold L1 and R1 and move the right stick for the D-pad. After changing it: Set XR Hardware Rules (Compile Driver tab), PS on both controllers, restart SteamVR. |
+| Sense controllers as a gamepad | off | Off: normal VR controllers everywhere; on Steam's theater screen the laser is the mouse and the trigger clicks. On: while a flat game is on that screen they're its gamepad, and click the dashboard's buttons only while the laser is on them; PS is always SteamVR's. Options is the menu button; hold L1 and R1 and move the right stick for the D-pad. Save settings installs the hardware rule it needs (asks for your password); then PS on both controllers, restart SteamVR. |
 | Start WayVR with SteamVR | off | Desktop in VR, see [Wayland](psvr2-wayland.md). |
 
 ## Windows games through Proton

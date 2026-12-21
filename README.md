@@ -92,10 +92,10 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
   and holds the game itself to that; here a 60 fps game runs and shows at 60, up to the headset's refresh rate. For X11
   games, which Proton games are by default; Wayland games stay at Steam's 30. Tested on NVIDIA.
 - **The Sense controllers as one gamepad for flat games** on that screen, off by default (Settings tab). Off, they're normal
-  VR controllers there too: the laser is the mouse and the trigger clicks. On, they're a gamepad instead while a flat game
-  is on the screen: both sticks, all buttons, L2/R2 as analog triggers, Create and Options as Back and Start; hold L1 and R1
-  and move the right stick for the D-pad. After changing it, press Set XR Hardware Rules, PS on both controllers, and
-  restart SteamVR.
+  VR controllers there too: the laser is the mouse and the trigger clicks. On, they play the flat game, and click the
+  dashboard's buttons only while the laser is on them: both sticks, all buttons, L2/R2 as analog triggers, Options as the menu button (Start), Create as Back;
+  hold L1 and R1 and move the right stick for the D-pad. Save settings asks for your password once, for the hardware rule
+  it needs; then press PS on both controllers and restart SteamVR.
 - **The PS VR2 and Sense controller models and icons** in SteamVR, when Sony's PlayStation VR2 App is installed (see
   the install guide).
 
