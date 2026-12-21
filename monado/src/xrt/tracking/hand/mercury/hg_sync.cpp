@@ -45,6 +45,10 @@ DEBUG_GET_ONCE_BOOL_OPTION(mercury_both_views, "MERCURY_DETECTION_BOTH_VIEWS", f
 //! Drop a track MediaPipe sees no hand at (hg_track_check.hpp); 0: as before.
 //! Joints the cameras disagree on, and cameras MediaPipe doubts, count less in the 3D fit (hg_joint_trust.hpp).
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_finger_trust, "MERCURY_FINGER_TRUST", false)
+//! Frames a hand must be tracked before it is displayed (hg_display_gate.hpp). Default 10 (~167 ms at
+//! 60 Hz); the rationale for 10 is undocumented — the Tier-2 harness sweeps 4/6/8/10 and a default flip
+//! needs real footage.
+DEBUG_GET_ONCE_NUM_OPTION(mercury_num_frames_before_display, "MERCURY_NUM_FRAMES_BEFORE_DISPLAY", 10)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_palm_in_view, "MERCURY_PALM_IN_VIEW", true)
 DEBUG_GET_ONCE_BOOL_OPTION(mercury_off_picture, "MERCURY_OFF_PICTURE", true)
 //! The hand size from many good frames (hg_hand_size_learn.hpp) instead of the first ones.
@@ -1785,7 +1789,7 @@ callback_process_unsafe(HandTracking *hgt,
 	}
 
 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
-		// Don't send the hand to OpenXR until it's been tracked for num_frames_before_display frames (default 10)
+		// Don't send the hand to OpenXR until it's been tracked for num_frames_before_display frames (MERCURY_NUM_FRAMES_BEFORE_DISPLAY, default 10)
 		if (!hgt->display_gate.displayable(hand_idx, hgt->tuneable_values.num_frames_before_display)) {
 			out_xrt_hands[hand_idx]->is_active = false;
 		}
@@ -2144,6 +2148,7 @@ t_hand_tracking_sync_mercury_create(struct t_stereo_camera_calibration *calib,
 	hgt->tuneable_values.mediapipe_presence = debug_get_float_option_mercury_mediapipe_presence();
 	hgt->tuneable_values.mediapipe_xy_conf = debug_get_float_option_mercury_mediapipe_xy_conf();
 	hgt->tuneable_values.mediapipe_depth_conf = debug_get_float_option_mercury_mediapipe_depth_conf();
+	hgt->tuneable_values.num_frames_before_display = (size_t)debug_get_num_option_mercury_num_frames_before_display();
 	hgt->tuneable_values.min_detection_confidence.val = debug_get_float_option_mercury_min_detection_confidence();
 
 	u_var_add_draggable_f32(hgt, &hgt->tuneable_values.amt_use_depth, "Amount to use depth prediction");
