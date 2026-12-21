@@ -148,7 +148,7 @@ fn default_settings() -> Vec<Setting> {
         value("OVRN_LEGACY_CONTROLLER", "Legacy games' controllers",
               "What games without SteamVR Input (legacy games such as Skyrim VR) are shown: touch (the default, Oculus Touch, as Sony's driver), vive (Vive controllers), knuckles (Index controllers) or native (the PS VR2 Sense as it is). The headset always stays the PS VR2. A game's own binding in SteamVR's controller settings still wins.", "touch", true).steamvr(),
         toggle("OVRN_THEATER_GAMEPAD", "Sense controllers as a gamepad for flat games",
-               "Experimental, off by default. On: while a flat (non-VR) game is on Steam's theater screen, both Sense controllers are one ordinary gamepad: Cross, Circle, Square and Triangle as A, B, X and Y, Create and Options as Back and Start, L2/R2 as triggers. D-pad: hold L1 and R1 and move the right stick. Their buttons go to the game there; the PS button opens the dashboard, where they work in SteamVR as always until you close it. In VR games nothing changes. Press Set XR Hardware Rules once so Steam doesn't also see the two controllers as two half gamepads. Takes effect when SteamVR starts next.", false).steamvr(),
+               "Off (default): the Sense controllers are normal VR controllers everywhere. On Steam's theater screen the laser is the mouse and the trigger clicks. On: while a flat (non-VR) game is on that screen, both controllers are one ordinary gamepad instead, and don't work as the mouse there: Cross, Circle, Square and Triangle as A, B, X and Y, Create and Options as Back and Start, L2/R2 as triggers. D-pad: hold L1 and R1 and move the right stick. PS opens the dashboard, where they're VR controllers again until you close it. VR games are the same either way. After changing this, press Set XR Hardware Rules (Compile Driver tab), press PS on both controllers and restart SteamVR.", false).steamvr(),
         toggle("OVRN_CAMERA_HALF", "Lighter camera picture (slower PCs)",
                "Off (default): the see-through and Room View picture at the cameras' full size (2032x1016). On: half size (1016x508), a quarter of the data SteamVR copies to the graphics card 60 times a second; the same views, less sharp. For PCs where the see-through view stutters.", false).steamvr(),
         value("OVRN_CAMERA_MODE", "Headset cameras in SteamVR",
@@ -1830,6 +1830,29 @@ mod tests {
     use super::without_drawn_room;
 
     #[test]
+    fn the_gamepad_rule_is_seen_in_either_file() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("driverkit-pad-rule-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (main, own) = (dir.join("70-xrhardware.rules"), dir.join("71-psvr2-sense-gamepad.rules"));
+        assert!(!gamepad_rules_installed(&dir));
+        fs::write(&main, UDEV_RULES).unwrap();
+        assert!(!gamepad_rules_installed(&dir), "the normal rules hide nothing");
+        fs::write(&main, format!("{UDEV_RULES}\n{GAMEPAD_RULES}")).unwrap(); // as the first version had it
+        assert!(gamepad_rules_installed(&dir));
+        fs::write(&main, UDEV_RULES).unwrap();
+        fs::write(&own, GAMEPAD_RULES).unwrap();
+        assert!(gamepad_rules_installed(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_gamepad_is_off_unless_chosen() {
+        use super::*;
+        assert!(default_settings().iter().any(|s| s.key == "OVRN_THEATER_GAMEPAD" && !s.enabled));
+    }
+
+    #[test]
     fn removes_a_drawn_room_only() {
         let t = r#"{"jsonid":"chaperone_info","version":5,"universes":[
             {"universeID":"5022","collision_bounds":[[[0,0,0]]],"play_area":[3,2]},
@@ -1929,6 +1952,9 @@ struct Launcher {
     check: Arc<Mutex<CheckState>>,
     /// The Compile tab's Install dependencies (install-deps.sh through pkexec).
     deps: Arc<Mutex<DepsState>>,
+    /// The gamepad's hardware rule is installed (gamepad_rules_installed), looked at once a second on the Settings tab.
+    gamepad_rules: bool,
+    gamepad_rules_at: Option<Instant>,
     /// The Compile tab's Version list: the releases on GitHub.
     releases: Arc<Mutex<ReleasesState>>,
     /// A file/folder dialog open on its own thread (rfd's dialogs wait until they close; on the UI thread the window
@@ -2121,6 +2147,8 @@ impl Launcher {
             build: Arc::new(Mutex::new(BuildState::default())),
             check: Arc::new(Mutex::new(CheckState::default())),
             deps: Arc::new(Mutex::new(DepsState::default())),
+            gamepad_rules: false,
+            gamepad_rules_at: None,
             releases: Arc::new(Mutex::new(ReleasesState::default())),
             picker: Arc::new(Mutex::new(PickerState::default())),
             compositor: None,
@@ -4077,21 +4105,34 @@ impl Launcher {
     /// /etc/udev/rules.d/70-xrhardware.rules, always, then udev reloads its rules and the controllers that are on are turned
     /// off, so they connect with them. Install dependencies skips the rules when the file is already the same, and then didn't reload either:
     /// a user's controllers (2026-12-06) stayed unusable with "[ok] udev rules" until the rules were installed again.
+    /// With them the rule for "Sense controllers as a gamepad for flat games": there only while that is on.
     fn start_set_udev_rules(&mut self) {
         let rules = config_dir().join("udev").join("70-xrhardware.rules");
-        if let Err(e) = fs::create_dir_all(config_dir().join("udev")).and_then(|_| fs::write(&rules, UDEV_RULES)) {
+        let pad_rules = config_dir().join("udev").join("71-psvr2-sense-gamepad.rules");
+        let gamepad = self.cfg.settings.iter().any(|s| s.key == "OVRN_THEATER_GAMEPAD" && s.enabled);
+        // The driver reads the saved setting: the rule and it have to be of the same choice.
+        if let Err(e) = save_config(&self.cfg) {
+            self.message = format!("Couldn't save the settings: {e}");
+            return;
+        }
+        if let Err(e) = fs::create_dir_all(config_dir().join("udev"))
+            .and_then(|_| fs::write(&rules, UDEV_RULES))
+            .and_then(|_| fs::write(&pad_rules, GAMEPAD_RULES))
+        {
             self.message = format!("Can't write {}: {e}", rules.display());
             return;
         }
+        const PAD: &str = "/etc/udev/rules.d/71-psvr2-sense-gamepad.rules";
+        let pad = if gamepad { format!("install -m 644 '{}' {PAD}", pad_rules.display()) } else { format!("rm -f {PAD}") };
         let script = format!(
-            "set -e; mkdir -p /etc/udev/rules.d; install -m 644 '{}' /etc/udev/rules.d/70-xrhardware.rules; \
+            "set -e; mkdir -p /etc/udev/rules.d; install -m 644 '{}' /etc/udev/rules.d/70-xrhardware.rules; {pad}; \
              echo 'udev rules installed: /etc/udev/rules.d/70-xrhardware.rules'; udevadm control --reload-rules; \
              udevadm trigger; echo 'udev reloaded'",
             rules.display()
         );
         if Command::new("pkexec").arg("--version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_err() {
             self.message = format!(
-                "pkexec isn't installed: run this in a terminal instead: sudo install -m 644 {} /etc/udev/rules.d/70-xrhardware.rules && sudo udevadm control --reload-rules && sudo udevadm trigger",
+                "pkexec isn't installed: run this in a terminal instead: sudo install -m 644 {} /etc/udev/rules.d/70-xrhardware.rules && sudo {pad} && sudo udevadm control --reload-rules && sudo udevadm trigger",
                 rules.display()
             );
             return;
@@ -4457,6 +4498,10 @@ impl Launcher {
     }
 
     fn settings_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
+        if self.gamepad_rules_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            self.gamepad_rules = gamepad_rules_installed(Path::new("/etc/udev/rules.d"));
+            self.gamepad_rules_at = Some(Instant::now());
+        }
         theme::section(ui, "Window", |ui| {
             ui.checkbox(&mut self.cfg.keep_running, "Keep running when the window is closed").on_hover_text(
                 "DriverKit stays in the tray (KDE, Hyprland and Sway bars, Cinnamon, XFCE, GNOME with the AppIndicator extension). Without a tray, start it again to get the window back. What it started keeps running either way only while DriverKit does: monado-service ends with it.",
@@ -4523,7 +4568,16 @@ impl Launcher {
                                 ui.label(egui::RichText::new(if v.is_empty() { format!("{} unset", s.key) } else { format!("{}={}", s.key, v) }).monospace().size(12.0).color(theme::SLATE));
                             }
                         }
-                        ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
+                        ui.vertical(|ui| {
+                            if s.key == "OVRN_THEATER_GAMEPAD" && s.enabled != self.gamepad_rules {
+                                ui.add(egui::Label::new(egui::RichText::new(if s.enabled {
+                                    "Not ready: press Set XR Hardware Rules (Compile Driver tab), then PS on both controllers."
+                                } else {
+                                    "The gamepad's hardware rule is still installed: press Set XR Hardware Rules (Compile Driver tab), then PS on both controllers, for the controllers to be exactly as without it."
+                                }).strong().size(12.0)).wrap());
+                            }
+                            ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
+                        });
                         ui.end_row();
                     }
                 });
@@ -4726,6 +4780,16 @@ const DEPS_SCRIPT: &str = include_str!("../../install-deps.sh");
 const RECOLOR_SCRIPT: &str = include_str!("../../install-recolor.sh");
 /// Our copy of Monado's xr-hardware udev rules (udev/70-xrhardware.rules), installed by install-deps.sh.
 const UDEV_RULES: &str = include_str!("../../udev/70-xrhardware.rules");
+/// Hides the two gamepads Linux makes of the Sense controllers: only while they're one gamepad for flat games.
+const GAMEPAD_RULES: &str = include_str!("../../udev/71-psvr2-sense-gamepad.rules");
+
+/// Whether that rule is installed: as its own file, or in 70-xrhardware.rules, where the version of 2026-12-20 had it.
+fn gamepad_rules_installed(dir: &Path) -> bool {
+    dir.join("71-psvr2-sense-gamepad.rules").exists()
+        || fs::read_to_string(dir.join("70-xrhardware.rules")).is_ok_and(|s| {
+            s.lines().any(|l| l.starts_with("SUBSYSTEM==\"input\"") && l.contains("054C:0E45") && l.contains("MODE=\"0600\""))
+        })
+}
 const REPO_WEB: &str = "github.com/mkooner/PSVR2-DriverKit";
 
 fn main() -> eframe::Result<()> {
