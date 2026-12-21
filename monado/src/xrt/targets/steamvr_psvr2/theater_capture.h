@@ -96,6 +96,10 @@ tcap_seq(void);
 int64_t
 tcap_last_draw_ns(void);
 
+//! Whether the game has a window on the X server now (looked up twice a second).
+int
+tcap_has_window(void);
+
 //! The pictures the captured window drew since the last call.
 uint32_t
 tcap_drawn_take(void);

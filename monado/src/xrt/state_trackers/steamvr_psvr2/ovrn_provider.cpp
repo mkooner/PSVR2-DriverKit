@@ -19,6 +19,7 @@
 #include "ovrn_log.hpp"
 #include "ovrn_mode_order.hpp"
 #include "ovrn_settings.hpp"
+#include "ovrn_theater_screen.hpp"
 
 #include "util/u_git_tag.h"
 
@@ -299,9 +300,6 @@ public:
 				const bool state = event.eventType == vr::VREvent_SceneApplicationStateChanged;
 				log("ovrn: SteamVR's scene application %s (process %u)\n", state ? "state changed" : "changed",
 				    state ? 0 : event.data.process.pid);
-				if (!state) {
-					m_vrGame = event.data.process.pid != 0;
-				}
 				if (m_hmd) {
 					if (!state) {
 						m_hmd->setScene(event.data.process.pid != 0);
@@ -369,9 +367,10 @@ public:
 
 private:
 	/*!
-	 * The Sense controllers as one gamepad (ovrn_gamepad.hpp): there while no VR game runs, so Steam knows it before a flat
-	 * game starts; its buttons go to the game only while Steam's theater screen is up and the dashboard, whose laser uses
-	 * the same buttons, is closed. Meanwhile SteamVR gets no button but PS. RunFrame thread.
+	 * The Sense controllers as one gamepad (ovrn_gamepad.hpp), only with the setting on; without it nothing here happens and
+	 * they're SteamVR's alone. There while a controller is on, so Steam knows it before a flat game starts; its buttons go to
+	 * the game only while that is on Steam's theater screen and the dashboard, whose laser uses the same buttons, is closed.
+	 * Meanwhile SteamVR gets no button but PS. RunFrame thread.
 	 */
 	void
 	updateGamepad(int64_t now)
@@ -381,19 +380,32 @@ private:
 		}
 		if (now >= m_theaterNextNs) {
 			m_theaterNextNs = now + 250000000;
-			const bool up = access(theater_screen_path().c_str(), F_OK) == 0;
+			const bool up = m_theater.up(now);
 			if (up != m_theaterUp) {
 				m_theaterUp = up;
 				log("ovrn: Steam's theater screen %s\n", up ? "is up" : "is gone");
 			}
 		}
 		const bool any = m_backend->hasController(Hand::Left) || m_backend->hasController(Hand::Right);
-		if (!any || (m_vrGame && !m_theaterUp)) {
-			m_gamepad.remove(any ? "a VR game is running" : "no Sense controller is on");
+		if (!any) {
+			m_gamepad.remove("no Sense controller is on");
 			setControllersAway(false);
 			return;
 		}
-		m_gamepad.add(now);
+		if (!m_gamepad.present() && now >= m_halvesNextNs) {
+			m_halvesNextNs = now + 2000000000;
+			const bool visible = half_gamepads_visible();
+			if (visible != m_halvesVisible) {
+				m_halvesVisible = visible;
+				if (visible) {
+					log("ovrn: theater gamepad: not made: Steam still sees the two Sense controllers as two gamepads (press "
+					    "Set XR Hardware Rules in DriverKit once, then turn the controllers on again)\n");
+				}
+			}
+			if (!visible) {
+				m_gamepad.add(now);
+			}
+		}
 		const bool playing = m_gamepad.present() && m_theaterUp && !m_dashboardOpen;
 		if (m_gamepad.present()) {
 			m_gamepad.update(sense(), playing);
@@ -476,10 +488,16 @@ private:
 	Gamepad m_gamepad;
 	bool m_padWanted = false;
 	bool m_theaterUp = false;    //!< Steam's theater screen shows a game
-	bool m_dashboardOpen = false;
+	/*!
+	 * SteamVR starts with it open and doesn't tell the driver: the first it hears is that it closed (14 of 14 sessions,
+	 * 2026-12). Taken as closed, a game on the screen by then had the presses meant for the dashboard.
+	 */
+	bool m_dashboardOpen = true;
+	TheaterScreen m_theater{theater_screen_path()};
 	bool m_away = false;         //!< the controllers are the gamepad now
-	bool m_vrGame = false;       //!< a VR game (or SteamVR's home) runs
 	int64_t m_theaterNextNs = 0;
+	int64_t m_halvesNextNs = 0;
+	bool m_halvesVisible = false; //!< Linux's own gamepads of the controllers can be opened (half_gamepads_visible)
 	std::vector<std::string> m_padInputs[2]; //!< the backend's input paths, in its order
 
 	static constexpr const char *kAsyncSection = "steamvr";

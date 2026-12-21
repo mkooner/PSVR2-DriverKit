@@ -20,7 +20,9 @@
 
 #include "theater_capture.h"
 
+#include <fcntl.h>
 #include <linux/dma-buf.h>
+#include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -34,6 +36,7 @@
 
 #define TF_DEVICES 8
 #define TF_IMAGES 4096
+#define TF_GONE_NS 3000000000 //!< no new picture of Steam's and no window of the game's for this long: the screen is gone
 #define TF_CMDS 64
 
 struct tf_dev
@@ -174,7 +177,8 @@ static struct tf_queue g_queues[32];
 static uint32_t g_writes = 0;  //!< our writes in the current second
 static int64_t g_sec_ns = 0;
 static int g_watch = 0;         //!< only to say when the screen is up (the driver's gamepad): nothing is captured or written
-static int g_screen_images = 0; //!< the screen's images there are; none: the screen is gone
+static int g_screen_images = 0; //!< the screen's images there are
+static int64_t g_screen_next_ns = 0;
 static char g_screen_file[512]; //!< there while the screen is up (the driver looks)
 
 static void
@@ -394,20 +398,45 @@ describe(char *out, size_t size, uint64_t image)
 	}
 }
 
-//! The screen came up or went: told the driver (which looks for the file) and the log. Lock held.
+/*!
+ * The screen's file for the driver's gamepad (theater_screen.hpp): there while the screen's images are, with its key and
+ * whether a picture of Steam's or a window of the game was there just now. Written when that changes and touched every
+ * second: a compositor that crashed leaves an old one behind. Lock held.
+ */
 static void
-screen_up(int up)
+screen_tell(int there, int seen, int64_t t)
 {
-	if (up) {
-		FILE *f = fopen(g_screen_file, "w");
-		if (f != NULL) {
-			fprintf(f, "%s\n", g_screen);
-			fclose(f);
-		}
-	} else {
-		unlink(g_screen_file);
+	static char told[160];
+	static int64_t touched_ns = 0;
+	char now[160] = "";
+	if (there) {
+		snprintf(now, sizeof(now), "%s\n%d\n", g_screen, seen);
 	}
-	logf_locked("tf feed: %s: the screen is %s", g_screen, up ? "up" : "gone");
+	if (strcmp(now, told) == 0) {
+		if (there && t - touched_ns >= 1000000000) {
+			touched_ns = t;
+			utimensat(AT_FDCWD, g_screen_file, NULL, 0);
+		}
+		return;
+	}
+	if ((now[0] != '\0') != (told[0] != '\0')) {
+		logf_locked("tf feed: %s: the screen's images are %s", g_screen, there ? "there" : "gone");
+	}
+	memcpy(told, now, sizeof(told));
+	touched_ns = t;
+	if (!there) {
+		unlink(g_screen_file);
+		return;
+	}
+	char tmp[520];
+	snprintf(tmp, sizeof(tmp), "%s.new", g_screen_file);
+	FILE *f = fopen(tmp, "w");
+	if (f != NULL) {
+		const int ok = fputs(now, f) >= 0;
+		if (fclose(f) == 0 && ok) {
+			rename(tmp, g_screen_file);
+		}
+	}
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL
@@ -455,9 +484,7 @@ tf_DestroyImage(VkDevice device, VkImage image, const VkAllocationCallbacks *all
 	if (h != 0) {
 		for (int i = 0; i < g_nimg; i++) {
 			if (g_img[i].handle == h) {
-				if (g_img[i].screen && --g_screen_images == 0) {
-					screen_up(0);
-				}
+				g_screen_images -= g_img[i].screen;
 				g_img[i] = g_img[--g_nimg];
 				break;
 			}
@@ -555,9 +582,7 @@ note_picture(VkCommandBuffer cmd, uint64_t image)
 		char d[160];
 		describe(d, sizeof(d), image);
 		logf_locked("tf feed: screen picture buffer %s", d);
-		if (g_screen_images++ == 0) {
-			screen_up(1);
-		}
+		g_screen_images++;
 	}
 }
 
@@ -1741,6 +1766,20 @@ write_frame(VkQueue queue)
 }
 
 /*!
+ * What the driver needs to know whether the screen shows a game. SteamVR keeps the screen's images after the game has ended
+ * (Hades, 2026-12-20: the controllers' buttons went on to a game that wasn't there), so they aren't enough. Lock held.
+ */
+static void
+screen_check(int64_t t)
+{
+	if (t < g_screen_next_ns) {
+		return;
+	}
+	g_screen_next_ns = t + 200000000;
+	screen_tell(g_screen_images > 0, t - g_screen_seen_ns < TF_GONE_NS || tcap_has_window(), t);
+}
+
+/*!
  * Whether the game is drawing: a window that stopped for a quarter second (or never drew) covers nothing, Steam's picture
  * shows. Steam's own pictures may stop (its capture of a game that flips its frames can get nothing); the screen then keeps
  * its last image, so ours go on as long as that image exists (tf_DestroyImage). Lock held.
@@ -1781,6 +1820,7 @@ before_submit(VkQueue queue, int has_target)
 		logf_locked("tf feed: screen processed on queue %p", (void *)queue);
 	}
 	const int64_t t = now_ns();
+	screen_check(t);
 	if (g_sec_ns == 0) {
 		g_sec_ns = t;
 	}
@@ -1875,10 +1915,8 @@ tf_device_destroyed(VkDevice device)
 		g_cur = 0;
 		g_queue = NULL;
 	}
-	if (g_screen_images > 0) {
-		g_screen_images = 0;
-		screen_up(0);
-	}
+	g_screen_images = 0;
+	screen_tell(0, 0, 0);
 	for (int i = 0; i < 32; i++) {
 		if (g_queues[i].dev_key == key_of(device)) {
 			memset(&g_queues[i], 0, sizeof(g_queues[i]));

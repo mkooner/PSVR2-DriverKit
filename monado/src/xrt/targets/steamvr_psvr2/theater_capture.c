@@ -100,6 +100,12 @@ tcap_last_draw_ns(void)
 	return 0;
 }
 
+int
+tcap_has_window(void)
+{
+	return 0;
+}
+
 uint32_t
 tcap_drawn_take(void)
 {
@@ -239,6 +245,7 @@ static struct tcap_want g_want;
 static uint32_t g_gen; //!< the last set's number
 static pthread_t g_thread;
 static int g_quit; //!< the threads are to end
+static int g_has_window; //!< the game has a window
 static int g_want_open; //!< asked for, not answered
 static int g_got;       //!< answered, not taken by the thread: 1 buffers, -1 none
 static int g_fds[TCAP_BUFS];
@@ -582,6 +589,9 @@ look(void)
 	xcb_window_t tops[16];
 	const int n = match_toplevels(tops, 16);
 	g_ntops = n;
+	pthread_mutex_lock(&g_lock);
+	g_has_window = n > 0;
+	pthread_mutex_unlock(&g_lock);
 	for (int i = 0; i < g_ncand; i++) {
 		g_cand[i].seen = 0;
 	}
@@ -875,6 +885,9 @@ x_close(void)
 	g_pix_gen = 0;
 	g_ncand = 0;
 	g_ntops = 0;
+	pthread_mutex_lock(&g_lock);
+	g_has_window = 0;
+	pthread_mutex_unlock(&g_lock);
 	g_captured = 0;
 }
 
@@ -1174,6 +1187,15 @@ tcap_last_draw_ns(void)
 	const int64_t t = g_last_draw;
 	pthread_mutex_unlock(&g_lock);
 	return t;
+}
+
+int
+tcap_has_window(void)
+{
+	pthread_mutex_lock(&g_lock);
+	const int has = g_has_window;
+	pthread_mutex_unlock(&g_lock);
+	return has;
 }
 
 uint32_t
