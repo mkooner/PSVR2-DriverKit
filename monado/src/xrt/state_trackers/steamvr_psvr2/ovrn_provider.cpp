@@ -86,6 +86,8 @@ public:
 			room_view_capture_setup();
 			m_padWanted = theater_gamepad_wanted();
 			theater_feed_setup(theater_full_rate_wanted(), m_padWanted);
+		} else if (getenv("OVRN_SIM_SENSE") != nullptr) {
+			m_padWanted = theater_gamepad_wanted(); // the harness's gamepad test
 		}
 		// After the backend: in driver direct mode there's no camera for SteamVR (ovrn_hmd.hpp setupCamera).
 		applySeeThroughSettings(m_backend->directMode() != nullptr && !Hmd::directCameraPage(m_backend.get()) &&
@@ -119,6 +121,7 @@ public:
 			m_poseThread.join();
 		}
 		m_gamepad.remove("SteamVR is closing");
+		m_padShare.reset();
 		m_live[0] = m_live[1] = nullptr;
 		m_liveHands[0] = m_liveHands[1] = nullptr;
 		for (auto &c : m_controllers) {
@@ -174,6 +177,17 @@ public:
 			c->updateInputs();
 		}
 		addHandsIfTracked();
+		if (!m_hands.empty()) {
+			m_padShare.reset(); // before the hands' own is made, in their first update below
+		} else if (m_padWanted) {
+			if (!m_padShare) {
+				m_padShare.reset(new share::Writer());
+			}
+			share::Hand none;
+			none.stored_ns = now;
+			m_padShare->put(0, none);
+			m_padShare->put(1, none);
+		}
 		// Which device has the dashboard's laser: SteamVR tells its clients only (2026-11-29), so from the hand renderer.
 		const uint32_t laser = m_hands.empty() ? share::kNoDevice : m_handsBack.laser(now);
 		if (laser != m_laserDevice) {
@@ -273,7 +287,6 @@ public:
 			}
 			if (event.eventType == vr::VREvent_DashboardActivated || event.eventType == vr::VREvent_DashboardDeactivated) {
 				const bool open = event.eventType == vr::VREvent_DashboardActivated;
-				m_dashboardOpen = open;
 				for (auto &h : m_hands) {
 					h->setDashboard(open);
 				}
@@ -368,9 +381,10 @@ public:
 private:
 	/*!
 	 * The Sense controllers as one gamepad (ovrn_gamepad.hpp), only with the setting on; without it nothing here happens and
-	 * they're SteamVR's alone. There while a controller is on, so Steam knows it before a flat game starts; its buttons go to
-	 * the game only while that is on Steam's theater screen and the dashboard, whose laser uses the same buttons, is closed.
-	 * Meanwhile SteamVR gets no button but PS. RunFrame thread.
+	 * they're SteamVR's alone. There while a controller is on, so Steam knows it before a flat game starts. While one is on
+	 * Steam's theater screen the buttons are the game's, and SteamVR's only while the laser is on the dashboard's own panels:
+	 * the screen is in the dashboard, and a game played with it open had no buttons (2026-12-20). The hand renderer says where
+	 * the laser is; without it they're all the game's. PS is always SteamVR's. RunFrame thread.
 	 */
 	void
 	updateGamepad(int64_t now)
@@ -406,9 +420,25 @@ private:
 				m_gamepad.add(now);
 			}
 		}
-		const bool playing = m_gamepad.present() && m_theaterUp && !m_dashboardOpen;
+		const pad::Sense in = sense();
+		if (!m_theaterUp) {
+			m_onMenus = false;
+			m_menusSinceNs = 0;
+		} else {
+			// Not in the middle of a press or with a stick pushed (it ends where it began), nor for a laser that only passes.
+			const bool menus = m_handsBack.menus(now);
+			m_menusSinceNs = !menus ? 0 : m_menusSinceNs != 0 ? m_menusSinceNs : now;
+			const auto still = [](float v) { return v > -0.3f && v < 0.3f; };
+			if (m_onMenus && !menus && pad::idle(in)) {
+				m_onMenus = false;
+			} else if (!m_onMenus && menus && now - m_menusSinceNs >= 150000000 && pad::idle(in) && still(in.lx) &&
+			           still(in.ly) && still(in.rx) && still(in.ry)) {
+				m_onMenus = true;
+			}
+		}
+		const bool playing = m_gamepad.present() && m_theaterUp && !m_onMenus;
 		if (m_gamepad.present()) {
-			m_gamepad.update(sense(), playing);
+			m_gamepad.update(in, playing);
 		}
 		setControllersAway(playing);
 	}
@@ -419,7 +449,12 @@ private:
 	{
 		if (away != m_away) {
 			m_away = away;
-			log("ovrn: the Sense controllers' buttons go to %s\n", away ? "the game (PS: SteamVR)" : "SteamVR");
+			const uint32_t presses = m_gamepad.pressesTake();
+			if (away) {
+				log("ovrn: the Sense controllers' buttons go to the game (PS: SteamVR)\n");
+			} else {
+				log("ovrn: the Sense controllers' buttons go to SteamVR (the game had %u presses)\n", presses);
+			}
 		}
 		for (auto &c : m_controllers) {
 			c->setButtonsAway(away); // every time: a controller may have been added since
@@ -467,6 +502,11 @@ private:
 					s.create = on;
 				} else if (p == "/input/options/click") {
 					s.options = on;
+				} else if (p == "/input/left_ps/click" || p == "/input/right_ps/click") {
+					if (on && !m_psDown[(int)hand] && m_theaterUp) {
+						log("ovrn: PS pressed (%s) with a game on the theater screen\n", hand == Hand::Left ? "left" : "right");
+					}
+					m_psDown[(int)hand] = on;
 				} else if (p == "/input/l2/value") {
 					s.l2 = v[i];
 				} else if (p == "/input/r2/value") {
@@ -487,13 +527,12 @@ private:
 
 	Gamepad m_gamepad;
 	bool m_padWanted = false;
+	bool m_psDown[2] = {}; //!< only for the log
 	bool m_theaterUp = false;    //!< Steam's theater screen shows a game
-	/*!
-	 * SteamVR starts with it open and doesn't tell the driver: the first it hears is that it closed (14 of 14 sessions,
-	 * 2026-12). Taken as closed, a game on the screen by then had the presses meant for the dashboard.
-	 */
-	bool m_dashboardOpen = true;
 	TheaterScreen m_theater{theater_screen_path()};
+	bool m_onMenus = false;      //!< the laser is on the dashboard's panels: the buttons are SteamVR's
+	int64_t m_menusSinceNs = 0;
+	std::unique_ptr<share::Writer> m_padShare; //!< without hands: lets the hand renderer run, for the laser
 	bool m_away = false;         //!< the controllers are the gamepad now
 	int64_t m_theaterNextNs = 0;
 	int64_t m_halvesNextNs = 0;

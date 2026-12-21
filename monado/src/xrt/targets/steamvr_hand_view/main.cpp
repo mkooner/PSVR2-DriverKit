@@ -13,6 +13,7 @@
  */
 
 #include "hv_clicks.hpp"
+#include "hv_laser.hpp"
 #include "hv_config.hpp"
 #include "hv_even.hpp"
 #include "hv_gpu.hpp"
@@ -311,6 +312,8 @@ run(const std::string &config_path, const std::string &profile)
 	             config.profile.c_str());
 
 	ClickLog clicks;
+	LaserPanel panel;
+	auto *models = lib.interface<vr::IVRRenderModels>(vr::IVRRenderModels_Version);
 	share::BackWriter back;
 	Shown hands[2] = {Shown(true), Shown(false)};
 	const Pose rest[2] = {bindPose(true), bindPose(false)};
@@ -345,6 +348,7 @@ run(const std::string &config_path, const std::string &profile)
 		vr::VREvent_t event;
 		while (sys->PollNextEvent(&event, sizeof(event))) {
 			clicks.event(event, over);
+			panel.event(event, over);
 			if (event.eventType == vr::VREvent_Quit) {
 				sys->AcknowledgeQuit_Exiting();
 				quit = true;
@@ -388,7 +392,7 @@ run(const std::string &config_path, const std::string &profile)
 		const bool dashboard = over->IsDashboardVisible();
 		const bool off = !config.shownWith(dashboard);
 		const uint32_t laser = dashboard ? over->GetPrimaryDashboardDevice() : share::kNoDevice;
-		back.put(now, laser);
+		back.put(now, laser, panel.onMenus(dashboard, laser, over, sys, models));
 		clicks.menu(now, dashboard, laser, hands[0].joints, hands[1].joints, over, sys);
 		V eye[2], up;
 		if (head.bPoseIsValid) {

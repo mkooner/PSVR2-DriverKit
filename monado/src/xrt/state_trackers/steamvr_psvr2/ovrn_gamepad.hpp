@@ -249,7 +249,16 @@ public:
 		}
 	}
 
-	//! The controllers' state now; @p live false: everything let go (no theater screen, or the dashboard is open).
+	//! The presses sent since the last call (buttons and the D-pad).
+	uint32_t
+	pressesTake()
+	{
+		const uint32_t n = m_presses;
+		m_presses = 0;
+		return n;
+	}
+
+	//! The controllers' state now; @p live false: everything let go (no game on the theater screen).
 	void
 	update(const pad::Sense &in, bool live)
 	{
@@ -281,6 +290,7 @@ public:
 		value(ABS_RZ, now.rt, was.rt);
 		value(ABS_HAT0X, now.hat_x, was.hat_x);
 		value(ABS_HAT0Y, now.hat_y, was.hat_y);
+		m_presses += (now.hat_x != 0 && was.hat_x == 0) || (now.hat_y != 0 && was.hat_y == 0) ? 1 : 0;
 		if (m_count > 0) {
 			event(EV_SYN, SYN_REPORT, 0);
 			// One write: a whole report, or (its queue is never full for a sink that always takes it) none.
@@ -321,6 +331,7 @@ private:
 	key(int code, bool now, bool was)
 	{
 		if (now != was) {
+			m_presses += now ? 1 : 0;
 			event(EV_KEY, code, now ? 1 : 0);
 		}
 	}
@@ -349,6 +360,7 @@ private:
 	size_t m_count = 0;
 	bool m_taken = false; //!< the presses go to the game
 	bool m_write_told = false;
+	uint32_t m_presses = 0;
 };
 
 } // namespace ovrn

@@ -252,9 +252,10 @@ struct BackBlock
 	std::atomic<uint32_t> version;
 	std::atomic<int64_t> alive_ns;
 	std::atomic<uint32_t> laser; //!< the device with the dashboard's laser; kNoDevice: none
+	std::atomic<uint32_t> menus; //!< 1: that laser is on the dashboard's own panels (not a flat game's screen, not beside them)
 };
 constexpr uint32_t kNoDevice = 0xffffffffu;
-constexpr uint32_t kBackVersion = 1;
+constexpr uint32_t kBackVersion = 2;
 
 inline std::string
 backName()
@@ -299,10 +300,11 @@ public:
 	operator=(const BackWriter &) = delete;
 
 	void
-	put(int64_t now, uint32_t laser)
+	put(int64_t now, uint32_t laser, bool menus = false)
 	{
 		if (m_block != nullptr) {
 			m_block->laser.store(laser, std::memory_order_relaxed);
+			m_block->menus.store(menus ? 1 : 0, std::memory_order_relaxed);
 			m_block->alive_ns.store(now, std::memory_order_release);
 		}
 	}
@@ -329,28 +331,41 @@ public:
 	uint32_t
 	laser(int64_t now)
 	{
-		if (m_block != nullptr && now - m_block->alive_ns.load(std::memory_order_acquire) > kStaleNs) {
-			if (now >= m_next) {
-				drop(); // perhaps a new one has taken its place
-			} else {
-				return kNoDevice;
-			}
-		}
-		if (m_block == nullptr) {
-			if (now < m_next) {
-				return kNoDevice;
-			}
-			m_next = now + 500000000;
-			open();
-			if (m_block == nullptr || now - m_block->alive_ns.load(std::memory_order_acquire) > kStaleNs) {
-				return kNoDevice;
-			}
-		}
-		return m_block->laser.load(std::memory_order_relaxed);
+		return fresh(now) ? m_block->laser.load(std::memory_order_relaxed) : kNoDevice;
+	}
+
+	//! Whether the laser is on the dashboard's own panels; false too when nobody says.
+	bool
+	menus(int64_t now)
+	{
+		return fresh(now) && m_block->menus.load(std::memory_order_relaxed) != 0;
 	}
 
 private:
 	static constexpr int64_t kStaleNs = 150000000;
+
+	bool
+	fresh(int64_t now)
+	{
+		if (m_block != nullptr && now - m_block->alive_ns.load(std::memory_order_acquire) > kStaleNs) {
+			if (now >= m_next) {
+				drop(); // perhaps a new one has taken its place
+			} else {
+				return false;
+			}
+		}
+		if (m_block == nullptr) {
+			if (now < m_next) {
+				return false;
+			}
+			m_next = now + 500000000;
+			open();
+			if (m_block == nullptr || now - m_block->alive_ns.load(std::memory_order_acquire) > kStaleNs) {
+				return false;
+			}
+		}
+		return true;
+	}
 
 	void
 	open()

@@ -183,10 +183,33 @@ public:
 		return d;
 	}
 
+	//! OVRN_SIM_SENSE=<file> (tests): the Sense controllers' inputs, those named in the file ("/input/cross/click 1") pressed.
+	static const char *
+	senseFile()
+	{
+		static const char *const f = getenv("OVRN_SIM_SENSE");
+		return f;
+	}
+	static constexpr const char *kSenseLeft[] = {
+	    "/input/square/click", "/input/triangle/click",   "/input/l1/value",     "/input/l2/value",    "/input/create/click",
+	    "/input/left_ps/click", "/input/left_stick/click", "/input/left_stick/x", "/input/left_stick/y", "/input/unused/click"};
+	static constexpr const char *kSenseRight[] = {
+	    "/input/cross/click",    "/input/circle/click",      "/input/r1/value",      "/input/r2/value",     "/input/options/click",
+	    "/input/right_ps/click", "/input/right_stick/click", "/input/right_stick/x", "/input/right_stick/y", "/input/unused/click"};
+
 	std::vector<InputDesc>
-	controllerInputDescs(Hand, std::string *out_haptic_path) override
+	controllerInputDescs(Hand hand, std::string *out_haptic_path) override
 	{
 		*out_haptic_path = "/output/haptic";
+		if (senseFile() != nullptr) {
+			std::vector<InputDesc> d;
+			for (const char *n : hand == Hand::Left ? kSenseLeft : kSenseRight) {
+				d.push_back({n, strstr(n, "/click") != nullptr       ? InputKind::Boolean
+				                : strstr(n, "_stick/") != nullptr ? InputKind::ScalarTwoSided
+				                                                  : InputKind::ScalarOneSided});
+			}
+			return d;
+		}
 		return {{"/input/trigger/value", InputKind::ScalarOneSided},
 		        {"/input/a/click", InputKind::Boolean},
 		        {"/input/stick/x", InputKind::ScalarTwoSided}};
@@ -204,6 +227,24 @@ public:
 	{
 		if (max < 3) {
 			return 0;
+		}
+		if (senseFile() != nullptr) {
+			size_t n = 0;
+			for (const char *name : hand == Hand::Left ? kSenseLeft : kSenseRight) {
+				float v = 0.0f, value = 0.0f;
+				char key[64];
+				FILE *f = fopen(senseFile(), "r");
+				while (f != nullptr && fscanf(f, "%63s %f", key, &v) == 2) {
+					value = strcmp(key, name) == 0 ? v : value;
+				}
+				if (f != nullptr) {
+					fclose(f);
+				}
+				if (n < max) {
+					out[n++] = value;
+				}
+			}
+			return n;
 		}
 		out[0] = 0.5f;
 		out[1] = (now_ns() / 1000000000LL) % 2 == 0 ? 1.0f : 0.0f;

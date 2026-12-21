@@ -8,6 +8,7 @@
 #include "hv_config.hpp"
 #include "hv_even.hpp"
 #include "hv_hand_make.hpp"
+#include "hv_laser.hpp"
 #include "hv_place.hpp"
 #include "hv_ready.hpp"
 #include "hv_rest.hpp"
@@ -782,6 +783,45 @@ TEST_CASE("back: the driver hears which device has the laser, and nothing once n
 	t += 1000 * ms;
 	again.put(t, 7);
 	CHECK(r.laser(t) == 7);
+}
+
+TEST_CASE("back: whether the laser is on the dashboard's panels, and not once nobody says")
+{
+	const std::string name = "/psvr2_hands_menus_test_" + std::to_string(getpid());
+	share::BackReader r(name);
+	int64_t t = 1000 * ms;
+	CHECK_FALSE(r.menus(t));
+	share::BackWriter w(name);
+	t += 600 * ms;
+	w.put(t, 3, true);
+	CHECK(r.menus(t));
+	CHECK(r.laser(t) == 3);
+	w.put(t += 10 * ms, 3, false);
+	CHECK_FALSE(r.menus(t));
+	w.put(t += 10 * ms, 3, true);
+	CHECK(r.menus(t + 100 * ms));
+	CHECK_FALSE(r.menus(t + 200 * ms)); // hung: the game has its buttons
+}
+
+TEST_CASE("the laser: which panels are the dashboard's, and where a controller points")
+{
+	CHECK(isMenu("valve.steam.gamepadui.bar"));
+	CHECK(isMenu("valve.steam.gamepadui.frame.menu.17910006"));
+	CHECK(isMenu("valve.steam.gamepadui.main"));
+	CHECK(isMenu("system.keyboard"));
+	CHECK_FALSE(isMenu("valve.steam.desktopgame.1145360")); // the game's screen
+	CHECK_FALSE(isMenu("valve.steam.desktopgame.pointer"));
+	CHECK_FALSE(isMenu("psvr2.handview.left"));
+	CHECK_FALSE(isMenu("")); // not known
+	// A controller 1 m up, turned 90 degrees to the left, its tip 0.1 m ahead and 37.4 degrees down.
+	const vr::HmdMatrix34_t device = {{{0, 0, 1, 0}, {0, 1, 0, 1}, {-1, 0, 0, 0}}};
+	const vr::HmdMatrix34_t tip = {{{1, 0, 0, 0}, {0, 0.7944f, 0.6074f, 0}, {0, -0.6074f, 0.7944f, -0.1f}}};
+	const vr::VROverlayIntersectionParams_t ray = rayOfPart(device, tip);
+	CHECK(std::fabs(ray.vSource.v[0] + 0.1f) < 1e-5f);
+	CHECK(std::fabs(ray.vSource.v[1] - 1.0f) < 1e-5f);
+	CHECK(std::fabs(ray.vDirection.v[0] + 0.7944f) < 1e-4f);
+	CHECK(std::fabs(ray.vDirection.v[1] + 0.6074f) < 1e-4f);
+	CHECK(std::fabs(ray.vDirection.v[2]) < 1e-5f);
 }
 
 TEST_CASE("connects only to a SteamVR that has been up for a while")

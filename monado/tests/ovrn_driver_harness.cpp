@@ -14,12 +14,18 @@
 
 #include <algorithm>
 #include <unistd.h>
+#include <cstdarg>
+#include <fcntl.h>
+#include <linux/input.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <dlfcn.h>
 #include <sys/stat.h>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
@@ -27,6 +33,70 @@
 #include <vector>
 
 using namespace vr;
+
+/*
+ * --gamepad: the driver's /dev/uinput is this instead (the program's symbols come before the C library's for the driver it
+ * loads), so the test's presses reach no program on this desktop.
+ */
+static int g_uinput = -1; //!< its fd in the driver
+static std::vector<input_event> g_pad;
+static int
+uinput_open(const char *path)
+{
+	if (getenv("OVRN_SIM_SENSE") == nullptr || path == nullptr || strcmp(path, "/dev/uinput") != 0) {
+		return -1;
+	}
+	g_uinput = memfd_create("uinput", MFD_CLOEXEC);
+	return g_uinput;
+}
+extern "C" __attribute__((visibility("default"))) int
+open(const char *path, int flags, ...)
+{
+	const int fd = uinput_open(path);
+	va_list l;
+	va_start(l, flags);
+	const mode_t mode = (flags & (O_CREAT | O_TMPFILE)) != 0 ? (mode_t)va_arg(l, int) : 0;
+	va_end(l);
+	return fd >= 0 ? fd : (int)syscall(SYS_openat, AT_FDCWD, path, flags, mode);
+}
+extern "C" __attribute__((visibility("default"))) int
+open64(const char *path, int flags, ...)
+{
+	va_list l;
+	va_start(l, flags);
+	const mode_t mode = (flags & (O_CREAT | O_TMPFILE)) != 0 ? (mode_t)va_arg(l, int) : 0;
+	va_end(l);
+	return open(path, flags, mode);
+}
+extern "C" __attribute__((visibility("default"))) int
+__open_2(const char *path, int flags)
+{
+	return open(path, flags);
+}
+extern "C" __attribute__((visibility("default"))) int
+__open64_2(const char *path, int flags)
+{
+	return open(path, flags);
+}
+extern "C" __attribute__((visibility("default"))) int
+ioctl(int fd, unsigned long request, ...) noexcept
+{
+	va_list l;
+	va_start(l, request);
+	void *arg = va_arg(l, void *);
+	va_end(l);
+	return g_uinput >= 0 && fd == g_uinput ? 0 : (int)syscall(SYS_ioctl, fd, request, arg);
+}
+extern "C" __attribute__((visibility("default"))) ssize_t
+write(int fd, const void *data, size_t size)
+{
+	if (g_uinput >= 0 && fd == g_uinput) {
+		const input_event *e = (const input_event *)data;
+		g_pad.insert(g_pad.end(), e, e + size / sizeof(*e));
+		return (ssize_t)size;
+	}
+	return syscall(SYS_write, fd, data, size);
+}
 
 namespace {
 
@@ -604,6 +674,21 @@ main(int argc, char **argv)
 	if (hands) {
 		setenv("OVRN_SIM_HANDS", "1", 1);
 	}
+	// --gamepad, --gamepad-off: "Sense controllers as a gamepad for flat games", on and off (OVRN_SIM_SENSE: their buttons).
+	const bool gamepad_off = argc > 1 && !strcmp(argv[1], "--gamepad-off");
+	const bool gamepad = gamepad_off || (argc > 1 && !strcmp(argv[1], "--gamepad"));
+	std::string pad_dir;
+	if (gamepad) {
+		char tmp[] = "/tmp/ovrn-gamepad-XXXXXX";
+		pad_dir = mkdtemp(tmp);
+		setenv("HOME", pad_dir.c_str(), 1);
+		unsetenv("XDG_CONFIG_HOME");
+		setenv("OVRN_SIM_SENSE", (pad_dir + "/buttons").c_str(), 1);
+		setenv("OVRN_THEATER_GAMEPAD", gamepad_off ? "0" : "1", 1);
+		for (const char *d : {"/.local", "/.local/state", "/.local/state/psvr2-driverkit"}) {
+			mkdir((pad_dir + d).c_str(), 0755);
+		}
+	}
 	const char *path = OVRN_DRIVER_PATH;
 	void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
 	if (lib == nullptr) {
@@ -693,6 +778,151 @@ main(int argc, char **argv)
 	// --refresh: SteamVR's saved Refresh Rate (steamvr/preferredRefreshRate) set to the headset's rate at
 	// activation (the simulated headset runs at 90 Hz), so SteamVR doesn't pace frames for another rate than the
 	// panel's.
+	/*
+	 * A press goes to the flat game on the theater screen or to SteamVR, never to both; the dashboard changes nothing; PS is
+	 * SteamVR's. With the setting off SteamVR gets everything, as if the gamepad didn't exist.
+	 */
+	if (gamepad) {
+		check(provider->Init(&context) == VRInitError_None, "gamepad: Init succeeds");
+		for (uint32_t i = 0; i < g_added.size(); i++) {
+			g_added[i].driver->Activate(i);
+		}
+		const std::string screen = pad_dir + "/.local/state/psvr2-driverkit/theater-screen", buttons = pad_dir + "/buttons";
+		const auto put = [](const std::string &file, const std::string &text) {
+			FILE *f = fopen((file + ".new").c_str(), "w");
+			fputs(text.c_str(), f);
+			fclose(f);
+			rename((file + ".new").c_str(), file.c_str());
+		};
+		const auto run = [&](int ms) {
+			for (int i = 0; i < ms / 5; i++) {
+				utimensat(AT_FDCWD, screen.c_str(), nullptr, 0); // as the compositor's layer does while the screen is there
+				provider->RunFrame();
+				sleep_ms(5);
+			}
+		};
+		// What SteamVR got of an input, at most, since the last ask; what the gamepad reported of a key or axis.
+		const auto steamvr = [](const char *input) {
+			std::lock_guard<std::mutex> l(g_mutex);
+			float most = 0;
+			for (Component &c : g_components) {
+				if (c.path == input) {
+					most = std::max(most, c.updates > 0 ? c.max_value : 0.0f);
+				}
+				c.max_value = -1e9f;
+			}
+			return most;
+		};
+		const auto pad = [](int type, int code) {
+			int v = 0;
+			for (const input_event &e : g_pad) {
+				v = e.type == type && e.code == code && std::abs(e.value) > std::abs(v) ? e.value : v;
+			}
+			return v;
+		};
+		const auto press = [&](const std::string &what) {
+			put(buttons, "");
+			run(40);
+			steamvr("");
+			g_pad.clear();
+			put(buttons, what);
+			run(40);
+		};
+		const auto event = [](EVREventType type) {
+			std::lock_guard<std::mutex> l(g_mutex);
+			VREvent_t e = {};
+			e.eventType = type;
+			g_events.push_back(e);
+		};
+		const bool on = !gamepad_off;
+		put(buttons, "");
+		run(50);
+		check((g_uinput >= 0) == on, on ? "gamepad: made" : "gamepad off: none is made");
+		press("/input/cross/click 1\n/input/r2/value 1\n");
+		check(steamvr("/input/cross/click") == 1.0f && g_pad.empty(), "gamepad: no game: the buttons are SteamVR's");
+		put(screen, "valve.steam.desktopgame.1145360\n1\n");
+		run(300);
+		for (int open = 0; open < 2; open++) {
+			if (open == 1) {
+				event(VREvent_DashboardActivated);
+				run(300);
+			}
+			const std::string when = std::string(on ? "gamepad" : "gamepad off") + ", a game on the screen, dashboard " +
+			                         (open ? "opened" : "as at the start") + ": ";
+			struct
+			{
+				const char *input, *name;
+				int type, code, value;
+			} const each[] = {
+			    {"/input/cross/click", "Cross is A", EV_KEY, BTN_A, 1},
+			    {"/input/circle/click", "Circle is B", EV_KEY, BTN_B, 1},
+			    {"/input/square/click", "Square is X", EV_KEY, BTN_X, 1},
+			    {"/input/triangle/click", "Triangle is Y", EV_KEY, BTN_Y, 1},
+			    {"/input/options/click", "Options is the menu button", EV_KEY, BTN_START, 1},
+			    {"/input/create/click", "Create is the view button", EV_KEY, BTN_SELECT, 1},
+			    {"/input/r2/value", "R2 is the right trigger", EV_ABS, ABS_RZ, 255},
+			    {"/input/l1/value", "L1 is the left bumper", EV_KEY, BTN_TL, 1},
+			    {"/input/left_stick/x", "the left stick", EV_ABS, ABS_X, 32767},
+			};
+			for (const auto &b : each) {
+				press(std::string(b.input) + " 1\n");
+				const float vr = steamvr(b.input);
+				check(on ? pad(b.type, b.code) == b.value && vr == 0.0f : g_pad.empty() && vr == 1.0f,
+				      (when + (on ? b.name : b.input) + (on ? ", and SteamVR doesn't get it" : " is SteamVR's")).c_str());
+			}
+			press("/input/l1/value 1\n/input/r1/value 1\n/input/right_stick/y 1\n");
+			check(!on || (pad(EV_ABS, ABS_HAT0Y) == -1 && pad(EV_KEY, BTN_TL) == 0 && pad(EV_ABS, ABS_RY) == 0),
+			      (when + "both grips and the right stick up: D-pad up").c_str());
+			press("/input/right_ps/click 1\n");
+			check(steamvr("/input/right_ps/click") == 1.0f && g_pad.empty(), (when + "PS is SteamVR's").c_str());
+		}
+		// The laser on the dashboard's panels (the hand renderer says): SteamVR's then, the game's again beside them.
+		{
+			ovrn::share::BackWriter back;
+			std::atomic<bool> menus{true}, end{false};
+			std::thread says([&] {
+				while (!end) {
+					back.put(ovrn::share::nowNs(), 1, menus);
+					sleep_ms(5);
+				}
+			});
+			put(buttons, "");
+			run(1000); // the driver looks for it twice a second
+			press("/input/r2/value 1\n");
+			check(steamvr("/input/r2/value") == 1.0f && g_pad.empty(), "gamepad: laser on the dashboard's buttons: the trigger clicks them");
+			menus = false;
+			run(100);
+			check(g_pad.empty(), "gamepad: a press that began there isn't the game's when the laser leaves");
+			press("/input/r2/value 1\n");
+			check(on ? pad(EV_ABS, ABS_RZ) == 255 && steamvr("/input/r2/value") == 0.0f : steamvr("/input/r2/value") == 1.0f,
+			      "gamepad: laser off them again: the trigger is the game's");
+			menus = true;
+			run(300);
+			check(!on || (pad(EV_ABS, ABS_RZ) == 255 && steamvr("/input/r2/value") == 0.0f),
+			      "gamepad: a press held while the laser comes on them stays the game's");
+			press("/input/left_stick/x 1\n");
+			run(300);
+			end = true;
+			says.join();
+		}
+		run(400); // it's gone (the program ended): the game's
+		press("/input/cross/click 1\n");
+		check(!on || (pad(EV_KEY, BTN_A) == 1 && steamvr("/input/cross/click") == 0.0f), "gamepad: without the hand renderer: the game's");
+		// The game ends with its button still down: SteamVR gets it only when it's pressed anew.
+		press("/input/r2/value 1\n");
+		steamvr("");
+		unlink(screen.c_str());
+		run(350);
+		check(!on || steamvr("/input/r2/value") == 0.0f, "gamepad: the game ended: its press isn't one for SteamVR");
+		press("/input/r2/value 1\n");
+		check(steamvr("/input/r2/value") == 1.0f && g_pad.empty(), "gamepad: after the game the buttons are SteamVR's again");
+		provider->Cleanup();
+		const std::string rm = "rm -rf '" + pad_dir + "'";
+		check(system(rm.c_str()) == 0, "gamepad: cleaned up");
+		printf(g_fails == 0 ? "ALL PASSED\n" : "FAILED\n");
+		return g_fails == 0 ? 0 : 1;
+	}
+
 	if (argc > 1 && !strcmp(argv[1], "--refresh")) {
 		{
 			std::lock_guard<std::mutex> l(g_mutex);
