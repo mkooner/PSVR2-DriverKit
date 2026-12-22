@@ -180,6 +180,8 @@ struct psvr2_pose_filter
 
 	bool have_orientation;
 	bool have_position;
+	//! When the headset last gave a position (psvr2_pose_filter_position_lost).
+	timepoint_ns last_position_ts;
 
 	//! pos_blend_ns: what the output was above the new estimate when the correction started, fading to 0.
 	struct xrt_vec3 blend_offset;
@@ -317,7 +319,21 @@ psvr2_pose_filter_push_slam(struct psvr2_pose_filter *f,
                             const struct xrt_pose *pose,
                             struct psvr2_pose_filter_update *out_update);
 
-//! Get the filtered pose at @p at_ts. Returns false until both a SLAM pose and gyro data have arrived.
+//! The same for a SLAM pose whose position can't be used (it stands still while the poses go on): the orientation only.
+void
+psvr2_pose_filter_push_slam_orientation(struct psvr2_pose_filter *f, timepoint_ns ts, const struct xrt_quat *orientation);
+
+/*!
+ * No position from the headset for longer than max_extrapolation_ns before the newest motion sample: the position is only
+ * held from there on, while the gyro keeps turning the orientation.
+ */
+bool
+psvr2_pose_filter_position_lost(const struct psvr2_pose_filter *f);
+
+/*!
+ * Get the filtered pose at @p at_ts. Returns false until both a SLAM pose and gyro data have arrived. While the position is
+ * lost (psvr2_pose_filter_position_lost) it's the last known one: valid, but not tracked.
+ */
 bool
 psvr2_pose_filter_get(const struct psvr2_pose_filter *f, timepoint_ns at_ts, struct xrt_space_relation *out_relation);
 
