@@ -454,7 +454,8 @@ use_detections(struct HandTracking *hgt, hand_detection_run_info (&infos)[2], in
 			det[view_idx][hand_idx] = infos[view_idx].outputs[hand_idx];
 			tracked[view_idx][hand_idx] = hgt->views[view_idx].regions_of_interest_this_frame[hand_idx];
 		}
-		wants[hand_idx] = hgt->tuneable_values.always_run_detection_model || !hgt->last_frame_hand_detected[hand_idx];
+		wants[hand_idx] = !hgt->followed(hand_idx) && (hgt->tuneable_values.always_run_detection_model ||
+		                                             !hgt->last_frame_hand_detected[hand_idx]);
 		hgt->detection_score[hand_idx] =
 		    fmaxf(det[0][hand_idx].hand_detection_confidence, det[1][hand_idx].hand_detection_confidence);
 	}
@@ -516,9 +517,11 @@ dispatch_and_process_hand_detections(struct HandTracking *hgt)
 
 
 
+	const bool have[2] = {hgt->last_frame_hand_detected[0] || hgt->followed(0),
+	                      hgt->last_frame_hand_detected[1] || hgt->followed(1)};
 	for (auto &info : infos) {
-		info.look[0] = !hgt->last_frame_hand_detected[0];
-		info.look[1] = !hgt->last_frame_hand_detected[1];
+		info.look[0] = !have[0];
+		info.look[1] = !have[1];
 		info.image = info.view->run_model_on_this;
 		info.frame_ns = (int64_t)hgt->current_frame_timestamp;
 	}
@@ -534,12 +537,12 @@ dispatch_and_process_hand_detections(struct HandTracking *hgt)
 	 * lost, and the hand that was there moved jerkily. The search runs alongside instead; its result is used a frame or
 	 * two later (the box is twice the hand's size).
 	 */
-	const bool one_missing = hgt->last_frame_hand_detected[0] != hgt->last_frame_hand_detected[1];
+	const bool one_missing = have[0] != have[1];
 	// A hand just lost is looked for at once: most come back within two frames, and a frame or two late would be felt.
-	const bool gone = hgt->loss_missing_ns[hgt->last_frame_hand_detected[0] ? 1 : 0] >= 100 * U_TIME_1MS_IN_NS;
+	const bool gone = hgt->loss_missing_ns[have[0] ? 1 : 0] >= 100 * U_TIME_1MS_IN_NS;
 	if (hgt->search_group != nullptr && one_missing && gone && !hgt->tuneable_values.always_run_detection_model &&
 	    !hgt->debug_scribble) {
-		const int missing = hgt->last_frame_hand_detected[0] ? 1 : 0;
+		const int missing = have[0] ? 1 : 0;
 		bool use = false;
 		if (hgt->search_job.take()) { // only now is hgt->search this thread's
 			hgt->search_running = false;
@@ -1306,10 +1309,49 @@ callback_process_unsafe(HandTracking *hgt,
 	hgt->frame_note[0] = hgt->frame_note[1] = NULL;
 	hgt->detection_score[0] = hgt->detection_score[1] = -1.0f; // not searched this frame
 
+	{
+		std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
+		hgt->follow_on = hgt->follow_next_on;
+		hgt->follow[0] = hgt->follow_next[0], hgt->follow[1] = hgt->follow_next[1];
+	}
+	for (int h = 0; h < 2; h++) {
+		if (hgt->followed(h)) {
+			hgt->this_frame_hand_detected[h] = hgt->last_frame_hand_detected[h] = false;
+			hgt->views[0].regions_of_interest_this_frame[h].found = false;
+			hgt->views[1].regions_of_interest_this_frame[h].found = false;
+			hgt->history_hands[h].clear();
+			hgt->display_gate.lost(h);
+		}
+	}
+
 	// Every now and then if we're not already tracking both hands, try to detect new hands.
-	bool saw_both_hands_last_frame = hgt->last_frame_hand_detected[0] && hgt->last_frame_hand_detected[1];
+	bool saw_both_hands_last_frame = (hgt->last_frame_hand_detected[0] || hgt->followed(0)) &&
+	                                 (hgt->last_frame_hand_detected[1] || hgt->followed(1));
 	if (!saw_both_hands_last_frame || hgt->tuneable_values.always_run_detection_model) {
+		// Where the followed hands are in the views, for the detector's overlap rules only.
+		for (int h = 0; h < 2; h++) {
+			if (!hgt->followed(h) || !hgt->follow[h].placed) {
+				continue;
+			}
+			Eigen::Array<float, 3, 21> at;
+			for (int i = 0; i < 21; i++) {
+				at.col(i) = map_vec3(hgt->follow[h].points[i]);
+			}
+			int outside[2];
+			back_project(hgt, at, h, false, outside);
+			for (int v = 0; v < 2; v++) {
+				hand_region_of_interest &roi = hgt->views[v].regions_of_interest_this_frame[h];
+				roi.provenance = ROIProvenance::POSE_PREDICTION;
+				roi.found = outside[v] < hgt->tuneable_values.max_num_outside_view;
+			}
+		}
 		dispatch_and_process_hand_detections(hgt);
+		for (int h = 0; h < 2; h++) {
+			if (hgt->followed(h)) {
+				hgt->views[0].regions_of_interest_this_frame[h].found = false;
+				hgt->views[1].regions_of_interest_this_frame[h].found = false;
+			}
+		}
 	}
 
 	const int64_t stage_detect_ns = (int64_t)os_monotonic_get_ns();
@@ -1389,6 +1431,23 @@ callback_process_unsafe(HandTracking *hgt,
 				o2.view = &hgt->views[1 - v];
 				o2.hand_idx = hand_idx;
 				u_worker_group_push(hgt->group, run_gesture_mediapipe, &o2);
+			}
+		}
+	}
+	for (int h = 0; h < 2; h++) {
+		if (!hgt->followed(h) || !hgt->gestures_enabled) {
+			continue;
+		}
+		for (int i = 0; i < 21; i++) {
+			hgt->pose_predicted_keypoints[h].col(i) = map_vec3(hgt->follow[h].points[i]);
+		}
+		for (int v = 0; v < 2; v++) {
+			hgt->mp_prev[h][v].valid = false; // the crop goes where the hand is said to be
+			if ((hgt->follow[h].views & (1u << v)) != 0) {
+				struct keypoint_estimation_run_info &inf = v == 0 ? hgt->mp_gesture_info[h] : hgt->mp_gesture_info_other[h];
+				inf.view = &hgt->views[v];
+				inf.hand_idx = h;
+				u_worker_group_push(hgt->group, run_gesture_mediapipe, &inf);
 			}
 		}
 	}
@@ -1673,7 +1732,18 @@ callback_process_unsafe(HandTracking *hgt,
 		std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
 		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 			struct t_hand_gestures g = hgt->gestures_enabled ? hgt->gestures_pending[hand_idx] : t_hand_gestures{};
-			g.valid = g.valid && hgt->this_frame_hand_detected[hand_idx];
+			const bool elsewhere = hgt->followed(hand_idx) && hgt->follow[hand_idx].views != 0;
+			if (elsewhere) {
+				gesture::Landmarks lm;
+				for (int i = 0; i < 21; i++) {
+					const xrt_vec3 &q = hgt->follow[hand_idx].points[i];
+					lm.p[i] = {q.x, q.y, q.z};
+				}
+				lm.valid = true;
+				g.tips_fit_valid = gesture::tipDistances(lm, g.tip_fit);
+				g.fit_palm_m = gesture::palmWidth(lm).value;
+			}
+			g.valid = g.valid && (hgt->this_frame_hand_detected[hand_idx] || elsewhere);
 			g.timestamp_ns = (int64_t)hgt->current_frame_timestamp;
 			g.fit_error = hgt->this_frame_hand_detected[hand_idx] ? hgt->diag_reprojection[hand_idx] : -1.0f;
 			if (t_hand_diag_on() && hgt->this_frame_hand_detected[hand_idx] && (g.tips_valid || g.tips_fit_valid)) {
@@ -1773,6 +1843,11 @@ callback_process_unsafe(HandTracking *hgt,
 		const bool one_place = hgt->this_frame_hand_detected[0] && hgt->this_frame_hand_detected[1] &&
 		                       m_vec3_len(m_vec3_sub(palms[0], palms[1])) < 0.05f;
 		for (int i = 0; i < 2; i++) {
+			if (hgt->followed(i)) {
+				hgt->loss_missing_ns[i] = 0;
+				hgt->loss_was_tracked[i] = false;
+				continue; // not Mercury's to find
+			}
 			struct t_hand_loss_stats &ls = hgt->loss_stats[i];
 			ls.frames++;
 			ls.time_ns += dt_ns;
@@ -1827,7 +1902,8 @@ callback_process_unsafe(HandTracking *hgt,
 
 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 		// Don't send the hand to OpenXR until it's been tracked for num_frames_before_display frames (MERCURY_NUM_FRAMES_BEFORE_DISPLAY, default 10)
-		if (!hgt->display_gate.displayable(hand_idx, hgt->tuneable_values.num_frames_before_display)) {
+		// UmeTrack checks each hand it is given itself (set_follow): no wait then.
+		if (!hgt->follow_on && !hgt->display_gate.displayable(hand_idx, hgt->tuneable_values.num_frames_before_display)) {
 			out_xrt_hands[hand_idx]->is_active = false;
 		}
 	}
@@ -2277,4 +2353,15 @@ t_hand_tracking_sync_mercury_get_gestures(struct t_hand_tracking_sync *ht_sync, 
 	std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
 	*out = hgt->gestures_out[hand];
 	return true;
+}
+
+extern "C" void
+t_hand_tracking_sync_mercury_set_follow(struct t_hand_tracking_sync *ht_sync, const struct t_hand_follow follow[2])
+{
+	auto *hgt = reinterpret_cast<xrt::tracking::hand::mercury::HandTracking *>(ht_sync);
+	std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
+	hgt->follow_next_on = follow != nullptr;
+	for (int h = 0; h < 2 && follow != nullptr; h++) {
+		hgt->follow_next[h] = follow[h];
+	}
 }

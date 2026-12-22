@@ -48,6 +48,7 @@
 #include <vector>
 #include <new>
 #include <string>
+#include <unistd.h>
 
 using namespace psvr2_ut;
 using xrt::auxiliary::onnx::OnnxWrapper;
@@ -282,6 +283,22 @@ learn_scale(struct psvr2_ht_ut *ut)
 	U_LOG_I("UmeTrack: the hands are %.3f of the generic hand's size (from %d picture pairs)", ut->scale, k_scale_samples);
 }
 
+static const char *k_names[STAGE_COUNT] = {"backbone.onnx",      "fusion_multiv.onnx",
+	                                           "fusion_singlev.onnx", "temporal_step.onnx",
+	                                           "skeleton_encoder.onnx", "regressor_k.onnx",
+	                                           "regressor_u.onnx",   "skinning_reference.onnx"};
+
+bool
+psvr2_ht_ut_models_present(const char *models_dir)
+{
+	for (const char *name : k_names) {
+		if (access((std::string(models_dir) + "/" + name).c_str(), R_OK) != 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
 struct psvr2_ht_ut *
 psvr2_ht_ut_create(const char *models_dir, int intra_op, int log_level)
 {
@@ -293,11 +310,6 @@ psvr2_ht_ut_create(const char *models_dir, int intra_op, int log_level)
 		return NULL;
 	}
 	ut->log_level = (enum u_logging_level)log_level;
-
-	static const char *k_names[STAGE_COUNT] = {"backbone.onnx",      "fusion_multiv.onnx",
-	                                           "fusion_singlev.onnx", "temporal_step.onnx",
-	                                           "skeleton_encoder.onnx", "regressor_k.onnx",
-	                                           "regressor_u.onnx",   "skinning_reference.onnx"};
 
 	std::string dir(models_dir);
 	try {

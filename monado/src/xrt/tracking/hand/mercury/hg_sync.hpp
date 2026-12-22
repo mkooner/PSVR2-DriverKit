@@ -360,6 +360,15 @@ public:
 	struct t_hand_gestures gestures_pending[2] = {}; //!< this frame's, before the hand's outcome is known
 	std::mutex gestures_mutex;                       //!< guards gestures_out (read by other threads)
 	struct t_hand_gestures gestures_out[2] = {};
+	//! t_hand_tracking_sync_mercury_set_follow, guarded by gestures_mutex; and this frame's copy (tracker thread).
+	bool follow_next_on = false, follow_on = false;
+	struct t_hand_follow follow_next[2] = {}, follow[2] = {};
+	//! Someone else has this hand: neither searched for nor tracked here.
+	bool
+	followed(int hand) const
+	{
+		return follow_on && !follow[hand].search;
+	}
 	//! Why each hand was or wasn't tracked (t_hand_tracking_sync_mercury_take_loss_stats); guarded by gestures_mutex.
 	struct t_hand_loss_stats loss_stats[2] = {};
 	//! For the counters, tracker thread only: the last frame's time, each hand's outcome then, how long it's been
