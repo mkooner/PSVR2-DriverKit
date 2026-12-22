@@ -290,6 +290,7 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 	 * source are deliberately left alive with it rather than freed under it.
 	 */
 	os_mutex_destroy(&hmd->data_lock);
+	os_mutex_destroy(&hmd->camera_mode_lock);
 	os_mutex_destroy(&hmd->calib_lock);
 	if (hmd->xfer_lock_ok) {
 		os_mutex_destroy(&hmd->xfer_lock);
@@ -3008,6 +3009,7 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	}
 	psvr2_slam_carry_init(&hmd->slam_carry, debug_get_bool_option_psvr2_slam_carry());
 
+	os_mutex_init(&hmd->camera_mode_lock);
 	if (os_mutex_init(&hmd->data_lock) != 0) {
 		PSVR2_ERROR(hmd, "Failed to init data mutex!");
 		goto cleanup;
@@ -3309,50 +3311,35 @@ psvr2_set_camera_image_callback(struct xrt_device *xdev, psvr2_camera_image_cb c
 }
 
 /*!
- * The picture channel has one mode at a time: the room (passthrough, Room View) needs the full-size bottom pair while it's
- * shown, else hand tracking gets all four cameras, else the default.
+ * What one user wants of the cameras (psvr2_camera_users.h). Decided and sent under one lock: with two users changing
+ * their minds at once, the headset gets the modes in the order they were decided.
  */
-static void
-psvr2_count_camera_request(struct psvr2_hmd *hmd, uint32_t *count, bool on)
+void
+psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psvr2_camera_want want)
 {
+	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
+	os_mutex_lock(&hmd->camera_mode_lock);
 	os_mutex_lock(&hmd->data_lock);
-	if (on) {
-		(*count)++;
-	} else if (*count > 0) {
-		(*count)--;
-	}
-	const bool bottom = hmd->camera_image_requests > 0, all = hmd->camera_image_requests_all > 0;
-	const enum psvr2_camera_mode mode = bottom ? PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4
-	                                    : all  ? PSVR2_CAMERA_MODE_10
-	                                           : hmd->camera_mode_default;
+	hmd->camera_wants[user] = want;
+	const enum psvr2_camera_want hands = hmd->camera_wants[PSVR2_CAMERA_HANDS];
+	const bool room = hmd->camera_wants[PSVR2_CAMERA_STEAMVR] != PSVR2_CAMERA_WANT_NONE ||
+	                  hmd->camera_wants[PSVR2_CAMERA_PASSTHROUGH] != PSVR2_CAMERA_WANT_NONE;
+	const enum psvr2_camera_mode mode = psvr2_camera_pick(hmd->camera_wants, hmd->camera_mode_default);
 	const bool changed = mode != hmd->camera_mode;
 	hmd->camera_mode = mode;
 	os_mutex_unlock(&hmd->data_lock);
-	if (!changed) {
-		return;
+	if (changed) {
+		PSVR2_INFO(hmd, "Camera mode 0x%x (%s)", (unsigned)mode,
+		           room && hands == PSVR2_CAMERA_WANT_ALL ? "the bottom pair at full size, for passthrough: hands have no top cameras"
+		           : room                                 ? "the bottom pair at full size, for passthrough"
+		           : hands == PSVR2_CAMERA_WANT_ALL       ? "all four cameras, for hand tracking"
+		           : hands == PSVR2_CAMERA_WANT_BOTTOM    ? "the bottom pair at full size, for hand tracking"
+		                                                  : "back to the default");
+		if (hmd->camera_enable) {
+			psvr2_set_camera_mode(hmd, mode);
+		}
 	}
-	PSVR2_INFO(hmd, "Camera mode 0x%x (%s)", (unsigned)mode,
-	           bottom && all ? "the bottom pair at full size: the room is shown or a hand is where only these see it"
-	           : bottom      ? "the bottom camera pair at full size, asked for by a client"
-	           : all         ? "all four cameras, for hand tracking"
-	                         : "back to the default");
-	if (hmd->camera_enable) {
-		psvr2_set_camera_mode(hmd, mode);
-	}
-}
-
-void
-psvr2_request_bottom_camera_images(struct xrt_device *xdev, bool on)
-{
-	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
-	psvr2_count_camera_request(hmd, &hmd->camera_image_requests, on);
-}
-
-void
-psvr2_request_all_camera_images(struct xrt_device *xdev, bool on)
-{
-	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
-	psvr2_count_camera_request(hmd, &hmd->camera_image_requests_all, on);
+	os_mutex_unlock(&hmd->camera_mode_lock);
 }
 
 bool

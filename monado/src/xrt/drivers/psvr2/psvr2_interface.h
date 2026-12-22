@@ -17,6 +17,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "psvr2_camera_users.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -91,22 +93,13 @@ void
 psvr2_set_camera_image_callback(struct xrt_device *xdev, psvr2_camera_image_cb cb, void *user);
 
 /*!
- * Ask for (or release) the camera mode that streams the bottom camera pair (0x10). The headset goes back to its
- * default mode when the last request is released. @p xdev must be a PS VR2 headset.
+ * What @p user wants of the headset's cameras from now on (psvr2_camera_users.h); PSVR2_CAMERA_WANT_NONE to let go. The
+ * headset has one camera mode: while anybody wants the full-size bottom pair, that comes. @p xdev must be a PS VR2 headset.
  *
  * @ingroup drv_psvr2
  */
 void
-psvr2_request_bottom_camera_images(struct xrt_device *xdev, bool on);
-
-/*!
- * Ask for (or release) all four cameras (mode 0xa: the bottom and the top pair in turn, 640x640 each), for UmeTrack.
- * While someone also holds the bottom pair (psvr2_request_bottom_camera_images: the room is shown) that one comes.
- *
- * @ingroup drv_psvr2
- */
-void
-psvr2_request_all_camera_images(struct xrt_device *xdev, bool on);
+psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psvr2_camera_want want);
 
 struct t_camera_calibration;
 struct xrt_pose;

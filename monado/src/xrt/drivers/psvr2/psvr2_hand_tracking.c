@@ -1302,10 +1302,7 @@ ut_give_up(struct psvr2_hand_tracking *h)
 	const bool active = h->active;
 	os_thread_helper_unlock(&h->worker);
 	if (active) {
-		psvr2_request_all_camera_images(h->head, false);
-		if (!h->ut_wide) {
-			psvr2_request_bottom_camera_images(h->head, true);
-		}
+		psvr2_camera_want(h->head, PSVR2_CAMERA_HANDS, PSVR2_CAMERA_WANT_BOTTOM);
 		h->ut_wide = false; // Mercury's now
 	}
 	os_mutex_unlock(&h->cam_lock);
@@ -1569,7 +1566,7 @@ ut_choose_pictures(struct psvr2_hand_tracking *h, bool full, int64_t ts)
 		h->ut_switched_ns = os_monotonic_get_ns();
 		h->ut_switch_seen = false;
 		h->ut_inside_ns = ts;
-		psvr2_request_bottom_camera_images(h->head, wide);
+		psvr2_camera_want(h->head, PSVR2_CAMERA_HANDS, wide ? PSVR2_CAMERA_WANT_BOTTOM : PSVR2_CAMERA_WANT_ALL);
 	}
 	os_mutex_unlock(&h->cam_lock);
 }
@@ -2875,15 +2872,11 @@ psvr2_hand_tracking_set_active(struct xrt_device *xdev, bool active)
 		os_mutex_unlock(&h->cam_lock);
 		return;
 	}
-	if (h->ut_enabled) {
-		if (!active && h->ut_wide) {
-			h->ut_wide = false;
-			psvr2_request_bottom_camera_images(h->head, false);
-		}
-		psvr2_request_all_camera_images(h->head, active);
-	} else {
-		psvr2_request_bottom_camera_images(h->head, active);
-	}
+	h->ut_wide = false; // on again it starts with all four
+	psvr2_camera_want(h->head, PSVR2_CAMERA_HANDS,
+	                  !active         ? PSVR2_CAMERA_WANT_NONE
+	                  : h->ut_enabled ? PSVR2_CAMERA_WANT_ALL
+	                                  : PSVR2_CAMERA_WANT_BOTTOM);
 	os_mutex_unlock(&h->cam_lock);
 	HT_INFO(h, "Hand tracking %s",
 	        active ? (h->ut_enabled ? "on (a controller is off): all four cameras stream to UmeTrack"

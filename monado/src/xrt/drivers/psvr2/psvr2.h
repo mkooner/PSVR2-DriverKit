@@ -56,6 +56,7 @@ extern "C" {
 #include "util/u_debug.h"
 
 #include "psvr2_protocol.h"
+#include "psvr2_camera_users.h"
 #include "psvr2_blobwatch.h"
 #include "psvr2_pose_filter.h"
 
@@ -272,12 +273,12 @@ struct psvr2_hmd
 	//! Bottom camera images for a client (psvr2_set_camera_image_callback), protected by data_lock.
 	psvr2_camera_image_cb camera_image_cb;
 	void *camera_image_user;
-	//! psvr2_request_bottom_camera_images requests, and the mode to go back to when there are none.
-	uint32_t camera_image_requests;
+	//! What each user wants of the cameras (psvr2_camera_want), and the mode when nobody wants any; under data_lock.
+	enum psvr2_camera_want camera_wants[PSVR2_CAMERA_USERS];
 	struct psvr2_camera_clock camera_clock;
-	//! psvr2_request_all_camera_images requests (the UmeTrack 4-camera mode 0xc), its own counter.
-	uint32_t camera_image_requests_all;
 	enum psvr2_camera_mode camera_mode_default;
+	//! From deciding the camera mode to having sent it (psvr2_camera_want). Taken before data_lock.
+	struct os_mutex camera_mode_lock;
 	bool ht_cams_valid;
 	struct t_camera_calibration ht_cams[2];
 	struct xrt_pose ht_cam_poses[2];
