@@ -278,10 +278,28 @@ inline const char *const kDefaultConfig = R"json({
     "release_ms": 100,
     "terms": [
      {
+      "feature": "index_reach",
+      "op": "<=",
+      "on": 1.2,
+      "off": 1.35
+     },
+     {
+      "feature": "middle_reach",
+      "op": "<=",
+      "on": 1.2,
+      "off": 1.35
+     },
+     {
+      "feature": "ring_reach",
+      "op": "<=",
+      "on": 1.2,
+      "off": 1.35
+     },
+     {
       "feature": "little_reach",
       "op": "<=",
-      "on": 0.8964,
-      "off": 1.0751
+      "on": 1.2,
+      "off": 1.35
      }
     ],
     "validation": {
@@ -306,7 +324,7 @@ inline const char *const kDefaultConfig = R"json({
       "transitions_false": "1/31"
      }
     },
-    "status": "calibrated: passed precision >= 0.85 and recall >= 0.7 on the unseen round of prompts (only one session has it)"
+    "status": "RECALIBRATED 2026-12-21 (session-1): the old single little_reach term could not tell a fist from a point (the right little finger curls in both, ~0.93 vs ~0.94), so the right fist went unrecognized and the engine's fist->pinch block never engaged (pinch fired on ~74% of fist frames). Now requires all four fingers curled (index/middle/ring/little reach <= 1.2, off 1.35): on session-1 fist recall 72%, open 0%, and pinch false-press on fists drops ~74%->~2% (eval_pinch.py). In-sample on session-1 only; its point reads a bent index so ~37% point false-press remains (data-limited), and on/off/activate/release need a gesture_fit re-fit plus an in-headset check. The 164622 validation above describes the OLD term and no longer applies."
    },
    "point": {
     "enabled": false,
