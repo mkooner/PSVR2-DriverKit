@@ -12,7 +12,9 @@
 #include "psvr2_hand_glide.h"
 #include "psvr2_ht_fit_trust.h"
 #include "psvr2_ht_hold.h"
+#include "psvr2_ht_umetrack.h"
 #include "psvr2_interface.h"
+#include "psvr2_protocol.h"
 
 #include "xrt/xrt_frame.h"
 #include "os/os_threading.h"
@@ -263,6 +265,33 @@ DEBUG_GET_ONCE_BOOL_OPTION(psvr2_ht_crops_upright, "PSVR2_HT_CROPS_UPRIGHT", fal
 DEBUG_GET_ONCE_NUM_OPTION(psvr2_ht_crop_size, "PSVR2_HT_CROP_SIZE", 48)
 DEBUG_GET_ONCE_NUM_OPTION(psvr2_ht_crop_every, "PSVR2_HT_CROP_EVERY", 1)
 
+/*
+ *
+ * UmeTrack (the 3D hand-pose source; 05-implementation-state.md). OFF by default -- with the switch
+ * unset this file behaves exactly as before. PSVR2_UMETRACK=1 turns UmeTrack into the 3D-pose source
+ * on top of the selected profile's tuning: Mercury's detection / hold / glide / display gate and the
+ * MediaPipe gestures are kept, UmeTrack only replaces the 3D hand. PSVR2_UMETRACK_SHADOW=1 computes
+ * and logs UmeTrack's poses but keeps delivering the profile's. PSVR2_HT_UMETRACK_CAMS (default on
+ * with UmeTrack) uses all four cameras (camera mode 0xc); 0 falls back to the bottom pair. The
+ * opt-in idiom is the plan's: set to 0/n/f or unset is OFF.
+ */
+//! Opt-in: true only when @p name is set to something other than empty/0/n/f.
+static bool
+env_on(const char *name)
+{
+	const char *v = getenv(name);
+	return v != NULL && v[0] != '\0' && v[0] != '0' && v[0] != 'n' && v[0] != 'N' && v[0] != 'f' && v[0] != 'F';
+}
+//! True by default; false only when @p name is explicitly set to empty/0/n/f.
+static bool
+env_on_default(const char *name, bool def)
+{
+	const char *v = getenv(name);
+	if (v == NULL || v[0] == '\0') {
+		return def;
+	}
+	return !(v[0] == '0' || v[0] == 'n' || v[0] == 'N' || v[0] == 'f' || v[0] == 'F');
+}
 
 #define HT_TRACE(h, ...) U_LOG_IFL_T(h->log_level, __VA_ARGS__)
 #define HT_DEBUG(h, ...) U_LOG_IFL_D(h->log_level, __VA_ARGS__)
@@ -401,10 +430,11 @@ struct psvr2_hand_tracking
 	//! The active profile with any environment overrides applied (set by select_profile before Mercury starts).
 	struct ht_profile prof;
 	uint8_t lut[256];           // the fixed brightening curve (also the first frame's, before auto levels)
-	uint8_t view_lut[2][256];   // each view's curve: auto levels then the brightening
-	uint32_t view_hist[2][256]; // each view's tones in the current frame (every 4th pixel), for the next frame's levels
-	float level_lo[2], level_hi[2];
-	bool levels_init[2];
+	// Per-view curves, one per camera (4 with the UmeTrack all-four path; the 2-cam path uses [0..1]).
+	uint8_t view_lut[4][256];   // each view's curve: auto levels then the brightening
+	uint32_t view_hist[4][256]; // each view's tones in the current frame (every 4th pixel), for the next frame's levels
+	float level_lo[4], level_hi[4];
+	bool levels_init[4];
 	float gamma;
 	uint8_t *decoded[2];        // CAM_W x CAM_H each
 	uint8_t *shared[2];         // CAM_STRIDE x CAM_H each: as passthrough decodes them, while it does
@@ -451,6 +481,37 @@ struct psvr2_hand_tracking
 	 * their frames processed. Under the worker's lock.
 	 */
 	bool active;
+
+	/*
+	 *
+	 * UmeTrack (the 3D hand-pose source). All of it is idle when ut_enabled is false.
+	 */
+	bool ut_enabled;                  //!< PSVR2_UMETRACK=1 (or PSVR2_HT_PROFILE=umetrack)
+	bool ut_shadow;                   //!< compute + log UmeTrack, keep delivering the profile's pose
+	bool ut_cams;                     //!< all four cameras (mode 0xc) instead of the bottom pair
+	int ut_intra_op;                  //!< onnxruntime intra-op threads for the UmeTrack sessions
+	struct psvr2_ht_ut *ut;           //!< the backend handle (NULL until started / when unavailable)
+	//! The four cameras' calibration + head-frame poses (set_all_cameras), worker thread.
+	bool ut_cams_valid;
+	struct t_camera_calibration ut_cal[4];
+	struct xrt_pose ut_pose[4];
+	int ut_n;                         //!< the rectified views' edge (UmeTrack's source views)
+	uint8_t *ut_view[4];              //!< the rectified views, ut_n * ut_n each (worker)
+	struct psvr2_ht_ut_view ut_views[4]; //!< the views as the backend takes them (img -> ut_view)
+	uint8_t *ut_src[4];               //!< 4-cam: the decoded sub-images (worker)
+	float *ut_map_x[4], *ut_map_y[4]; //!< 4-cam: rectified pixel -> sub-image source, -1 outside
+	uint8_t *ut_stack;                //!< 4-cam: the decoded BC4 stack (worker)
+	//! The newest UmeTrack result per hand (worker writes, get_hand_tracking reads under ut_lock).
+	struct os_mutex ut_lock;
+	struct psvr2_ht_ut_hand_out ut_out[2];
+	int64_t ut_out_ns[2];
+	bool ut_out_valid[2];
+	//! The seeds: each hand's 21 landmarks (cam0 frame, mm) from Mercury or UmeTrack's own last result.
+	float ut_seed[2][21][3];
+	bool ut_seed_valid[2];
+	int64_t ut_seed_ns[2];
+	//! The current transfer's length (CAM_TRANSFER_BYTES for 0x10, USB_CAM_MODE12_XFER_SIZE for 0xc).
+	size_t transfer_len;
 };
 
 static inline struct psvr2_hand_tracking *
@@ -552,6 +613,10 @@ select_profile(struct psvr2_hand_tracking *h, const char *models)
 		HT_INFO(h, "MediaPipe's hand landmark model isn't installed (%s): Mercury's own model, no MediaPipe gestures",
 		        mp);
 	}
+	if (h->ut_enabled) {
+		// UmeTrack builds the 3D hand (merged in get_hand_tracking); MediaPipe stays for the gestures only.
+		p.mediapipe_fit = false;
+	}
 	h->prof = p;
 	HT_INFO(h,
 	        "Hand tracking profile '%s': 3D hand from %s%s; view %.0f deg, gamma %.2f, levels %s %.2f-%.2f; acquire "
@@ -583,8 +648,9 @@ start_mercury(struct psvr2_hand_tracking *h, const struct t_camera_calibration c
 	for (int i = 0; i < 256; i++) {
 		h->lut[i] = (uint8_t)lroundf(255.0f * powf(i / 255.0f, gamma));
 	}
-	memcpy(h->view_lut[0], h->lut, sizeof(h->lut));
-	memcpy(h->view_lut[1], h->lut, sizeof(h->lut));
+	for (int v = 0; v < 4; v++) {
+		memcpy(h->view_lut[v], h->lut, sizeof(h->lut));
+	}
 	for (int v = 0; v < 2; v++) {
 		if (raw) {
 			// One to one: the camera's own pixels (the last row and column stay out, the sampling reads x+1, y+1).
@@ -903,9 +969,371 @@ write_crops(struct psvr2_hand_tracking *h, struct xrt_frame *const views[2], int
 	}
 }
 
+/*
+ *
+ * UmeTrack — the 3D hand-pose source (05-implementation-state.md). Idle when ut_enabled is false,
+ * and this file then behaves exactly as before. UmeTrack replaces only the 3D hand: Mercury's
+ * detection / hold / glide / display gate and the MediaPipe gestures are kept, and UmeTrack's pose is
+ * merged into the result per hand (Mercury's stands when UmeTrack has none).
+ */
+
+/*
+ * Mode 0xc sub-image layout — AN ASSUMPTION, to confirm with PSVR2_HT_UMETRACK_DUMP on the headset
+ * (05-implementation-state.md §3.9): the 409856-byte image part is a 256-byte header then a 409600-
+ * byte BC4 stack of four g_ut_sub_w x g_ut_sub_h sub-images stacked vertically (320 x 2560), each an
+ * anisotropic downscale of the full 1016x1016 fisheye (same field of view). The rectification maps
+ * rectified -> fisheye (the camera calibration) -> sub-image. The stack order is the mosaic order
+ * (bottom-left, bottom-right, top-left, top-right). PSVR2_HT_UT_SUB_W / _H override the size.
+ */
+#define UT_HEADER 256
+static int g_ut_sub_w = 320;
+static int g_ut_sub_h = 640;
+
+//! The rectified -> sub-image map for camera v: a pinhole ray through the rectified pixel, into the
+//! fisheye (the calibration), then into the sub-image (assumed anisotropic downscale of it).
 static void
-decode_and_push(struct psvr2_hand_tracking *h, const uint8_t *transfer, int64_t ts)
+ut_build_view_map(struct psvr2_hand_tracking *h, int v)
 {
+	struct t_camera_model_params mp;
+	t_camera_model_params_from_t_camera_calibration(&h->ut_cal[v], &mp);
+	const int n = h->ut_n;
+	h->ut_map_x[v] = U_TYPED_ARRAY_CALLOC(float, (size_t)n * n);
+	h->ut_map_y[v] = U_TYPED_ARRAY_CALLOC(float, (size_t)n * n);
+	const float f = (n / 2.0f) / tanf(h->prof.fov * (float)M_PI / 360.0f);
+	for (int y = 0; y < n; y++) {
+		for (int x = 0; x < n; x++) {
+			size_t i = (size_t)y * n + x;
+			float sx = -1, sy = -1;
+			if (t_camera_models_project(&mp, (x - n / 2.0f) / f, (y - n / 2.0f) / f, 1.0f, &sx, &sy)) {
+				sx *= (float)g_ut_sub_w / (float)CAM_W;
+				sy *= (float)g_ut_sub_h / (float)CAM_H;
+				if (sx < 0 || sy < 0 || sx >= g_ut_sub_w - 1 || sy >= g_ut_sub_h - 1) {
+					sx = sy = -1;
+				}
+			}
+			h->ut_map_x[v][i] = sx;
+			h->ut_map_y[v][i] = sy;
+		}
+	}
+}
+
+//! The views as the backend takes them: each camera's pose in the cam0 frame (UmeTrack's world) as
+//! c2w = [R * F | t * 1000] (mm, OpenCV eye axes), the 120 deg pinhole K, img -> ut_view[v].
+static void
+ut_make_views(struct psvr2_hand_tracking *h)
+{
+	const int n = h->ut_n;
+	const float f = (n / 2.0f) / tanf(h->prof.fov * (float)M_PI / 360.0f);
+	struct xrt_pose inv0;
+	math_pose_invert(&h->ut_pose[0], &inv0);
+	const double F[3] = {1, -1, -1}; // OpenXR camera axes -> OpenCV eye axes.
+	for (int v = 0; v < 4; v++) {
+		struct xrt_pose c_v_cam0;
+		math_pose_transform(&inv0, &h->ut_pose[v], &c_v_cam0);
+		struct xrt_matrix_3x3 r;
+		math_matrix_3x3_from_quat(&c_v_cam0.orientation, &r);
+		float *m = h->ut_views[v].c2w;
+		memset(m, 0, sizeof(h->ut_views[v].c2w));
+		for (int a = 0; a < 3; a++) {
+			for (int b = 0; b < 3; b++) {
+				m[a * 4 + b] = r.v[a * 3 + b] * (float)F[b];
+			}
+		}
+		m[0 * 4 + 3] = c_v_cam0.position.x * 1000.0f;
+		m[1 * 4 + 3] = c_v_cam0.position.y * 1000.0f;
+		m[2 * 4 + 3] = c_v_cam0.position.z * 1000.0f;
+		m[3 * 4 + 3] = 1.0f;
+		h->ut_views[v].img = h->ut_view[v];
+		h->ut_views[v].n = n;
+		h->ut_views[v].fx = h->ut_views[v].fy = f;
+		h->ut_views[v].cx = h->ut_views[v].cy = n / 2.0f;
+	}
+}
+
+//! Create the backend + the rectified views' buffers/maps; once the cameras and Mercury are up.
+static void
+ut_start(struct psvr2_hand_tracking *h)
+{
+	char models_dir[1024] = {0};
+	if (u_file_get_hand_tracking_models_dir(models_dir, sizeof(models_dir)) < 0) {
+		HT_ERROR(h, "UmeTrack: no hand tracking models directory; staying on the profile's 3D source");
+		h->ut_enabled = false;
+		return;
+	}
+	const char *sw = getenv("PSVR2_HT_UT_SUB_W");
+	if (sw != NULL && atoi(sw) > 0) {
+		g_ut_sub_w = atoi(sw);
+	}
+	const char *sh = getenv("PSVR2_HT_UT_SUB_H");
+	if (sh != NULL && atoi(sh) > 0) {
+		g_ut_sub_h = atoi(sh);
+	}
+	h->ut = psvr2_ht_ut_create(models_dir, h->ut_intra_op, h->log_level);
+	if (h->ut == NULL) {
+		HT_ERROR(h,
+		        "UmeTrack: the backend failed to start (models in %s); falling back to the profile's 3D source "
+		        "for the rest of the session",
+		        models_dir);
+		h->ut_enabled = false;
+		return;
+	}
+	h->ut_n = h->out_size; // the rectified views' edge = the unwarped views'
+	for (int v = 0; v < 4; v++) {
+		h->ut_view[v] = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)h->ut_n * h->ut_n);
+		if (h->ut_cams) {
+			h->ut_src[v] = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)g_ut_sub_w * g_ut_sub_h);
+			ut_build_view_map(h, v);
+		}
+	}
+	if (h->ut_cams) {
+		h->ut_stack = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)g_ut_sub_w * 4 * g_ut_sub_h);
+	}
+	ut_make_views(h);
+	HT_INFO(h, "UmeTrack: the 3D hand source is %s (%d cameras, %dx%d views, intra_op %d)%s",
+	        h->ut_shadow ? "in shadow (Mercury still delivers)" : "delivering", h->ut_cams ? 4 : 2, h->ut_n,
+	        h->ut_n, h->ut_intra_op, h->ut_cams ? "" : " (bottom pair; PSVR2_HT_UMETRACK_CAMS=0)");
+	if (h->ut_cams) {
+		HT_WARN(h,
+		        "UmeTrack 4-camera: the mode 0xc sub-image layout is an assumption -- confirm with "
+		        "PSVR2_HT_UMETRACK_DUMP (05-implementation-state.md 3.9)");
+	}
+}
+
+//! Demux + BC4-decode the mode 0xc transfer's four sub-images into ut_stack (assumed layout, above).
+static void
+ut_decode_4cam(struct psvr2_hand_tracking *h, const uint8_t *transfer)
+{
+	const uint8_t *src = transfer + UT_HEADER;
+	const int stack_h = 4 * g_ut_sub_h;
+	const size_t row_bytes = (g_ut_sub_w / 4) * BCDEC_BC4_BLOCK_SIZE;
+	for (int by = 0; by < stack_h / 4; by++) {
+		for (int bx = 0; bx < g_ut_sub_w / 4; bx++) {
+			bcdec_bc4(src + by * row_bytes + bx * BCDEC_BC4_BLOCK_SIZE,
+			          h->ut_stack + (by * 4) * g_ut_sub_w + bx * 4, g_ut_sub_w, 0);
+		}
+	}
+}
+
+//! Rectify the four sub-images into ut_view (bilinear), giving each view the same adaptive levels +
+//! brightening the 2-camera path gives Mercury, so all four views (and the pair Mercury gets) are
+//! treated identically however many cameras are in use.
+static void
+ut_rectify_4cam(struct psvr2_hand_tracking *h)
+{
+	const int n = h->ut_n;
+	for (int v = 0; v < 4; v++) {
+		const uint8_t *sub = h->ut_stack + (size_t)v * g_ut_sub_h * g_ut_sub_w;
+		const float *mx = h->ut_map_x[v], *my = h->ut_map_y[v];
+		uint8_t *dst = h->ut_view[v];
+		const uint8_t *lut = h->view_lut[v];
+		uint32_t *vh = h->view_hist[v];
+		for (int y = 0; y < n; y++) {
+			uint8_t *row = dst + (size_t)y * n;
+			for (int x = 0; x < n; x++) {
+				size_t i = (size_t)y * n + x;
+				uint8_t val = 0;
+				if (mx[i] >= 0) {
+					int x0 = (int)mx[i], y0 = (int)my[i];
+					float fx = mx[i] - x0, fy = my[i] - y0;
+					const uint8_t *p = sub + (size_t)y0 * g_ut_sub_w + x0;
+					float top = p[0] + (p[1] - p[0]) * fx;
+					float bot = p[g_ut_sub_w] + (p[g_ut_sub_w + 1] - p[g_ut_sub_w]) * fx;
+					val = (uint8_t)(top + (bot - top) * fy + 0.5f);
+				}
+				row[x] = lut[val];
+				if (((x | y) & 3) == 0 && mx[i] >= 0) {
+					vh[val]++;
+					if (v == 0) {
+						h->bright_hist[val]++;
+					}
+				}
+			}
+		}
+		update_levels(h, v);
+	}
+}
+
+//! Copy one rectified Mercury view into ut_view[v] (the frame's stride may pad the rows).
+static void
+ut_copy_view(struct psvr2_hand_tracking *h, int v, struct xrt_frame *f)
+{
+	const int n = h->ut_n;
+	uint8_t *dst = h->ut_view[v];
+	for (int y = 0; y < n && y < (int)f->height; y++) {
+		memcpy(dst + (size_t)y * n, f->data + (size_t)y * f->stride, n);
+	}
+}
+
+//! Each hand's seed: UmeTrack's own last landmarks if it tracked the hand recently, else Mercury's
+//! latest joints (the 21 observed ones, cam0 frame, metres -> mm).
+static void
+ut_update_seeds(struct psvr2_hand_tracking *h, int64_t ts)
+{
+	for (int hand = 0; hand < 2; hand++) {
+		if (h->ut_out_valid[hand] && ts - h->ut_out_ns[hand] < 100 * U_TIME_1MS_IN_NS) {
+			for (int i = 0; i < 21; i++) {
+				h->ut_seed[hand][i][0] = h->ut_out[hand].landmarks[i][0];
+				h->ut_seed[hand][i][1] = h->ut_out[hand].landmarks[i][1];
+				h->ut_seed[hand][i][2] = h->ut_out[hand].landmarks[i][2];
+			}
+			h->ut_seed_valid[hand] = true;
+			h->ut_seed_ns[hand] = ts;
+			continue;
+		}
+		h->ut_seed_valid[hand] = false;
+		if (h->async == NULL) {
+			continue;
+		}
+		const enum xrt_input_name name =
+		    hand == 1 ? XRT_INPUT_HT_UNOBSTRUCTED_RIGHT : XRT_INPUT_HT_UNOBSTRUCTED_LEFT;
+		struct xrt_hand_joint_set js;
+		int64_t js_ts = 0;
+		h->async->get_hand(h->async, name, ts, &js, &js_ts);
+		if (!js.is_active) {
+			continue;
+		}
+		for (int i = 0; i < 21; i++) {
+			const int xr = psvr2_ht_ut_lm_to_xr(i);
+			if (xr < 0) {
+				continue;
+			}
+			struct xrt_pose world;
+			math_pose_transform(&js.hand_pose.pose,
+			                    &js.values.hand_joint_set_default[xr].relation.pose, &world);
+			h->ut_seed[hand][i][0] = world.position.x * 1000.0f;
+			h->ut_seed[hand][i][1] = world.position.y * 1000.0f;
+			h->ut_seed[hand][i][2] = world.position.z * 1000.0f;
+		}
+		h->ut_seed_valid[hand] = true;
+		h->ut_seed_ns[hand] = ts;
+	}
+}
+
+//! Run the chain on the current views with the current seeds; store each hand's result.
+static void
+ut_run(struct psvr2_hand_tracking *h, int64_t ts)
+{
+	ut_update_seeds(h, ts);
+	const int n_views = h->ut_cams ? 4 : 2;
+	struct psvr2_ht_ut_hand_in hands[2];
+	for (int hand = 0; hand < 2; hand++) {
+		hands[hand].is_right = (hand == 1);
+		hands[hand].has_seed = h->ut_seed_valid[hand];
+		memcpy(hands[hand].seed, h->ut_seed[hand], sizeof(hands[hand].seed));
+	}
+	struct psvr2_ht_ut_hand_out out[2];
+	psvr2_ht_ut_process(h->ut, h->ut_views, n_views, hands, 2, out);
+	os_mutex_lock(&h->ut_lock);
+	for (int hand = 0; hand < 2; hand++) {
+		h->ut_out_valid[hand] = out[hand].tracked;
+		if (out[hand].tracked) {
+			h->ut_out[hand] = out[hand];
+			h->ut_out_ns[hand] = ts;
+		}
+	}
+	os_mutex_unlock(&h->ut_lock);
+	if (h->ut_shadow) {
+		// Shadow: log the agreement with Mercury's wrist (the delivery is untouched).
+		HT_DEBUG(h, "UmeTrack shadow: left %s, right %s", out[0].tracked ? "tracked" : "missed",
+		         out[1].tracked ? "tracked" : "missed");
+	}
+}
+
+//! Save the raw transfer + the four rectified views for the layout check (PSVR2_HT_UMETRACK_DUMP).
+static void
+ut_dump(struct psvr2_hand_tracking *h, const uint8_t *transfer, const char *dir)
+{
+	char path[1024];
+	snprintf(path, sizeof(path), "%s/ut_f%05llu_transfer.bin", dir, (unsigned long long)h->processed);
+	FILE *f = fopen(path, "wb");
+	if (f != NULL) {
+		fwrite(transfer, 1, USB_CAM_MODE12_XFER_SIZE, f);
+		fclose(f);
+	}
+	for (int v = 0; v < 4; v++) {
+		snprintf(path, sizeof(path), "%s/ut_f%05llu_view%d.pgm", dir, (unsigned long long)h->processed, v);
+		f = fopen(path, "wb");
+		if (f == NULL) {
+			continue;
+		}
+		fprintf(f, "P5\n%d %d\n255\n", h->ut_n, h->ut_n);
+		for (int y = 0; y < h->ut_n; y++) {
+			fwrite(h->ut_view[v] + (size_t)y * h->ut_n, 1, h->ut_n, f);
+		}
+		fclose(f);
+	}
+}
+
+//! The 4-camera path: decode + rectify the mode 0xc stack, feed Mercury the bottom pair and UmeTrack
+//! all four, run the chain.
+static void
+ut_decode_and_push_4cam(struct psvr2_hand_tracking *h, const uint8_t *transfer, int64_t ts)
+{
+	ut_decode_4cam(h, transfer);
+	ut_rectify_4cam(h);
+	log_brightness(h, ts);
+	struct xrt_frame *out[2] = {NULL, NULL};
+	for (int v = 0; v < 2; v++) {
+		u_frame_create_one_off(XRT_FORMAT_L8, h->ut_n, h->ut_n, &out[v]);
+		out[v]->timestamp = ts;
+		for (int y = 0; y < h->ut_n; y++) {
+			memcpy(out[v]->data + (size_t)y * out[v]->stride, h->ut_view[v] + (size_t)y * h->ut_n, h->ut_n);
+		}
+	}
+	ut_run(h, ts);
+	os_mutex_lock(&h->pose_lock);
+	h->newest_frame_ns = ts;
+	os_mutex_unlock(&h->pose_lock);
+	xrt_sink_push_frame(&h->async->left, out[0]);
+	xrt_sink_push_frame(&h->async->right, out[1]);
+	xrt_frame_reference(&out[0], NULL);
+	xrt_frame_reference(&out[1], NULL);
+	h->processed++;
+	const char *dump = getenv("PSVR2_HT_UMETRACK_DUMP");
+	if (dump != NULL && h->processed % 30 == 0) {
+		ut_dump(h, transfer, dump);
+	}
+}
+
+//! Replace out_value's joint positions with UmeTrack's (keeping Mercury's orientations and the palm's
+//! orientation), if UmeTrack has a recent result for this hand. Mercury's stands otherwise.
+static void
+ut_merge_into(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *out_value)
+{
+	os_mutex_lock(&h->ut_lock);
+	const bool valid = h->ut_out_valid[hand];
+	const int64_t out_ns = h->ut_out_ns[hand];
+	struct psvr2_ht_ut_hand_out ut = h->ut_out[hand];
+	os_mutex_unlock(&h->ut_lock);
+	if (!valid || os_monotonic_get_ns() - out_ns > 100 * U_TIME_1MS_IN_NS) {
+		return;
+	}
+	float j26[26][3];
+	psvr2_ht_ut_landmarks_to_xrt26(&ut.landmarks[0][0], &j26[0][0]);
+	struct xrt_pose palm;
+	palm.position = (struct xrt_vec3){j26[XRT_HAND_JOINT_PALM][0] * 0.001f, j26[XRT_HAND_JOINT_PALM][1] * 0.001f,
+	                                  j26[XRT_HAND_JOINT_PALM][2] * 0.001f};
+	palm.orientation = out_value->hand_pose.pose.orientation; // Mercury's palm orientation.
+	struct xrt_pose palm_inv;
+	math_pose_invert(&palm, &palm_inv);
+	for (int j = 0; j < XRT_HAND_JOINT_COUNT; j++) {
+		struct xrt_pose jw;
+		jw.position = (struct xrt_vec3){j26[j][0] * 0.001f, j26[j][1] * 0.001f, j26[j][2] * 0.001f};
+		jw.orientation = out_value->values.hand_joint_set_default[j].relation.pose.orientation;
+		struct xrt_pose rel;
+		math_pose_transform(&palm_inv, &jw, &rel);
+		out_value->values.hand_joint_set_default[j].relation.pose = rel;
+	}
+	out_value->hand_pose.pose = palm;
+}
+
+static void
+decode_and_push(struct psvr2_hand_tracking *h, const uint8_t *transfer, size_t length, int64_t ts)
+{
+	if (h->ut_cams && h->ut != NULL && length == USB_CAM_MODE12_XFER_SIZE) {
+		ut_decode_and_push_4cam(h, transfer, ts);
+		return;
+	}
 	const size_t row_bytes = (CAM_STRIDE / 4) * BCDEC_BC4_BLOCK_SIZE;
 	struct xrt_frame *out[2] = {NULL, NULL};
 	// With the room shown passthrough decodes the same pair: once for both (the same pixels, see psvr2_decode_share.c).
@@ -990,6 +1418,12 @@ decode_and_push(struct psvr2_hand_tracking *h, const uint8_t *transfer, int64_t 
 		}
 	}
 	write_crops(h, out, ts);
+	// UmeTrack on the bottom pair (PSVR2_HT_UMETRACK_CAMS=0): the two rectified views as they are.
+	if (h->ut_enabled && h->ut != NULL && !h->ut_cams) {
+		ut_copy_view(h, 0, out[0]);
+		ut_copy_view(h, 1, out[1]);
+		ut_run(h, ts);
+	}
 	os_mutex_lock(&h->pose_lock);
 	h->newest_frame_ns = ts;
 	os_mutex_unlock(&h->pose_lock);
@@ -1025,6 +1459,7 @@ worker_thread(void *ptr)
 		h->cameras_pending = false;
 		bool have = h->have_transfer;
 		int64_t ts = h->transfer_ns;
+		size_t tlen = h->transfer_len;
 		if (have) {
 			memcpy(local, h->transfer, CAM_TRANSFER_BYTES);
 			h->have_transfer = false;
@@ -1034,8 +1469,12 @@ worker_thread(void *ptr)
 		if (start) {
 			start_mercury(h, cams, poses);
 		}
+		// Start UmeTrack once it is enabled and the four cameras and Mercury are up.
+		if (h->ut_enabled && h->ut == NULL && h->ut_cams_valid && h->async != NULL) {
+			ut_start(h);
+		}
 		if (have && h->async != NULL) {
-			decode_and_push(h, local, ts);
+			decode_and_push(h, local, tlen, ts);
 		}
 		int64_t now = os_monotonic_get_ns();
 		if (now - h->last_report_ns > 10 * U_TIME_1S_IN_NS) {
@@ -1289,6 +1728,14 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		return XRT_SUCCESS;
 	}
 
+	/*
+	 * UmeTrack: replace this hand's 3D pose with UmeTrack's (its positions, Mercury's orientations), per
+	 * hand; Mercury's result stands when UmeTrack has no recent one for it. Shadow mode delivers Mercury.
+	 */
+	if (h->ut_enabled && !h->ut_shadow && h->ut != NULL) {
+		ut_merge_into(h, hand, out_value);
+	}
+
 	// Mercury's joints are in camera 0 (OpenXR camera axes); place camera 0 with the head pose at that time.
 	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
 	xrt_result_t xret = xrt_device_get_tracked_pose(h->head, XRT_INPUT_GENERIC_HEAD_POSE, *out_timestamp_ns, &head);
@@ -1450,6 +1897,18 @@ psvr2_ht_destroy(struct xrt_device *xdev)
 
 	os_thread_helper_destroy(&h->worker); // stops and joins
 	h->running = false;
+	// UmeTrack: stop the backend and free its buffers (the worker is joined, so nothing uses them now).
+	if (h->ut != NULL) {
+		psvr2_ht_ut_destroy(h->ut);
+		h->ut = NULL;
+	}
+	for (int v = 0; v < 4; v++) {
+		free(h->ut_view[v]);
+		free(h->ut_src[v]);
+		free(h->ut_map_x[v]);
+		free(h->ut_map_y[v]);
+	}
+	free(h->ut_stack);
 	os_mutex_lock(&h->pose_lock);
 	h->sync = NULL; // no gesture reads from here on
 	os_mutex_unlock(&h->pose_lock);
@@ -1460,6 +1919,7 @@ psvr2_ht_destroy(struct xrt_device *xdev)
 		h->crops = NULL;
 	}
 	os_mutex_destroy(&h->pose_lock);
+	os_mutex_destroy(&h->ut_lock);
 	HT_INFO(h, "Hand tracking stopped: %llu of %llu offered frames processed", (unsigned long long)h->processed,
 	        (unsigned long long)h->offered);
 	for (int v = 0; v < 2; v++) {
@@ -1481,6 +1941,25 @@ psvr2_hand_tracking_create(struct xrt_device *head)
 		return NULL;
 	}
 	h->log_level = debug_get_log_option_psvr2_ht_log();
+	/*
+	 * UmeTrack's switches (05-implementation-state.md): opt-in, default OFF. PSVR2_UMETRACK=1 turns the
+	 * 3D hand source to UmeTrack on top of the selected profile's tuning; PSVR2_HT_PROFILE=umetrack is
+	 * the same switch; PSVR2_UMETRACK_SHADOW=1 computes but does not deliver; PSVR2_HT_UMETRACK_CAMS
+	 * (default on with UmeTrack) uses all four cameras. Read once, here, so every path sees them.
+	 */
+	h->ut_enabled = env_on("PSVR2_UMETRACK");
+	const char *ut_prof = getenv("PSVR2_HT_PROFILE");
+	if (ut_prof != NULL && strcmp(ut_prof, "umetrack") == 0) {
+		h->ut_enabled = true;
+	}
+	h->ut_shadow = env_on("PSVR2_UMETRACK_SHADOW");
+	h->ut_cams = h->ut_enabled && env_on_default("PSVR2_HT_UMETRACK_CAMS", true);
+	h->ut_intra_op = (int)env_float("PSVR2_UMETRACK_INTRA_OP", 4.0f);
+	if (h->ut_enabled) {
+		HT_INFO(h, "UmeTrack: the 3D hand source is opted in (%s; %s; intra_op %d)%s",
+		        h->ut_shadow ? "shadow" : "delivering", h->ut_cams ? "all four cameras" : "the bottom pair",
+		        h->ut_intra_op, h->ut_cams ? "" : " [PSVR2_HT_UMETRACK_CAMS=0]");
+	}
 	/*
 	 * Pinch thresholds for the emulated controllers (ht_ctrl_emu reads them once, after this). Its 20/40 mm press/
 	 * release fired once in a 40 s run with several pinches: Mercury's fingertips on these cameras close to 19-35 mm
@@ -1507,7 +1986,8 @@ psvr2_hand_tracking_create(struct xrt_device *head)
 	h->base.supported.hand_tracking = true;
 
 	h->transfer = U_TYPED_ARRAY_CALLOC(uint8_t, CAM_TRANSFER_BYTES);
-	if (h->transfer == NULL || os_mutex_init(&h->pose_lock) != 0 || os_thread_helper_init(&h->worker) != 0) {
+	if (h->transfer == NULL || os_mutex_init(&h->pose_lock) != 0 || os_mutex_init(&h->ut_lock) != 0 ||
+	    os_thread_helper_init(&h->worker) != 0) {
 		free(h->transfer);
 		u_device_free(&h->base);
 		return NULL;
@@ -1538,10 +2018,28 @@ psvr2_hand_tracking_set_cameras(struct xrt_device *xdev,
 }
 
 void
+psvr2_hand_tracking_set_all_cameras(struct xrt_device *xdev,
+                                    const struct t_camera_calibration cams[4],
+                                    const struct xrt_pose cam_in_head[4])
+{
+	struct psvr2_hand_tracking *h = psvr2_ht(xdev);
+	os_thread_helper_lock(&h->worker);
+	memcpy(h->ut_cal, cams, sizeof(h->ut_cal));
+	memcpy(h->ut_pose, cam_in_head, sizeof(h->ut_pose));
+	h->ut_cams_valid = true;
+	h->cameras_pending = true; // wake the worker so it can start UmeTrack once Mercury is up
+	os_thread_helper_signal_locked(&h->worker);
+	os_thread_helper_unlock(&h->worker);
+}
+
+void
 psvr2_hand_tracking_push_transfer(struct xrt_device *xdev, const uint8_t *data, size_t length, int64_t timestamp_ns)
 {
 	struct psvr2_hand_tracking *h = psvr2_ht(xdev);
-	if (length != CAM_TRANSFER_BYTES || !h->running) {
+	// The bottom pair (0x10), and the all-four stack (0xc) when the UmeTrack 4-camera path is on.
+	const bool ok_len = length == CAM_TRANSFER_BYTES ||
+	                    (h->ut_cams && h->ut != NULL && length == USB_CAM_MODE12_XFER_SIZE);
+	if (!ok_len || !h->running) {
 		return;
 	}
 	os_thread_helper_lock(&h->worker);
@@ -1554,8 +2052,9 @@ psvr2_hand_tracking_push_transfer(struct xrt_device *xdev, const uint8_t *data, 
 	const bool taken = !h->have_transfer;
 	if (taken) {
 		// One copy under the lock (~1 MB); the worker copies it out before decoding, so this never waits long.
-		memcpy(h->transfer, data, CAM_TRANSFER_BYTES);
+		memcpy(h->transfer, data, length);
 		h->transfer_ns = timestamp_ns;
+		h->transfer_len = length;
 		h->have_transfer = true;
 		h->taken++;
 		os_thread_helper_signal_locked(&h->worker);
@@ -1587,8 +2086,15 @@ psvr2_hand_tracking_set_active(struct xrt_device *xdev, bool active)
 	if (!changed) {
 		return;
 	}
-	// The bottom cameras' images (camera mode 0x10) while hands are wanted, shared with Room View's requests.
-	psvr2_request_bottom_camera_images(h->head, active);
-	HT_INFO(h, "Hand tracking %s", active ? "on (a controller is off): the bottom cameras stream to Mercury"
-	                                       : "off (both controllers are on)");
+	// While hands are wanted: the all-four stack (mode 0xc) for the UmeTrack 4-camera path, else the
+	// bottom pair (mode 0x10), shared with Room View's requests.
+	if (h->ut_enabled && h->ut_cams) {
+		psvr2_request_all_camera_images(h->head, active);
+	} else {
+		psvr2_request_bottom_camera_images(h->head, active);
+	}
+	HT_INFO(h, "Hand tracking %s",
+	        active ? (h->ut_enabled && h->ut_cams ? "on (a controller is off): all four cameras stream to UmeTrack"
+	                                              : "on (a controller is off): the bottom cameras stream to Mercury")
+	               : "off (both controllers are on)");
 }

@@ -805,8 +805,9 @@ img_xfer_cb(struct libusb_transfer *xfer)
 		psvr2_camera_recorder_push(hmd->camera_recorder, arrival_ns, xfer->buffer, (size_t)xfer->actual_length);
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 		/*
-		 * Copies the mode 0x10 transfer for the hand tracking worker if it's free (ignores other sizes), stamped with
-		 * its exposure time as passthrough's are: the hand is placed with the head pose at that time. Until
+		 * Copies the camera transfer for the hand tracking worker if it's free -- the bottom-pair mode 0x10, and the
+		 * all-four mode 0xc stack when the UmeTrack 4-camera path is on (push_transfer ignores other sizes) -- stamped
+		 * with its exposure time as passthrough's are: the hand is placed with the head pose at that time. Until
 		 * 2026-12-04 the USB arrival time, a camera-to-USB delay later and with the USB delivery's jitter (p95 ~2 ms
 		 * against the exposure stamps in a replay). Arrival while the clock offset isn't known yet or is implausible.
 		 */
@@ -913,6 +914,9 @@ img_xfer_cb(struct libusb_transfer *xfer)
 
 				xrt_frame_reference(&xf, NULL);
 			}
+		} else if (xfer->actual_length == USB_CAM_MODE12_XFER_SIZE) {
+			// Mode 0xc: the all-four-cameras stack. The UmeTrack 4-camera path consumes it through
+			// psvr2_hand_tracking_push_transfer above; the debug sinks have nothing to show for it.
 		} else {
 			// wa
 			PSVR2_ERROR(hmd, "WAA");
@@ -2732,6 +2736,26 @@ psvr2_hmd_offer_hand_tracking_cameras(struct psvr2_hmd *hmd,
 #endif
 }
 
+void
+psvr2_hmd_offer_all_hand_tracking_cameras(struct psvr2_hmd *hmd,
+                                          const struct t_camera_calibration cams[4],
+                                          const struct xrt_pose poses[4])
+{
+	os_mutex_lock(&hmd->data_lock);
+	memcpy(hmd->ht_cams_all, cams, sizeof(hmd->ht_cams_all));
+	memcpy(hmd->ht_cam_poses_all, poses, sizeof(hmd->ht_cam_poses_all));
+	hmd->ht_cams_all_valid = true;
+	struct xrt_device *ht = hmd->hand_tracker;
+	os_mutex_unlock(&hmd->data_lock);
+#ifdef XRT_BUILD_DRIVER_HANDTRACKING
+	if (ht != NULL) {
+		psvr2_hand_tracking_set_all_cameras(ht, cams, poses);
+	}
+#else
+	(void)ht;
+#endif
+}
+
 bool
 psvr2_hmd_enable_passthrough(struct xrt_device *hmd_xdev)
 {
@@ -2759,6 +2783,8 @@ psvr2_hmd_attach_hand_tracking(struct xrt_device *hmd_xdev, struct xrt_device *h
 	struct psvr2_hmd *hmd = (struct psvr2_hmd *)hmd_xdev;
 	struct t_camera_calibration cams[2];
 	struct xrt_pose poses[2];
+	struct t_camera_calibration cams_all[4];
+	struct xrt_pose poses_all[4];
 	os_mutex_lock(&hmd->data_lock);
 	hmd->hand_tracker = hand_tracking;
 	bool have = hmd->ht_cams_valid;
@@ -2766,13 +2792,23 @@ psvr2_hmd_attach_hand_tracking(struct xrt_device *hmd_xdev, struct xrt_device *h
 		memcpy(cams, hmd->ht_cams, sizeof(cams));
 		memcpy(poses, hmd->ht_cam_poses, sizeof(poses));
 	}
+	// The all-four set for UmeTrack, when it arrived before the hand tracker was attached.
+	bool have_all = hmd->ht_cams_all_valid;
+	if (have_all) {
+		memcpy(cams_all, hmd->ht_cams_all, sizeof(cams_all));
+		memcpy(poses_all, hmd->ht_cam_poses_all, sizeof(poses_all));
+	}
 	os_mutex_unlock(&hmd->data_lock);
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 	if (have) {
 		psvr2_hand_tracking_set_cameras(hand_tracking, cams, poses);
 	}
+	if (have_all) {
+		psvr2_hand_tracking_set_all_cameras(hand_tracking, cams_all, poses_all);
+	}
 #else
 	(void)have;
+	(void)have_all;
 #endif
 }
 
@@ -3180,6 +3216,45 @@ psvr2_request_bottom_camera_images(struct xrt_device *xdev, bool on)
 	hmd->camera_mode = mode;
 	PSVR2_INFO(hmd, "Camera mode 0x%x (%s)", (unsigned)mode,
 	           after > 0 ? "the bottom camera pair, asked for by a client" : "back to the default");
+	if (hmd->camera_enable) {
+		psvr2_set_camera_mode(hmd, mode);
+	}
+}
+
+void
+psvr2_request_all_camera_images(struct xrt_device *xdev, bool on)
+{
+	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
+	os_mutex_lock(&hmd->data_lock);
+	const uint32_t before = hmd->camera_image_requests_all;
+	if (on) {
+		hmd->camera_image_requests_all++;
+	} else if (hmd->camera_image_requests_all > 0) {
+		hmd->camera_image_requests_all--;
+	}
+	const uint32_t after = hmd->camera_image_requests_all;
+	const uint32_t bottom = hmd->camera_image_requests;
+	os_mutex_unlock(&hmd->data_lock);
+	if ((before == 0) == (after == 0)) {
+		return;
+	}
+	enum psvr2_camera_mode mode;
+	const char *why;
+	if (after > 0) {
+		mode = PSVR2_CAMERA_MODE_12; // the all-four stack (the UmeTrack 4-camera path)
+		why = "all four cameras, asked for by the UmeTrack path";
+	} else if (bottom > 0) {
+		mode = PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4; // a bottom-pair client still holds the mode
+		why = "back to the bottom pair (another client holds it)";
+	} else {
+		mode = hmd->camera_mode_default;
+		why = "back to the default";
+	}
+	if (mode == hmd->camera_mode) {
+		return;
+	}
+	hmd->camera_mode = mode;
+	PSVR2_INFO(hmd, "Camera mode 0x%x (%s)", (unsigned)mode, why);
 	if (hmd->camera_enable) {
 		psvr2_set_camera_mode(hmd, mode);
 	}

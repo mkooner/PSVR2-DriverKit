@@ -290,6 +290,9 @@ if(XRT_BUILD_DRIVER_PSVR2)
 			drv_psvr2
 			PRIVATE psvr2/psvr2_hand_tracking.c psvr2/psvr2_hand_tracking.h
 				psvr2/psvr2_hand_interaction.cpp psvr2/psvr2_hand_interaction.h
+				psvr2/psvr2_ht_ut_core.cpp psvr2/psvr2_ht_ut_core.hpp
+				psvr2/psvr2_ht_ut_constants.h
+				psvr2/psvr2_ht_umetrack.cpp psvr2/psvr2_ht_umetrack.h
 			)
 		# The hands' gesture code (header only) is shared with the SteamVR driver.
 		set_source_files_properties(
@@ -298,7 +301,13 @@ if(XRT_BUILD_DRIVER_PSVR2)
 				INCLUDE_DIRECTORIES
 				"${CMAKE_CURRENT_SOURCE_DIR}/../state_trackers/steamvr_psvr2;${CMAKE_CURRENT_SOURCE_DIR}/../tracking/hand/mercury"
 			)
-		target_link_libraries(drv_psvr2 PRIVATE t_ht_mercury hand_async hand_diag drv_cemu xrt-external-cjson)
+		# UmeTrack's 3D hand-pose source (opt-in at runtime; 05-implementation-state.md). XRT_BUILD_
+		# DRIVER_HANDTRACKING depends on Mercury, which depends on ONNXRUNTIME, so aux_onnx is always
+		# available here; the runtime switch keeps the default path byte-for-byte as before.
+		target_link_libraries(
+			drv_psvr2
+			PRIVATE t_ht_mercury hand_async hand_diag drv_cemu xrt-external-cjson aux_onnx
+		)
 	endif()
 	list(APPEND ENABLED_HEADSET_DRIVERS psvr2)
 endif()

@@ -127,7 +127,7 @@ get_api(enum u_logging_level log_level)
 
 } // namespace
 
-OnnxWrapper::OnnxWrapper(enum u_logging_level log_level, std::string path, std::string env_name)
+OnnxWrapper::OnnxWrapper(enum u_logging_level log_level, std::string path, std::string env_name, int intra_op)
 {
 	this->log_level = log_level;
 
@@ -137,7 +137,7 @@ OnnxWrapper::OnnxWrapper(enum u_logging_level log_level, std::string path, std::
 	ORT_SAFE(*this, CreateSessionOptions(&opts));
 
 	ORT_SAFE(*this, SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL));
-	ORT_SAFE(*this, SetIntraOpNumThreads(opts, 1));
+	ORT_SAFE(*this, SetIntraOpNumThreads(opts, intra_op));
 
 	ORT_SAFE(*this, CreateEnv(ORT_LOGGING_LEVEL_FATAL, env_name.c_str(), &this->env));
 	ORT_SAFE(*this, DisableTelemetryEvents(this->env));
