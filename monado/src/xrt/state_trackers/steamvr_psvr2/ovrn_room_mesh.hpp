@@ -386,6 +386,13 @@ public:
 	}
 	static constexpr float kFarMetres = 15.0f;
 
+	//! SteamVR runs Room View 3D now (any thread).
+	bool
+	running3d() const
+	{
+		return m_running3d;
+	}
+
 private:
 	int32_t
 	processingMode()
@@ -484,6 +491,7 @@ private:
 				}
 			}
 			const bool want = processingMode() == 1;
+			m_running3d = want;
 			if (want != on) {
 				on = want;
 				shown = -1;
@@ -576,6 +584,7 @@ private:
 	steamvr::Paths *m_paths = nullptr;
 	vr::PropertyContainerHandle_t m_handle = vr::k_ulInvalidPropertyContainer;
 	std::atomic<bool> m_visible{false}; //!< setVisible
+	std::atomic<bool> m_running3d{false};
 	std::string m_mode;
 	CameraInfo m_info;
 	Placement m_placement;

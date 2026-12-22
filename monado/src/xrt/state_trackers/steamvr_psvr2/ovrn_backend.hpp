@@ -407,6 +407,21 @@ public:
 	cameraStop()
 	{}
 	/*!
+	 * Whether SteamVR shows the camera images, or may (CameraShown; RunFrame thread). While it doesn't, hand tracking
+	 * may have the cameras in its own mode, and none come. Shown until said otherwise.
+	 */
+	virtual void
+	cameraShown(bool shown)
+	{
+		(void)shown;
+	}
+	//! Hand tracking has the cameras on now (a controller is off), RunFrame thread.
+	virtual bool
+	handTrackingOn()
+	{
+		return false;
+	}
+	/*!
 	 * The headset's display brightness, 0 to 1 (SteamVR's brightness slider, ovrn_brightness.hpp), RunFrame thread.
 	 * False if it couldn't be set.
 	 */

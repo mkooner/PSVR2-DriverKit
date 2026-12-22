@@ -435,10 +435,28 @@ public:
 		}
 	}
 
+	/*!
+	 * Every RunFrame: hand tracking gets the cameras while SteamVR doesn't show them (Camera::shareWithHands). @p in:
+	 * SteamVR's settings and the playspace's walls, from the provider.
+	 */
+	void
+	shareCameras(CameraShown::In in, int64_t now)
+	{
+		if (!m_camera) {
+			return; // direct mode: Monado's compositor asks for the cameras only while it draws them
+		}
+		const vr::DriverPose_t pose = GetPose();
+		in.head_tracked = pose.poseIsValid && pose.result == vr::TrackingResult_Running_OK;
+		in.room_setup = m_roomSetupOpen;
+		in.dashboard = m_dashboardOpen;
+		m_camera->shareWithHands(m_backend->handTrackingOn(), in, now);
+	}
+
 	//! SteamVR's dashboard (RunFrame thread), Camera::setDashboard.
 	void
 	setCameraDashboard(bool open, int64_t now)
 	{
+		m_dashboardOpen = open;
 		if (m_camera) {
 			m_camera->setDashboard(open, now);
 		}
@@ -1174,6 +1192,7 @@ private:
 	int m_directSetting = 0;      //!< (RunFrame thread) SteamVR's Room View setting as read last
 	OvrnDirectMode *const m_direct; //!< the backend's, nullptr unless driver direct mode is on
 	OvrnFramePose m_framePose;      //!< direct mode: the one head pose of each frame
+	bool m_dashboardOpen = true; //!< (RunFrame thread) SteamVR doesn't say that it's open at the start
 	std::mutex m_lastPositionMutex;
 	Vec3 m_lastPosition; //!< under m_lastPositionMutex (pose thread, direct mode's frame thread)
 	int64_t m_eyeCheckNs = 0; //!< pose thread only

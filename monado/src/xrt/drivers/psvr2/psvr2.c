@@ -3322,8 +3322,8 @@ psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psv
 	os_mutex_lock(&hmd->data_lock);
 	hmd->camera_wants[user] = want;
 	const enum psvr2_camera_want hands = hmd->camera_wants[PSVR2_CAMERA_HANDS];
-	const bool room = hmd->camera_wants[PSVR2_CAMERA_STEAMVR] != PSVR2_CAMERA_WANT_NONE ||
-	                  hmd->camera_wants[PSVR2_CAMERA_PASSTHROUGH] != PSVR2_CAMERA_WANT_NONE;
+	const bool room = hmd->camera_wants[PSVR2_CAMERA_STEAMVR] == PSVR2_CAMERA_WANT_BOTTOM ||
+	                  hmd->camera_wants[PSVR2_CAMERA_PASSTHROUGH] == PSVR2_CAMERA_WANT_BOTTOM;
 	const enum psvr2_camera_mode mode = psvr2_camera_pick(hmd->camera_wants, hmd->camera_mode_default);
 	const bool changed = mode != hmd->camera_mode;
 	hmd->camera_mode = mode;
@@ -3334,6 +3334,7 @@ psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psv
 		           : room                                 ? "the bottom pair at full size, for passthrough"
 		           : hands == PSVR2_CAMERA_WANT_ALL       ? "all four cameras, for hand tracking"
 		           : hands == PSVR2_CAMERA_WANT_BOTTOM    ? "the bottom pair at full size, for hand tracking"
+		           : mode == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4 ? "the bottom pair at full size, for SteamVR's camera"
 		                                                  : "back to the default");
 		if (hmd->camera_enable) {
 			psvr2_set_camera_mode(hmd, mode);
