@@ -138,6 +138,10 @@ OnnxWrapper::OnnxWrapper(enum u_logging_level log_level, std::string path, std::
 
 	ORT_SAFE(*this, SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL));
 	ORT_SAFE(*this, SetIntraOpNumThreads(opts, intra_op));
+	if (intra_op > 1) {
+		// Its threads sleep between runs: by default they spin, which kept whole cores busy between camera pictures.
+		ORT_SAFE(*this, AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0"));
+	}
 
 	ORT_SAFE(*this, CreateEnv(ORT_LOGGING_LEVEL_FATAL, env_name.c_str(), &this->env));
 	ORT_SAFE(*this, DisableTelemetryEvents(this->env));

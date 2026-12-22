@@ -100,11 +100,8 @@ void
 psvr2_request_bottom_camera_images(struct xrt_device *xdev, bool on);
 
 /*!
- * The all-four-cameras mode (0xc: the 320x640x4 stack + interleaved controller-tracking packets) for
- * the UmeTrack 4-camera path, refcounted like psvr2_request_bottom_camera_images but on its own
- * counter: while held it asks for mode 0xc instead of the bottom pair. Hand tracking calls this (not
- * the bottom-pair request) when its UmeTrack 4-camera path is on. It shares the headset's single
- * camera mode with the bottom-pair clients (passthrough), so the two are not used at once.
+ * Ask for (or release) all four cameras (mode 0xa: the bottom and the top pair in turn, 640x640 each), for UmeTrack.
+ * While someone also holds the bottom pair (psvr2_request_bottom_camera_images: the room is shown) that one comes.
  *
  * @ingroup drv_psvr2
  */

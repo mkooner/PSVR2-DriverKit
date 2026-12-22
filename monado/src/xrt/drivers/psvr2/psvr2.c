@@ -790,7 +790,8 @@ img_xfer_cb(struct libusb_transfer *xfer)
 	if (xfer->actual_length > 0) {
 		const int64_t arrival_ns = os_monotonic_get_ns(); // for the recorder
 		int64_t exposure_ns = 0;                          // the pair's exposure on the host clock (0: not known yet)
-		if (xfer->actual_length == USB_CAM_MODE10_XFER_SIZE) {
+		const bool pair_10 = xfer->actual_length == USB_CAM_MODE10_XFER_SIZE;
+		if (pair_10 || xfer->actual_length == USB_CAM_MODE1_XFER_SIZE) {
 			// A client of the bottom camera images (the SteamVR plugin's passthrough): exposure time on the host
 			// clock (VTS as below, plus the VTS -> host offset). First, before the recorder and hand tracking's copy:
 			// SteamVR places each picture with a pose predicted back to its exposure, which is worse the older the
@@ -814,10 +815,10 @@ img_xfer_cb(struct libusb_transfer *xfer)
 			// Hand tracking takes it only once the IMU has set the clock offset (below).
 			exposure_ns = (hw2mono != 0 && imu_us_now != 0) ? us * 1000 + hw2mono : 0;
 			const size_t size = (size_t)xfer->actual_length - 256;
-			if (cb != NULL) {
+			if (pair_10 && cb != NULL) {
 				cb(user, xfer->buffer + 256, size, us * 1000 + hw2mono);
 			}
-			if (pt != NULL) {
+			if (pair_10 && pt != NULL) {
 				psvr2_passthrough_push(pt, xfer->buffer + 256, size, us * 1000 + hw2mono);
 			}
 		}
@@ -827,8 +828,8 @@ img_xfer_cb(struct libusb_transfer *xfer)
 		psvr2_camera_recorder_push(hmd->camera_recorder, arrival_ns, xfer->buffer, (size_t)xfer->actual_length);
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 		/*
-		 * Copies the camera transfer for the hand tracking worker if it's free -- the bottom-pair mode 0x10, and the
-		 * all-four mode 0xc stack when the UmeTrack 4-camera path is on (push_transfer ignores other sizes) -- stamped
+		 * Copies the camera transfer for the hand tracking worker if it's free -- the bottom pair (mode 0x10), or with
+		 * UmeTrack all four cameras' pairs in turn (mode 0xa; push_transfer ignores other sizes) -- stamped
 		 * with its exposure time as passthrough's are: the hand is placed with the head pose at that time. Until
 		 * 2026-12-04 the USB arrival time, a camera-to-USB delay later and with the USB delivery's jitter (p95 ~2 ms
 		 * against the exposure stamps in a replay). Arrival while the clock offset isn't known yet or is implausible.
@@ -3251,71 +3252,51 @@ psvr2_set_camera_image_callback(struct xrt_device *xdev, psvr2_camera_image_cb c
 	os_mutex_unlock(&hmd->data_lock);
 }
 
-void
-psvr2_request_bottom_camera_images(struct xrt_device *xdev, bool on)
+/*!
+ * The headset has one camera mode for everybody: the room (passthrough, Room View) needs the full-size bottom pair while
+ * it's shown, else UmeTrack gets all four cameras, else the default.
+ */
+static void
+psvr2_count_camera_request(struct psvr2_hmd *hmd, uint32_t *count, bool on)
 {
-	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
 	os_mutex_lock(&hmd->data_lock);
-	const uint32_t before = hmd->camera_image_requests;
 	if (on) {
-		hmd->camera_image_requests++;
-	} else if (hmd->camera_image_requests > 0) {
-		hmd->camera_image_requests--;
+		(*count)++;
+	} else if (*count > 0) {
+		(*count)--;
 	}
-	const uint32_t after = hmd->camera_image_requests;
-	os_mutex_unlock(&hmd->data_lock);
-	if ((before == 0) == (after == 0)) {
-		return;
-	}
-	const enum psvr2_camera_mode mode = after > 0 ? PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4 : hmd->camera_mode_default;
-	if (mode == hmd->camera_mode) {
-		return;
-	}
+	const bool bottom = hmd->camera_image_requests > 0, all = hmd->camera_image_requests_all > 0;
+	const enum psvr2_camera_mode mode = bottom ? PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4
+	                                    : all  ? PSVR2_CAMERA_MODE_10
+	                                           : hmd->camera_mode_default;
+	const bool changed = mode != hmd->camera_mode;
 	hmd->camera_mode = mode;
+	os_mutex_unlock(&hmd->data_lock);
+	if (!changed) {
+		return;
+	}
 	PSVR2_INFO(hmd, "Camera mode 0x%x (%s)", (unsigned)mode,
-	           after > 0 ? "the bottom camera pair, asked for by a client" : "back to the default");
+	           bottom && all ? "the bottom pair at full size: the room is shown; UmeTrack has two cameras until it's hidden"
+	           : bottom      ? "the bottom camera pair, asked for by a client"
+	           : all         ? "all four cameras, for UmeTrack"
+	                         : "back to the default");
 	if (hmd->camera_enable) {
 		psvr2_set_camera_mode(hmd, mode);
 	}
 }
 
 void
+psvr2_request_bottom_camera_images(struct xrt_device *xdev, bool on)
+{
+	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
+	psvr2_count_camera_request(hmd, &hmd->camera_image_requests, on);
+}
+
+void
 psvr2_request_all_camera_images(struct xrt_device *xdev, bool on)
 {
 	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
-	os_mutex_lock(&hmd->data_lock);
-	const uint32_t before = hmd->camera_image_requests_all;
-	if (on) {
-		hmd->camera_image_requests_all++;
-	} else if (hmd->camera_image_requests_all > 0) {
-		hmd->camera_image_requests_all--;
-	}
-	const uint32_t after = hmd->camera_image_requests_all;
-	const uint32_t bottom = hmd->camera_image_requests;
-	os_mutex_unlock(&hmd->data_lock);
-	if ((before == 0) == (after == 0)) {
-		return;
-	}
-	enum psvr2_camera_mode mode;
-	const char *why;
-	if (after > 0) {
-		mode = PSVR2_CAMERA_MODE_12; // the all-four stack (the UmeTrack 4-camera path)
-		why = "all four cameras, asked for by the UmeTrack path";
-	} else if (bottom > 0) {
-		mode = PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4; // a bottom-pair client still holds the mode
-		why = "back to the bottom pair (another client holds it)";
-	} else {
-		mode = hmd->camera_mode_default;
-		why = "back to the default";
-	}
-	if (mode == hmd->camera_mode) {
-		return;
-	}
-	hmd->camera_mode = mode;
-	PSVR2_INFO(hmd, "Camera mode 0x%x (%s)", (unsigned)mode, why);
-	if (hmd->camera_enable) {
-		psvr2_set_camera_mode(hmd, mode);
-	}
+	psvr2_count_camera_request(hmd, &hmd->camera_image_requests_all, on);
 }
 
 bool

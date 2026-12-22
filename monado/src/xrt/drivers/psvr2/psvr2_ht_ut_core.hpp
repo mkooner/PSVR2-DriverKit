@@ -61,6 +61,9 @@ struct Camera
 	float fx = 0, fy = 0; //!< focal lengths in pixels
 	float cx = 0, cy = 0; //!< principal point in pixels
 	Mat4 c2w;             //!< camera_to_world_xf = [R|t; 0 1]
+	//! A lens instead of the pinhole (f, c unused): eye space (x right, y down, z ahead) to pixels. False: not on the picture.
+	bool (*project)(const void *lens, float x, float y, float z, float *u, float *v) = nullptr;
+	const void *lens = nullptr;
 };
 
 // ------------------------------------------------------------------ 4x4 / 3x3 basics
@@ -150,6 +153,15 @@ void warp_view_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int
  * reference. Returns identity-only translation if the input is degenerate.
  */
 Mat4 procrustes_kabsch(const float from[21], const float to[21]);
+
+/*!
+ * What the tracker frames a hand's crop around (perspective_crop.py _get_crop_points_from_hand_pose): its 21 landmarks and
+ * those of the open and the relaxed hand at the same wrist, so a closed hand isn't magnified more than an open one: the
+ * network was trained on that. @p open_hand and @p relaxed_hand are in the (left) wrist's frame, @p scale their size. The
+ * wrist is where the open hand's palm (wrist, four knuckles, palm centre) fits @p lm best. @p out: 63 points.
+ */
+void crop_points(const float lm[21][3], const float open_hand[63], const float relaxed_hand[63], float scale, bool is_right,
+                 Vec3 out[63]);
 
 // ------------------------------------------------------------------ 21 landmarks -> 26 XRT joints
 

@@ -117,6 +117,9 @@ cam_eye_to_world(const Camera &c, Vec3 v)
 bool
 cam_eye_to_window(const Camera &c, Vec3 eye, float &u, float &v)
 {
+	if (c.project != nullptr) {
+		return c.project(c.lens, eye.x, eye.y, eye.z, &u, &v);
+	}
 	if (eye.z <= 0.0f) {
 		return false;
 	}
@@ -309,10 +312,62 @@ bilinear_uint8(const uint8_t *img, int w, int h, int stride, float u, float v)
 	return top * (1 - fy) + bot * fy;
 }
 
+/*!
+ * The same through a lens: its (slow) model at every 5th pixel, straight lines between; a crop is a small, smooth part of
+ * the picture. A cell with a corner off the picture is done pixel by pixel.
+ */
+static void
+warp_lens_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_h, int src_stride, const Camera &dst,
+                  float *dst_img, int dst_w, int dst_h)
+{
+	struct At
+	{
+		float u, v;
+		bool on;
+	};
+	const auto at = [&](float x, float y) {
+		const Vec3 e = cam_world_to_eye(src, cam_eye_to_world(dst, cam_window_to_eye(dst, x, y)));
+		At a = {0, 0, false};
+		a.on = src.project(src.lens, e.x, e.y, e.z, &a.u, &a.v);
+		return a;
+	};
+	const auto pixel = [&](const At &a) {
+		return a.on ? roundf(bilinear_uint8(src_img, src_w, src_h, src_stride, a.u, a.v)) / 255.0f : 0.0f;
+	};
+	constexpr int step = 5;
+	for (int y0 = 0; y0 < dst_h; y0 += step) {
+		At c00 = at(0, (float)y0), c01 = at(0, (float)(y0 + step));
+		for (int x0 = 0; x0 < dst_w; x0 += step) {
+			const At c10 = at((float)(x0 + step), (float)y0), c11 = at((float)(x0 + step), (float)(y0 + step));
+			const bool whole = c00.on && c01.on && c10.on && c11.on;
+			for (int y = y0; y < y0 + step && y < dst_h; y++) {
+				for (int x = x0; x < x0 + step && x < dst_w; x++) {
+					At a;
+					if (whole) {
+						const float fx = (float)(x - x0) / step, fy = (float)(y - y0) / step;
+						a.u = (c00.u * (1 - fx) + c10.u * fx) * (1 - fy) + (c01.u * (1 - fx) + c11.u * fx) * fy;
+						a.v = (c00.v * (1 - fx) + c10.v * fx) * (1 - fy) + (c01.v * (1 - fx) + c11.v * fx) * fy;
+						a.on = true;
+					} else {
+						a = at((float)x, (float)y);
+					}
+					dst_img[y * dst_w + x] = pixel(a);
+				}
+			}
+			c00 = c10;
+			c01 = c11;
+		}
+	}
+}
+
 void
 warp_view_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_h, int src_stride,
                   const Camera &dst, float *dst_img, int dst_w, int dst_h)
 {
+	if (src.project != nullptr) {
+		warp_lens_to_crop(src, src_img, src_w, src_h, src_stride, dst, dst_img, dst_w, dst_h);
+		return;
+	}
 	for (int y = 0; y < dst_h; y++) {
 		for (int x = 0; x < dst_w; x++) {
 			// Destination (crop) pixel -> unit ray -> world -> source eye -> source window.
@@ -559,6 +614,30 @@ const int k_ut_lm_to_xr[21] = {
     24, /* 19 pinky distal frm       -> LITTLE_DISTAL    */
     0,  /* 20 palm center            -> PALM             */
 };
+
+void
+crop_points(const float lm[21][3], const float open_hand[63], const float relaxed_hand[63], float scale, bool is_right,
+            Vec3 out[63])
+{
+	static const int palm[7] = {5, 8, 11, 14, 17, 20, 5}; // rigid with the wrist
+	const float mx = is_right ? -scale : scale;           // the right hand is the left one's mirror image
+	float from[21], to[21];
+	for (int i = 0; i < 7; i++) {
+		from[i * 3 + 0] = open_hand[palm[i] * 3 + 0] * mx;
+		from[i * 3 + 1] = open_hand[palm[i] * 3 + 1] * scale;
+		from[i * 3 + 2] = open_hand[palm[i] * 3 + 2] * scale;
+		for (int a = 0; a < 3; a++) {
+			to[i * 3 + a] = lm[palm[i]][a];
+		}
+	}
+	const Mat4 wrist = procrustes_kabsch(from, to);
+	for (int i = 0; i < 21; i++) {
+		const float *o = &open_hand[i * 3], *r = &relaxed_hand[i * 3];
+		out[i] = {lm[i][0], lm[i][1], lm[i][2]};
+		out[21 + i] = mat4_xform_point(wrist, {o[0] * mx, o[1] * scale, o[2] * scale});
+		out[42 + i] = mat4_xform_point(wrist, {r[0] * mx, r[1] * scale, r[2] * scale});
+	}
+}
 
 void
 landmarks_to_xrt26(const float lm[21][3], float out[26][3])
