@@ -1302,14 +1302,18 @@ mediapipe_run(keypoint_estimation_run_info &info, const projection_instructions 
 	const int view_idx = info.view->view;
 
 	const FineImage &fine = info.view->fine;
+	const t_camera_model_params &fine_dist = info.view->fine_is_small ? info.view->fine_small_dist : info.view->fine_dist;
 	if (fine.data == nullptr) {
 		stereographic_project_image_sized(info.view->hgdist, instr, hgt->views[view_idx].run_model_on_this, MP_SIZE,
 		                                  crop);
-	} else if (info.view->fine_choice[info.hand_idx].use(info.view->fine_dist.fx * 4.0f * instr.stereographic_radius /
-	                                                     (float)MP_SIZE)) {
+	} else if (info.view->fine_choice[info.hand_idx].use(fine_dist.fx * 4.0f * instr.stereographic_radius / (float)MP_SIZE)) {
 		// The camera's own picture; the view was made with its tones, so the crop gets them too.
 		const cv::Mat own(fine.height, fine.width, CV_8U, const_cast<uint8_t *>(fine.data));
-		stereographic_project_image_sized(info.view->fine_dist, instr, own, MP_SIZE, crop, 0.0f);
+		projection_instructions turned = instr;
+		if (info.view->fine_is_small) {
+			turned.rot_quat = info.view->fine_small_turn * instr.rot_quat;
+		}
+		stereographic_project_image_sized(fine_dist, turned, own, MP_SIZE, crop, 0.0f);
 		uint8_t *px = crop.ptr<uint8_t>(0);
 		for (int i = 0; i < MP_SIZE * MP_SIZE; i++) {
 			px[i] = fine.tones[px[i]];

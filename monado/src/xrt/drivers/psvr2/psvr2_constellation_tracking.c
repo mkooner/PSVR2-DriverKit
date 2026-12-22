@@ -22,6 +22,7 @@
 #include <string.h>
 #include "psvr2_constellation_tracking.h"
 #include "psvr2_cam_mount.h"
+#include "psvr2_small_pair.h"
 #include "util/u_debug.h"
 
 #include <stdio.h>
@@ -436,7 +437,19 @@ psvr2_parse_gen_calibration_block(struct psvr2_hmd *hmd, uint8_t *data, uint32_t
 			cams_all[i] = mosaic->cameras[i].calibration;
 			poses_all[i] = mosaic->cameras[i].pose_in_origin;
 		}
-		psvr2_hmd_offer_all_hand_tracking_cameras(hmd, cams_all, poses_all);
+		/*
+		 * Which way the headset's straightened bottom pictures look (psvr2_small_pair.h): the block's rotation turns
+		 * camera 0 there, so it's found from camera 0's pose as it came out above.
+		 */
+		struct xrt_quat straight, m, m_inv;
+		const struct xrt_vec3 x_axis = {1, 0, 0};
+		math_quat_from_angle_vector(-PSVR2_SMALL_DOWN_DEG * (float)M_PI / 180.0f, &x_axis, &straight);
+		if (psvr2_cam0_mount_from_block(data, size, -PSVR2_SMALL_DOWN_DEG, false, &m)) {
+			math_quat_invert(&m, &m_inv);
+			math_quat_rotate(&m_inv, &straight, &straight);
+			math_quat_rotate(&poses_all[0].orientation, &straight, &straight);
+		}
+		psvr2_hmd_offer_all_hand_tracking_cameras(hmd, cams_all, poses_all, &straight);
 	}
 
 	// The LED tracker only with controllers (as before hand tracking needed the parse above).

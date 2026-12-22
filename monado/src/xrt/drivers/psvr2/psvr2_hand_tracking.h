@@ -43,13 +43,15 @@ psvr2_hand_tracking_set_cameras(struct xrt_device *xdev,
 /*!
  * Give ALL four cameras' calibration (T_DISTORTION_PSVR2) and their poses in the head frame (OpenXR
  * camera axes), for the UmeTrack 4-camera path. Order: bottom-left, bottom-right, top-left, top-right.
+ * @p straight: which way the headset's straightened bottom pictures look in the head frame (psvr2_small_pair.h).
  * Cameras [0..1] are also what Mercury uses; [0..3] feed UmeTrack when PSVR2_UMETRACK is on. Stored on
  * the worker; used when the UmeTrack backend starts.
  */
 void
 psvr2_hand_tracking_set_all_cameras(struct xrt_device *xdev,
                                     const struct t_camera_calibration cams[4],
-                                    const struct xrt_pose cam_in_head[4]);
+                                    const struct xrt_pose cam_in_head[4],
+                                    const struct xrt_quat *straight);
 
 /*!
  * Track hands now or not (any thread; cheap when unchanged). Active, the bottom cameras are asked for (shared with

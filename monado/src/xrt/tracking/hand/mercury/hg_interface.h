@@ -52,6 +52,17 @@ t_hand_tracking_sync_mercury_set_fine_images(struct t_hand_tracking_sync *ht_syn
                                              int width,
                                              int height);
 
+/*!
+ * Frames may carry a second, smaller kind of camera picture instead (told apart by the size). @p turn: from the view's axes
+ * to that picture's (OpenXR camera axes). Before the first such frame.
+ */
+void
+t_hand_tracking_sync_mercury_set_fine_images_small(struct t_hand_tracking_sync *ht_sync,
+                                                   const struct t_camera_calibration cams[2],
+                                                   const struct xrt_quat turn[2],
+                                                   int width,
+                                                   int height);
+
 //! What Mercury does about one hand in the coming frames (t_hand_tracking_sync_mercury_set_follow).
 struct t_hand_follow
 {

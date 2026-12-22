@@ -191,6 +191,10 @@ struct ht_view
 	//! The camera's own picture in this frame (empty: none), its lens model, and which of the hands' crops use it.
 	FineImage fine;
 	t_camera_model_params fine_dist = {};
+	//! The same for the smaller kind (set_fine_images_small), and from the view's axes to its own.
+	t_camera_model_params fine_small_dist = {};
+	Eigen::Quaternionf fine_small_turn = Eigen::Quaternionf::Identity();
+	bool fine_is_small = false;
 	FineChoice fine_choice[2];
 	onnx_state detection;
 	onnx_state keypoint[2];
@@ -387,6 +391,7 @@ public:
 	uint64_t dispute_ns[2] = {0, 0};
 	//! The size of the camera's own picture the frames carry; 0: they don't.
 	int fine_width = 0, fine_height = 0;
+	int fine_small_width = 0, fine_small_height = 0;
 	//! The user's hand size, measured beside the fits.
 	HandSizeLearner size_learner{(float)STANDARD_HAND_SIZE, (float)MIN_HAND_SIZE, (float)MAX_HAND_SIZE};
 	//! Per [hand][view]: whether Mercury's model made this frame's landmarks (not MediaPipe's).
