@@ -8,6 +8,8 @@
  */
 
 #include "psvr2_pose_filter.h"
+#include "psvr2_slam_watch.h"
+#include "math/m_api.h"
 #include "math/m_vec3.h"
 
 #include "catch_amalgamated.hpp"
@@ -147,6 +149,83 @@ TEST_CASE("psvr2_pose_filter: no velocity while the position is held without SLA
 	xrt_space_relation r;
 	REQUIRE(psvr2_pose_filter_get(&f, t, &r));
 	CHECK(m_vec3_len(r.linear_velocity) < 0.001f);
+}
+
+TEST_CASE("psvr2_pose_filter: a position the headset doesn't give any more is known, not tracked")
+{
+	for (const bool accel : {false, true}) {
+		for (const bool stuck : {false, true}) { // the records stop, or go on with a position that can't be used
+			CAPTURE(accel, stuck);
+			psvr2_pose_filter_params params;
+			psvr2_pose_filter_default_params(&params);
+			params.accel_enable = accel;
+			psvr2_pose_filter f;
+			psvr2_pose_filter_init(&f, &params);
+			const int64_t ms = 1000000;
+			const xrt_vec3 turn = {0, 0.5f, 0}, up = {0, 9.8f, 0};
+			const auto flags = [&](int64_t t) {
+				xrt_space_relation r = {};
+				REQUIRE(psvr2_pose_filter_get(&f, t, &r));
+				return (int)r.relation_flags;
+			};
+			const int rest = XRT_SPACE_RELATION_ORIENTATION_VALID_BIT | XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
+			                 XRT_SPACE_RELATION_POSITION_VALID_BIT;
+			for (int64_t i = 1; i <= 3000; i++) {
+				const int64_t t = i * ms;
+				psvr2_pose_filter_push_gyro(&f, t, &turn);
+				psvr2_pose_filter_push_accel(&f, t, &up);
+				xrt_pose p = XRT_POSE_IDENTITY;
+				math_quat_from_angle_vector(0.5f * (float)i / 1000.0f, &turn, &p.orientation);
+				const bool gone = i > 1000 && i < 2000;
+				if (i % 16 == 0 && !gone) {
+					psvr2_pose_filter_push_slam(&f, t, &p, nullptr);
+				} else if (i % 16 == 0 && stuck) {
+					psvr2_pose_filter_push_slam_orientation(&f, t, &p.orientation);
+				}
+				if (i > 20) {
+					const int have = flags(t);
+					REQUIRE((have & rest) == rest);
+					const bool tracked = (have & XRT_SPACE_RELATION_POSITION_TRACKED_BIT) != 0;
+					if (i < 1090 || i > 2020) {
+						REQUIRE(tracked);
+					} else if (i > 1110 && i < 2000) {
+						REQUIRE_FALSE(tracked);
+					}
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("psvr2_slam_watch: the headset's state, a stuck position and gaps")
+{
+	psvr2_slam_watch w = {};
+	psvr2_slam_state before;
+	uint8_t rec[512] = {'S', 'L', 'A', 1, 0, 2};
+	const auto put = [&](int64_t ms, float x, uint8_t state, uint8_t restarts) {
+		memcpy(rec + 0x10, &x, 4);
+		rec[0x0C] = state;
+		rec[0x1E0] = restarts;
+		rec[0x1E1] = 1;
+		return psvr2_slam_watch_push(&w, ms * 1000000, rec, &before);
+	};
+	CHECK(put(16, 0.1f, 3, 7));
+	CHECK(w.now.version == 0x0141);
+	CHECK_FALSE(put(32, 0.2f, 3, 7));
+	CHECK(put(48, 0.0f, 3, 8)); // it restarted
+	CHECK(before.restarts == 7);
+	CHECK(put(100, 0.3f, 0, 8)); // not tracking, after a gap
+	CHECK(before.state[0] == 3);
+	CHECK(w.longest_gap == 52 * 1000000);
+	CHECK(w.not_tracking == 1);
+	for (int i = 1; i <= 5; i++) {
+		put(100 + 16 * i, 0.3f, 3, 8);
+		CHECK_FALSE(psvr2_slam_watch_stuck(&w));
+	}
+	put(200, 0.3f, 3, 8);
+	CHECK(psvr2_slam_watch_stuck(&w));
+	put(216, 0.3001f, 3, 8);
+	CHECK_FALSE(psvr2_slam_watch_stuck(&w));
 }
 
 TEST_CASE("psvr2_pose_filter: a slide of SLAM with the head still is left out, a real move is followed")

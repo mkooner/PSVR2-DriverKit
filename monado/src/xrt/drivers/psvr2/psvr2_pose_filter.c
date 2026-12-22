@@ -837,9 +837,23 @@ psvr2_pose_filter_push_slam(struct psvr2_pose_filter *f,
 	math_quat_rotate_vec3(&pose->orientation, &f->params.pivot_offset, &lever);
 	struct xrt_vec3 pivot = m_vec3_sub(pose->position, lever);
 	update_position(f, ts, &pivot, &u);
+	f->last_position_ts = ts;
 	if (out_update != NULL) {
 		*out_update = u;
 	}
+}
+
+void
+psvr2_pose_filter_push_slam_orientation(struct psvr2_pose_filter *f, timepoint_ns ts, const struct xrt_quat *orientation)
+{
+	struct psvr2_pose_filter_update u = {0};
+	update_orientation(f, ts, orientation, &u);
+}
+
+bool
+psvr2_pose_filter_position_lost(const struct psvr2_pose_filter *f)
+{
+	return f->have_position && f->orient_ts - f->last_position_ts > f->params.max_extrapolation_ns;
 }
 
 bool
@@ -876,6 +890,9 @@ psvr2_pose_filter_get(const struct psvr2_pose_filter *f, timepoint_ns at_ts, str
 	        XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT |
 	        XRT_SPACE_RELATION_LINEAR_VELOCITY_VALID_BIT | XRT_SPACE_RELATION_ANGULAR_VELOCITY_VALID_BIT),
 	};
+	if (psvr2_pose_filter_position_lost(f)) {
+		out_relation->relation_flags &= ~XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
+	}
 	return true;
 }
 
