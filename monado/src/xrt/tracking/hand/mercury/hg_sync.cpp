@@ -439,6 +439,59 @@ hand_bounding_boxes_iou(const hand_region_of_interest &one, const hand_region_of
 	return boxIOU(this_box, other_box);
 }
 
+/*!
+ * A view's picture for the detector, with the hand someone else follows painted over: asked for the missing hand, the detector
+ * otherwise keeps pointing at that one, the clearer of the two. The picture itself when there's nothing to cover.
+ */
+static cv::Mat
+without_followed(struct HandTracking *hgt, int view_idx)
+{
+	const ht_view &view = hgt->views[view_idx];
+	cv::Mat out = view.run_model_on_this;
+	for (int h = 0; h < 2; h++) {
+		if (!hgt->followed(h) || !hgt->follow[h].placed || !view.regions_of_interest_this_frame[h].found) {
+			continue;
+		}
+		const xrt_pose move = view_idx == 0 ? xrt_pose XRT_POSE_IDENTITY : hgt->left_in_right;
+		std::vector<cv::Point> px(21);
+		float far = 0;
+		bool all = true;
+		for (int i = 0; i < 21 && all; i++) {
+			const Eigen::Vector3f p = map_quat(move.orientation) * map_vec3(hgt->follow[h].points[i]) + map_vec3(move.position);
+			xrt_vec2 at = {};
+			all = p.z() < -0.05f && t_camera_models_flip_and_project(&view.hgdist, p.x(), p.y(), p.z(), &at.x, &at.y) &&
+			      std::fabs(at.x) < 1e4f && std::fabs(at.y) < 1e4f;
+			px[i] = cv::Point((int)(at.x / hgt->multiply_px_coord_for_undistort), (int)(at.y / hgt->multiply_px_coord_for_undistort));
+			far += p.norm() / 21.0f;
+		}
+		if (!all) {
+			continue;
+		}
+		if (out.data == view.run_model_on_this.data) {
+			out = out.clone();
+		}
+		// A finger with some room around it: 3 cm wide.
+		const int wide = std::max(3, (int)(0.03f * view.hgdist.fx / hgt->multiply_px_coord_for_undistort / far));
+		cv::Rect box = cv::boundingRect(px);
+		box = cv::Rect(box.x - wide, box.y - wide, box.width + 2 * wide, box.height + 2 * wide) & cv::Rect(0, 0, out.cols, out.rows);
+		if (box.empty()) {
+			continue;
+		}
+		const cv::Scalar grey = cv::mean(out(box));
+		const std::vector<cv::Point> palm = {px[0], px[1], px[5], px[9], px[13], px[17]};
+		std::vector<cv::Point> hull;
+		cv::convexHull(palm, hull);
+		cv::fillConvexPoly(out, hull, grey);
+		cv::polylines(out, hull, true, grey, wide);
+		for (int finger = 0; finger < 5; finger++) {
+			for (int i = 1; i < 4; i++) {
+				cv::line(out, px[finger * 4 + i], px[finger * 4 + i + 1], grey, wide);
+			}
+		}
+	}
+	return out;
+}
+
 //! Starts hands from what the detector found in @p infos (views 0, 1).
 static void
 use_detections(struct HandTracking *hgt, hand_detection_run_info (&infos)[2], int num_views, bool no_hands_detected_last_frame)
@@ -459,6 +512,35 @@ use_detections(struct HandTracking *hgt, hand_detection_run_info (&infos)[2], in
 		hgt->detection_score[hand_idx] =
 		    fmaxf(det[0][hand_idx].hand_detection_confidence, det[1][hand_idx].hand_detection_confidence);
 	}
+	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+		if (!wants[hand_idx] || !hgt->followed(1 - hand_idx)) {
+			continue;
+		}
+		for (int view_idx = 0; view_idx < 2; view_idx++) {
+			/*
+			 * Not the hand that's followed already, in each camera by itself: that one in one camera and the missing one in
+			 * the other would make a hand between them.
+			 */
+			const hand_region_of_interest &other = tracked[view_idx][1 - hand_idx];
+			hand_region_of_interest best = det[view_idx][hand_idx];
+			best.hand_detection_confidence = 0;
+			best.found = false;
+			for (int name = 0; name < 2; name++) {
+				const hand_region_of_interest &d = det[view_idx][name];
+				if (name != hand_idx && !hgt->any_name(hand_idx)) {
+					continue;
+				}
+				const float dx = d.center_px.x - other.center_px.x, dy = d.center_px.y - other.center_px.y;
+				const bool same = other.found && sqrtf(dx * dx + dy * dy) < 0.4f * fmaxf(d.size_px, other.size_px);
+				if (!same && d.hand_detection_confidence > best.hand_detection_confidence) {
+					best = d;
+				}
+			}
+			det[view_idx][hand_idx] = best;
+		}
+		hgt->detection_score[hand_idx] =
+		    fmaxf(det[0][hand_idx].hand_detection_confidence, det[1][hand_idx].hand_detection_confidence);
+	}
 	/*
 	 * Overlapping double detections (both hands in the same place: hands together, no intertwined hands yet) and single
 	 * ones (a hand where the other is already tracked: the detector taking a left hand for a right one) are refused.
@@ -470,7 +552,15 @@ use_detections(struct HandTracking *hgt, hand_detection_run_info (&infos)[2], in
 	    hgt->tuneable_values.mpiou_double_detection.val, hgt->tuneable_values.mpiou_single_detection.val,
 	    num_views,                                       no_hands_detected_last_frame,
 	};
-	const DetectionOutcome outcome = select_detections(det, tracked, wants, rules, hand_bounding_boxes_iou);
+	/*
+	 * Boxes of hands held close together overlap too. With the other hand followed the finds on it are gone already.
+	 */
+	const bool told = hgt->followed(0) != hgt->followed(1);
+	const auto overlap = [told](const hand_region_of_interest &a, const hand_region_of_interest &b) {
+		const float o = hand_bounding_boxes_iou(a, b);
+		return told && o > 0 ? 0.0f : o;
+	};
+	const DetectionOutcome outcome = select_detections(det, tracked, wants, rules, overlap);
 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 		if (outcome.refused[hand_idx]) {
 			HG_DEBUG(hgt, "Refused a detection of hand %d: it overlaps the other hand", hand_idx);
@@ -520,12 +610,13 @@ dispatch_and_process_hand_detections(struct HandTracking *hgt)
 	const bool have[2] = {hgt->last_frame_hand_detected[0] || hgt->followed(0),
 	                      hgt->last_frame_hand_detected[1] || hgt->followed(1)};
 	for (auto &info : infos) {
-		info.look[0] = !have[0];
-		info.look[1] = !have[1];
-		info.image = info.view->run_model_on_this;
+		info.look[0] = !have[0] || hgt->any_name(1);
+		info.look[1] = !have[1] || hgt->any_name(0);
+		info.image = without_followed(hgt, info.view->view);
 		info.frame_ns = (int64_t)hgt->current_frame_timestamp;
 	}
 
+	const cv::Mat pictures[2] = {infos[0].image, infos[1].image};
 	bool no_hands_detected_last_frame = !(hgt->this_frame_hand_detected[0] || hgt->this_frame_hand_detected[1]);
 
 	size_t active_camera = hgt->detection_counter++ % 2;
@@ -552,7 +643,6 @@ dispatch_and_process_hand_detections(struct HandTracking *hgt)
 			infos[1] = hgt->search[1];
 		}
 		if (!hgt->search_running) {
-			const cv::Mat pictures[2] = {hgt->views[0].run_model_on_this, hgt->views[1].run_model_on_this};
 			for (int v = 0; v < 2; v++) {
 				hgt->search[v] = {};
 				hgt->search[v].view = &hgt->views[v];
@@ -560,6 +650,7 @@ dispatch_and_process_hand_detections(struct HandTracking *hgt)
 					out.provenance = ROIProvenance::HAND_DETECTION;
 				}
 				hgt->search[v].look[missing] = true;
+				hgt->search[v].look[1 - missing] = hgt->any_name(missing);
 				hgt->search[v].image = pictures[v].clone();
 				hgt->search[v].frame_ns = (int64_t)hgt->current_frame_timestamp;
 				hgt->search[v].background = true;
@@ -1318,6 +1409,11 @@ callback_process_unsafe(HandTracking *hgt,
 		std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
 		hgt->follow_on = hgt->follow_next_on;
 		hgt->follow[0] = hgt->follow_next[0], hgt->follow[1] = hgt->follow_next[1];
+		for (int v = 0; v < 2 && hgt->small_turn_new; v++) {
+			const xrt_quat &q = hgt->small_turn_next[v];
+			hgt->views[v].fine_small_turn = Eigen::Quaternionf(q.w, q.x, q.y, q.z);
+		}
+		hgt->small_turn_new = false;
 	}
 	for (int h = 0; h < 2; h++) {
 		if (hgt->followed(h)) {
@@ -2346,6 +2442,16 @@ t_hand_tracking_sync_mercury_set_fine_images_small(struct t_hand_tracking_sync *
 	}
 	hgt->fine_small_width = width;
 	hgt->fine_small_height = height;
+}
+
+void
+t_hand_tracking_sync_mercury_turn_fine_images_small(struct t_hand_tracking_sync *ht_sync, const struct xrt_quat turn[2])
+{
+	xrt::tracking::hand::mercury::HandTracking *hgt =
+	    &xrt::tracking::hand::mercury::HandTracking::fromC(ht_sync);
+	std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
+	hgt->small_turn_next[0] = turn[0], hgt->small_turn_next[1] = turn[1];
+	hgt->small_turn_new = true;
 }
 
 extern "C" bool

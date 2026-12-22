@@ -118,7 +118,7 @@ TEST_CASE("which way a top picture looks is measured from the pictures")
 		draw(bottom, 0, kPos[0], kStraight, k);
 		draw(bottom, 1, kPos[1], kStraight, k);
 		draw(top, 0, kPos[2 + side], really, k);
-		psvr2_top_turn_add(t.get(), side, bottom.data(), top.data(), kPos);
+		psvr2_top_turn_add(t.get(), side, bottom.data(), top.data(), kPos, nullptr);
 	}
 	CAPTURE(side, t->moments, t->tried, t->deep, t->n, t->inliers, t->halves_deg);
 	REQUIRE(t->done);
@@ -136,6 +136,101 @@ TEST_CASE("top pictures of something else are never taken for measured")
 		draw(bottom, 0, kPos[0], kStraight, k);
 		draw(bottom, 1, kPos[1], kStraight, k);
 		draw(top, 0, kPos[2], k & 1 ? far_off : psvr2_top_turn_guess[0], k & 1 ? k : k + 50);
-		CHECK_FALSE(psvr2_top_turn_add(t.get(), 0, bottom.data(), top.data(), kPos));
+		CHECK_FALSE(psvr2_top_turn_add(t.get(), 0, bottom.data(), top.data(), kPos, nullptr));
+	}
+}
+
+TEST_CASE("the top turn is right with the bottom right picture turned, once that is known")
+{
+	// As on a real headset: about 0.7 degrees off, 5 pixels.
+	float look[2][9], really[9];
+	std::memcpy(look[0], kStraight, sizeof(kStraight));
+	turned(kStraight, 0.5f, -0.6f, look[1]);
+	turned(psvr2_top_turn_guess[0], 3.0f, 1.0f, really);
+	auto t = std::make_unique<psvr2_top_turn>();
+	std::memcpy(t->guess, psvr2_top_turn_guess[0], sizeof(t->guess));
+	std::vector<uint8_t> bottom((size_t)N * 2 * N), top((size_t)N * 2 * N);
+	for (int k = 0; k < 6 && !t->done; k++) {
+		draw(bottom, 0, kPos[0], look[0], k);
+		draw(bottom, 1, kPos[1], look[1], k);
+		draw(top, 0, kPos[2], really, k);
+		psvr2_top_turn_add(t.get(), 0, bottom.data(), top.data(), kPos, look);
+	}
+	REQUIRE(t->done);
+	CHECK(apart(t->turn, really) < 0.3f);
+}
+
+namespace {
+
+constexpr int kFull = 1016;
+
+//! A full-size picture's lens: here a plain wide one, turned from straight like a real camera.
+struct Lens
+{
+	float turn[9]; // lens axes -> straight axes
+};
+
+bool
+lens_where(const void *ctx, const float d[3], float *u, float *v)
+{
+	const float *m = static_cast<const Lens *>(ctx)->turn;
+	float c[3];
+	for (int i = 0; i < 3; i++) {
+		c[i] = m[i] * d[0] + m[3 + i] * d[1] + m[6 + i] * d[2];
+	}
+	if (c[2] < 0.05f) {
+		return false;
+	}
+	*u = 380.0f * c[0] / c[2] + 507.5f;
+	*v = 380.0f * c[1] / c[2] + 507.5f;
+	return *u >= 0 && *v >= 0 && *u < kFull - 1 && *v < kFull - 1;
+}
+
+std::vector<uint8_t>
+draw_full(const Lens &lens, int seed)
+{
+	std::vector<uint8_t> out((size_t)kFull * kFull);
+	for (int y = 0; y < kFull; y++) {
+		for (int x = 0; x < kFull; x++) {
+			const float c[3] = {(x - 507.5f) / 380.0f, (y - 507.5f) / 380.0f, 1};
+			float d[3];
+			for (int i = 0; i < 3; i++) {
+				d[i] = lens.turn[i * 3] * c[0] + lens.turn[i * 3 + 1] * c[1] + lens.turn[i * 3 + 2] * c[2];
+			}
+			out[(size_t)y * kFull + x] = (uint8_t)room(kPos[1], d, seed);
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+TEST_CASE("a bottom picture's small turn is measured against the full-size one")
+{
+	const float yaw = GENERATE(0.0f, 0.5f, -1.0f);
+	Lens lens;
+	turned(kStraight, -15.0f, 10.0f, lens.turn);
+	float really[9];
+	turned(kStraight, yaw, -yaw, really);
+	std::vector<uint8_t> small((size_t)N * 2 * N);
+	draw(small, 1, kPos[1], really, 3);
+	const auto full = draw_full(lens, 3);
+	auto t = std::make_unique<psvr2_top_turn>();
+	REQUIRE(psvr2_bottom_turn_add(t.get(), small.data() + N, 2 * N, full.data(), kFull, kFull, lens_where, &lens));
+	CAPTURE(yaw, t->n, t->inliers, t->halves_deg);
+	CHECK(apart(t->turn, really) < 0.1f);
+}
+
+TEST_CASE("a bottom picture of nothing, or of something else, isn't taken for measured")
+{
+	Lens lens;
+	turned(kStraight, -15.0f, 10.0f, lens.turn);
+	std::vector<uint8_t> small((size_t)N * 2 * N, 90);
+	auto t = std::make_unique<psvr2_top_turn>();
+	const std::vector<uint8_t> blank((size_t)kFull * kFull, 90);
+	CHECK_FALSE(psvr2_bottom_turn_add(t.get(), small.data(), 2 * N, blank.data(), kFull, kFull, lens_where, &lens));
+	for (int k = 0; k < 4; k++) {
+		draw(small, 0, kPos[0], kStraight, k + 20);
+		CHECK_FALSE(psvr2_bottom_turn_add(t.get(), small.data(), 2 * N, draw_full(lens, k).data(), kFull, kFull, lens_where, &lens));
 	}
 }
