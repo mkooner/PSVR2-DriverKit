@@ -287,6 +287,7 @@ struct psvr2_hmd
 	bool ht_cams_all_valid;
 	struct t_camera_calibration ht_cams_all[4];
 	struct xrt_pose ht_cam_poses_all[4];
+	struct xrt_quat ht_straight; //!< which way the straightened bottom pictures look (psvr2_small_pair.h)
 
 	//! The calibration block, kept so the builder can create the LED tracker once it attached the controllers.
 	struct os_mutex calib_lock;

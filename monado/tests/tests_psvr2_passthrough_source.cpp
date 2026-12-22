@@ -12,7 +12,6 @@
 #include "xrt/xrt_passthrough.h"
 #include "psvr2/psvr2_interface.h"
 #include "psvr2/psvr2_passthrough.h"
-#include "psvr2/psvr2_small_pair.h"
 #include "psvr2/psvr2_passthrough_view.h"
 
 #include "catch_amalgamated.hpp"
@@ -146,23 +145,6 @@ TEST_CASE("Passthrough source: cameras where SteamVR's picture has them, on only
 			CHECK(got.f.poses[i].orientation.w == Approx(want.orientation.w));
 		}
 	}
-
-	// The four-camera mode's smaller pictures (hands tracked with the room shown): the same picture.
-	const int left = got.left, right = got.right;
-	std::vector<uint8_t> small(PSVR2_SMALL_PAIR_BYTES);
-	for (size_t i = 0; i < small.size(); i++) {
-		small[i] = i % (2 * PSVR2_SMALL_SIDE) < PSVR2_SMALL_SIDE ? 20 : 180;
-	}
-	REQUIRE(wait_for(
-	    [&] {
-		    src->keep_alive(src);
-		    psvr2_passthrough_push(pt, small.data(), small.size(), 5678);
-		    std::lock_guard<std::mutex> l(got.m);
-		    return got.f.exposure_ns == 5678;
-	    },
-	    2000));
-	CHECK(got.left == left);
-	CHECK(got.right == right);
 
 	// Off about 2 s after the last frame that wanted it, on again with the next.
 	REQUIRE(wait_for([] { return g_requests == 0; }, 4000));

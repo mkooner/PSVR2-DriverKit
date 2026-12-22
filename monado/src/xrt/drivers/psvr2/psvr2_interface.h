@@ -55,8 +55,7 @@ psvr2_get_slam_reset_count(struct xrt_device *xdev);
 /*!
  * A camera image pair from the headset's bottom cameras (camera mode 0x10, the pair Sony's driver shows as its
  * passthrough): @p bc4_pair is two BC4 images of 1024 (stride) x 1016 rows back to back (the transfer after its 256
- * byte header) or, while hands are tracked, the four-camera mode's two 640x640 pictures side by side (@p size
- * PSVR2_SMALL_PAIR_BYTES, psvr2_small_pair.h), @p size their bytes, @p exposure_mono_ns the exposure time on the host's monotonic clock. Called on
+ * byte header), @p size their bytes, @p exposure_mono_ns the exposure time on the host's monotonic clock. Called on
  * the USB thread: copy the data and return.
  *
  * @ingroup drv_psvr2
@@ -102,7 +101,7 @@ psvr2_request_bottom_camera_images(struct xrt_device *xdev, bool on);
 
 /*!
  * Ask for (or release) all four cameras (mode 0xa: the bottom and the top pair in turn, 640x640 each), for UmeTrack.
- * They come before the full-size bottom pair (psvr2_request_bottom_camera_images): the room is then drawn from these.
+ * While someone also holds the bottom pair (psvr2_request_bottom_camera_images: the room is shown) that one comes.
  *
  * @ingroup drv_psvr2
  */

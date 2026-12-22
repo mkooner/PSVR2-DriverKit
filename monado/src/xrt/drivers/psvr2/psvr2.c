@@ -774,21 +774,12 @@ psvr2_camera_time(struct psvr2_hmd *hmd,
 		c->stood[top] += good ? 0 : 1;
 		c->ages_ns[top] += good ? age : 0;
 		if (c->pairs[0] + c->pairs[1] >= 1200) {
-			// Dark corners: the whole round picture shrunk; as bright as the middle: cut out of its middle.
-			const uint8_t *px = transfer + 256;
-			uint32_t corner = 0, middle = 0;
-			for (int y = 0; y < 16; y++) {
-				for (int x = 0; x < 16; x++) {
-					corner += px[y * 1280 + x] + px[(639 - y) * 1280 + x];
-					middle += 2 * px[(312 + y) * 1280 + 312 + x];
-				}
-			}
 			const uint32_t n0 = c->pairs[0] - c->stood[0], n1 = c->pairs[1] - c->stood[1];
 			PSVR2_INFO(hmd,
 			           "Four cameras: %u bottom and %u top pairs; %u and %u without a usable time stamp; %.1f and %.1f "
-			           "ms from exposure to here; brightness %.1f in the corners, %.1f in the middle",
+			           "ms from exposure to here",
 			           c->pairs[0], c->pairs[1], c->stood[0], c->stood[1], n0 ? c->ages_ns[0] * 1e-6 / n0 : 0.0,
-			           n1 ? c->ages_ns[1] * 1e-6 / n1 : 0.0, corner / 512.0, middle / 512.0);
+			           n1 ? c->ages_ns[1] * 1e-6 / n1 : 0.0);
 			memset(c->pairs, 0, sizeof(c->pairs));
 			memset(c->stood, 0, sizeof(c->stood));
 			memset(c->ages_ns, 0, sizeof(c->ages_ns));
@@ -871,16 +862,15 @@ img_xfer_cb(struct libusb_transfer *xfer)
 			// Hand tracking takes it only once the IMU has set the clock offset (below).
 			exposure_ns = (hw2mono != 0 && imu_us_now != 0) ? us * 1000 + hw2mono : 0;
 			const bool top = !pair_10 && psvr2_small_is_top(xfer->buffer);
-			int64_t at_ns = us * 1000 + hw2mono; // for the pictures of the room
 			if (exposure_ns != 0) {
-				exposure_ns = at_ns = psvr2_camera_time(hmd, xfer->buffer, !pair_10, top, vts32, arrival_ns, exposure_ns);
+				exposure_ns = psvr2_camera_time(hmd, xfer->buffer, !pair_10, top, vts32, arrival_ns, exposure_ns);
 			}
 			const size_t size = (size_t)xfer->actual_length - 256;
-			if (!top && cb != NULL) {
-				cb(user, xfer->buffer + 256, size, at_ns);
+			if (pair_10 && cb != NULL) {
+				cb(user, xfer->buffer + 256, size, us * 1000 + hw2mono);
 			}
-			if (!top && pt != NULL) {
-				psvr2_passthrough_push(pt, xfer->buffer + 256, size, at_ns);
+			if (pair_10 && pt != NULL) {
+				psvr2_passthrough_push(pt, xfer->buffer + 256, size, us * 1000 + hw2mono);
 			}
 		}
 
@@ -2859,17 +2849,19 @@ psvr2_hmd_offer_hand_tracking_cameras(struct psvr2_hmd *hmd,
 void
 psvr2_hmd_offer_all_hand_tracking_cameras(struct psvr2_hmd *hmd,
                                           const struct t_camera_calibration cams[4],
-                                          const struct xrt_pose poses[4])
+                                          const struct xrt_pose poses[4],
+                                          const struct xrt_quat *straight)
 {
 	os_mutex_lock(&hmd->data_lock);
 	memcpy(hmd->ht_cams_all, cams, sizeof(hmd->ht_cams_all));
 	memcpy(hmd->ht_cam_poses_all, poses, sizeof(hmd->ht_cam_poses_all));
+	hmd->ht_straight = *straight;
 	hmd->ht_cams_all_valid = true;
 	struct xrt_device *ht = hmd->hand_tracker;
 	os_mutex_unlock(&hmd->data_lock);
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 	if (ht != NULL) {
-		psvr2_hand_tracking_set_all_cameras(ht, cams, poses);
+		psvr2_hand_tracking_set_all_cameras(ht, cams, poses, straight);
 	}
 #else
 	(void)ht;
@@ -2905,6 +2897,7 @@ psvr2_hmd_attach_hand_tracking(struct xrt_device *hmd_xdev, struct xrt_device *h
 	struct xrt_pose poses[2];
 	struct t_camera_calibration cams_all[4];
 	struct xrt_pose poses_all[4];
+	struct xrt_quat straight = XRT_QUAT_IDENTITY;
 	os_mutex_lock(&hmd->data_lock);
 	hmd->hand_tracker = hand_tracking;
 	bool have = hmd->ht_cams_valid;
@@ -2917,6 +2910,7 @@ psvr2_hmd_attach_hand_tracking(struct xrt_device *hmd_xdev, struct xrt_device *h
 	if (have_all) {
 		memcpy(cams_all, hmd->ht_cams_all, sizeof(cams_all));
 		memcpy(poses_all, hmd->ht_cam_poses_all, sizeof(poses_all));
+		straight = hmd->ht_straight;
 	}
 	os_mutex_unlock(&hmd->data_lock);
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
@@ -2924,11 +2918,12 @@ psvr2_hmd_attach_hand_tracking(struct xrt_device *hmd_xdev, struct xrt_device *h
 		psvr2_hand_tracking_set_cameras(hand_tracking, cams, poses);
 	}
 	if (have_all) {
-		psvr2_hand_tracking_set_all_cameras(hand_tracking, cams_all, poses_all);
+		psvr2_hand_tracking_set_all_cameras(hand_tracking, cams_all, poses_all, &straight);
 	}
 #else
 	(void)have;
 	(void)have_all;
+	(void)straight;
 #endif
 }
 
@@ -3314,8 +3309,8 @@ psvr2_set_camera_image_callback(struct xrt_device *xdev, psvr2_camera_image_cb c
 }
 
 /*!
- * The headset has one camera mode for everybody: all four cameras while hands are tracked, with the room shown too (it's
- * then drawn from that mode's bottom pictures), else the full-size bottom pair while the room is shown, else the default.
+ * The picture channel has one mode at a time: the room (passthrough, Room View) needs the full-size bottom pair while it's
+ * shown, else hand tracking gets all four cameras, else the default.
  */
 static void
 psvr2_count_camera_request(struct psvr2_hmd *hmd, uint32_t *count, bool on)
@@ -3327,9 +3322,9 @@ psvr2_count_camera_request(struct psvr2_hmd *hmd, uint32_t *count, bool on)
 		(*count)--;
 	}
 	const bool bottom = hmd->camera_image_requests > 0, all = hmd->camera_image_requests_all > 0;
-	const enum psvr2_camera_mode mode = all      ? PSVR2_CAMERA_MODE_10
-	                                    : bottom ? PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4
-	                                             : hmd->camera_mode_default;
+	const enum psvr2_camera_mode mode = bottom ? PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4
+	                                    : all  ? PSVR2_CAMERA_MODE_10
+	                                           : hmd->camera_mode_default;
 	const bool changed = mode != hmd->camera_mode;
 	hmd->camera_mode = mode;
 	os_mutex_unlock(&hmd->data_lock);
@@ -3337,8 +3332,9 @@ psvr2_count_camera_request(struct psvr2_hmd *hmd, uint32_t *count, bool on)
 		return;
 	}
 	PSVR2_INFO(hmd, "Camera mode 0x%x (%s)", (unsigned)mode,
-	           all      ? "all four cameras, for hand tracking"
-	           : bottom ? "the bottom camera pair at full size, asked for by a client"
+	           bottom && all ? "the bottom pair at full size: the room is shown; hands are followed with these two until it's hidden"
+	           : bottom      ? "the bottom camera pair at full size, asked for by a client"
+	           : all         ? "all four cameras, for hand tracking"
 	                         : "back to the default");
 	if (hmd->camera_enable) {
 		psvr2_set_camera_mode(hmd, mode);

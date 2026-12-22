@@ -293,6 +293,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 				psvr2/psvr2_ht_ut_core.cpp psvr2/psvr2_ht_ut_core.hpp
 				psvr2/psvr2_ht_ut_constants.h
 				psvr2/psvr2_ht_umetrack.cpp psvr2/psvr2_ht_umetrack.h
+				psvr2/psvr2_top_turn.c psvr2/psvr2_top_turn.h
 			)
 		# The hands' gesture code (header only) is shared with the SteamVR driver.
 		set_source_files_properties(

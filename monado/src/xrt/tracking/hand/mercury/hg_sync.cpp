@@ -1253,6 +1253,11 @@ callback_process_unsafe(HandTracking *hgt,
 	for (int v = 0; v < 2; v++) {
 		const struct xrt_frame *f = v == 0 ? left_frame : right_frame;
 		hgt->views[v].fine = fine_in_frame(f->data, f->size, f->stride, f->height, hgt->fine_width, hgt->fine_height);
+		hgt->views[v].fine_is_small = hgt->views[v].fine.data == nullptr;
+		if (hgt->views[v].fine_is_small) {
+			hgt->views[v].fine = fine_in_frame(f->data, f->size, f->stride, f->height, hgt->fine_small_width,
+			                                   hgt->fine_small_height);
+		}
 	}
 
 	hgt->debug_scribble =
@@ -2324,6 +2329,23 @@ t_hand_tracking_sync_mercury_set_fine_images(struct t_hand_tracking_sync *ht_syn
 	}
 	hgt->fine_width = width;
 	hgt->fine_height = height;
+}
+
+void
+t_hand_tracking_sync_mercury_set_fine_images_small(struct t_hand_tracking_sync *ht_sync,
+                                                   const struct t_camera_calibration cams[2],
+                                                   const struct xrt_quat turn[2],
+                                                   int width,
+                                                   int height)
+{
+	xrt::tracking::hand::mercury::HandTracking *hgt =
+	    &xrt::tracking::hand::mercury::HandTracking::fromC(ht_sync);
+	for (int v = 0; v < 2; v++) {
+		t_camera_model_params_from_t_camera_calibration(&cams[v], &hgt->views[v].fine_small_dist);
+		hgt->views[v].fine_small_turn = Eigen::Quaternionf(turn[v].w, turn[v].x, turn[v].y, turn[v].z);
+	}
+	hgt->fine_small_width = width;
+	hgt->fine_small_height = height;
 }
 
 extern "C" bool
