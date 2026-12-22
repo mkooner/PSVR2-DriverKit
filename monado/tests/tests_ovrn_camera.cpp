@@ -9,6 +9,7 @@
  * transfer and writes it as OVRN_CAMERA_TEST_PGM (default /tmp/ovrn_camera_test.pgm), to look at.
  */
 
+#include "psvr2/psvr2_camera_users.h"
 #include "ovrn_camera.hpp"
 #include "ovrn_settings.hpp"
 #include "ovrn_camera_fit.hpp"
@@ -21,6 +22,7 @@
 #include <climits>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <thread>
 
 #include <unistd.h>
@@ -71,6 +73,8 @@ struct FakeBackend : ovrn::Backend
 {
 	ovrn::CameraImageFn fn;
 	int starts = 0, stops = 0;
+	bool shown = true;
+	int shown_calls = 0;
 
 	bool start(std::string *) override { return true; }
 	void stop() override {}
@@ -95,6 +99,11 @@ struct FakeBackend : ovrn::Backend
 		fn = std::move(f);
 		starts++;
 		return true;
+	}
+	void cameraShown(bool s) override
+	{
+		shown = s;
+		shown_calls++;
 	}
 	void cameraStop() override
 	{
@@ -762,6 +771,121 @@ TEST_CASE("ovrn camera: streams while SteamVR's frame queue has a reader (Room V
 	CHECK(backend.stops == 1);
 	cam.readerCheck(false, 11 * s);
 	CHECK(backend.stops == 2);
+}
+
+namespace {
+
+//! SteamVR and the headset as they are in a session: tracked, the dashboard closed, Room View off.
+ovrn::CameraShown::In
+quiet()
+{
+	ovrn::CameraShown::In in;
+	in.head_tracked = true;
+	in.window = in.dashboard = in.bounds = in.walls = false;
+	return in;
+}
+
+//! The headset's camera mode with this camera, as ovrn_backend_monado.cpp and psvr2.c have it.
+psvr2_camera_mode
+mode(const FakeBackend &b, bool hands)
+{
+	psvr2_camera_want w[PSVR2_CAMERA_USERS] = {};
+	w[PSVR2_CAMERA_HANDS] = hands ? PSVR2_CAMERA_WANT_ALL : PSVR2_CAMERA_WANT_NONE;
+	w[PSVR2_CAMERA_STEAMVR] = b.starts == b.stops ? PSVR2_CAMERA_WANT_NONE
+	                          : b.shown           ? PSVR2_CAMERA_WANT_BOTTOM
+	                                              : PSVR2_CAMERA_WANT_BOTTOM_IF_FREE;
+	return psvr2_camera_pick(w, PSVR2_CAMERA_MODE_OFF);
+}
+
+constexpr psvr2_camera_mode kPassthrough = PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4, kFour = PSVR2_CAMERA_MODE_10;
+
+} // namespace
+
+TEST_CASE("ovrn camera: with both controllers on, SteamVR has the cameras all session, whatever it shows")
+{
+	FakeBackend b;
+	ovrn::Camera cam(&b, info());
+	int64_t t = 1000000000;
+	cam.readerCheck(true, t);
+	for (int i = 0; i < 400; i++, t += 50000000) {
+		cam.constructRoomView(true, i % 80 < 20);
+		cam.setRoomViewShown(i % 60 < 30);
+		cam.shareWithHands(false, quiet(), t);
+		REQUIRE(mode(b, false) == kPassthrough);
+	}
+	CHECK(b.shown_calls == 0); // the headset is never told anything new
+	CHECK(b.starts == 1);
+	CHECK(b.stops == 0);
+	cam.shutdown();
+}
+
+TEST_CASE("ovrn camera: hands get all four cameras until SteamVR shows them, then passthrough at once")
+{
+	FakeBackend b;
+	ovrn::Camera cam(&b, info());
+	const int64_t ms = 1000000;
+	int64_t t = 1000 * ms;
+	ovrn::CameraShown::In in = quiet();
+	const auto run = [&](int64_t for_ms, bool hands = true) {
+		for (int64_t end = t + for_ms * ms; t < end; t += 10 * ms) {
+			cam.shareWithHands(hands, in, t);
+		}
+		return mode(b, hands);
+	};
+	cam.readerCheck(true, t);
+	CHECK(run(10000) == kPassthrough); // SteamVR's Room View setting isn't known yet
+	cam.constructRoomView(true, false);
+	CHECK(run(2500) == kFour);
+
+	// Each way SteamVR shows the cameras: the passthrough mode in the very next frame, the hands' 2 s after.
+	const auto shows = [&](const char *what, const std::function<void(bool)> &set) {
+		INFO(what);
+		set(true);
+		CHECK(run(10) == kPassthrough);
+		CHECK(run(60000) == kPassthrough);
+		set(false);
+		CHECK(run(1500) == kPassthrough);
+		CHECK(run(1000) == kFour);
+	};
+	vr::IVRCameraComponent *c = &cam;
+	shows("Room View in the dashboard", [&](bool on) { cam.constructRoomView(true, on); });
+	shows("Room View over a game", [&](bool on) { cam.setRoomViewShown(on); });
+	shows("the headset's button", [&](bool) { cam.roomViewButton(); });
+	shows("a game with the camera", [&](bool on) { on ? (void)c->StartVideoStream() : c->StopVideoStream(); });
+	shows("room setup", [&](bool on) { in.room_setup = on; });
+	shows("the headset not tracked", [&](bool on) { in.head_tracked = !on; });
+	shows("the dashboard's camera window", [&](bool on) { in.window = in.dashboard = on; });
+	shows("the playspace's walls", [&](bool on) { in.bounds = in.walls = on; });
+
+	// Only one half of the last two: nothing to see. SteamVR's camera switched off: neither.
+	in.window = in.walls = true;
+	CHECK(run(3000) == kFour);
+	in.dashboard = in.bounds = true;
+	in.camera_on = false;
+	CHECK(run(3000) == kFour);
+	in = quiet();
+
+	// Controllers on: SteamVR's again at once. Off: the hands'.
+	CHECK(run(10, false) == kPassthrough);
+	CHECK(run(5000, false) == kPassthrough);
+	CHECK(run(10) == kFour);
+
+	// Room View opened and closed over and over: never back to the hands in between.
+	for (int i = 0; i < 50; i++) {
+		cam.constructRoomView(true, i % 2 == 0);
+		CHECK(run(300) == kPassthrough);
+	}
+	CHECK(b.starts == 1); // SteamVR's camera itself never stopped
+	CHECK(b.stops == 0);
+	cam.shutdown();
+}
+
+TEST_CASE("ovrn camera: whether the playspace handed to SteamVR has walls")
+{
+	CHECK(ovrn::playspace_has_walls("")); // SteamVR's own, not known
+	CHECK_FALSE(ovrn::playspace_has_walls("{\"universes\":[{\"play_area\":[2,2]}]}"));
+	CHECK_FALSE(ovrn::playspace_has_walls("{\"collision_bounds\": [ ]}"));
+	CHECK(ovrn::playspace_has_walls("{\"collision_bounds\":[[[0,0,0]]]}"));
 }
 
 TEST_CASE("ovrn camera: no picture while Room View is hidden, every one while it's shown, 15 a second in room setup")

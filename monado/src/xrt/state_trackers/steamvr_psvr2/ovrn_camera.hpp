@@ -28,6 +28,7 @@
 
 #include "ovrn_ring_log.hpp"
 #include "ovrn_backend.hpp"
+#include "ovrn_camera_shown.hpp"
 #include "ovrn_log.hpp"
 #include "ovrn_room_mesh.hpp"
 #include "ovrn_steamvr_internal.hpp"
@@ -637,6 +638,9 @@ public:
 		if (!on || comp_recolor_chroma_request == nullptr || comp_recolor_chroma_get == nullptr) {
 			return;
 		}
+		if (m_lent) {
+			return; // nobody sees it, and asking for colour keeps the cameras from the hands
+		}
 		comp_recolor_chroma_request();
 		m_recolorPictures++;
 		// The compositor's chroma is at full size (half the cameras' pixels each way, both cameras: 2 x 1016 x 1016
@@ -1155,6 +1159,30 @@ public:
 		m_quietFromNs = now + kQuietNs;
 	}
 
+	/*!
+	 * Lets hand tracking have the cameras while SteamVR doesn't show them (RunFrame thread, every frame). @p hands: hand
+	 * tracking is on; without it the cameras are SteamVR's all session. @p in: what the camera doesn't know itself.
+	 */
+	void
+	shareWithHands(bool hands, CameraShown::In in, int64_t now)
+	{
+		in.setting_known = m_construct != Construct::Unknown;
+		in.setting = m_construct == Construct::On;
+		in.room_view = m_wantFull;
+		in.room_view_3d = m_roomMesh.running3d();
+		in.stream = m_streamRequested;
+		in.room_setup = in.room_setup || m_roomSetupUntilNs != 0;
+		in.sending = m_draining;
+		const bool shown = m_shown.update(in, now) || !hands;
+		if (shown == !m_lent) {
+			return;
+		}
+		m_lent = !shown;
+		m_backend->cameraShown(shown);
+		log("ovrn: the cameras are %s (%s)\n", shown ? "SteamVR's" : "hand tracking's",
+		    hands ? m_shown.why : "hand tracking is off");
+	}
+
 	//! Once per RunFrame: a pause that is over, room setup that never reported its end, the last pictures' end.
 	void
 	frame(int64_t now)
@@ -1597,7 +1625,7 @@ private:
 	vr::PropertyContainerHandle_t m_queueHandle = vr::k_ulInvalidPropertyContainer;
 
 	std::mutex m_controlMutex; //!< start / stop, from SteamVR's calls and the queue watcher
-	bool m_streamRequested = false;
+	std::atomic<bool> m_streamRequested{false}; //!< written with m_controlMutex held
 	bool m_readerActive = false;
 	bool m_shutDown = false; //!< m_controlMutex: shutdown() ran
 	int64_t m_lastReaderNs = 0;
@@ -1626,6 +1654,8 @@ private:
 	int64_t m_roomSetupUntilNs = 0;      //!< (RunFrame thread) room setup running until then; 0 = not
 	int64_t m_pauseUntilNs = 0;          //!< (RunFrame thread) pauseUploads until then; 0 = not
 	RingLog m_ringLog;                   //!< (RunFrame thread)
+	CameraShown m_shown;                 //!< (RunFrame thread) shareWithHands
+	std::atomic<bool> m_lent{false};     //!< hand tracking may have the cameras
 	bool m_draining = false;             //!< (RunFrame thread) Room View is closed, pictures until the buffer wraps
 	bool m_protect = true;               //!< (RunFrame thread) unless this SteamVR is known not to abort
 	bool m_restarts = false;             //!< (RunFrame thread) from here down to m_quietFromNs: restartCheck

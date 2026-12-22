@@ -865,6 +865,12 @@ public:
 #endif
 	}
 
+	bool
+	handTrackingOn() override
+	{
+		return m_handTrackingOn;
+	}
+
 	//! The hand tracking device for a hand (optical hand tracking from the headset's cameras), or NULL.
 	struct xrt_device *
 	handTracker(Hand hand) const
@@ -1297,7 +1303,9 @@ public:
 			m_cameraFn = std::move(fn);
 		}
 		psvr2_set_camera_image_callback(m_head, &MonadoBackend::cameraImage, this);
-		psvr2_camera_want(m_head, PSVR2_CAMERA_STEAMVR, PSVR2_CAMERA_WANT_BOTTOM);
+		std::lock_guard<std::mutex> lock(m_cameraWantMutex);
+		m_cameraStarted = true;
+		wantCamera();
 		return true;
 	}
 
@@ -1307,10 +1315,35 @@ public:
 		if (m_head == NULL || m_head->name != XRT_DEVICE_PSVR2) {
 			return;
 		}
-		psvr2_camera_want(m_head, PSVR2_CAMERA_STEAMVR, PSVR2_CAMERA_WANT_NONE);
+		{
+			std::lock_guard<std::mutex> lock(m_cameraWantMutex);
+			m_cameraStarted = false;
+			wantCamera();
+		}
 		psvr2_set_camera_image_callback(m_head, NULL, NULL);
 		std::lock_guard<std::mutex> lock(m_cameraMutex);
 		m_cameraFn = nullptr;
+	}
+
+	void
+	cameraShown(bool shown) override
+	{
+		if (m_head == NULL || m_head->name != XRT_DEVICE_PSVR2) {
+			return;
+		}
+		std::lock_guard<std::mutex> lock(m_cameraWantMutex);
+		m_cameraShown = shown;
+		wantCamera();
+	}
+
+	//! SteamVR's word to the headset's cameras (m_cameraWantMutex held): the camera watcher and RunFrame both change it.
+	void
+	wantCamera()
+	{
+		psvr2_camera_want(m_head, PSVR2_CAMERA_STEAMVR,
+		                  !m_cameraStarted ? PSVR2_CAMERA_WANT_NONE
+		                  : m_cameraShown  ? PSVR2_CAMERA_WANT_BOTTOM
+		                                   : PSVR2_CAMERA_WANT_BOTTOM_IF_FREE);
 	}
 #endif
 
@@ -1820,6 +1853,9 @@ private:
 	std::unique_ptr<RoomRecognition> m_recog;
 #endif
 	CameraImageFn m_cameraFn;
+	std::mutex m_cameraWantMutex;
+	bool m_cameraStarted = false; //!< m_cameraWantMutex
+	bool m_cameraShown = true;    //!< m_cameraWantMutex
 
 	int m_promptPulses = 0;
 	int64_t m_promptNextNs = 0;

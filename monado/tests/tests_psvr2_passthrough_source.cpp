@@ -206,4 +206,12 @@ TEST_CASE("Camera users: nobody can take away what another wants")
 		w[PSVR2_CAMERA_HANDS] = i % 2 ? PSVR2_CAMERA_WANT_ALL : PSVR2_CAMERA_WANT_NONE;
 		CHECK(pick() == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4);
 	}
+	// SteamVR reads the camera without showing it: all four for the hands, the bottom pair as ever without them.
+	w[PSVR2_CAMERA_STEAMVR] = PSVR2_CAMERA_WANT_BOTTOM_IF_FREE;
+	w[PSVR2_CAMERA_HANDS] = PSVR2_CAMERA_WANT_ALL;
+	CHECK(pick() == PSVR2_CAMERA_MODE_10);
+	w[PSVR2_CAMERA_HANDS] = PSVR2_CAMERA_WANT_NONE;
+	CHECK(pick() == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4);
+	w[PSVR2_CAMERA_HANDS] = PSVR2_CAMERA_WANT_BOTTOM;
+	CHECK(pick() == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4);
 }

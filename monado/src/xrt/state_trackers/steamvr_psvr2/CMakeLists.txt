@@ -10,6 +10,7 @@ add_library(
 	ovrn_bluetooth.hpp
 	ovrn_camera.hpp
 	ovrn_camera_fit.hpp
+	ovrn_camera_shown.hpp
 	ovrn_controller.hpp
 	ovrn_device.hpp
 	ovrn_direct_mode.hpp

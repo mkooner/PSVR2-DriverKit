@@ -356,6 +356,7 @@ public:
 				}
 			}
 		}
+		shareCameras(now);
 		for (auto &c : m_controllers) {
 			c->hapticLog(now_ns());
 		}
@@ -840,7 +841,37 @@ private:
 		const bool camera = vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, vr::k_pch_Camera_EnableCamera_Bool, &err);
 		m_hmd->directCamera(err != vr::VRSettingsError_None || camera);
 		m_hmd->constructRoomView(known, on);
+		// Its other views of the cameras. An answer SteamVR doesn't give counts as on (CameraShown).
+		m_cameraViews.camera_on = err != vr::VRSettingsError_None || camera;
+		err = vr::VRSettingsError_None;
+		const bool window =
+		    vr::VRSettings()->GetBool(vr::k_pch_Camera_Section, vr::k_pch_Camera_ShowOnController_Bool, &err);
+		m_cameraViews.window = err != vr::VRSettingsError_None || window;
+		err = vr::VRSettingsError_None;
+		const bool bounds = vr::VRSettings()->GetBool(vr::k_pch_Camera_Section,
+		                                              vr::k_pch_Camera_EnableCameraForCollisionBounds_Bool, &err);
+		m_cameraViews.bounds = err != vr::VRSettingsError_None || bounds;
 	}
+
+	//! After SteamVR's events (RunFrame thread): who has the cameras, SteamVR or hand tracking.
+	void
+	shareCameras(int64_t now)
+	{
+		if (!m_hmd) {
+			return;
+		}
+		const uint64_t version = m_backend->chaperoneVersion();
+		if (!m_wallsKnown || version != m_wallsVersion) {
+			m_wallsKnown = true;
+			m_wallsVersion = version;
+			m_cameraViews.walls = playspace_has_walls(m_backend->chaperoneJson());
+		}
+		m_hmd->shareCameras(m_cameraViews, now);
+	}
+
+	CameraShown::In m_cameraViews;
+	bool m_wallsKnown = false;
+	uint64_t m_wallsVersion = 0;
 
 	int64_t m_constructNextNs = 0;
 	std::string m_constructLogged;
