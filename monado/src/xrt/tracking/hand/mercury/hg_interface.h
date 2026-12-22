@@ -52,6 +52,22 @@ t_hand_tracking_sync_mercury_set_fine_images(struct t_hand_tracking_sync *ht_syn
                                              int width,
                                              int height);
 
+//! What Mercury does about one hand in the coming frames (t_hand_tracking_sync_mercury_set_follow).
+struct t_hand_follow
+{
+	bool search;               //!< look for it, and track it as usual once found
+	uint32_t views;            //!< else, bit v: MediaPipe's gestures in view v, at the points below
+	bool placed;               //!< the points below are set: the detector doesn't take that hand for the other one
+	struct xrt_vec3 points[21]; //!< MediaPipe's order, in the first camera's space (OpenXR axes, m)
+};
+
+/*!
+ * Another tracker follows the hands: Mercury only searches for the ones it is asked to and reads the gestures of the
+ * others where they are, without a detector, keypoint model or 3D fit for them. @p follow NULL: everything itself again.
+ */
+void
+t_hand_tracking_sync_mercury_set_follow(struct t_hand_tracking_sync *ht_sync, const struct t_hand_follow follow[2]);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

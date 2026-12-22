@@ -89,6 +89,10 @@ struct psvr2_ht_ut_hand_out {
 struct psvr2_ht_ut *
 psvr2_ht_ut_create(const char *models_dir, int intra_op, int log_level);
 
+//! True when @p models_dir holds all eight models (nothing is loaded).
+bool
+psvr2_ht_ut_models_present(const char *models_dir);
+
 void
 psvr2_ht_ut_destroy(struct psvr2_ht_ut *ut);
 
