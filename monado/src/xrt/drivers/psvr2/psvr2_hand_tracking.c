@@ -621,6 +621,14 @@ struct psvr2_hand_tracking
 	bool top_failed;                  //!< worker thread: Mercury didn't start for the top pair
 	struct ut_lens ut_look_lens[4];   //!< UmeTrack's thread: [2..3] the top pictures', as far as measured
 	bool ut_swapped;                  //!< UmeTrack's thread: top_swapped
+	/*
+	 * Mode 0xa's pictures reach 57 degrees down in front and 35 at the sides, the full-size bottom pair all the way down: it's
+	 * asked for while a hand is where only that sees it (ut_choose_pictures). ut_wide is under cam_lock, the rest UmeTrack's thread's.
+	 */
+	bool ut_wide;
+	int64_t ut_switched_ns, ut_inside_ns;
+	int64_t ut_wait_ns;               //!< how long a missing hand is looked for in one kind of picture, 0: just gone
+	bool ut_switch_seen;              //!< the first pictures after the switch have come
 	int ut_turn;                      //!< worker thread: the pair to search next
 	int64_t ut_searched_ns;           //!< worker thread: the last picture searched
 	int64_t ut_confirmed_ns[2];       //!< MediaPipe last saw this hand where UmeTrack has it, under ut_lock
@@ -1295,7 +1303,10 @@ ut_give_up(struct psvr2_hand_tracking *h)
 	os_thread_helper_unlock(&h->worker);
 	if (active) {
 		psvr2_request_all_camera_images(h->head, false);
-		psvr2_request_bottom_camera_images(h->head, true);
+		if (!h->ut_wide) {
+			psvr2_request_bottom_camera_images(h->head, true);
+		}
+		h->ut_wide = false; // Mercury's now
 	}
 	os_mutex_unlock(&h->cam_lock);
 }
@@ -1345,7 +1356,9 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 	struct psvr2_ht_ut_hand_out out[2];
 	for (int hd = 0; hd < 2; hd++) {
 		struct ut_hand *u = &h->ut_hand[hd];
-		u->tracked = u->tracked && ts - u->ns <= 100 * U_TIME_1MS_IN_NS;
+		// After a switch of pictures the hand is looked for where it was, even if they took a moment to come.
+		const bool switched = ts - h->ut_switched_ns < 500 * U_TIME_1MS_IN_NS;
+		u->tracked = u->tracked && ts - u->ns <= (switched ? 300 : 100) * U_TIME_1MS_IN_NS;
 	}
 	// Where the detector sees hands. Which hand is there is for UmeTrack to say: with crossed arms the detector mixes them up.
 	float seen_by[2][2][21][3];
@@ -1460,6 +1473,107 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 	s->four += n_pairs == 2;
 }
 
+//! Whether one of the cameras @p from .. @p to - 1 has a hand's points (room, mm) @p margin pixels or more inside its picture.
+static bool
+ut_inside(const struct ut_lens *lenses, int from, int to, const struct xrt_pose *head, const float lm[21][3], float margin)
+{
+	for (int c = from; c < to; c++) {
+		struct xrt_pose at, inv;
+		math_pose_transform(head, &lenses[c].pose, &at);
+		math_pose_invert(&at, &inv);
+		int in = 0;
+		for (int i = 0; i < 21; i++) {
+			const struct xrt_vec3 p = {lm[i][0] / 1000.0f, lm[i][1] / 1000.0f, lm[i][2] / 1000.0f};
+			struct xrt_vec3 d;
+			float u, v;
+			math_pose_transform_point(&inv, &p, &d);
+			in += ut_project(&lenses[c], d.x, -d.y, -d.z, &u, &v) && u >= margin && v >= margin &&
+			      u <= lenses[c].side - 1 - margin && v <= lenses[c].side - 1 - margin;
+		}
+		if (in >= 19) { // what UmeTrack needs
+			return true;
+		}
+	}
+	return false;
+}
+
+/*!
+ * All four cameras, or the bottom two at full size (UmeTrack's thread, after each moment)? Four, unless a hand is where only
+ * the full-size pair sees it; back once every hand has been well inside the four for a while. A hand nobody has seen for a
+ * second is looked for in both in turn.
+ */
+static void
+ut_choose_pictures(struct psvr2_hand_tracking *h, bool full, int64_t ts)
+{
+	struct xrt_pose head;
+	if (!h->ut_switch_seen && h->ut_switched_ns != 0 && ts > h->ut_switched_ns && full == h->ut_wide) {
+		h->ut_switch_seen = true;
+		HT_INFO(h, "Hands: the first %s pictures %.0f ms after asking for them", full ? "full-size" : "four-camera",
+		        (ts - h->ut_switched_ns) / 1e6);
+	}
+	// The room is shown (full-size pictures not asked for here): nothing to choose.
+	if (full != h->ut_wide || !ut_head_at(h, ts, &head)) {
+		return;
+	}
+	struct ut_lens four[4];
+	memcpy(four, h->ut_lens[0], sizeof(four));
+	four[2] = h->ut_look_lens[2];
+	four[3] = h->ut_look_lens[3];
+	four[2].unknown = four[2].unknown || !four[2].pinhole; // not measured yet
+	four[3].unknown = four[3].unknown || !four[3].pinhole;
+	int missing = 0;
+	bool only_full = false, only_four = false, all_inside = true;
+	for (int hd = 0; hd < 2; hd++) {
+		const struct ut_hand *u = &h->ut_hand[hd];
+		if (u->ns == 0 || ts - u->ns > U_TIME_1S_IN_NS) {
+			missing++;
+			continue;
+		}
+		const bool in_full = ut_inside(h->ut_lens[1], 0, 2, &head, u->lm, 10.0f);
+		const bool in_four = ut_inside(four, 0, 4, &head, u->lm, full ? 50.0f : 12.0f);
+		only_full = only_full || (in_full && !in_four);
+		only_four = only_four || (!in_full && in_four);
+		all_inside = all_inside && in_four;
+	}
+	h->ut_inside_ns = !all_inside || missing > 0 ? ts : h->ut_inside_ns;
+	const int64_t since = ts - h->ut_switched_ns;
+	bool wide = full;
+	if (missing == 0) {
+		h->ut_wait_ns = 0;
+	}
+	if (missing == 2) {
+		wide = since > 2 * (int64_t)U_TIME_1S_IN_NS ? !full : full;
+	} else if (only_four) {
+		wide = false;
+	} else if (only_full) {
+		wide = true;
+	} else if (missing == 1) {
+		// Every switch holds the other hand for a moment: less and less often, up to every 16 s.
+		const int64_t wait = h->ut_wait_ns != 0 ? h->ut_wait_ns : U_TIME_1S_IN_NS;
+		if (since > wait) {
+			wide = !full;
+			h->ut_wait_ns = wait < 16 * (int64_t)U_TIME_1S_IN_NS ? wait * 2 : wait;
+		}
+	} else if (full) {
+		wide = ts - h->ut_inside_ns < 700 * U_TIME_1MS_IN_NS;
+	}
+	if (wide == full || since < 300 * U_TIME_1MS_IN_NS) {
+		return;
+	}
+	os_mutex_lock(&h->cam_lock);
+	os_thread_helper_lock(&h->worker);
+	const bool on = h->active && h->ut_enabled;
+	os_thread_helper_unlock(&h->worker);
+	if (on) {
+		h->ut_wide = wide;
+		h->ut_switched_ns = os_monotonic_get_ns();
+		h->ut_switch_seen = false;
+		h->ut_inside_ns = ts;
+		psvr2_request_bottom_camera_images(h->head, wide);
+	}
+	os_mutex_unlock(&h->cam_lock);
+}
+
 static void *
 ut_thread_run(void *ptr)
 {
@@ -1508,6 +1622,7 @@ ut_thread_run(void *ptr)
 			os_thread_helper_unlock(&h->turn_thread);
 		}
 		ut_look(h, top ? 2 : 1);
+		ut_choose_pictures(h, h->ut_now[0].side == CAM_W, h->ut_now[0].ns);
 		ut_report(h, os_monotonic_get_ns());
 		os_thread_helper_lock(&h->ut_thread);
 	}
@@ -2761,6 +2876,10 @@ psvr2_hand_tracking_set_active(struct xrt_device *xdev, bool active)
 		return;
 	}
 	if (h->ut_enabled) {
+		if (!active && h->ut_wide) {
+			h->ut_wide = false;
+			psvr2_request_bottom_camera_images(h->head, false);
+		}
 		psvr2_request_all_camera_images(h->head, active);
 	} else {
 		psvr2_request_bottom_camera_images(h->head, active);
