@@ -41,7 +41,11 @@
 
 #include <cmath>
 #include <cstring>
+#include <algorithm>
 #include <memory>
+#include <thread>
+#include <utility>
+#include <vector>
 #include <new>
 #include <string>
 
@@ -65,6 +69,8 @@ enum Stage {
 
 //! Minimum visible seed landmarks for a view to be eligible (UmeTrack's min_required_vis_landmarks).
 constexpr int k_min_vis = 19;
+//! Pictures of a hand in two cameras that its size is learned from (the median).
+constexpr int k_scale_samples = 90;
 //! Hard cap on views per hand (UmeTrack's MAX_VIEW_NUM; multi-view fusion asserts exactly 2).
 constexpr int k_max_view = 2;
 //! Crop edge in pixels (the network's input).
@@ -162,6 +168,12 @@ view_camera(const psvr2_ht_ut_view &v)
 	c.fy = v.fy;
 	c.cx = v.cx;
 	c.cy = v.cy;
+	c.project = v.project;
+	c.lens = v.lens;
+	if (v.w > 0) {
+		c.width = v.w;
+		c.height = v.h;
+	}
 	memcpy(c.c2w.m, v.c2w, sizeof(c.c2w.m));
 	return c;
 }
@@ -207,10 +219,10 @@ struct psvr2_ht_ut {
 	HandState hand[2];
 
 	// Scratch (one hand at a time; process runs the two hands sequentially, reusing these).
-	float crop_img[k_max_view][k_crop * k_crop];   //!< warped views, [0,1]
-	float backbone_out[k_max_view][72 * 6 * 6];    //!< per-view img features
-	float crop_K[k_max_view][3 * 3];               //!< crop intrinsics
-	float crop_ws[k_max_view][4 * 4];              //!< crop world_to_eye (metres)
+	float crop_img[2 * k_max_view][k_crop * k_crop];   //!< warped views, [0,1]
+	float backbone_out[2 * k_max_view][72 * 6 * 6];    //!< per-view img features
+	float crop_K[2 * k_max_view][3 * 3];               //!< crop intrinsics
+	float crop_ws[2 * k_max_view][4 * 4];              //!< crop world_to_eye (metres)
 	float fused[72 * 6 * 6];                       //!< fusion output
 	float mem_out[18 * 6 * 6];                     //!< temporal_step memory output
 	float fused2[72 * 6 * 6];                      //!< temporal_step fused output
@@ -222,7 +234,53 @@ struct psvr2_ht_ut {
 	float landmarks[21 * 3];
 	float skel_in_axes[22 * 3];
 	float skel_in_rest[22 * 3];
+	float temporal_unused[21];
+	float scale = K_UT_SCALE; //!< of the skeleton in use, over the generic hand
+	bool scale_learned = false;
+	std::vector<float> scale_samples;
 };
+
+//! The skeleton at ut->scale: its encoding for the regressor.
+static void
+encode_skeleton(struct psvr2_ht_ut *ut)
+{
+	memcpy(ut->skel_in_axes, k_ut_skel_axes, sizeof(ut->skel_in_axes));
+	for (int i = 0; i < 22 * 3; i++) {
+		ut->skel_in_rest[i] = k_ut_skel_rest[i] * (ut->scale / K_UT_SCALE);
+	}
+	TensorIn ins[2] = {
+	    {"joint_rotation_axes", ut->skel_in_axes, {1, 22, 3}, 3, 22 * 3},
+	    {"joint_rest_positions", ut->skel_in_rest, {1, 22, 3}, 3, 22 * 3},
+	};
+	TensorOut outs[1] = {{"skel_features", ut->skel_features, 4 * 6 * 6}};
+	run_stage(*ut->stage[STAGE_SKELETON], ins, 2, outs, 1);
+}
+
+/*!
+ * The hand's size from one picture pair (regressor_u, which needs both), as the reference learns it before tracking with
+ * a skeleton: here while tracking, until there are enough, then once for both hands.
+ */
+static void
+learn_scale(struct psvr2_ht_ut *ut)
+{
+	float angles[22], wrist[21], scale = 0.0f;
+	TensorIn ins[1] = {{"img_features", ut->fused2, {1, 72, 6, 6}, 4, 72 * 6 * 6}};
+	TensorOut outs[4] = {
+	    {"joint_angles", angles, 22}, {"wrist_pts_raw", wrist, 21}, {"skel_scale", &scale, 1}, {"unc_sigmas", ut->temporal_unused, 21}};
+	run_stage(*ut->stage[STAGE_REGRESSOR_U], ins, 1, outs, 4);
+	if (!(scale > 0.7f && scale < 1.4f)) {
+		return;
+	}
+	ut->scale_samples.push_back(scale);
+	if ((int)ut->scale_samples.size() < k_scale_samples) {
+		return;
+	}
+	std::nth_element(ut->scale_samples.begin(), ut->scale_samples.begin() + k_scale_samples / 2, ut->scale_samples.end());
+	ut->scale = ut->scale_samples[k_scale_samples / 2];
+	ut->scale_learned = true;
+	encode_skeleton(ut);
+	U_LOG_I("UmeTrack: the hands are %.3f of the generic hand's size (from %d picture pairs)", ut->scale, k_scale_samples);
+}
 
 struct psvr2_ht_ut *
 psvr2_ht_ut_create(const char *models_dir, int intra_op, int log_level)
@@ -253,18 +311,8 @@ psvr2_ht_ut_create(const char *models_dir, int intra_op, int log_level)
 		return NULL;
 	}
 
-	// The skeleton prior is static (generic hand model, both hands): run its encoder once.
-	memcpy(ut->skel_in_axes, k_ut_skel_axes, sizeof(ut->skel_in_axes));
-	memcpy(ut->skel_in_rest, k_ut_skel_rest, sizeof(ut->skel_in_rest));
-	{
-		OnnxWrapper &wrap = *ut->stage[STAGE_SKELETON];
-		TensorIn ins[2] = {
-		    {"joint_rotation_axes", ut->skel_in_axes, {1, 22, 3}, 3, 22 * 3},
-		    {"joint_rest_positions", ut->skel_in_rest, {1, 22, 3}, 3, 22 * 3},
-		};
-		TensorOut outs[1] = {{"skel_features", ut->skel_features, 4 * 6 * 6}};
-		run_stage(wrap, ins, 2, outs, 1);
-	}
+	// The skeleton (one for both hands), at the built-in size until the hands' own is learned.
+	encode_skeleton(ut);
 
 	memset(ut->hand, 0, sizeof(ut->hand));
 	for (int i = 0; i < 2; i++) {
@@ -282,6 +330,32 @@ psvr2_ht_ut_destroy(struct psvr2_ht_ut *ut)
 }
 
 void
+psvr2_ht_ut_which(struct psvr2_ht_ut *ut,
+                  const struct psvr2_ht_ut_view *views,
+                  int n_views,
+                  const float seed[21][3],
+                  struct psvr2_ht_ut_hand_out out[2])
+{
+	const HandState left = ut->hand[0], right = ut->hand[1];
+	struct psvr2_ht_ut_hand_in in[2];
+	for (int h = 0; h < 2; h++) {
+		psvr2_ht_ut_reset_hand(ut, h);
+		in[h].is_right = h == 1;
+		in[h].has_seed = true;
+		memcpy(in[h].seed, seed, sizeof(in[h].seed));
+	}
+	psvr2_ht_ut_process(ut, views, n_views, in, 2, out);
+	ut->hand[0] = left;
+	ut->hand[1] = right;
+}
+
+float
+psvr2_ht_ut_scale(const struct psvr2_ht_ut *ut)
+{
+	return ut != NULL && ut->scale_learned ? ut->scale : 0.0f;
+}
+
+void
 psvr2_ht_ut_reset_hand(struct psvr2_ht_ut *ut, int hand_idx)
 {
 	if (ut == NULL || hand_idx < 0 || hand_idx > 1) {
@@ -293,43 +367,56 @@ psvr2_ht_ut_reset_hand(struct psvr2_ht_ut *ut, int hand_idx)
 }
 
 /*!
+ * The picture network on the first @p n crops, of both hands: nearly all of the time is here (9 ms each on one core).
+ * One thread a crop: 4 crops together took 13 ms with onnxruntime's own 4 threads sharing each.
+ */
+static void
+run_backbone(struct psvr2_ht_ut *ut, int n)
+{
+	const auto one = [ut](int i) {
+		TensorIn ins[1] = {{"images", &ut->crop_img[i][0], {1, 1, k_crop, k_crop}, 4, (size_t)k_crop * k_crop}};
+		TensorOut outs[1] = {{"img_features", &ut->backbone_out[i][0], 72 * 6 * 6}};
+		run_stage(*ut->stage[STAGE_BACKBONE], ins, 1, outs, 1);
+	};
+	std::thread others[2 * k_max_view];
+	for (int i = 1; i < n; i++) {
+		others[i] = std::thread(one, i);
+	}
+	one(0);
+	for (int i = 1; i < n; i++) {
+		others[i].join();
+	}
+}
+
+/*!
  * The neural chain for one hand from ALREADY-GENERATED crops (ut->crop_img / crop_K / crop_ws,
  * n_eligible of them) through to the reported landmarks, including the per-hand temporal-memory
  * update. Shared by psvr2_ht_ut_process (after its view selection + crop generation) and the
  * diagnostic psvr2_ht_ut_process_crops entry point, so the chain logic is exercised identically.
  */
 static void
-run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int n_eligible,
+run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int first, int n_eligible,
                struct psvr2_ht_ut_hand_out *o)
 {
 	HandState &st = ut->hand[h];
 	// The first selected view's world_to_eye (metres) is the reference for FTL + wrist recovery.
-	const Mat4 cur_ext = load_mat4_from(ut->crop_ws[0]);
-
-	// -- 3. Backbone: batch = n_eligible views.
-	{
-		OnnxWrapper &wrap = *ut->stage[STAGE_BACKBONE];
-		TensorIn ins[1] = {{"images", &ut->crop_img[0][0], {(int64_t)n_eligible, 1, k_crop, k_crop}, 4,
-		                     (size_t)n_eligible * k_crop * k_crop}};
-		TensorOut outs[1] = {{"img_features", &ut->backbone_out[0][0], (size_t)n_eligible * 72 * 6 * 6}};
-		run_stage(wrap, ins, 1, outs, 1);
-	}
+	const Mat4 cur_ext = load_mat4_from(ut->crop_ws[first]);
 
 	// -- 4. Fusion: multiv (static batch 1, two views) or singlev (one view).
 	{
 		OnnxWrapper &wrap = *ut->stage[n_eligible == 2 ? STAGE_FUSION_MULTIV : STAGE_FUSION_SINGLEV];
 		if (n_eligible == 2) {
 			TensorIn ins[3] = {
-			    {"img_features", &ut->backbone_out[0][0], {1, 2, 72, 6, 6}, 5, 2 * 72 * 6 * 6},
-			    {"intrinsics", &ut->crop_K[0][0], {1, 2, 3, 3}, 4, 2 * 3 * 3},
-			    {"extrinsics_xf", &ut->crop_ws[0][0], {1, 2, 4, 4}, 4, 2 * 4 * 4},
+			    {"img_features", &ut->backbone_out[first][0], {1, 2, 72, 6, 6}, 5, 2 * 72 * 6 * 6},
+			    {"intrinsics", &ut->crop_K[first][0], {1, 2, 3, 3}, 4, 2 * 3 * 3},
+			    {"extrinsics_xf", &ut->crop_ws[first][0], {1, 2, 4, 4}, 4, 2 * 4 * 4},
 			};
 			TensorOut outs[1] = {{"fused_features", ut->fused, 72 * 6 * 6}};
 			run_stage(wrap, ins, 3, outs, 1);
 		} else {
 			TensorIn ins[2] = {
-			    {"img_features", &ut->backbone_out[0][0], {1, 72, 6, 6}, 4, 72 * 6 * 6},
-			    {"intrinsics", &ut->crop_K[0][0], {1, 3, 3}, 3, 3 * 3},
+			    {"img_features", &ut->backbone_out[first][0], {1, 72, 6, 6}, 4, 72 * 6 * 6},
+			    {"intrinsics", &ut->crop_K[first][0], {1, 3, 3}, 3, 3 * 3},
 			};
 			TensorOut outs[1] = {{"fused_features", ut->fused, 72 * 6 * 6}};
 			run_stage(wrap, ins, 2, outs, 1);
@@ -412,22 +499,16 @@ run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int n_eligible,
 		run_stage(wrap, ins, 2, outs, 1);
 	}
 
-	// Diagnostic: UT_DBG_STAGE dumps each hand's intermediates (ja / wrist_raw / landmarks).
-	if (getenv("UT_DBG_STAGE") != nullptr) {
-		auto sum = [](const float *a, int n) {
-			double s = 0;
-			for (int q = 0; q < n; q++) {
-				s += a[q];
-			}
-			return s;
-		};
-		const char *side = is_right ? "right" : "left";
-		printf("[dbg stage h%d %s] ja sum=%.6f first=%.5f,%.5f,%.5f\n", h, side, sum(ut->ja, 22),
-		       ut->ja[0], ut->ja[1], ut->ja[2]);
-		printf("[dbg stage h%d %s] wrist_raw sum=%.6f first=%.5f,%.5f,%.5f\n", h, side,
-		       sum(ut->wrist_raw, 21), ut->wrist_raw[0], ut->wrist_raw[1], ut->wrist_raw[2]);
-		printf("[dbg stage h%d %s] landmarks sum=%.6f first=%.5f,%.5f,%.5f\n", h, side,
-		       sum(ut->landmarks, 63), ut->landmarks[0], ut->landmarks[1], ut->landmarks[2]);
+	// The skinning graph has the built-in size baked in; bones grow about the wrist.
+	const float grow = ut->scale / K_UT_SCALE;
+	for (int p = 0; p < 21; p++) {
+		for (int a = 0; a < 3; a++) {
+			const float w = ut->wx_world[a * 4 + 3];
+			ut->landmarks[p * 3 + a] = w + (ut->landmarks[p * 3 + a] - w) * grow;
+		}
+	}
+	if (n_eligible == 2 && !ut->scale_learned && st.had_result) { // a hand being followed, not a try
+		learn_scale(ut);
 	}
 
 	// -- 10. Report.
@@ -456,9 +537,7 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
 		return;
 	}
 
-	// The views must share a size; the chain's crops are fixed at 96 regardless.
-	const int view_n = views[0].n;
-
+	int first[2] = {0, 0}, count[2] = {0, 0}, n_crops = 0;
 	for (int h = 0; h < n_hands; h++) {
 		struct psvr2_ht_ut_hand_out *o = &out[h];
 		memset(o, 0, sizeof(*o));
@@ -471,27 +550,47 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
 			continue;
 		}
 
-		// -- 1. View selection: count visible seed landmarks, keep >= 19, ascending index, best 2.
+		/*
+		 * -- 1. The cameras for this hand: those with at least 19 of its 21 points in the picture, two at most (the network
+		 * takes no more). The first two (the bottom pair) when both have it, as the reference does; else the two furthest
+		 * apart, for depth. Not the two that look at it most directly: a hand to one side is then seen by the lower and the
+		 * upper camera of that side, and with those in one place it came out 20% too far away (63 mm off instead of 11).
+		 * In index order: the first is the reference of the memory.
+		 */
 		const bool is_right = hands[h].is_right;
-		int eligible[k_max_view * 2];
-		int n_eligible = 0;
-		for (int v = 0; v < n_views && n_eligible < k_max_view; v++) {
+		int sees[4] = {-1, -1, -1, -1}, n_sees = 0;
+		for (int v = 0; v < n_views; v++) {
 			Camera vc = view_camera(views[v]);
 			int vis = 0;
 			for (int p = 0; p < 21; p++) {
 				Vec3 eye = cam_world_to_eye(vc, {hands[h].seed[p][0], hands[h].seed[p][1], hands[h].seed[p][2]});
 				float u, w;
-				if (cam_eye_to_window(vc, eye, u, w) && u >= 0.0f && u <= (float)(view_n - 1) && w >= 0.0f &&
-				    w <= (float)(view_n - 1)) {
+				if (cam_eye_to_window(vc, eye, u, w) && u >= 0.0f && u <= (float)(vc.width - 1) && w >= 0.0f &&
+				    w <= (float)(vc.height - 1)) {
 					vis++;
 				}
 			}
 			if (vis >= k_min_vis) {
-				eligible[n_eligible++] = v;
+				sees[n_sees++] = v;
 			}
 		}
-		// (Views are scanned in ascending index order, so `eligible` is already index-sorted --
-		// the production tracker's sort_camera_index=True. The first is the wrist-recovery cam0.)
+		int eligible[k_max_view] = {sees[0], n_sees > 1 ? sees[1] : -1};
+		const int n_eligible = n_sees < k_max_view ? n_sees : k_max_view;
+		if (n_sees > 2 && !(sees[0] == 0 && sees[1] == 1)) {
+			float widest = -1.0f;
+			for (int a = 0; a < n_sees; a++) {
+				for (int b = a + 1; b < n_sees; b++) {
+					const float *ca = views[sees[a]].c2w, *cb = views[sees[b]].c2w;
+					const float dx = ca[3] - cb[3], dy = ca[7] - cb[7], dz = ca[11] - cb[11];
+					const float d = dx * dx + dy * dy + dz * dz;
+					if (d > widest) {
+						widest = d;
+						eligible[0] = sees[a];
+						eligible[1] = sees[b];
+					}
+				}
+			}
+		}
 		if (n_eligible < 1) {
 			memset(st.mem, 0, sizeof(st.mem));
 			st.had_result = false;
@@ -499,24 +598,23 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
 		}
 
 		// -- 2. Crop generation + warp for the selected views.
-		Vec3 seed_pts[21];
-		for (int p = 0; p < 21; p++) {
-			seed_pts[p] = {hands[h].seed[p][0], hands[h].seed[p][1], hands[h].seed[p][2]};
-		}
+		Vec3 seed_pts[63];
+		crop_points(hands[h].seed, k_ut_open_hand, k_ut_relaxed_hand, ut->scale / K_UT_SCALE, is_right, seed_pts);
 		bool crop_ok = true;
 		for (int i = 0; i < n_eligible; i++) {
 			const psvr2_ht_ut_view &v = views[eligible[i]];
 			Camera vc = view_camera(v);
-			CropCam cc = gen_crop_parameters(vc, seed_pts, 21, k_crop, k_crop, is_right, 0.0f, k_focal_mult);
+			CropCam cc = gen_crop_parameters(vc, seed_pts, 63, k_crop, k_crop, is_right, 0.0f, k_focal_mult);
 			if (!cc.ok) {
 				crop_ok = false;
 				break;
 			}
-			warp_view_to_crop(vc, v.img, view_n, view_n, view_n, cc.cam, ut->crop_img[i], k_crop, k_crop);
+			warp_view_to_crop(vc, v.img, vc.width, vc.height, v.stride > 0 ? v.stride : vc.width, cc.cam,
+			                  ut->crop_img[n_crops + i], k_crop, k_crop);
 			Mat3 K = cam_intrinsics_k(cc.cam);
-			memcpy(ut->crop_K[i], K.m, sizeof(K.m));
+			memcpy(ut->crop_K[n_crops + i], K.m, sizeof(K.m));
 			Mat4 w2e = world_to_eye_m(cc.cam.c2w);
-			memcpy(ut->crop_ws[i], w2e.m, sizeof(w2e.m));
+			memcpy(ut->crop_ws[n_crops + i], w2e.m, sizeof(w2e.m));
 		}
 		if (!crop_ok) {
 			memset(st.mem, 0, sizeof(st.mem));
@@ -524,27 +622,19 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
 			continue;
 		}
 
-		// Diagnostic: UT_DBG_CROP + UT_DBG_CROP_DIR dump each selected view's crop image, intrinsics
-		// and world_to_eye (overwritten per call, so the file holds the last frame's). Temporary.
-		if (getenv("UT_DBG_CROP") != nullptr) {
-			const char *dir = getenv("UT_DBG_CROP_DIR");
-			if (dir != nullptr) {
-				char path[512];
-				for (int i = 0; i < n_eligible; i++) {
-					snprintf(path, sizeof(path), "%s/utcrop_h%d_v%d.bin", dir, h, i);
-					FILE *cf = fopen(path, "wb");
-					if (cf != nullptr) {
-						fwrite(ut->crop_img[i], sizeof(float), (size_t)k_crop * k_crop, cf);
-						fwrite(ut->crop_K[i], sizeof(float), 9, cf);
-						fwrite(ut->crop_ws[i], sizeof(float), 16, cf);
-						fclose(cf);
-					}
-				}
-			}
+		o->views[0] = eligible[0];
+		o->views[1] = n_eligible > 1 ? eligible[1] : -1;
+		first[h] = n_crops;
+		count[h] = n_eligible;
+		n_crops += n_eligible;
+	}
+	if (n_crops > 0) {
+		run_backbone(ut, n_crops);
+	}
+	for (int h = 0; h < n_hands; h++) {
+		if (count[h] > 0) {
+			run_hand_chain(ut, h, hands[h].is_right, first[h], count[h], &out[h]);
 		}
-
-		run_hand_chain(ut, h, is_right, n_eligible, o);
-
 	}
 }
 
@@ -567,7 +657,8 @@ psvr2_ht_ut_process_crops(struct psvr2_ht_ut *ut, int hand_idx, bool is_right, c
 		memcpy(ut->crop_K[i], Ks + (size_t)i * 9, 9 * sizeof(float));
 		memcpy(ut->crop_ws[i], ws + (size_t)i * 16, 16 * sizeof(float));
 	}
-	run_hand_chain(ut, hand_idx, is_right, n_views, o);
+	run_backbone(ut, n_views);
+	run_hand_chain(ut, hand_idx, is_right, 0, n_views, o);
 }
 
 void

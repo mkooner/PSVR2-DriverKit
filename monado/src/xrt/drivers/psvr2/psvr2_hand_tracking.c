@@ -13,6 +13,7 @@
 #include "psvr2_ht_fit_trust.h"
 #include "psvr2_ht_hold.h"
 #include "psvr2_ht_umetrack.h"
+#include "psvr2_ht_ut_joints.h"
 #include "psvr2_interface.h"
 #include "psvr2_protocol.h"
 
@@ -405,6 +406,70 @@ struct crop_record
 	float angle;       //!< upright crops: the turn applied (radians), else 0
 } __attribute__((packed));
 
+/*!
+ * Mode 0xa: 640x640 pictures of all four cameras, two to a transfer side by side after the 256 byte header, the bottom
+ * and the top pair in turn (120 transfers a second). Each is the camera's 1016x1016 picture times UT_PIC_SCALE plus
+ * UT_PIC_OFFSET.
+ */
+#define UT_HEADER 256
+#define UT_PIC 640
+#define UT_PIC_SCALE ((float)UT_PIC / (float)CAM_W)
+#define UT_PIC_OFFSET 0.0f
+#define UT_PAIR_BYTE 0x10 //!< header byte: which pair
+//! Bottom and top pictures this far apart are still one moment (they're taken 8 ms apart, in turn).
+#define UT_PAIR_GAP_NS (12 * U_TIME_1MS_IN_NS)
+//! UmeTrack's own uncertainty (mean over the hand): 99% of real hands were below 0.012, 99% of places without one above 0.023.
+#define UT_MAX_UNCERTAINTY 0.017f
+//! A left hand taken for a right one (or the other way round) is above this in 95% of pictures, the right one below it.
+#define UT_CLEAR_UNCERTAINTY 0.012f
+
+//! Two cameras' pictures side by side, as they are.
+struct ut_pair
+{
+	uint8_t *pixels; //!< CAM_W * 2 * CAM_H bytes, enough for either size
+	int side;        //!< each picture's width and height: UT_PIC or CAM_W
+	int64_t ns;      //!< exposure
+	bool fresh;
+};
+
+//! From a direction in a camera to its picture.
+struct ut_lens
+{
+	struct t_camera_model_params mp;
+	float scale, offset;
+	int side;
+};
+
+//! A hand as UmeTrack follows it.
+struct ut_hand
+{
+	bool tracked;
+	float lm[21][3]; //!< room, mm
+	int64_t ns;
+	uint32_t apart; //!< pictures in a row in which the detector had this hand somewhere else
+};
+
+struct ut_result
+{
+	bool tracked;
+	float lm[21][3]; //!< room, mm
+	int64_t ns;
+};
+
+struct ut_stats
+{
+	int64_t since_ns, busy_ns, busy_max_ns;
+	uint32_t runs, four;       //!< pictures looked at, and those with all four cameras
+	uint32_t tracked[2];       //!< with the hand found
+	uint32_t seen_by[2][4];    //!< the cameras used for it
+	uint32_t started[2];       //!< picked up from the detector
+	uint32_t renamed;          //!< of these, the detector had taken for the other hand
+	uint32_t refused;          //!< places of the detector's where UmeTrack saw no hand
+	uint32_t unsure[2];        //!< dropped: not a hand any more by its own uncertainty
+	uint32_t moved[2];         //!< started again where the detector had it
+	uint32_t twice;            //!< both on one hand: one dropped
+};
+
 struct psvr2_hand_tracking
 {
 	struct xrt_device base;
@@ -488,30 +553,26 @@ struct psvr2_hand_tracking
 	 */
 	bool ut_enabled;                  //!< PSVR2_UMETRACK=1 (or PSVR2_HT_PROFILE=umetrack)
 	bool ut_shadow;                   //!< compute + log UmeTrack, keep delivering the profile's pose
-	bool ut_cams;                     //!< all four cameras (mode 0xc) instead of the bottom pair
-	int ut_intra_op;                  //!< onnxruntime intra-op threads for the UmeTrack sessions
-	struct psvr2_ht_ut *ut;           //!< the backend handle (NULL until started / when unavailable)
-	//! The four cameras' calibration + head-frame poses (set_all_cameras), worker thread.
+	int ut_intra_op;                  //!< onnxruntime threads for the UmeTrack sessions
+	//! The four cameras' calibration + head-frame poses (set_all_cameras), under the worker's lock until ut_start.
 	bool ut_cams_valid;
 	struct t_camera_calibration ut_cal[4];
 	struct xrt_pose ut_pose[4];
-	int ut_n;                         //!< the rectified views' edge (UmeTrack's source views)
-	uint8_t *ut_view[4];              //!< the rectified views, ut_n * ut_n each (worker)
-	struct psvr2_ht_ut_view ut_views[4]; //!< the views as the backend takes them (img -> ut_view)
-	uint8_t *ut_src[4];               //!< 4-cam: the decoded sub-images (worker)
-	float *ut_map_x[4], *ut_map_y[4]; //!< 4-cam: rectified pixel -> sub-image source, -1 outside
-	uint8_t *ut_stack;                //!< 4-cam: the decoded BC4 stack (worker)
-	//! The newest UmeTrack result per hand (worker writes, get_hand_tracking reads under ut_lock).
+	struct psvr2_ht_ut *ut;           //!< the backend (NULL until started / when unavailable)
+	struct os_thread_helper ut_thread;
+	bool ut_thread_made;
+	//! The newest pictures not looked at yet, under ut_thread's lock: [0] the bottom pair, [1] the top pair.
+	struct ut_pair ut_in[2];
+	uint32_t ut_got[2];               //!< pairs that came in the last 5 s, under ut_thread's lock
+	struct ut_pair ut_now[2];         //!< UmeTrack's thread: the pictures it works on
+	struct ut_lens ut_lens[2][4];     //!< [0] mode 0xa's pictures, [1] the full-size bottom pair (mode 0x10)
+	struct ut_hand ut_hand[2];        //!< UmeTrack's thread
+	struct ut_stats ut_stats;         //!< UmeTrack's thread
+	//! What get_hand_tracking reads, under ut_lock.
 	struct os_mutex ut_lock;
-	struct psvr2_ht_ut_hand_out ut_out[2];
-	int64_t ut_out_ns[2];
-	bool ut_out_valid[2];
-	//! The seeds: each hand's 21 landmarks (cam0 frame, mm) from Mercury or UmeTrack's own last result.
-	float ut_seed[2][21][3];
-	bool ut_seed_valid[2];
-	int64_t ut_seed_ns[2];
-	//! The current transfer's length (CAM_TRANSFER_BYTES for 0x10, USB_CAM_MODE12_XFER_SIZE for 0xc).
-	size_t transfer_len;
+	struct ut_result ut_result[2];
+	int64_t ut_ran_ns;                //!< the last pictures UmeTrack finished (their time)
+	size_t transfer_len;              //!< the current transfer's length (mode 0x10's or 0xa's)
 };
 
 static inline struct psvr2_hand_tracking *
@@ -574,6 +635,14 @@ select_profile(struct psvr2_hand_tracking *h, const char *models)
 	const bool mp_profile = mediapipe && (pick == NULL || strcmp(pick, "mercury") != 0);
 	struct ht_profile p = mp_profile ? k_profile_mediapipe : k_profile_mercury;
 
+	if (h->ut_enabled) {
+		p.mediapipe_fit = false; // UmeTrack is the hand; MediaPipe's landmarks are for the gestures
+		// It shakes half as much as Mercury's model (1.4 against 3.1 mm on nearly still hands, Meta's test footage): the
+		// stronger smoothing took no more off that and put moving hands behind (worst 5%: 22.7 mm off instead of 18.6).
+		p.filter_min_cutoff = 3.0f;
+		p.filter_beta_pos = 20.0f;
+		p.filter_beta_rot = 8.0f;
+	}
 	p.fov = env_float("PSVR2_HT_FOV", p.fov);
 	p.gamma = env_float("PSVR2_HT_GAMMA", p.gamma);
 	p.levels = env_bool("PSVR2_HT_LEVELS", p.levels);
@@ -612,10 +681,6 @@ select_profile(struct psvr2_hand_tracking *h, const char *models)
 	} else if (!have_mp) {
 		HT_INFO(h, "MediaPipe's hand landmark model isn't installed (%s): Mercury's own model, no MediaPipe gestures",
 		        mp);
-	}
-	if (h->ut_enabled) {
-		// UmeTrack builds the 3D hand (merged in get_hand_tracking); MediaPipe stays for the gestures only.
-		p.mediapipe_fit = false;
 	}
 	h->prof = p;
 	HT_INFO(h,
@@ -971,383 +1036,418 @@ write_crops(struct psvr2_hand_tracking *h, struct xrt_frame *const views[2], int
 
 /*
  *
- * UmeTrack — the 3D hand-pose source (05-implementation-state.md). Idle when ut_enabled is false,
- * and this file then behaves exactly as before. UmeTrack replaces only the 3D hand: Mercury's
- * detection / hold / glide / display gate and the MediaPipe gestures are kept, and UmeTrack's pose is
- * merged into the result per hand (Mercury's stands when UmeTrack has none).
+ * UmeTrack: hand and pose tracking from all four cameras, on its own thread. Idle when ut_enabled is false, and this
+ * file then behaves as without it. Mercury's detector says where a new hand is; from there UmeTrack follows it by
+ * itself. MediaPipe gives the gestures.
+ *
  */
 
-/*
- * Mode 0xc sub-image layout — AN ASSUMPTION, to confirm with PSVR2_HT_UMETRACK_DUMP on the headset
- * (05-implementation-state.md §3.9): the 409856-byte image part is a 256-byte header then a 409600-
- * byte BC4 stack of four g_ut_sub_w x g_ut_sub_h sub-images stacked vertically (320 x 2560), each an
- * anisotropic downscale of the full 1016x1016 fisheye (same field of view). The rectification maps
- * rectified -> fisheye (the camera calibration) -> sub-image. The stack order is the mosaic order
- * (bottom-left, bottom-right, top-left, top-right). PSVR2_HT_UT_SUB_W / _H override the size.
- */
-#define UT_HEADER 256
-static int g_ut_sub_w = 320;
-static int g_ut_sub_h = 640;
-
-//! The rectified -> sub-image map for camera v: a pinhole ray through the rectified pixel, into the
-//! fisheye (the calibration), then into the sub-image (assumed anisotropic downscale of it).
-static void
-ut_build_view_map(struct psvr2_hand_tracking *h, int v)
+static bool
+ut_project(const void *lens, float x, float y, float z, float *u, float *v)
 {
-	struct t_camera_model_params mp;
-	t_camera_model_params_from_t_camera_calibration(&h->ut_cal[v], &mp);
-	const int n = h->ut_n;
-	h->ut_map_x[v] = U_TYPED_ARRAY_CALLOC(float, (size_t)n * n);
-	h->ut_map_y[v] = U_TYPED_ARRAY_CALLOC(float, (size_t)n * n);
-	const float f = (n / 2.0f) / tanf(h->prof.fov * (float)M_PI / 360.0f);
-	for (int y = 0; y < n; y++) {
-		for (int x = 0; x < n; x++) {
-			size_t i = (size_t)y * n + x;
-			float sx = -1, sy = -1;
-			if (t_camera_models_project(&mp, (x - n / 2.0f) / f, (y - n / 2.0f) / f, 1.0f, &sx, &sy)) {
-				sx *= (float)g_ut_sub_w / (float)CAM_W;
-				sy *= (float)g_ut_sub_h / (float)CAM_H;
-				if (sx < 0 || sy < 0 || sx >= g_ut_sub_w - 1 || sy >= g_ut_sub_h - 1) {
-					sx = sy = -1;
+	const struct ut_lens *l = (const struct ut_lens *)lens;
+	if (z <= 0.02f * sqrtf(x * x + y * y) || !t_camera_models_project(&l->mp, x, y, z, u, v)) {
+		return false;
+	}
+	*u = *u * l->scale + l->offset;
+	*v = *v * l->scale + l->offset;
+	return *u >= 0 && *v >= 0 && *u < l->side - 1 && *v < l->side - 1;
+}
+
+static bool
+ut_head_at(struct psvr2_hand_tracking *h, int64_t ns, struct xrt_pose *out)
+{
+	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
+	if (xrt_device_get_tracked_pose(h->head, XRT_INPUT_GENERIC_HEAD_POSE, ns, &head) != XRT_SUCCESS ||
+	    (head.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) == 0) {
+		return false;
+	}
+	*out = head.pose;
+	return true;
+}
+
+//! Where Mercury has a hand (room, mm), at most 100 ms old.
+static bool
+ut_detected(struct psvr2_hand_tracking *h, int hand, int64_t ts, float out[21][3])
+{
+	struct xrt_hand_joint_set js;
+	int64_t js_ts = 0;
+	h->async->get_hand(h->async, hand == 1 ? XRT_INPUT_HT_UNOBSTRUCTED_RIGHT : XRT_INPUT_HT_UNOBSTRUCTED_LEFT, ts, &js,
+	                   &js_ts);
+	struct xrt_pose head, cam, base;
+	if (!js.is_active || js_ts == 0 || ts - js_ts > 100 * U_TIME_1MS_IN_NS || !ut_head_at(h, js_ts, &head)) {
+		return false;
+	}
+	math_pose_transform(&head, &h->cam0_in_head, &cam);
+	math_pose_transform(&cam, &js.hand_pose.pose, &base);
+	for (int i = 0; i < 21; i++) {
+		struct xrt_pose p;
+		math_pose_transform(
+		    &base, &js.values.hand_joint_set_default[psvr2_ht_ut_lm_to_xr(i)].relation.pose, &p);
+		out[i][0] = p.position.x * 1000.0f;
+		out[i][1] = p.position.y * 1000.0f;
+		out[i][2] = p.position.z * 1000.0f;
+	}
+	return true;
+}
+
+//! How far apart two hands are, joint by joint (mm, mean).
+static float
+ut_apart(const float a[21][3], const float b[21][3])
+{
+	float sum = 0;
+	for (int i = 0; i < 21; i++) {
+		sum += sqrtf((a[i][0] - b[i][0]) * (a[i][0] - b[i][0]) + (a[i][1] - b[i][1]) * (a[i][1] - b[i][1]) +
+		             (a[i][2] - b[i][2]) * (a[i][2] - b[i][2]));
+	}
+	return sum / 21.0f;
+}
+
+static float
+ut_uncertainty(const struct psvr2_ht_ut_hand_out *o)
+{
+	float sum = o->tracked ? 0.0f : 21.0f;
+	for (int i = 0; o->tracked && i < 21; i++) {
+		sum += o->unc[i];
+	}
+	return sum / 21.0f;
+}
+
+static void
+ut_report(struct psvr2_hand_tracking *h, int64_t now)
+{
+	struct ut_stats *s = &h->ut_stats;
+	if (s->since_ns == 0) {
+		s->since_ns = now;
+	}
+	if (now - s->since_ns < 5 * U_TIME_1S_IN_NS) {
+		return;
+	}
+	os_thread_helper_lock(&h->ut_thread);
+	const uint32_t bottom = h->ut_got[0], top = h->ut_got[1];
+	h->ut_got[0] = h->ut_got[1] = 0;
+	os_thread_helper_unlock(&h->ut_thread);
+	const double k = s->runs > 0 ? 100.0 / s->runs : 0.0;
+	HT_INFO(h,
+	        "UmeTrack (%.1f s%s): camera pairs in: bottom %u, top %u; ran %u times, %u with all four cameras, %.1f ms each "
+	        "(max %.1f); left hand found %.0f%%, right %.0f%%; both on one hand %u times; the detector's places: %u refused, %u had the "
+	        "hands mixed up; hand size %.3f",
+	        (now - s->since_ns) / 1e9, h->ut_shadow ? ", not shown" : "", bottom, top, s->runs, s->four,
+	        s->runs > 0 ? s->busy_ns / 1e6 / s->runs : 0.0, s->busy_max_ns / 1e6, s->tracked[0] * k, s->tracked[1] * k,
+	        s->twice, s->refused, s->renamed, psvr2_ht_ut_scale(h->ut));
+	for (int hd = 0; hd < 2; hd++) {
+		HT_INFO(h,
+		        "UmeTrack %s: picked up %u times, dropped as not a hand %u, moved to the detector's place %u; seen by "
+		        "bottom left %u, bottom right %u, top left %u, top right %u",
+		        hd ? "right" : "left", s->started[hd], s->unsure[hd], s->moved[hd], s->seen_by[hd][0], s->seen_by[hd][1],
+		        s->seen_by[hd][2], s->seen_by[hd][3]);
+	}
+	memset(s, 0, sizeof(*s));
+	s->since_ns = now;
+}
+
+/*!
+ * One moment's pictures (ut_now): the bottom pair, with the top pair when @p n_pairs is 2. Everything is in the room
+ * (the head's pose at each pair's own time), so neither a turning head nor the 8 ms between the pairs moves a still hand.
+ */
+static void
+ut_look(struct psvr2_hand_tracking *h, int n_pairs)
+{
+	const int64_t begin = os_monotonic_get_ns(), ts = h->ut_now[0].ns;
+	struct psvr2_ht_ut_view views[4] = {0};
+	for (int p = 0; p < n_pairs; p++) {
+		const struct ut_pair *in = &h->ut_now[p];
+		struct xrt_pose head;
+		if (!ut_head_at(h, in->ns, &head)) {
+			return;
+		}
+		for (int c = p * 2; c < p * 2 + 2; c++) {
+			struct xrt_pose cam;
+			struct xrt_matrix_3x3 r;
+			math_pose_transform(&head, &h->ut_pose[c], &cam);
+			math_matrix_3x3_from_quat(&cam.orientation, &r);
+			const float F[3] = {1, -1, -1}; // OpenXR camera axes -> OpenCV's
+			float *m = views[c].c2w;
+			for (int a = 0; a < 3; a++) {
+				for (int b = 0; b < 3; b++) {
+					m[a * 4 + b] = r.v[a * 3 + b] * F[b];
 				}
 			}
-			h->ut_map_x[v][i] = sx;
-			h->ut_map_y[v][i] = sy;
+			m[3] = cam.position.x * 1000.0f;
+			m[7] = cam.position.y * 1000.0f;
+			m[11] = cam.position.z * 1000.0f;
+			m[15] = 1.0f;
+			views[c].img = in->pixels + (size_t)(c & 1) * in->side;
+			views[c].n = views[c].w = views[c].h = in->side;
+			views[c].stride = in->side * 2;
+			views[c].project = ut_project;
+			views[c].lens = &h->ut_lens[in->side == UT_PIC ? 0 : 1][c];
 		}
 	}
-}
 
-//! The views as the backend takes them: each camera's pose in the cam0 frame (UmeTrack's world) as
-//! c2w = [R * F | t * 1000] (mm, OpenCV eye axes), the 120 deg pinhole K, img -> ut_view[v].
-static void
-ut_make_views(struct psvr2_hand_tracking *h)
-{
-	const int n = h->ut_n;
-	const float f = (n / 2.0f) / tanf(h->prof.fov * (float)M_PI / 360.0f);
-	struct xrt_pose inv0;
-	math_pose_invert(&h->ut_pose[0], &inv0);
-	const double F[3] = {1, -1, -1}; // OpenXR camera axes -> OpenCV eye axes.
-	for (int v = 0; v < 4; v++) {
-		struct xrt_pose c_v_cam0;
-		math_pose_transform(&inv0, &h->ut_pose[v], &c_v_cam0);
-		struct xrt_matrix_3x3 r;
-		math_matrix_3x3_from_quat(&c_v_cam0.orientation, &r);
-		float *m = h->ut_views[v].c2w;
-		memset(m, 0, sizeof(h->ut_views[v].c2w));
-		for (int a = 0; a < 3; a++) {
-			for (int b = 0; b < 3; b++) {
-				m[a * 4 + b] = r.v[a * 3 + b] * (float)F[b];
+	struct ut_stats *s = &h->ut_stats;
+	struct psvr2_ht_ut_hand_in in[2] = {0};
+	struct psvr2_ht_ut_hand_out out[2];
+	for (int hd = 0; hd < 2; hd++) {
+		struct ut_hand *u = &h->ut_hand[hd];
+		u->tracked = u->tracked && ts - u->ns <= 100 * U_TIME_1MS_IN_NS;
+	}
+	// Where the detector sees hands. Which hand is there is for UmeTrack to say: with crossed arms the detector mixes them up.
+	for (int place = 0; place < 2; place++) {
+		float seen[21][3];
+		struct ut_hand *u = &h->ut_hand[place];
+		const bool detected = ut_detected(h, place, ts, seen);
+		// Following something else than what the detector sees as this hand, for 10 pictures: maybe it's over there.
+		u->apart = u->tracked && detected && ut_apart(u->lm, seen) > 120.0f ? u->apart + 1 : 0;
+		const bool astray = u->apart >= 10;
+		if (!detected || (h->ut_hand[0].tracked && h->ut_hand[1].tracked && !astray)) {
+			continue;
+		}
+		bool taken = false;
+		for (int hd = 0; hd < 2; hd++) {
+			taken = taken || (h->ut_hand[hd].tracked && ut_apart(h->ut_hand[hd].lm, seen) < 60.0f);
+		}
+		if (taken) {
+			continue;
+		}
+		if (astray) {
+			u->apart = 0; // looks again in 10 pictures
+		}
+		struct psvr2_ht_ut_hand_out which[2];
+		psvr2_ht_ut_which(h->ut, views, n_pairs * 2, seen, which);
+		const float l = ut_uncertainty(&which[0]), r = ut_uncertainty(&which[1]);
+		const int hd = r < l ? 1 : 0;
+		if (!((hd == 1 ? r : l) <= UT_MAX_UNCERTAINTY)) {
+			s->refused++;
+			continue;
+		}
+		if (h->ut_hand[hd].tracked && !(astray && hd == place)) {
+			continue;
+		}
+		s->moved[hd] += h->ut_hand[hd].tracked;
+		s->started[hd]++;
+		s->renamed += hd != place;
+		h->ut_hand[hd].tracked = true;
+		memcpy(h->ut_hand[hd].lm, which[hd].landmarks, sizeof(h->ut_hand[hd].lm));
+		psvr2_ht_ut_reset_hand(h->ut, hd);
+	}
+	for (int hd = 0; hd < 2; hd++) {
+		in[hd].is_right = hd == 1;
+		in[hd].has_seed = h->ut_hand[hd].tracked;
+		memcpy(in[hd].seed, h->ut_hand[hd].lm, sizeof(in[hd].seed));
+	}
+	psvr2_ht_ut_process(h->ut, views, n_pairs * 2, in, 2, out);
+
+	float unc[2];
+	for (int hd = 0; hd < 2; hd++) {
+		unc[hd] = ut_uncertainty(&out[hd]);
+		if (out[hd].tracked && !(unc[hd] <= UT_MAX_UNCERTAINTY)) {
+			out[hd].tracked = false;
+			s->unsure[hd]++;
+		}
+	}
+	// Both on one hand: the wrong one of them is less certain, and hardly ever this certain.
+	const int worse = unc[0] > unc[1] ? 0 : 1;
+	if (out[0].tracked && out[1].tracked && unc[worse] > UT_CLEAR_UNCERTAINTY &&
+	    ut_apart(out[0].landmarks, out[1].landmarks) < 70.0f) {
+		out[worse].tracked = false;
+		s->twice++;
+	}
+	os_mutex_lock(&h->ut_lock);
+	for (int hd = 0; hd < 2; hd++) {
+		struct ut_hand *u = &h->ut_hand[hd];
+		u->tracked = out[hd].tracked;
+		h->ut_result[hd].tracked = out[hd].tracked;
+		if (!out[hd].tracked) {
+			continue;
+		}
+		memcpy(u->lm, out[hd].landmarks, sizeof(u->lm));
+		memcpy(h->ut_result[hd].lm, out[hd].landmarks, sizeof(u->lm));
+		u->ns = h->ut_result[hd].ns = ts;
+		s->tracked[hd]++;
+		for (int i = 0; i < 2; i++) {
+			if (out[hd].views[i] >= 0) {
+				s->seen_by[hd][out[hd].views[i]]++;
 			}
 		}
-		m[0 * 4 + 3] = c_v_cam0.position.x * 1000.0f;
-		m[1 * 4 + 3] = c_v_cam0.position.y * 1000.0f;
-		m[2 * 4 + 3] = c_v_cam0.position.z * 1000.0f;
-		m[3 * 4 + 3] = 1.0f;
-		h->ut_views[v].img = h->ut_view[v];
-		h->ut_views[v].n = n;
-		h->ut_views[v].fx = h->ut_views[v].fy = f;
-		h->ut_views[v].cx = h->ut_views[v].cy = n / 2.0f;
 	}
+	h->ut_ran_ns = ts;
+	os_mutex_unlock(&h->ut_lock);
+	const int64_t took = os_monotonic_get_ns() - begin;
+	s->busy_ns += took;
+	s->busy_max_ns = took > s->busy_max_ns ? took : s->busy_max_ns;
+	s->runs++;
+	s->four += n_pairs == 2;
 }
 
-//! Create the backend + the rectified views' buffers/maps; once the cameras and Mercury are up.
+static void *
+ut_thread_run(void *ptr)
+{
+	struct psvr2_hand_tracking *h = (struct psvr2_hand_tracking *)ptr;
+	U_TRACE_SET_THREAD_NAME("PS VR2 UmeTrack");
+	os_thread_name_self("PSVR2 UmeTrack");
+	os_thread_helper_lock(&h->ut_thread);
+	while (os_thread_helper_is_running_locked(&h->ut_thread)) {
+		struct ut_pair *in = h->ut_in;
+		const int64_t gap = in[0].ns > in[1].ns ? in[0].ns - in[1].ns : in[1].ns - in[0].ns;
+		// The full-size bottom pair comes alone; mode 0xa's bottom pair waits for the top one.
+		const int n = !in[0].fresh                                       ? 0
+		              : in[0].side == CAM_W                              ? 1
+		              : in[1].fresh && gap < UT_PAIR_GAP_NS ? 2
+		                                                                 : 0;
+		if (n == 0) {
+			os_thread_helper_wait_locked(&h->ut_thread);
+			continue;
+		}
+		for (int p = 0; p < n; p++) {
+			struct ut_pair was = h->ut_now[p];
+			h->ut_now[p] = in[p];
+			in[p] = was;
+			in[p].fresh = false;
+		}
+		os_thread_helper_unlock(&h->ut_thread);
+		ut_look(h, n);
+		ut_report(h, os_monotonic_get_ns());
+		os_thread_helper_lock(&h->ut_thread);
+	}
+	os_thread_helper_unlock(&h->ut_thread);
+	return NULL;
+}
+
+//! Hand UmeTrack's thread two pictures side by side (@p stride bytes a row, the second @p second bytes after the first).
+static void
+ut_offer(struct psvr2_hand_tracking *h, int pair, const uint8_t *first, const uint8_t *second, int stride, int side, int64_t ts)
+{
+	os_thread_helper_lock(&h->ut_thread);
+	struct ut_pair *in = &h->ut_in[pair];
+	for (int y = 0; y < side; y++) {
+		uint8_t *row = in->pixels + (size_t)y * side * 2;
+		memcpy(row, first + (size_t)y * stride, side);
+		memcpy(row + side, second + (size_t)y * stride, side);
+	}
+	in->side = side;
+	in->ns = ts;
+	in->fresh = true;
+	h->ut_got[pair]++;
+	os_thread_helper_signal_locked(&h->ut_thread);
+	os_thread_helper_unlock(&h->ut_thread);
+}
+
+//! Load the models and start the thread; once the cameras and Mercury are up (worker thread).
 static void
 ut_start(struct psvr2_hand_tracking *h)
 {
 	char models_dir[1024] = {0};
-	if (u_file_get_hand_tracking_models_dir(models_dir, sizeof(models_dir)) < 0) {
-		HT_ERROR(h, "UmeTrack: no hand tracking models directory; staying on the profile's 3D source");
+	struct psvr2_ht_ut *ut = NULL;
+	if (u_file_get_hand_tracking_models_dir(models_dir, sizeof(models_dir)) >= 0) {
+		ut = psvr2_ht_ut_create(models_dir, h->ut_intra_op, h->log_level);
+	}
+	if (ut == NULL) {
+		HT_ERROR(h, "UmeTrack didn't start (models in '%s'): Mercury's hands are shown instead", models_dir);
 		h->ut_enabled = false;
 		return;
 	}
-	const char *sw = getenv("PSVR2_HT_UT_SUB_W");
-	if (sw != NULL && atoi(sw) > 0) {
-		g_ut_sub_w = atoi(sw);
+	for (int c = 0; c < 4; c++) {
+		for (int size = 0; size < 2; size++) {
+			struct ut_lens *l = &h->ut_lens[size][c];
+			t_camera_model_params_from_t_camera_calibration(&h->ut_cal[c], &l->mp);
+			l->side = size == 0 ? UT_PIC : CAM_W;
+			l->scale = size == 0 ? UT_PIC_SCALE : 1.0f;
+			l->offset = size == 0 ? UT_PIC_OFFSET : 0.0f;
+		}
 	}
-	const char *sh = getenv("PSVR2_HT_UT_SUB_H");
-	if (sh != NULL && atoi(sh) > 0) {
-		g_ut_sub_h = atoi(sh);
+	for (int p = 0; p < 2; p++) {
+		h->ut_in[p].pixels = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)CAM_W * 2 * CAM_H);
+		h->ut_now[p].pixels = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)CAM_W * 2 * CAM_H);
 	}
-	h->ut = psvr2_ht_ut_create(models_dir, h->ut_intra_op, h->log_level);
-	if (h->ut == NULL) {
-		HT_ERROR(h,
-		        "UmeTrack: the backend failed to start (models in %s); falling back to the profile's 3D source "
-		        "for the rest of the session",
-		        models_dir);
+	h->ut = ut;
+	if (os_thread_helper_init(&h->ut_thread) != 0 || os_thread_helper_start(&h->ut_thread, ut_thread_run, h) != 0) {
+		HT_ERROR(h, "UmeTrack's thread didn't start: Mercury's hands are shown instead");
 		h->ut_enabled = false;
 		return;
 	}
-	h->ut_n = h->out_size; // the rectified views' edge = the unwarped views'
-	for (int v = 0; v < 4; v++) {
-		h->ut_view[v] = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)h->ut_n * h->ut_n);
-		if (h->ut_cams) {
-			h->ut_src[v] = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)g_ut_sub_w * g_ut_sub_h);
-			ut_build_view_map(h, v);
-		}
-	}
-	if (h->ut_cams) {
-		h->ut_stack = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)g_ut_sub_w * 4 * g_ut_sub_h);
-	}
-	ut_make_views(h);
-	HT_INFO(h, "UmeTrack: the 3D hand source is %s (%d cameras, %dx%d views, intra_op %d)%s",
-	        h->ut_shadow ? "in shadow (Mercury still delivers)" : "delivering", h->ut_cams ? 4 : 2, h->ut_n,
-	        h->ut_n, h->ut_intra_op, h->ut_cams ? "" : " (bottom pair; PSVR2_HT_UMETRACK_CAMS=0)");
-	if (h->ut_cams) {
-		HT_WARN(h,
-		        "UmeTrack 4-camera: the mode 0xc sub-image layout is an assumption -- confirm with "
-		        "PSVR2_HT_UMETRACK_DUMP (05-implementation-state.md 3.9)");
-	}
+	os_thread_helper_lock(&h->worker); // push_transfer reads it on the USB thread
+	h->ut_thread_made = true;
+	os_thread_helper_unlock(&h->worker);
+	HT_INFO(h, "UmeTrack started: all four cameras, %d threads%s", h->ut_intra_op,
+	        h->ut_shadow ? "; NOT shown (PSVR2_UMETRACK_SHADOW=1), the hands you see are Mercury's" : ", shown in the headset");
 }
 
-//! Demux + BC4-decode the mode 0xc transfer's four sub-images into ut_stack (assumed layout, above).
-static void
-ut_decode_4cam(struct psvr2_hand_tracking *h, const uint8_t *transfer)
+/*!
+ * A hand from UmeTrack, in the room. False: UmeTrack isn't the source (off, only computing, or no pictures reach it);
+ * true with out_value inactive: it is, and doesn't have this hand.
+ */
+static bool
+ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_hand_joint_set *out_value, int64_t *out_ns)
 {
-	const uint8_t *src = transfer + UT_HEADER;
-	const int stack_h = 4 * g_ut_sub_h;
-	const size_t row_bytes = (g_ut_sub_w / 4) * BCDEC_BC4_BLOCK_SIZE;
-	for (int by = 0; by < stack_h / 4; by++) {
-		for (int bx = 0; bx < g_ut_sub_w / 4; bx++) {
-			bcdec_bc4(src + by * row_bytes + bx * BCDEC_BC4_BLOCK_SIZE,
-			          h->ut_stack + (by * 4) * g_ut_sub_w + bx * 4, g_ut_sub_w, 0);
-		}
+	if (!h->ut_thread_made || h->ut_shadow) {
+		return false;
 	}
+	os_mutex_lock(&h->ut_lock);
+	const struct ut_result r = h->ut_result[hand];
+	const int64_t ran = h->ut_ran_ns;
+	os_mutex_unlock(&h->ut_lock);
+	if (!psvr2_ht_result_fresh(at_ns, ran)) {
+		return false;
+	}
+	if (!r.tracked || !psvr2_ht_result_fresh(at_ns, r.ns)) {
+		out_value->is_active = false;
+		return true;
+	}
+	psvr2_ht_ut_joint_set(r.lm, hand == 1, out_value);
+	*out_ns = r.ns;
+	return true;
 }
 
-//! Rectify the four sub-images into ut_view (bilinear), giving each view the same adaptive levels +
-//! brightening the 2-camera path gives Mercury, so all four views (and the pair Mercury gets) are
-//! treated identically however many cameras are in use.
+/*!
+ * One of mode 0xa's bottom pictures at the size of the camera's own one (what Mercury's views are made from): the
+ * reverse of UT_PIC_SCALE and _OFFSET.
+ */
 static void
-ut_rectify_4cam(struct psvr2_hand_tracking *h)
+ut_full_size(const uint8_t *src, uint8_t *dst)
 {
-	const int n = h->ut_n;
-	for (int v = 0; v < 4; v++) {
-		const uint8_t *sub = h->ut_stack + (size_t)v * g_ut_sub_h * g_ut_sub_w;
-		const float *mx = h->ut_map_x[v], *my = h->ut_map_y[v];
-		uint8_t *dst = h->ut_view[v];
-		const uint8_t *lut = h->view_lut[v];
-		uint32_t *vh = h->view_hist[v];
-		for (int y = 0; y < n; y++) {
-			uint8_t *row = dst + (size_t)y * n;
-			for (int x = 0; x < n; x++) {
-				size_t i = (size_t)y * n + x;
-				uint8_t val = 0;
-				if (mx[i] >= 0) {
-					int x0 = (int)mx[i], y0 = (int)my[i];
-					float fx = mx[i] - x0, fy = my[i] - y0;
-					const uint8_t *p = sub + (size_t)y0 * g_ut_sub_w + x0;
-					float top = p[0] + (p[1] - p[0]) * fx;
-					float bot = p[g_ut_sub_w] + (p[g_ut_sub_w + 1] - p[g_ut_sub_w]) * fx;
-					val = (uint8_t)(top + (bot - top) * fy + 0.5f);
-				}
-				row[x] = lut[val];
-				if (((x | y) & 3) == 0 && mx[i] >= 0) {
-					vh[val]++;
-					if (v == 0) {
-						h->bright_hist[val]++;
-					}
-				}
-			}
-		}
-		update_levels(h, v);
-	}
-}
-
-//! Copy one rectified Mercury view into ut_view[v] (the frame's stride may pad the rows).
-static void
-ut_copy_view(struct psvr2_hand_tracking *h, int v, struct xrt_frame *f)
-{
-	const int n = h->ut_n;
-	uint8_t *dst = h->ut_view[v];
-	for (int y = 0; y < n && y < (int)f->height; y++) {
-		memcpy(dst + (size_t)y * n, f->data + (size_t)y * f->stride, n);
-	}
-}
-
-//! Each hand's seed: UmeTrack's own last landmarks if it tracked the hand recently, else Mercury's
-//! latest joints (the 21 observed ones, cam0 frame, metres -> mm).
-static void
-ut_update_seeds(struct psvr2_hand_tracking *h, int64_t ts)
-{
-	for (int hand = 0; hand < 2; hand++) {
-		if (h->ut_out_valid[hand] && ts - h->ut_out_ns[hand] < 100 * U_TIME_1MS_IN_NS) {
-			for (int i = 0; i < 21; i++) {
-				h->ut_seed[hand][i][0] = h->ut_out[hand].landmarks[i][0];
-				h->ut_seed[hand][i][1] = h->ut_out[hand].landmarks[i][1];
-				h->ut_seed[hand][i][2] = h->ut_out[hand].landmarks[i][2];
-			}
-			h->ut_seed_valid[hand] = true;
-			h->ut_seed_ns[hand] = ts;
+	for (int y = 0; y < CAM_H; y++) {
+		const float sy = y * UT_PIC_SCALE + UT_PIC_OFFSET;
+		if (sy < 0 || sy >= UT_PIC - 1) {
+			memset(dst + (size_t)y * CAM_W, 0, CAM_W);
 			continue;
 		}
-		h->ut_seed_valid[hand] = false;
-		if (h->async == NULL) {
-			continue;
-		}
-		const enum xrt_input_name name =
-		    hand == 1 ? XRT_INPUT_HT_UNOBSTRUCTED_RIGHT : XRT_INPUT_HT_UNOBSTRUCTED_LEFT;
-		struct xrt_hand_joint_set js;
-		int64_t js_ts = 0;
-		h->async->get_hand(h->async, name, ts, &js, &js_ts);
-		if (!js.is_active) {
-			continue;
-		}
-		for (int i = 0; i < 21; i++) {
-			const int xr = psvr2_ht_ut_lm_to_xr(i);
-			if (xr < 0) {
+		const int y0 = (int)sy, wy = (int)((sy - y0) * 256.0f);
+		const uint8_t *a = src + (size_t)y0 * UT_PIC * 2, *b = a + UT_PIC * 2;
+		for (int x = 0; x < CAM_W; x++) {
+			const float sx = x * UT_PIC_SCALE + UT_PIC_OFFSET;
+			if (sx < 0 || sx >= UT_PIC - 1) {
+				dst[(size_t)y * CAM_W + x] = 0;
 				continue;
 			}
-			struct xrt_pose world;
-			math_pose_transform(&js.hand_pose.pose,
-			                    &js.values.hand_joint_set_default[xr].relation.pose, &world);
-			h->ut_seed[hand][i][0] = world.position.x * 1000.0f;
-			h->ut_seed[hand][i][1] = world.position.y * 1000.0f;
-			h->ut_seed[hand][i][2] = world.position.z * 1000.0f;
-		}
-		h->ut_seed_valid[hand] = true;
-		h->ut_seed_ns[hand] = ts;
-	}
-}
-
-//! Run the chain on the current views with the current seeds; store each hand's result.
-static void
-ut_run(struct psvr2_hand_tracking *h, int64_t ts)
-{
-	ut_update_seeds(h, ts);
-	const int n_views = h->ut_cams ? 4 : 2;
-	struct psvr2_ht_ut_hand_in hands[2];
-	for (int hand = 0; hand < 2; hand++) {
-		hands[hand].is_right = (hand == 1);
-		hands[hand].has_seed = h->ut_seed_valid[hand];
-		memcpy(hands[hand].seed, h->ut_seed[hand], sizeof(hands[hand].seed));
-	}
-	struct psvr2_ht_ut_hand_out out[2];
-	psvr2_ht_ut_process(h->ut, h->ut_views, n_views, hands, 2, out);
-	os_mutex_lock(&h->ut_lock);
-	for (int hand = 0; hand < 2; hand++) {
-		h->ut_out_valid[hand] = out[hand].tracked;
-		if (out[hand].tracked) {
-			h->ut_out[hand] = out[hand];
-			h->ut_out_ns[hand] = ts;
+			const int x0 = (int)sx, wx = (int)((sx - x0) * 256.0f);
+			const int top = a[x0] * (256 - wx) + a[x0 + 1] * wx, low = b[x0] * (256 - wx) + b[x0 + 1] * wx;
+			dst[(size_t)y * CAM_W + x] = (uint8_t)((top * (256 - wy) + low * wy + (1 << 15)) >> 16);
 		}
 	}
-	os_mutex_unlock(&h->ut_lock);
-	if (h->ut_shadow) {
-		// Shadow: log the agreement with Mercury's wrist (the delivery is untouched).
-		HT_DEBUG(h, "UmeTrack shadow: left %s, right %s", out[0].tracked ? "tracked" : "missed",
-		         out[1].tracked ? "tracked" : "missed");
-	}
-}
-
-//! Save the raw transfer + the four rectified views for the layout check (PSVR2_HT_UMETRACK_DUMP).
-static void
-ut_dump(struct psvr2_hand_tracking *h, const uint8_t *transfer, const char *dir)
-{
-	char path[1024];
-	snprintf(path, sizeof(path), "%s/ut_f%05llu_transfer.bin", dir, (unsigned long long)h->processed);
-	FILE *f = fopen(path, "wb");
-	if (f != NULL) {
-		fwrite(transfer, 1, USB_CAM_MODE12_XFER_SIZE, f);
-		fclose(f);
-	}
-	for (int v = 0; v < 4; v++) {
-		snprintf(path, sizeof(path), "%s/ut_f%05llu_view%d.pgm", dir, (unsigned long long)h->processed, v);
-		f = fopen(path, "wb");
-		if (f == NULL) {
-			continue;
-		}
-		fprintf(f, "P5\n%d %d\n255\n", h->ut_n, h->ut_n);
-		for (int y = 0; y < h->ut_n; y++) {
-			fwrite(h->ut_view[v] + (size_t)y * h->ut_n, 1, h->ut_n, f);
-		}
-		fclose(f);
-	}
-}
-
-//! The 4-camera path: decode + rectify the mode 0xc stack, feed Mercury the bottom pair and UmeTrack
-//! all four, run the chain.
-static void
-ut_decode_and_push_4cam(struct psvr2_hand_tracking *h, const uint8_t *transfer, int64_t ts)
-{
-	ut_decode_4cam(h, transfer);
-	ut_rectify_4cam(h);
-	log_brightness(h, ts);
-	struct xrt_frame *out[2] = {NULL, NULL};
-	for (int v = 0; v < 2; v++) {
-		u_frame_create_one_off(XRT_FORMAT_L8, h->ut_n, h->ut_n, &out[v]);
-		out[v]->timestamp = ts;
-		for (int y = 0; y < h->ut_n; y++) {
-			memcpy(out[v]->data + (size_t)y * out[v]->stride, h->ut_view[v] + (size_t)y * h->ut_n, h->ut_n);
-		}
-	}
-	ut_run(h, ts);
-	os_mutex_lock(&h->pose_lock);
-	h->newest_frame_ns = ts;
-	os_mutex_unlock(&h->pose_lock);
-	xrt_sink_push_frame(&h->async->left, out[0]);
-	xrt_sink_push_frame(&h->async->right, out[1]);
-	xrt_frame_reference(&out[0], NULL);
-	xrt_frame_reference(&out[1], NULL);
-	h->processed++;
-	const char *dump = getenv("PSVR2_HT_UMETRACK_DUMP");
-	if (dump != NULL && h->processed % 30 == 0) {
-		ut_dump(h, transfer, dump);
-	}
-}
-
-//! Replace out_value's joint positions with UmeTrack's (keeping Mercury's orientations and the palm's
-//! orientation), if UmeTrack has a recent result for this hand. Mercury's stands otherwise.
-static void
-ut_merge_into(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *out_value)
-{
-	os_mutex_lock(&h->ut_lock);
-	const bool valid = h->ut_out_valid[hand];
-	const int64_t out_ns = h->ut_out_ns[hand];
-	struct psvr2_ht_ut_hand_out ut = h->ut_out[hand];
-	os_mutex_unlock(&h->ut_lock);
-	if (!valid || os_monotonic_get_ns() - out_ns > 100 * U_TIME_1MS_IN_NS) {
-		return;
-	}
-	float j26[26][3];
-	psvr2_ht_ut_landmarks_to_xrt26(&ut.landmarks[0][0], &j26[0][0]);
-	struct xrt_pose palm;
-	palm.position = (struct xrt_vec3){j26[XRT_HAND_JOINT_PALM][0] * 0.001f, j26[XRT_HAND_JOINT_PALM][1] * 0.001f,
-	                                  j26[XRT_HAND_JOINT_PALM][2] * 0.001f};
-	palm.orientation = out_value->hand_pose.pose.orientation; // Mercury's palm orientation.
-	struct xrt_pose palm_inv;
-	math_pose_invert(&palm, &palm_inv);
-	for (int j = 0; j < XRT_HAND_JOINT_COUNT; j++) {
-		struct xrt_pose jw;
-		jw.position = (struct xrt_vec3){j26[j][0] * 0.001f, j26[j][1] * 0.001f, j26[j][2] * 0.001f};
-		jw.orientation = out_value->values.hand_joint_set_default[j].relation.pose.orientation;
-		struct xrt_pose rel;
-		math_pose_transform(&palm_inv, &jw, &rel);
-		out_value->values.hand_joint_set_default[j].relation.pose = rel;
-	}
-	out_value->hand_pose.pose = palm;
 }
 
 static void
 decode_and_push(struct psvr2_hand_tracking *h, const uint8_t *transfer, size_t length, int64_t ts)
 {
-	if (h->ut_cams && h->ut != NULL && length == USB_CAM_MODE12_XFER_SIZE) {
-		ut_decode_and_push_4cam(h, transfer, ts);
-		return;
-	}
+	const bool small = length == USB_CAM_MODE1_XFER_SIZE; // mode 0xa's bottom pair (UmeTrack)
 	const size_t row_bytes = (CAM_STRIDE / 4) * BCDEC_BC4_BLOCK_SIZE;
 	struct xrt_frame *out[2] = {NULL, NULL};
 	// With the room shown passthrough decodes the same pair: once for both (the same pixels, see psvr2_decode_share.c).
-	const bool shared = h->shared[0] != NULL && psvr2_decode_shared(PSVR2_DECODE_HANDS);
+	const bool shared = !small && h->shared[0] != NULL && psvr2_decode_shared(PSVR2_DECODE_HANDS);
 	if (shared) {
 		psvr2_decode_pair(PSVR2_DECODE_HANDS, transfer + CAM_HEADER, h->shared);
 	}
 	for (int v = 0; v < 2; v++) {
 		const uint8_t *src = transfer + CAM_HEADER + (size_t)v * CAM_IMAGE_BYTES;
 		uint8_t *dst = h->decoded[v];
+		if (small) {
+			ut_full_size(transfer + UT_HEADER + (size_t)v * UT_PIC, dst);
+		}
 		for (int y = 0; shared && y < CAM_H; y++) {
 			memcpy(dst + (size_t)y * CAM_W, h->shared[v] + (size_t)y * CAM_STRIDE, CAM_W);
 		}
-		for (int by = 0; !shared && by < CAM_H / 4; by++) {
+		for (int by = 0; !shared && !small && by < CAM_H / 4; by++) {
 			for (int bx = 0; bx < CAM_W / 4; bx++) {
 				bcdec_bc4(src + by * row_bytes + bx * BCDEC_BC4_BLOCK_SIZE, dst + (by * 4) * CAM_W + bx * 4,
 				          CAM_W, 0);
@@ -1418,11 +1518,9 @@ decode_and_push(struct psvr2_hand_tracking *h, const uint8_t *transfer, size_t l
 		}
 	}
 	write_crops(h, out, ts);
-	// UmeTrack on the bottom pair (PSVR2_HT_UMETRACK_CAMS=0): the two rectified views as they are.
-	if (h->ut_enabled && h->ut != NULL && !h->ut_cams) {
-		ut_copy_view(h, 0, out[0]);
-		ut_copy_view(h, 1, out[1]);
-		ut_run(h, ts);
+	if (h->ut_thread_made && !small) {
+		// The room is shown (mode 0x10): only the bottom pair comes, UmeTrack goes on with that.
+		ut_offer(h, 0, h->decoded[0], h->decoded[1], CAM_W, CAM_W, ts);
 	}
 	os_mutex_lock(&h->pose_lock);
 	h->newest_frame_ns = ts;
@@ -1530,7 +1628,7 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 	 * measured rationale). Only when the error is for this very frame. PSVR2_HT_FIT_TRUST=0: off.
 	 */
 	float trust = 1.0f;
-	if (debug_get_bool_option_psvr2_ht_fit_trust() && h->sync != NULL && f->palm.init) {
+	if (debug_get_bool_option_psvr2_ht_fit_trust() && !(h->ut_thread_made && !h->ut_shadow) && h->sync != NULL && f->palm.init) {
 		struct t_hand_gestures g;
 		memset(&g, 0, sizeof(g));
 		if (t_hand_tracking_sync_mercury_get_gestures(h->sync, hand, &g) && g.timestamp_ns == ts) {
@@ -1683,13 +1781,16 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 	}
 
 	int hand = name == XRT_INPUT_HT_UNOBSTRUCTED_RIGHT ? 1 : 0;
-	h->async->get_hand(h->async, name, at_timestamp_ns, out_value, out_timestamp_ns);
+	const bool from_ut = ut_deliver(h, hand, at_timestamp_ns, out_value, out_timestamp_ns);
+	if (!from_ut) {
+		h->async->get_hand(h->async, name, at_timestamp_ns, out_value, out_timestamp_ns);
+	}
 	// The async helper keeps its last result: when frames stop, that hand would stay valid where it was.
-	if (!psvr2_ht_result_fresh(at_timestamp_ns, *out_timestamp_ns)) {
+	if (out_value->is_active && !psvr2_ht_result_fresh(at_timestamp_ns, *out_timestamp_ns)) {
 		out_value->is_active = false;
 	}
 	os_mutex_lock(&h->pose_lock);
-	if (*out_timestamp_ns != h->age_seen_ns[hand]) {
+	if (out_value->is_active && *out_timestamp_ns != h->age_seen_ns[hand]) {
 		h->age_seen_ns[hand] = *out_timestamp_ns;
 		const int64_t age = os_monotonic_get_ns() - *out_timestamp_ns;
 		h->age_sum_ns[hand] += age;
@@ -1728,14 +1829,6 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		return XRT_SUCCESS;
 	}
 
-	/*
-	 * UmeTrack: replace this hand's 3D pose with UmeTrack's (its positions, Mercury's orientations), per
-	 * hand; Mercury's result stands when UmeTrack has no recent one for it. Shadow mode delivers Mercury.
-	 */
-	if (h->ut_enabled && !h->ut_shadow && h->ut != NULL) {
-		ut_merge_into(h, hand, out_value);
-	}
-
 	// Mercury's joints are in camera 0 (OpenXR camera axes); place camera 0 with the head pose at that time.
 	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
 	xrt_result_t xret = xrt_device_get_tracked_pose(h->head, XRT_INPUT_GENERIC_HEAD_POSE, *out_timestamp_ns, &head);
@@ -1751,6 +1844,9 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 	struct xrt_pose cam_in_world, hand_in_world;
 	math_pose_transform(&head.pose, &cam0_in_head, &cam_in_world);
 	math_pose_transform(&cam_in_world, &out_value->hand_pose.pose, &hand_in_world);
+	if (from_ut) {
+		hand_in_world = out_value->hand_pose.pose; // already in the room
+	}
 	out_value->hand_pose.pose = hand_in_world;
 
 	{
@@ -1897,18 +1993,19 @@ psvr2_ht_destroy(struct xrt_device *xdev)
 
 	os_thread_helper_destroy(&h->worker); // stops and joins
 	h->running = false;
+	if (h->ut_thread_made) {
+		h->ut_thread_made = false;
+		os_thread_helper_destroy(&h->ut_thread); // before Mercury goes: it asks it for hands
+	}
 	// UmeTrack: stop the backend and free its buffers (the worker is joined, so nothing uses them now).
 	if (h->ut != NULL) {
 		psvr2_ht_ut_destroy(h->ut);
 		h->ut = NULL;
 	}
-	for (int v = 0; v < 4; v++) {
-		free(h->ut_view[v]);
-		free(h->ut_src[v]);
-		free(h->ut_map_x[v]);
-		free(h->ut_map_y[v]);
+	for (int p = 0; p < 2; p++) {
+		free(h->ut_in[p].pixels);
+		free(h->ut_now[p].pixels);
 	}
-	free(h->ut_stack);
 	os_mutex_lock(&h->pose_lock);
 	h->sync = NULL; // no gesture reads from here on
 	os_mutex_unlock(&h->pose_lock);
@@ -1942,24 +2039,13 @@ psvr2_hand_tracking_create(struct xrt_device *head)
 	}
 	h->log_level = debug_get_log_option_psvr2_ht_log();
 	/*
-	 * UmeTrack's switches (05-implementation-state.md): opt-in, default OFF. PSVR2_UMETRACK=1 turns the
-	 * 3D hand source to UmeTrack on top of the selected profile's tuning; PSVR2_HT_PROFILE=umetrack is
-	 * the same switch; PSVR2_UMETRACK_SHADOW=1 computes but does not deliver; PSVR2_HT_UMETRACK_CAMS
-	 * (default on with UmeTrack) uses all four cameras. Read once, here, so every path sees them.
+	 * UmeTrack's switches (05-implementation-state.md), off by default: PSVR2_UMETRACK=1 (or
+	 * PSVR2_HT_PROFILE=umetrack) makes it the hands; PSVR2_UMETRACK_SHADOW=1 only computes and logs it.
 	 */
-	h->ut_enabled = env_on("PSVR2_UMETRACK");
 	const char *ut_prof = getenv("PSVR2_HT_PROFILE");
-	if (ut_prof != NULL && strcmp(ut_prof, "umetrack") == 0) {
-		h->ut_enabled = true;
-	}
+	h->ut_enabled = env_on("PSVR2_UMETRACK") || (ut_prof != NULL && strcmp(ut_prof, "umetrack") == 0);
 	h->ut_shadow = env_on("PSVR2_UMETRACK_SHADOW");
-	h->ut_cams = h->ut_enabled && env_on_default("PSVR2_HT_UMETRACK_CAMS", true);
-	h->ut_intra_op = (int)env_float("PSVR2_UMETRACK_INTRA_OP", 4.0f);
-	if (h->ut_enabled) {
-		HT_INFO(h, "UmeTrack: the 3D hand source is opted in (%s; %s; intra_op %d)%s",
-		        h->ut_shadow ? "shadow" : "delivering", h->ut_cams ? "all four cameras" : "the bottom pair",
-		        h->ut_intra_op, h->ut_cams ? "" : " [PSVR2_HT_UMETRACK_CAMS=0]");
-	}
+	h->ut_intra_op = (int)env_float("PSVR2_UMETRACK_INTRA_OP", 2.0f);
 	/*
 	 * Pinch thresholds for the emulated controllers (ht_ctrl_emu reads them once, after this). Its 20/40 mm press/
 	 * release fired once in a 40 s run with several pinches: Mercury's fingertips on these cameras close to 19-35 mm
@@ -2036,10 +2122,8 @@ void
 psvr2_hand_tracking_push_transfer(struct xrt_device *xdev, const uint8_t *data, size_t length, int64_t timestamp_ns)
 {
 	struct psvr2_hand_tracking *h = psvr2_ht(xdev);
-	// The bottom pair (0x10), and the all-four stack (0xc) when the UmeTrack 4-camera path is on.
-	const bool ok_len = length == CAM_TRANSFER_BYTES ||
-	                    (h->ut_cams && h->ut != NULL && length == USB_CAM_MODE12_XFER_SIZE);
-	if (!ok_len || !h->running) {
+	const bool small = h->ut_enabled && length == USB_CAM_MODE1_XFER_SIZE; // mode 0xa, for UmeTrack
+	if ((length != CAM_TRANSFER_BYTES && !small) || !h->running) {
 		return;
 	}
 	os_thread_helper_lock(&h->worker);
@@ -2047,6 +2131,18 @@ psvr2_hand_tracking_push_transfer(struct xrt_device *xdev, const uint8_t *data, 
 		// The frames are someone else's (Room View): no hands wanted now, no work.
 		os_thread_helper_unlock(&h->worker);
 		return;
+	}
+	if (small) {
+		const bool ut = h->ut_thread_made;
+		const int pair = data[UT_PAIR_BYTE] & 1;
+		if (ut) {
+			const uint8_t *px = data + UT_HEADER;
+			ut_offer(h, pair, px, px + UT_PIC, UT_PIC * 2, UT_PIC, timestamp_ns);
+		}
+		if (pair == 1) {
+			os_thread_helper_unlock(&h->worker);
+			return; // the detector looks at the bottom pair
+		}
 	}
 	h->offered++;
 	const bool taken = !h->have_transfer;
@@ -2086,15 +2182,13 @@ psvr2_hand_tracking_set_active(struct xrt_device *xdev, bool active)
 	if (!changed) {
 		return;
 	}
-	// While hands are wanted: the all-four stack (mode 0xc) for the UmeTrack 4-camera path, else the
-	// bottom pair (mode 0x10), shared with Room View's requests.
-	if (h->ut_enabled && h->ut_cams) {
+	if (h->ut_enabled) {
 		psvr2_request_all_camera_images(h->head, active);
 	} else {
 		psvr2_request_bottom_camera_images(h->head, active);
 	}
 	HT_INFO(h, "Hand tracking %s",
-	        active ? (h->ut_enabled && h->ut_cams ? "on (a controller is off): all four cameras stream to UmeTrack"
+	        active ? (h->ut_enabled ? "on (a controller is off): all four cameras stream to UmeTrack"
 	                                              : "on (a controller is off): the bottom cameras stream to Mercury")
 	               : "off (both controllers are on)");
 }
