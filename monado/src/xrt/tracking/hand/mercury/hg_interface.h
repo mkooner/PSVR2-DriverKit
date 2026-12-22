@@ -63,10 +63,21 @@ t_hand_tracking_sync_mercury_set_fine_images_small(struct t_hand_tracking_sync *
                                                    int width,
                                                    int height);
 
+/*!
+ * The small pictures' turns once they are known better, while Mercury runs: from its next frame on.
+ */
+void
+t_hand_tracking_sync_mercury_turn_fine_images_small(struct t_hand_tracking_sync *ht_sync, const struct xrt_quat turn[2]);
+
 //! What Mercury does about one hand in the coming frames (t_hand_tracking_sync_mercury_set_follow).
 struct t_hand_follow
 {
 	bool search;               //!< look for it, and track it as usual once found
+	/*!
+	 * With @ref search and the other hand followed: a hand the detector takes for the other one will do, as long as it isn't
+	 * where that one is. The detector often names one hand alone, or one at the side, the wrong way round.
+	 */
+	bool any_name;
 	uint32_t views;            //!< else, bit v: MediaPipe's gestures in view v, at the points below
 	bool placed;               //!< the points below are set: the detector doesn't take that hand for the other one
 	struct xrt_vec3 points[21]; //!< MediaPipe's order, in the first camera's space (OpenXR axes, m)

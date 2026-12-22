@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  Which way the top cameras' 640x640 pictures look, measured from the pictures themselves.
+ * @brief  Which way the cameras' 640x640 pictures look, measured from the pictures themselves.
  * @ingroup drv_psvr2
  */
 #include "psvr2_top_turn.h"
@@ -306,7 +306,7 @@ draw_view(const uint8_t *top, const float turn[9], uint8_t *view)
 }
 
 bool
-psvr2_top_turn_add(struct psvr2_top_turn *t, int side, const uint8_t *bottom, const uint8_t *top, const float pos[4][3])
+psvr2_top_turn_add(struct psvr2_top_turn *t, int side, const uint8_t *bottom, const uint8_t *top, const float pos[4][3], const float look[2][9])
 {
 	uint8_t *view = malloc((size_t)VIEW * VIEW);
 	if (t->done || view == NULL) {
@@ -362,7 +362,14 @@ psvr2_top_turn_add(struct psvr2_top_turn *t, int side, const uint8_t *bottom, co
 				continue;
 			}
 			t->tried++;
-			const float ray[3] = {(px - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, (py - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, 1.0f};
+			const float in[3] = {(px - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, (py - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, 1.0f};
+			float ray[3] = {in[0], in[1], 1.0f};
+			if (look != NULL) {
+				mul(look[side], in, ray);
+				ray[0] /= ray[2];
+				ray[1] /= ray[2];
+				ray[2] = 1.0f;
+			}
 
 			// Its distance, from the two bottom cameras: 1/z in steps of half a pixel, out from infinity to 0.35 m.
 			const float across = sqrtf(dot(to_other, to_other)) * PSVR2_SMALL_FOCAL, step = 0.5f / across;
@@ -371,8 +378,11 @@ psvr2_top_turn_add(struct psvr2_top_turn *t, int side, const uint8_t *bottom, co
 			int at = -1;
 			for (int k = 0; k < steps && k < 512; k++) {
 				const float d[3] = {ray[0] + k * step * to_other[0], ray[1] + k * step * to_other[1], 1 + k * step * to_other[2]};
-				float u, v;
-				score[k] = psvr2_small_project(d, &u, &v) ? alike(p, other, 2 * N, N, N, u, v) : -1.0f;
+				float u, v, e[3] = {d[0], d[1], d[2]};
+				if (look != NULL) {
+					mul_t(look[1 - side], d, e);
+				}
+				score[k] = psvr2_small_project(e, &u, &v) ? alike(p, other, 2 * N, N, N, u, v) : -1.0f;
 				if (score[k] > top_score) {
 					top_score = score[k];
 					at = k;
@@ -435,6 +445,179 @@ psvr2_top_turn_add(struct psvr2_top_turn *t, int side, const uint8_t *bottom, co
 	t->halves_deg = na >= 10 && nb >= 10 ? apart(a, b) : 180.0f;
 	// Half of them agree to 0.5 degrees, over more than a corner of the picture, and either half says the same.
 	if (t->inliers >= 24 && t->inliers * 2 >= t->n && spread > 4.0f && t->halves_deg < 0.5f) {
+		memcpy(t->turn, all, sizeof(all));
+		t->done = true;
+	}
+	return t->done;
+}
+
+#define NEAR 16 // pixels either way around where a straight picture would have it: about 2.6 degrees
+#define MOST 150 // places looked for, the clearest ones
+#define GRID 8  // the lens is worked out this often, and in between by its neighbours
+
+struct place
+{
+	float strength;
+	int x, y;
+};
+
+static int
+clearer(const void *a, const void *b)
+{
+	const float x = ((const struct place *)a)->strength, y = ((const struct place *)b)->strength;
+	return (x < y) - (x > y);
+}
+
+//! As alike() at whole pixels, the patch inside the picture.
+static float
+alike_at(const float p[AREA], const uint8_t *img, int stride, int x, int y)
+{
+	const uint8_t *c = img + (size_t)(y - HALF) * stride + x - HALF;
+	float s = 0;
+	int sum = 0, sq = 0;
+	for (int dy = 0; dy <= 2 * HALF; dy++, c += stride, p += 2 * HALF + 1) {
+		for (int dx = 0; dx <= 2 * HALF; dx++) {
+			s += p[dx] * c[dx];
+			sum += c[dx];
+			sq += c[dx] * c[dx];
+		}
+	}
+	const float var = (float)sq - (float)sum * (float)sum / AREA;
+	return var < AREA * 4.0f ? -1.0f : s / sqrtf(var);
+}
+
+bool
+psvr2_bottom_turn_add(struct psvr2_top_turn *t,
+                      const uint8_t *small,
+                      int small_stride,
+                      const uint8_t *full,
+                      int full_stride,
+                      int full_side,
+                      psvr2_turn_where where,
+                      const void *ctx)
+{
+	enum { G = N / GRID + 1 };
+	uint8_t *view = calloc(N, N);
+	float(*at)[2] = malloc(sizeof(float[2]) * G * G);
+	if (t->done || view == NULL || at == NULL) {
+		free(view);
+		free(at);
+		return t->done;
+	}
+	t->moments++;
+	// The full-size picture as a straight one. 0: outside it.
+	for (int i = 0; i < G * G; i++) {
+		const float d[3] = {((i % G) * GRID - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL,
+		                    ((i / G) * GRID - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, 1.0f};
+		if (!where(ctx, d, &at[i][0], &at[i][1])) {
+			at[i][0] = -1e6f;
+		}
+	}
+	for (int y = 0; y < N; y++) {
+		for (int x = 0; x < N; x++) {
+			const float(*g)[2] = (const float(*)[2]) & at[(y / GRID) * G + x / GRID];
+			const float fx = (float)(x % GRID) / GRID, fy = (float)(y % GRID) / GRID;
+			float p[2];
+			for (int i = 0; i < 2; i++) {
+				p[i] = (g[0][i] * (1 - fx) + g[1][i] * fx) * (1 - fy) + (g[G][i] * (1 - fx) + g[G + 1][i] * fx) * fy;
+			}
+			if (p[0] >= 0 && p[1] >= 0 && p[0] < full_side - 1 && p[1] < full_side - 1) {
+				view[(size_t)y * N + x] = (uint8_t)fmaxf(1.0f, sample(full, full_stride, p[0], p[1]) + 0.5f);
+			}
+		}
+	}
+	free(at);
+	const int rim = NEAR + HALF + 2;
+	struct place places[(N / CELL) * (N / CELL)];
+	int n_places = 0;
+	for (int cy = 0; cy < N / CELL; cy++) {
+		for (int cx = 0; cx < N / CELL; cx++) {
+			float strongest = 6.0f; // the same camera twice: faint things match too
+			int px = -1, py = -1;
+			for (int y = cy * CELL + 2; y < (cy + 1) * CELL; y += 4) {
+				for (int x = cx * CELL + 2; x < (cx + 1) * CELL; x += 4) {
+					if (x < rim || y < rim || x >= N - rim || y >= N - rim) {
+						continue;
+					}
+					float a = 0, b = 0, c = 0;
+					bool in = true;
+					for (int dy = -HALF; dy <= HALF && in; dy += 2) {
+						for (int dx = -HALF; dx <= HALF; dx += 2) {
+							const uint8_t *p = view + (size_t)(y + dy) * N + x + dx;
+							in = in && p[-1] != 0 && p[1] != 0 && p[-N] != 0 && p[N] != 0;
+							const float gx = (float)p[1] - p[-1], gy = (float)p[N] - p[-N];
+							a += gx * gx;
+							b += gx * gy;
+							c += gy * gy;
+						}
+					}
+					const float e = ((a + c) - sqrtf((a - c) * (a - c) + 4 * b * b)) / 2 / 81;
+					if (in && e > strongest) {
+						strongest = e;
+						px = x;
+						py = y;
+					}
+				}
+			}
+			if (px >= 0) {
+				places[n_places++] = (struct place){strongest, px, py};
+			}
+		}
+	}
+	qsort(places, (size_t)n_places, sizeof(places[0]), clearer);
+	for (int i = 0; i < n_places && i < MOST; i++) {
+		const int px = places[i].x, py = places[i].y;
+		float p[AREA];
+		int n = 0;
+		for (int dy = -HALF; dy <= HALF; dy++) {
+			for (int dx = -HALF; dx <= HALF; dx++) {
+				p[n++] = view[(size_t)(py + dy) * N + px + dx];
+			}
+		}
+		if (!patch_unit(p)) {
+			continue;
+		}
+		t->tried++;
+		float map[2 * NEAR + 1][2 * NEAR + 1], top_score = -1.0f, second = -1.0f;
+		int bx = 0, by = 0;
+		for (int y = 0; y <= 2 * NEAR; y++) {
+			for (int x = 0; x <= 2 * NEAR; x++) {
+				map[y][x] = alike_at(p, small, small_stride, px + x - NEAR, py + y - NEAR);
+				if (map[y][x] > top_score) {
+					top_score = map[y][x];
+					bx = x;
+					by = y;
+				}
+			}
+		}
+		for (int y = 0; y <= 2 * NEAR; y++) {
+			for (int x = 0; x <= 2 * NEAR; x++) {
+				second = (abs(x - bx) > 4 || abs(y - by) > 4) && map[y][x] > second ? map[y][x] : second;
+			}
+		}
+		if (top_score < 0.85f || second > top_score - 0.01f || bx < 1 || by < 1 || bx >= 2 * NEAR || by >= 2 * NEAR) {
+			continue;
+		}
+		const float x = px + bx - NEAR + between(map[by][bx - 1], top_score, map[by][bx + 1]);
+		const float y = py + by - NEAR + between(map[by - 1][bx], top_score, map[by + 1][bx]);
+		const int slot = (int)(t->total++ % PSVR2_TOP_TURN_MAX);
+		t->n = t->n < PSVR2_TOP_TURN_MAX ? t->n + 1 : t->n;
+		const float want[3] = {(px - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, (py - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, 1.0f};
+		const float seen[3] = {(x - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, (y - PSVR2_SMALL_CENTRE) / PSVR2_SMALL_FOCAL, 1.0f};
+		memcpy(t->want[slot], want, sizeof(want));
+		memcpy(t->seen[slot], seen, sizeof(seen));
+		unit(t->want[slot]);
+		unit(t->seen[slot]);
+	}
+	free(view);
+	if (t->n < 24) {
+		return false;
+	}
+	float a[9], b[9], all[9], spread = 0, s;
+	const int na = fit(t, 0, 2, a, &s), nb = fit(t, 1, 2, b, &s);
+	t->inliers = fit(t, 0, 1, all, &spread);
+	t->halves_deg = na >= 8 && nb >= 8 ? apart(a, b) : 180.0f;
+	if (t->inliers >= 20 && t->inliers * 3 >= t->n * 2 && spread > 4.0f && t->halves_deg < 0.3f) {
 		memcpy(t->turn, all, sizeof(all));
 		t->done = true;
 	}

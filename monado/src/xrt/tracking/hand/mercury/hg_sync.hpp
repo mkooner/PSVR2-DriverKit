@@ -367,11 +367,20 @@ public:
 	//! t_hand_tracking_sync_mercury_set_follow, guarded by gestures_mutex; and this frame's copy (tracker thread).
 	bool follow_next_on = false, follow_on = false;
 	struct t_hand_follow follow_next[2] = {}, follow[2] = {};
+	//! t_hand_tracking_sync_mercury_turn_fine_images_small, the same way.
+	bool small_turn_new = false;
+	struct xrt_quat small_turn_next[2] = {};
 	//! Someone else has this hand: neither searched for nor tracked here.
 	bool
 	followed(int hand) const
 	{
 		return follow_on && !follow[hand].search;
+	}
+	//! Look for @p hand under either name.
+	bool
+	any_name(int hand) const
+	{
+		return follow_on && follow[hand].search && follow[hand].any_name && followed(1 - hand);
 	}
 	//! Why each hand was or wasn't tracked (t_hand_tracking_sync_mercury_take_loss_stats); guarded by gestures_mutex.
 	struct t_hand_loss_stats loss_stats[2] = {};
