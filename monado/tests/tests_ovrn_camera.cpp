@@ -1224,6 +1224,50 @@ TEST_CASE("ovrn camera: the decode gives bcdec's picture bit for bit (random blo
 	}
 }
 
+TEST_CASE("ovrn camera: the four-camera mode's smaller pictures give the same picture, and its time")
+{
+	unsetenv("OVRN_CAMERA_GAMMA");
+	// A smooth picture, different in each camera, as the headset would shrink it.
+	auto at = [](int cam, double x, double y) { return 120 + 60 * sin(x / 90 + cam) + 50 * cos(y / 70 - cam); };
+	std::vector<uint8_t> small(PSVR2_SMALL_PAIR_BYTES);
+	for (int c = 0; c < 2; c++) {
+		for (int y = 0; y < PSVR2_SMALL_SIDE; y++) {
+			for (int x = 0; x < PSVR2_SMALL_SIDE; x++) {
+				small[(size_t)y * 2 * PSVR2_SMALL_SIDE + c * PSVR2_SMALL_SIDE + x] =
+				    (uint8_t)lround(at(c, x / PSVR2_SMALL_SCALE, y / PSVR2_SMALL_SCALE));
+			}
+		}
+	}
+	for (int half = 0; half < 2; half++) {
+		FakeBackend backend;
+		ovrn::CameraInfo i = info();
+		i.half = half != 0;
+		ovrn::Camera cam(&backend, i);
+		const int scale = half ? 2 : 1, w = 2 * W / scale, h = H / scale;
+		std::vector<uint8_t> got((size_t)w * h * 3 / 2);
+		auto t0 = std::chrono::steady_clock::now();
+		for (int k = 0; k < 30; k++) {
+			cam.decode(small.data(), got.data(), true);
+		}
+		auto t1 = std::chrono::steady_clock::now();
+		int worst = 0;
+		for (int y = 0; y < h - 2; y++) { // the last rows and columns are past the small picture's last pixel
+			for (int x = 0; x < w; x++) {
+				const int c = x >= w / 2, cx = x - c * (w / 2);
+				if (cx >= w / 2 - 2) {
+					continue;
+				}
+				const double v = at(c, cx * scale + 0.5 * (scale - 1), y * scale + 0.5 * (scale - 1));
+				worst = std::max(worst, abs((int)got[(size_t)y * w + x] - (int)lround(255 * sqrt(v / 255))));
+			}
+		}
+		CHECK(worst <= 2);
+		CHECK(std::all_of(got.begin() + (size_t)w * h, got.end(), [](uint8_t v) { return v == 128; }));
+		printf("smaller pictures to %s: %.2f ms per pair\n", half ? "half size" : "full size",
+		       std::chrono::duration<double, std::milli>(t1 - t0).count() / 30);
+	}
+}
+
 TEST_CASE("ovrn camera: the BC4 palette table equals bcdec for every endpoint pair")
 {
 	int bad = 0;

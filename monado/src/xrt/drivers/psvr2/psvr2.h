@@ -193,6 +193,16 @@ struct psvr2_et_data
 	float unk_float_5;
 };
 
+//! When the camera pairs were taken (psvr2_camera_time), USB thread.
+struct psvr2_camera_clock
+{
+	uint32_t count, stamp; //!< The last moment's, from its header.
+	bool stands;           //!< Its stamp was the one before's.
+	int64_t age_ns;        //!< From exposure to arrival, smoothed.
+	uint32_t pairs[2], stood[2]; //!< Bottom and top since the last log line: all, without a usable stamp.
+	int64_t ages_ns[2];
+};
+
 /*!
  * PSVR2 HMD device
  *
@@ -264,6 +274,7 @@ struct psvr2_hmd
 	void *camera_image_user;
 	//! psvr2_request_bottom_camera_images requests, and the mode to go back to when there are none.
 	uint32_t camera_image_requests;
+	struct psvr2_camera_clock camera_clock;
 	//! psvr2_request_all_camera_images requests (the UmeTrack 4-camera mode 0xc), its own counter.
 	uint32_t camera_image_requests_all;
 	enum psvr2_camera_mode camera_mode_default;

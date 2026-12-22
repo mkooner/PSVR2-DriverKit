@@ -46,6 +46,7 @@ comp_recolor_chroma_get(uint8_t *uv, size_t size, uint32_t *out_w, uint32_t *out
 
 #define BCDEC_BC4BC5_PRECISE
 #include "bcdec.h"
+#include "psvr2/psvr2_small_pair.h"
 
 #if defined(__x86_64__) || defined(__i386__)
 #include <pthread.h>
@@ -597,10 +598,11 @@ public:
 
 	/*!
 	 * Decode one BC4 image pair into an NV12 frame (side by side, brightened, grey chroma); at half size each 2x2
-	 * pixels are averaged (in the camera's own values, then brightened). Public for the tests.
+	 * pixels are averaged (in the camera's own values, then brightened). Public for the tests. @p small: the pair is
+	 * the four-camera mode's (psvr2_small_pair.h), which comes while hands are tracked.
 	 */
 	void
-	decode(const uint8_t *pair, uint8_t *nv12) const
+	decode(const uint8_t *pair, uint8_t *nv12, bool small = false) const
 	{
 		/*
 		 * Bit for bit what bcdec_bc4 (BCDEC_BC4BC5_PRECISE) followed by m_lut gives (tests_ovrn_camera compares the
@@ -611,8 +613,8 @@ public:
 		 */
 		// The two cameras at once (the right one on a helper thread): half the time to SteamVR (2026-12-03: decode
 		// and hand-over 1.7-1.85 ms median of a picture's 17-18 ms age at hand-over).
-		m_decodeHelper.run([&] { decodeCamera(pair, nv12, 1); });
-		decodeCamera(pair, nv12, 0);
+		m_decodeHelper.run([&] { decodeCamera(pair, nv12, 1, small); });
+		decodeCamera(pair, nv12, 0, small);
 		memset(nv12 + (size_t)m_w * m_h, 128, (size_t)m_w * m_h / 2);
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
 		colourChroma(nv12 + (size_t)m_w * m_h);
@@ -680,8 +682,13 @@ public:
 
 	//! One camera's image of the pair into its half of the NV12 frame (decode).
 	void
-	decodeCamera(const uint8_t *pair, uint8_t *nv12, int cam) const
+	decodeCamera(const uint8_t *pair, uint8_t *nv12, int cam, bool small) const
 	{
+		if (small) {
+			const uint32_t n = m_info.width / m_scale;
+			psvr2_small_expand(pair, cam, nv12 + cam * n, m_w, n, m_lut);
+			return;
+		}
 		static const bool shuffle = has_ssse3();
 		const uint32_t h = m_info.height;
 		const uint32_t ow = m_info.width / m_scale; // one camera's width in the delivered frame
@@ -1383,7 +1390,8 @@ private:
 	void
 	onImage(const uint8_t *pair, size_t size, int64_t exposure_ns)
 	{
-		const size_t need = (size_t)kStride * m_info.height; // two BC4 images
+		const bool small = size == PSVR2_SMALL_PAIR_BYTES && m_info.width == PSVR2_SMALL_FULL && m_info.height == PSVR2_SMALL_FULL;
+		const size_t need = small ? size : (size_t)kStride * m_info.height; // else two BC4 images
 		if (size < need) {
 			return;
 		}
@@ -1419,14 +1427,14 @@ private:
 			}
 			if (deliveryCheck(exposure)) {
 				const int64_t picked = now_ns();
-				deliver(pair.data(), exposure);
+				deliver(pair.data(), exposure, pair.size() == PSVR2_SMALL_PAIR_BYTES);
 				noteAges(exposure, arrived, picked, now_ns());
 			}
 		}
 	}
 
 	void
-	deliver(const uint8_t *pair, int64_t exposure_ns)
+	deliver(const uint8_t *pair, int64_t exposure_ns, bool small)
 	{
 		const uint64_t seq = m_sequence.load();
 		// May have changed to none since deliveryCheck let this one through.
@@ -1444,7 +1452,7 @@ private:
 			if (m_queue->AcquireWriteOnlyBlock(m_queueHandle, &block, &buffer) ==
 			        steamvr::QueueResult::Ok &&
 			    buffer != nullptr) {
-				decode(pair, static_cast<uint8_t *>(buffer));
+				decode(pair, static_cast<uint8_t *>(buffer), small);
 				decoded = static_cast<const uint8_t *>(buffer);
 				steamvr::set_path(m_paths, block, "/server_time_ticks", (uint64_t)steamvr_ticks(exposure_ns));
 				steamvr::set_path(m_paths, block, "/frame_sequence", (uint64_t)seq);
@@ -1474,7 +1482,7 @@ private:
 			if (decoded != nullptr) {
 				memcpy(target, decoded, m_frameBytes);
 			} else {
-				decode(pair, target);
+				decode(pair, target, small);
 			}
 			m_frame = vr::CameraVideoStreamFrame_t{};
 			m_frame.m_nStreamFormat = vr::CVS_FORMAT_NV12;
