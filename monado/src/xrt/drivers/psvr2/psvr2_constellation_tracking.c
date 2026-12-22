@@ -424,6 +424,19 @@ psvr2_parse_gen_calibration_block(struct psvr2_hmd *hmd, uint8_t *data, uint32_t
 		psvr2_hmd_offer_hand_tracking_cameras(
 		    hmd, (struct t_camera_calibration[2]){mosaic->cameras[0].calibration, mosaic->cameras[1].calibration},
 		    (struct xrt_pose[2]){mosaic->cameras[0].pose_in_origin, mosaic->cameras[1].pose_in_origin});
+		/*
+		 * All four cameras for the UmeTrack 4-camera path (psvr2_hand_tracking_set_all_cameras). The mosaic order
+		 * is bottom-left, bottom-right, top-left, top-right; hand tracking uses cameras [0..1] for Mercury and
+		 * [0..3] for UmeTrack. Harmless when UmeTrack is off (it is stored, not used).
+		 */
+		struct t_camera_calibration cams_all[4] = {{0}};
+		struct xrt_pose poses_all[4] = {{0}};
+		const uint32_t n_all = mosaic->num_cameras < 4 ? mosaic->num_cameras : 4;
+		for (uint32_t i = 0; i < n_all; i++) {
+			cams_all[i] = mosaic->cameras[i].calibration;
+			poses_all[i] = mosaic->cameras[i].pose_in_origin;
+		}
+		psvr2_hmd_offer_all_hand_tracking_cameras(hmd, cams_all, poses_all);
 	}
 
 	// The LED tracker only with controllers (as before hand tracking needed the parse above).

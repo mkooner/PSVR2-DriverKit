@@ -1,0 +1,590 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  UmeTrack backend core geometry — implementation (see psvr2_ht_ut_core.hpp).
+ * @ingroup drv_psvr2
+ */
+
+#include "psvr2_ht_ut_core.hpp"
+
+#include <cmath>
+#include <cstring>
+
+namespace psvr2_ut {
+
+// ------------------------------------------------------------------ 4x4 / 3x3 basics
+
+Mat4
+mat4_identity()
+{
+	Mat4 a = {};
+	a.m[0] = a.m[5] = a.m[10] = a.m[15] = 1.0f;
+	return a;
+}
+
+Mat4
+mat4_mul(const Mat4 &a, const Mat4 &b)
+{
+	Mat4 r = {};
+	for (int i = 0; i < 4; i++) {
+		for (int j = 0; j < 4; j++) {
+			float s = 0;
+			for (int k = 0; k < 4; k++) {
+				s += a.m[i * 4 + k] * b.m[k * 4 + j];
+			}
+			r.m[i * 4 + j] = s;
+		}
+	}
+	return r;
+}
+
+Vec3
+mat4_xform_point(const Mat4 &a, Vec3 p)
+{
+	return {a.m[0] * p.x + a.m[1] * p.y + a.m[2] * p.z + a.m[3],
+	        a.m[4] * p.x + a.m[5] * p.y + a.m[6] * p.z + a.m[7],
+	        a.m[8] * p.x + a.m[9] * p.y + a.m[10] * p.z + a.m[11]};
+}
+
+Vec3
+mat4_xform_dir(const Mat4 &a, Vec3 p)
+{
+	return {a.m[0] * p.x + a.m[1] * p.y + a.m[2] * p.z,
+	        a.m[4] * p.x + a.m[5] * p.y + a.m[6] * p.z,
+	        a.m[8] * p.x + a.m[9] * p.y + a.m[10] * p.z};
+}
+
+Mat4
+mat4_inv_affine(const Mat4 &a)
+{
+	// Exact inverse of [[A, b], [0, 0, 0, 1]]: [[A^-1, -A^-1 b], [0, 0, 0, 1]].
+	// Port of inv_decomp.affine_inv4 (closed form adj/det, no approximation).
+	const float *m = a.m;
+	const double a00 = m[0], a01 = m[1], a02 = m[2];
+	const double a10 = m[4], a11 = m[5], a12 = m[6];
+	const double a20 = m[8], a21 = m[9], a22 = m[10];
+	const double b0 = m[3], b1 = m[7], b2 = m[11];
+
+	const double c00 = a11 * a22 - a12 * a21;
+	const double c01 = a12 * a20 - a10 * a22;
+	const double c02 = a10 * a21 - a11 * a20;
+	const double c10 = a02 * a21 - a01 * a22;
+	const double c11 = a00 * a22 - a02 * a20;
+	const double c12 = a01 * a20 - a00 * a21;
+	const double c20 = a01 * a12 - a02 * a11;
+	const double c21 = a02 * a10 - a00 * a12;
+	const double c22 = a00 * a11 - a01 * a10;
+
+	const double det = a00 * c00 + a01 * c01 + a02 * c02;
+	const double id = 1.0 / det;
+
+	const double i00 = c00 * id, i01 = c10 * id, i02 = c20 * id;
+	const double i10 = c01 * id, i11 = c11 * id, i12 = c21 * id;
+	const double i20 = c02 * id, i21 = c12 * id, i22 = c22 * id;
+
+	const double t0 = -(i00 * b0 + i01 * b1 + i02 * b2);
+	const double t1 = -(i10 * b0 + i11 * b1 + i12 * b2);
+	const double t2 = -(i20 * b0 + i21 * b1 + i22 * b2);
+
+	Mat4 r = {};
+	r.m[0] = i00; r.m[1] = i01; r.m[2] = i02; r.m[3] = t0;
+	r.m[4] = i10; r.m[5] = i11; r.m[6] = i12; r.m[7] = t1;
+	r.m[8] = i20; r.m[9] = i21; r.m[10] = i22; r.m[11] = t2;
+	r.m[15] = 1.0f;
+	return r;
+}
+
+// ------------------------------------------------------------------ camera model
+
+Vec3
+cam_world_to_eye(const Camera &c, Vec3 v)
+{
+	// R^T (v - t): the rotation part of c2w transposed, applied to (v - t).
+	const float *m = c.c2w.m;
+	const float dx = v.x - m[3], dy = v.y - m[7], dz = v.z - m[11];
+	return {m[0] * dx + m[4] * dy + m[8] * dz,
+	        m[1] * dx + m[5] * dy + m[9] * dz,
+	        m[2] * dx + m[6] * dy + m[10] * dz};
+}
+
+Vec3
+cam_eye_to_world(const Camera &c, Vec3 v)
+{
+	return mat4_xform_point(c.c2w, v);
+}
+
+bool
+cam_eye_to_window(const Camera &c, Vec3 eye, float &u, float &v)
+{
+	if (eye.z <= 0.0f) {
+		return false;
+	}
+	u = c.fx * (eye.x / eye.z) + c.cx;
+	v = c.fy * (eye.y / eye.z) + c.cy;
+	return true;
+}
+
+Vec3
+cam_window_to_eye(const Camera &c, float u, float v)
+{
+	// q = (w - c)/f; unproject normalizes [qx, qy, 1] to unit length.
+	float qx = (u - c.cx) / c.fx;
+	float qy = (v - c.cy) / c.fy;
+	float iz = 1.0f / sqrtf(qx * qx + qy * qy + 1.0f);
+	return {qx * iz, qy * iz, iz};
+}
+
+Mat3
+cam_intrinsics_k(const Camera &c)
+{
+	Mat3 k = {};
+	k.m[0] = c.fx;
+	k.m[4] = c.fy;
+	k.m[2] = c.cx;
+	k.m[5] = c.cy;
+	k.m[8] = 1.0f;
+	return k;
+}
+
+// ------------------------------------------------------------------ affine helpers
+
+static Vec3
+vec_normalize(Vec3 v)
+{
+	const float n = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+	if (n <= 0) {
+		return {0, 0, 0};
+	}
+	return {v.x / n, v.y / n, v.z / n};
+}
+
+Mat3
+ut_from_two_vectors(Vec3 a, Vec3 b)
+{
+	a = vec_normalize(a);
+	b = vec_normalize(b);
+	// v = cross(a, b); s = |v|; c = dot(a, b); rot = I + [v]_x + [v]_x^2 (1-c)/max(s^2, eps).
+	const Vec3 v = {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+	const float s = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+	const float c = a.x * b.x + a.y * b.y + a.z * b.z;
+	// skew(v)
+	const float vx = v.x, vy = v.y, vz = v.z;
+	const float sk[9] = {0, -vz, vy, vz, 0, -vx, -vy, vx, 0};
+	// skew^2
+	float sk2[9];
+	for (int i = 0; i < 3; i++) {
+		for (int j = 0; j < 3; j++) {
+			sk2[i * 3 + j] = sk[i * 3 + 0] * sk[0 * 3 + j] + sk[i * 3 + 1] * sk[1 * 3 + j] +
+			                 sk[i * 3 + 2] * sk[2 * 3 + j];
+		}
+	}
+	const float f = (1.0f - c) / fmaxf(s * s, 1e-15f);
+	Mat3 r = {};
+	for (int i = 0; i < 3; i++) {
+		for (int j = 0; j < 3; j++) {
+			float ident = (i == j) ? 1.0f : 0.0f;
+			r.m[i * 3 + j] = ident + sk[i * 3 + j] + sk2[i * 3 + j] * f;
+		}
+	}
+	return r;
+}
+
+Mat4
+ut_make_look_at(const Mat4 &world_to_eye, Vec3 center, float angle_deg)
+{
+	// center_local = world_to_eye @ center (R @ center + t).
+	const Vec3 center_local = mat4_xform_point(world_to_eye, center);
+	const Vec3 z_dir = vec_normalize(center_local);
+	// delta_r_local: rotation from +z (the camera's forward) to z_dir, in the camera's local frame.
+	const Mat3 delta = ut_from_two_vectors({0, 0, 1}, z_dir);
+
+	const Mat4 eye_to_world = mat4_inv_affine(world_to_eye);
+	// new_eye_to_world rotation = eye_to_world.rot @ delta.
+	Mat4 new_e2w = eye_to_world;
+	for (int i = 0; i < 3; i++) {
+		for (int j = 0; j < 3; j++) {
+			float s = 0;
+			for (int k = 0; k < 3; k++) {
+				s += eye_to_world.m[i * 4 + k] * delta.m[k * 3 + j];
+			}
+			new_e2w.m[i * 4 + j] = s;
+		}
+	}
+	// Local z rotation by angle_deg (camera_angle): rot = rot @ Rz(angle). The driver uses 0.
+	if (angle_deg != 0.0f) {
+		const float a = angle_deg * (float)M_PI / 180.0f;
+		const float ca = cosf(a), sa = sinf(a);
+		// Rz = [[ca, -sa, 0], [sa, ca, 0], [0, 0, 1]]
+		for (int i = 0; i < 3; i++) {
+			const float r0 = new_e2w.m[i * 4 + 0], r1 = new_e2w.m[i * 4 + 1];
+			new_e2w.m[i * 4 + 0] = ca * r0 + sa * r1;
+			new_e2w.m[i * 4 + 1] = -sa * r0 + ca * r1;
+		}
+	}
+	return mat4_inv_affine(new_e2w);
+}
+
+// ------------------------------------------------------------------ crop generation
+
+CropCam
+gen_crop_parameters(const Camera &orig, const Vec3 *pts, int n_pts, int new_w, int new_h, bool mirror_x,
+                    float angle_deg, float focal_multiplier)
+{
+	CropCam out;
+	if (n_pts <= 0) {
+		return out;
+	}
+	const Mat4 orig_w2e = mat4_inv_affine(orig.c2w);
+
+	// Bounding-box centre of the points (world).
+	float minx = pts[0].x, miny = pts[0].y, minz = pts[0].z;
+	float maxx = pts[0].x, maxy = pts[0].y, maxz = pts[0].z;
+	for (int i = 1; i < n_pts; i++) {
+		minx = fminf(minx, pts[i].x);
+		miny = fminf(miny, pts[i].y);
+		minz = fminf(minz, pts[i].z);
+		maxx = fmaxf(maxx, pts[i].x);
+		maxy = fmaxf(maxy, pts[i].y);
+		maxz = fmaxf(maxz, pts[i].z);
+	}
+	const Vec3 center = {(minx + maxx) * 0.5f, (miny + maxy) * 0.5f, (minz + maxz) * 0.5f};
+
+	Mat4 new_w2e = ut_make_look_at(orig_w2e, center, angle_deg);
+	if (mirror_x) {
+		// mirrorx = diag(-1, 1, 1, 1); new_w2e = mirrorx @ new_w2e (flips the x axis).
+		for (int j = 0; j < 4; j++) {
+			new_w2e.m[j] = -new_w2e.m[j];
+		}
+	}
+
+	// Intrinsics from the bounding points in the new eye space.
+	const float cx = (new_w - 1) * 0.5f, cy = (new_h - 1) * 0.5f;
+	float max_ndc = 0.0f;
+	for (int i = 0; i < n_pts; i++) {
+		const Vec3 pe = mat4_xform_point(new_w2e, pts[i]);
+		if (pe.z < 0.0001f) {
+			return out; // ok = false: a point is behind (or at) the crop camera.
+		}
+		max_ndc = fmaxf(max_ndc, fabsf(pe.x / pe.z));
+		max_ndc = fmaxf(max_ndc, fabsf(pe.y / pe.z));
+	}
+	if (max_ndc <= 0.0f) {
+		return out;
+	}
+	const float fx = focal_multiplier * cx / max_ndc;
+	const float fy = focal_multiplier * cy / max_ndc;
+	if (fx < 5.0f || fy < 5.0f) {
+		return out; // ok = false: min_focal.
+	}
+
+	out.cam.width = new_w;
+	out.cam.height = new_h;
+	out.cam.fx = fx;
+	out.cam.fy = fy;
+	out.cam.cx = cx;
+	out.cam.cy = cy;
+	out.cam.c2w = mat4_inv_affine(new_w2e);
+	out.ok = true;
+	return out;
+}
+
+// ------------------------------------------------------------------ warp
+
+static float
+bilinear_uint8(const uint8_t *img, int w, int h, int stride, float u, float v)
+{
+	// Bilinear sample; taps outside the image contribute 0 (matches cv2.remap's constant-0
+	// border for the depth-masked / out-of-view pixels the crop warp produces).
+	const int ix = (int)floorf(u), iy = (int)floorf(v);
+	const float fx = u - ix, fy = v - iy;
+	auto tap = [&](int x, int y) -> float {
+		if (x < 0 || x >= w || y < 0 || y >= h) {
+			return 0.0f;
+		}
+		return img[y * stride + x];
+	};
+	const float top = tap(ix, iy) * (1 - fx) + tap(ix + 1, iy) * fx;
+	const float bot = tap(ix, iy + 1) * (1 - fx) + tap(ix + 1, iy + 1) * fx;
+	return top * (1 - fy) + bot * fy;
+}
+
+void
+warp_view_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_h, int src_stride,
+                  const Camera &dst, float *dst_img, int dst_w, int dst_h)
+{
+	for (int y = 0; y < dst_h; y++) {
+		for (int x = 0; x < dst_w; x++) {
+			// Destination (crop) pixel -> unit ray -> world -> source eye -> source window.
+			const Vec3 eye_dst = cam_window_to_eye(dst, (float)x, (float)y);
+			const Vec3 world = cam_eye_to_world(dst, eye_dst);
+			const Vec3 eye_src = cam_world_to_eye(src, world);
+			float &outpx = dst_img[y * dst_w + x];
+			if (eye_src.z < 0.0f) {
+				outpx = 0.0f; // depth check (the Python sets these to -1 -> remap border 0).
+				continue;
+			}
+			const float u = src.fx * (eye_src.x / eye_src.z) + src.cx;
+			const float v = src.fy * (eye_src.y / eye_src.z) + src.cy;
+			// Round to uint8 like cv2.remap(INTER_LINEAR) on a uint8 image, then to [0,1].
+			const float val = bilinear_uint8(src_img, src_w, src_h, src_stride, u, v);
+			outpx = roundf(val) / 255.0f;
+		}
+	}
+}
+
+// ------------------------------------------------------------------ Procrustes / Kabsch
+
+namespace {
+
+//! Cyclic-Jacobi eigen decomposition of a symmetric 3x3 (double precision).
+//! On output @p evals are the eigenvalues (unsorted) and @p evec columns are the unit eigenvectors.
+void
+jacobi3(double A[3][3], double evals[3], double evec[3][3])
+{
+	double W[3][3];
+	memcpy(W, A, sizeof(W));
+	for (int i = 0; i < 3; i++) {
+		for (int j = 0; j < 3; j++) {
+			evec[i][j] = (i == j) ? 1.0 : 0.0;
+		}
+	}
+	for (int sweep = 0; sweep < 64; sweep++) {
+		// Largest off-diagonal magnitude.
+		int p = 0, q = 1;
+		double maxoff = fabs(W[0][1]);
+		if (fabs(W[0][2]) > maxoff) {
+			p = 0;
+			q = 2;
+			maxoff = fabs(W[0][2]);
+		}
+		if (fabs(W[1][2]) > maxoff) {
+			p = 1;
+			q = 2;
+			maxoff = fabs(W[1][2]);
+		}
+		if (maxoff < 1e-15) {
+			break;
+		}
+		const double app = W[p][p], aqq = W[q][q], apq = W[p][q];
+		const double tau = (aqq - app) / (2.0 * apq);
+		const double tt = (tau >= 0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(tau * tau + 1.0));
+		const double cc = 1.0 / sqrt(tt * tt + 1.0);
+		const double ss = tt * cc;
+
+		for (int r = 0; r < 3; r++) {
+			if (r != p && r != q) {
+				const double wrp = W[r][p], wrq = W[r][q];
+				W[r][p] = W[p][r] = cc * wrp - ss * wrq;
+				W[r][q] = W[q][r] = ss * wrp + cc * wrq;
+			}
+		}
+		const double wpp = cc * cc * app - 2 * ss * cc * apq + ss * ss * aqq;
+		const double wqq = ss * ss * app + 2 * ss * cc * apq + cc * cc * aqq;
+		W[p][p] = wpp;
+		W[q][q] = wqq;
+		// The rotation angle (tau/t/c/s above) is chosen so J^T W J zeroes the (p,q) element
+		// exactly; set it rather than recomputing it (a recomputation had a sign error and kept
+		// the off-diagonal alive, so the sweep never converged).
+		W[p][q] = W[q][p] = 0.0;
+
+		for (int r = 0; r < 3; r++) {
+			const double vp = evec[r][p], vq = evec[r][q];
+			evec[r][p] = cc * vp - ss * vq;
+			evec[r][q] = ss * vp + cc * vq;
+		}
+	}
+	for (int i = 0; i < 3; i++) {
+		evals[i] = W[i][i];
+	}
+}
+
+double
+det3(const double m[3][3])
+{
+	return m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+	       m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+	       m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+}
+
+} // namespace
+
+Mat4
+procrustes_kabsch(const float from[21], const float to[21])
+{
+	// Means.
+	double fm[3] = {0, 0, 0}, tm[3] = {0, 0, 0};
+	for (int i = 0; i < 7; i++) {
+		fm[0] += from[i * 3 + 0];
+		fm[1] += from[i * 3 + 1];
+		fm[2] += from[i * 3 + 2];
+		tm[0] += to[i * 3 + 0];
+		tm[1] += to[i * 3 + 1];
+		tm[2] += to[i * 3 + 2];
+	}
+	fm[0] /= 7;
+	fm[1] /= 7;
+	fm[2] /= 7;
+	tm[0] /= 7;
+	tm[1] /= 7;
+	tm[2] /= 7;
+
+	// H = from_c^T @ to_c (3x3), centered.
+	double H[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+	for (int i = 0; i < 7; i++) {
+		const double fc[3] = {from[i * 3 + 0] - fm[0], from[i * 3 + 1] - fm[1], from[i * 3 + 2] - fm[2]};
+		const double tc[3] = {to[i * 3 + 0] - tm[0], to[i * 3 + 1] - tm[1], to[i * 3 + 2] - tm[2]};
+		for (int a = 0; a < 3; a++) {
+			for (int b = 0; b < 3; b++) {
+				H[a][b] += fc[a] * tc[b];
+			}
+		}
+	}
+
+	// V from the eigendecomposition of H^T H (right singular vectors), sorted by sigma desc.
+	double HtH[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+	for (int a = 0; a < 3; a++) {
+		for (int b = 0; b < 3; b++) {
+			for (int k = 0; k < 3; k++) {
+				HtH[a][b] += H[k][a] * H[k][b];
+			}
+		}
+	}
+	double evals[3];
+	double V[3][3]; // V[row][col]; column `col` is an eigenvector.
+	jacobi3(HtH, evals, V);
+
+	// Sort columns by eigenvalue descending (match numpy/LAPACK singular-value order).
+	int order[3] = {0, 1, 2};
+	for (int a = 0; a < 3; a++) {
+		for (int b = a + 1; b < 3; b++) {
+			if (evals[order[b]] > evals[order[a]]) {
+				const int t = order[a];
+				order[a] = order[b];
+				order[b] = t;
+			}
+		}
+	}
+	double Vs[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}}; // sorted V
+	double sig[3];
+	for (int c = 0; c < 3; c++) {
+		const int src = order[c];
+		for (int r = 0; r < 3; r++) {
+			Vs[r][c] = V[r][src];
+		}
+		sig[c] = sqrt(fmax(evals[src], 0.0));
+	}
+
+	// U = H @ Vs @ diag(1/sigma): column c of U = H @ (column c of Vs) / sigma_c.
+	double U[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+	for (int c = 0; c < 3; c++) {
+		if (sig[c] < 1e-12) {
+			// Degenerate: leave the column zero; it contributes nothing to a well-posed fit.
+			continue;
+		}
+		for (int r = 0; r < 3; r++) {
+			double s = 0;
+			for (int k = 0; k < 3; k++) {
+				s += H[r][k] * Vs[k][c];
+			}
+			U[r][c] = s / sig[c];
+		}
+	}
+
+	// R = V @ diag(1, 1, det(V U^T)) @ U^T.
+	const double detVUt = det3(Vs) * det3(U) > 0 ? 1.0 : -1.0; // det(V)det(U^T) = det(V)det(U)
+	// (det of an orthogonal matrix is +-1; the product's sign is the reflection correction.)
+	double R[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+	// V @ W first: scale column 2 of V by detVUt.
+	double VW[3][3];
+	for (int r = 0; r < 3; r++) {
+		VW[r][0] = Vs[r][0];
+		VW[r][1] = Vs[r][1];
+		VW[r][2] = Vs[r][2] * detVUt;
+	}
+	// (VW) @ U^T
+	for (int r = 0; r < 3; r++) {
+		for (int cc = 0; cc < 3; cc++) {
+			double s = 0;
+			for (int k = 0; k < 3; k++) {
+				s += VW[r][k] * U[cc][k]; // U^T[k][cc] = U[cc][k]
+			}
+			R[r][cc] = s;
+		}
+	}
+
+	// t = to_mean - R @ from_mean.
+	Mat4 out = mat4_identity();
+	for (int r = 0; r < 3; r++) {
+		out.m[r * 4 + 0] = (float)R[r][0];
+		out.m[r * 4 + 1] = (float)R[r][1];
+		out.m[r * 4 + 2] = (float)R[r][2];
+		double tx = tm[r];
+		for (int k = 0; k < 3; k++) {
+			tx -= R[r][k] * fm[k];
+		}
+		out.m[r * 4 + 3] = (float)tx;
+	}
+	return out;
+}
+
+// ------------------------------------------------------------------ 21 landmarks -> 26 XRT joints
+
+const int k_ut_unobserved_joints[5] = {2, 6, 11, 16, 21}; // THUMB/INDEX/MIDDLE/RING/LITTLE metacarpals.
+
+// UmeTrack landmark -> XRT hand-joint index, for the 21 observed joints. Verified against
+// hg_joint_map.hpp joints_5x5_to_26 + the XR2MP correspondence (verify_mapping.py) and the
+// hand model's landmark anatomy (hand.py LANDMARK); the thumb frames follow the measured
+// distance-from-wrist ordering (intermediate 81.9 mm < distal 115.3 mm < tip 139.3 mm).
+const int k_ut_lm_to_xr[21] = {
+    5,  /* 0  thumb fingertip        -> THUMB_TIP        */
+    10, /* 1  index fingertip        -> INDEX_TIP        */
+    15, /* 2  middle fingertip       -> MIDDLE_TIP       */
+    20, /* 3  ring fingertip         -> RING_TIP         */
+    25, /* 4  pinky fingertip        -> LITTLE_TIP       */
+    1,  /* 5  wrist                  -> WRIST            */
+    3,  /* 6  thumb intermediate frm -> THUMB_PROXIMAL   */
+    4,  /* 7  thumb distal frm       -> THUMB_DISTAL     */
+    7,  /* 8  index proximal frm     -> INDEX_PROXIMAL   */
+    8,  /* 9  index intermediate frm -> INDEX_INTERMEDIATE*/
+    9,  /* 10 index distal frm       -> INDEX_DISTAL     */
+    12, /* 11 middle proximal frm    -> MIDDLE_PROXIMAL  */
+    13, /* 12 middle intermediate frm-> MIDDLE_INTERMEDIATE*/
+    14, /* 13 middle distal frm      -> MIDDLE_DISTAL    */
+    17, /* 14 ring proximal frm      -> RING_PROXIMAL    */
+    18, /* 15 ring intermediate frm  -> RING_INTERMEDIATE*/
+    19, /* 16 ring distal frm        -> RING_DISTAL      */
+    22, /* 17 pinky proximal frm     -> LITTLE_PROXIMAL  */
+    23, /* 18 pinky intermediate frm -> LITTLE_INTERMEDIATE*/
+    24, /* 19 pinky distal frm       -> LITTLE_DISTAL    */
+    0,  /* 20 palm center            -> PALM             */
+};
+
+void
+landmarks_to_xrt26(const float lm[21][3], float out[26][3])
+{
+	// The four fingers' proximal XRT joints, for the metacarpal estimates (wrist -> proximal).
+	// index prox = 7, middle prox = 12, ring prox = 17, little prox = 22; thumb prox = 3.
+	static const int k_metacarpal_xr[5] = {2, 6, 11, 16, 21};
+	static const int k_metacarpal_from_xr[5] = {3, 7, 12, 17, 22}; // the proximal joint each leans on.
+	static const float k_metacarpal_frac = 0.4f;                  // lerp(wrist, proximal, frac).
+
+	// Observed joints first.
+	for (int i = 0; i < 21; i++) {
+		const int xr = k_ut_lm_to_xr[i];
+		out[xr][0] = lm[i][0];
+		out[xr][1] = lm[i][1];
+		out[xr][2] = lm[i][2];
+	}
+	// Geometric estimates for the five metacarpals UmeTrack does not observe:
+	// lerp(wrist, that digit's proximal joint, frac).
+	const float *wrist = out[1];
+	for (int i = 0; i < 5; i++) {
+		const float *prox = out[k_metacarpal_from_xr[i]];
+		out[k_metacarpal_xr[i]][0] = wrist[0] + (prox[0] - wrist[0]) * k_metacarpal_frac;
+		out[k_metacarpal_xr[i]][1] = wrist[1] + (prox[1] - wrist[1]) * k_metacarpal_frac;
+		out[k_metacarpal_xr[i]][2] = wrist[2] + (prox[2] - wrist[2]) * k_metacarpal_frac;
+	}
+}
+
+} // namespace psvr2_ut

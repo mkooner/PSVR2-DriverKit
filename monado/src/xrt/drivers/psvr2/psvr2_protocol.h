@@ -42,6 +42,14 @@
 #define USB_GAZE_XFER_SIZE 32768
 #define USB_CAM_MODE10_XFER_SIZE 1040640
 #define USB_CAM_MODE1_XFER_SIZE 819456
+/*!
+ * Mode 0xc (PSVR2_CAMERA_MODE_12): a 320x640x4 vertical stack of ALL four cameras (BC4) plus
+ * 260352 byte interleaved 256x254x4 fisheye controller-tracking packets. 409856 + 260352 = 670208.
+ * The exact sub-image order/layout within the stack is read off a PSVR2_HT_UMETRACK_DUMP capture on
+ * the headset (the camera *mapping* is already known from the calibration; see 05-implementation-
+ * state.md §3.9) -- psvr2_hand_tracking.c carries the assumed layout and the dump.
+ */
+#define USB_CAM_MODE12_XFER_SIZE 670208
 #define USB_LD_XFER_SIZE 36944
 #define USB_RP_XFER_SIZE 821120
 #define USB_VD_XFER_SIZE 32768

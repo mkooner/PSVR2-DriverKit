@@ -258,10 +258,18 @@ struct psvr2_hmd
 	void *camera_image_user;
 	//! psvr2_request_bottom_camera_images requests, and the mode to go back to when there are none.
 	uint32_t camera_image_requests;
+	//! psvr2_request_all_camera_images requests (the UmeTrack 4-camera mode 0xc), its own counter.
+	uint32_t camera_image_requests_all;
 	enum psvr2_camera_mode camera_mode_default;
 	bool ht_cams_valid;
 	struct t_camera_calibration ht_cams[2];
 	struct xrt_pose ht_cam_poses[2];
+	//! All four cameras' calibration and head-frame poses, for the UmeTrack 4-camera path
+	//! (psvr2_hmd_offer_all_hand_tracking_cameras); under data_lock. Order: bottom-left, bottom-right,
+	//! top-left, top-right (the ld_payload / mosaic order).
+	bool ht_cams_all_valid;
+	struct t_camera_calibration ht_cams_all[4];
+	struct xrt_pose ht_cam_poses_all[4];
 
 	//! The calibration block, kept so the builder can create the LED tracker once it attached the controllers.
 	struct os_mutex calib_lock;

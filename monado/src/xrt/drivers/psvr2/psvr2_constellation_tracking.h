@@ -60,6 +60,13 @@ psvr2_hmd_offer_hand_tracking_cameras(struct psvr2_hmd *hmd,
                                       const struct t_camera_calibration cams[2],
                                       const struct xrt_pose poses[2]);
 
+//! Keep all four cameras' calibration and head-frame poses for the UmeTrack 4-camera path, and pass
+//! them on to the hand tracker if it is attached (psvr2.c). @p cams/@p poses hold up to 4 entries.
+void
+psvr2_hmd_offer_all_hand_tracking_cameras(struct psvr2_hmd *hmd,
+                                          const struct t_camera_calibration cams[4],
+                                          const struct xrt_pose poses[4]);
+
 
 struct psvr2_constellation_tracking_source
 {

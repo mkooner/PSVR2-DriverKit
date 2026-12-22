@@ -51,7 +51,12 @@ public:
 
 	OnnxWrapper() {}
 
-	OnnxWrapper(enum u_logging_level log_level, std::string path, std::string env_name = "monado_onnx");
+	// @p intra_op is onnxruntime's intra-op thread count for this session. Mercury leaves it at the
+	// default 1 (its detector/keypoint models are small and run latency-sensitive, single-threaded).
+	// The UmeTrack backend passes more: its ResNet backbone is far too slow single-threaded for a
+	// 60 Hz frame budget. Existing callers are unaffected (the default keeps their behaviour).
+	OnnxWrapper(enum u_logging_level log_level, std::string path, std::string env_name = "monado_onnx",
+	            int intra_op = 1);
 
 	template <typename Fn>
 	inline void
