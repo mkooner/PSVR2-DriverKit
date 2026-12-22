@@ -42,6 +42,7 @@
 #include "bcdec.h"
 
 #include "psvr2_decode_share.h"
+#include "psvr2_small_pair.h"
 
 #include <endian.h>
 #include <stdlib.h>
@@ -408,10 +409,9 @@ struct crop_record
  * UT_PIC_OFFSET.
  */
 #define UT_HEADER 256
-#define UT_PIC 640
-#define UT_PIC_SCALE ((float)UT_PIC / (float)CAM_W)
-#define UT_PIC_OFFSET 0.0f
-#define UT_PAIR_BYTE 0x10 //!< header byte: which pair
+#define UT_PIC PSVR2_SMALL_SIDE
+#define UT_PIC_SCALE PSVR2_SMALL_SCALE
+#define UT_PIC_OFFSET PSVR2_SMALL_OFFSET
 //! Bottom and top pictures this far apart are still one moment (they're taken 8 ms apart, in turn).
 #define UT_PAIR_GAP_NS (12 * U_TIME_1MS_IN_NS)
 //! UmeTrack's own uncertainty (mean over the hand): 99% of real hands were below 0.012, 99% of places without one above 0.023.
@@ -1664,34 +1664,6 @@ ut_plan(struct psvr2_hand_tracking *h, int pair, bool all_four, int64_t ts)
 	return sync != NULL && any;
 }
 
-/*!
- * One of mode 0xa's bottom pictures at the size of the camera's own one (what Mercury's views are made from): the
- * reverse of UT_PIC_SCALE and _OFFSET.
- */
-static void
-ut_full_size(const uint8_t *src, uint8_t *dst)
-{
-	for (int y = 0; y < CAM_H; y++) {
-		const float sy = y * UT_PIC_SCALE + UT_PIC_OFFSET;
-		if (sy < 0 || sy >= UT_PIC - 1) {
-			memset(dst + (size_t)y * CAM_W, 0, CAM_W);
-			continue;
-		}
-		const int y0 = (int)sy, wy = (int)((sy - y0) * 256.0f);
-		const uint8_t *a = src + (size_t)y0 * UT_PIC * 2, *b = a + UT_PIC * 2;
-		for (int x = 0; x < CAM_W; x++) {
-			const float sx = x * UT_PIC_SCALE + UT_PIC_OFFSET;
-			if (sx < 0 || sx >= UT_PIC - 1) {
-				dst[(size_t)y * CAM_W + x] = 0;
-				continue;
-			}
-			const int x0 = (int)sx, wx = (int)((sx - x0) * 256.0f);
-			const int top = a[x0] * (256 - wx) + a[x0 + 1] * wx, low = b[x0] * (256 - wx) + b[x0 + 1] * wx;
-			dst[(size_t)y * CAM_W + x] = (uint8_t)((top * (256 - wy) + low * wy + (1 << 15)) >> 16);
-		}
-	}
-}
-
 static void
 decode_and_push(struct psvr2_hand_tracking *h, int pair, const uint8_t *transfer, size_t length, int64_t ts)
 {
@@ -1711,7 +1683,7 @@ decode_and_push(struct psvr2_hand_tracking *h, int pair, const uint8_t *transfer
 		const uint8_t *src = transfer + CAM_HEADER + (size_t)v * CAM_IMAGE_BYTES;
 		uint8_t *dst = h->decoded[v];
 		if (small) {
-			ut_full_size(transfer + UT_HEADER + (size_t)v * UT_PIC, dst);
+			psvr2_small_expand(transfer + UT_HEADER, v, dst, CAM_W, CAM_W, NULL);
 		}
 		for (int y = 0; shared && y < CAM_H; y++) {
 			memcpy(dst + (size_t)y * CAM_W, h->shared[v] + (size_t)y * CAM_STRIDE, CAM_W);
@@ -2441,7 +2413,7 @@ psvr2_hand_tracking_push_transfer(struct xrt_device *xdev, const uint8_t *data, 
 	}
 	if (small) {
 		const bool ut = h->ut_thread_made;
-		const int pair = data[UT_PAIR_BYTE] & 1;
+		const int pair = psvr2_small_is_top(data) ? 1 : 0;
 		if (h->ut_headers < 12) {
 			// Which byte tells the pairs apart isn't confirmed on every headset: the first headers, in the log.
 			char hex[64 * 2 + 1];

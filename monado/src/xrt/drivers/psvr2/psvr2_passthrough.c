@@ -24,6 +24,7 @@
 #include "psvr2_passthrough.h"
 #include "psvr2_passthrough_view.h"
 #include "psvr2_decode_share.h"
+#include "psvr2_small_pair.h"
 
 #include <pthread.h>
 #include <stdlib.h>
@@ -50,6 +51,7 @@ struct psvr2_passthrough
 	int64_t keep_alive_ns;
 	uint8_t *pending;
 	bool have_pending;
+	bool pending_small; //!< The four-camera mode's smaller pictures (psvr2_small_pair.h).
 	int64_t pending_exposure_ns;
 	uint32_t pushed, replaced;
 
@@ -137,7 +139,7 @@ pt_prepare(struct psvr2_passthrough *pt)
 
 //! False if there's no head pose for the exposure.
 static bool
-pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
+pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns, bool small)
 {
 	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
 	if (xrt_device_get_tracked_pose(pt->head, XRT_INPUT_GENERIC_HEAD_POSE, exposure_ns, &head) != XRT_SUCCESS ||
@@ -161,7 +163,13 @@ pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
 	    .raw_size = PSVR2_PT_ROWS,
 	    .lens_size = PSVR2_PT_LENS,
 	};
-	psvr2_decode_pair(PSVR2_DECODE_PASSTHROUGH, pt->work, pt->decoded);
+	if (small) {
+		for (int i = 0; i < 2; i++) {
+			psvr2_small_expand(pt->work, i, pt->decoded[i], PSVR2_PT_STRIDE, PSVR2_PT_ROWS, NULL);
+		}
+	} else {
+		psvr2_decode_pair(PSVR2_DECODE_PASSTHROUGH, pt->work, pt->decoded);
+	}
 	for (int i = 0; i < 2; i++) {
 		if (!raw_only) {
 			psvr2_pt_warp(pt->maps[i], pt->decoded[i], pt->levels, pt->out + i * PSVR2_PT_WIDTH,
@@ -223,11 +231,12 @@ pt_run(void *ptr)
 			pt->pending = tmp;
 			pt->have_pending = false;
 			const int64_t exposure_ns = pt->pending_exposure_ns;
+			const bool small = pt->pending_small;
 			pthread_mutex_unlock(&pt->lock);
 
 			if (pt_prepare(pt)) {
 				const int64_t start = os_monotonic_get_ns();
-				const bool ok = pt_process(pt, exposure_ns);
+				const bool ok = pt_process(pt, exposure_ns, small);
 				const int64_t took = os_monotonic_get_ns() - start;
 				shown += ok ? 1 : 0;
 				skipped += ok ? 0 : 1;
@@ -304,16 +313,18 @@ psvr2_passthrough_source(struct psvr2_passthrough *pt)
 }
 
 void
-psvr2_passthrough_push(struct psvr2_passthrough *pt, const uint8_t *bc4_pair, size_t size, int64_t exposure_mono_ns)
+psvr2_passthrough_push(struct psvr2_passthrough *pt, const uint8_t *pair, size_t size, int64_t exposure_mono_ns)
 {
-	if (size < 2 * PSVR2_PT_IMAGE_BYTES) {
+	const bool small = size == PSVR2_SMALL_PAIR_BYTES;
+	if (!small && size < 2 * PSVR2_PT_IMAGE_BYTES) {
 		return;
 	}
 	pthread_mutex_lock(&pt->lock);
 	if (pt->active) {
 		pt->pushed++;
 		pt->replaced += pt->have_pending ? 1 : 0;
-		memcpy(pt->pending, bc4_pair, 2 * PSVR2_PT_IMAGE_BYTES);
+		memcpy(pt->pending, pair, small ? PSVR2_SMALL_PAIR_BYTES : 2 * PSVR2_PT_IMAGE_BYTES);
+		pt->pending_small = small;
 		pt->pending_exposure_ns = exposure_mono_ns;
 		pt->have_pending = true;
 		pthread_cond_signal(&pt->cond);
