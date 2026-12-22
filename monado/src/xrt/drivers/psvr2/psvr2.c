@@ -3332,7 +3332,7 @@ psvr2_count_camera_request(struct psvr2_hmd *hmd, uint32_t *count, bool on)
 		return;
 	}
 	PSVR2_INFO(hmd, "Camera mode 0x%x (%s)", (unsigned)mode,
-	           bottom && all ? "the bottom pair at full size: the room is shown; hands are followed with these two until it's hidden"
+	           bottom && all ? "the bottom pair at full size: the room is shown or a hand is where only these see it"
 	           : bottom      ? "the bottom camera pair at full size, asked for by a client"
 	           : all         ? "all four cameras, for hand tracking"
 	                         : "back to the default");
