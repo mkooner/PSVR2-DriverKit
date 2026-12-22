@@ -249,7 +249,7 @@ public:
 		/*
 		 * PS VR2 head position aided by the accelerometer under SteamVR, as the previous plugin (replays of the
 		 * 2026-11-18 recordings: position jitter while turning p90 0.13-0.15 -> 0.08-0.10 mm at SteamVR's
-		 * prediction). The OpenXR path keeps the driver's own default; PSVR2_ACCEL_FUSION=0 turns it off here.
+		 * prediction). The driver's own default too since 2026-12-22; PSVR2_ACCEL_FUSION=0 turns it off here.
 		 */
 		setenv("PSVR2_ACCEL_FUSION", "1", 0);
 		ovrd_log_init(vr::VRDriverLog());

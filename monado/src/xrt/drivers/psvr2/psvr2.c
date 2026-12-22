@@ -107,9 +107,10 @@ DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_floor_height, "PSVR2_FLOOR_HEIGHT", 1.6f)
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_recenter, "PSVR2_RECENTER", true)
 /*!
  * Accelerometer-aided head position in the pose filter (accel_enable): velocity from the 2 kHz accelerometer between
- * SLAM poses. Off until tested on the headset; steamvr_sim SIM_ACCEL=1 replays it.
+ * SLAM poses. On for SteamVR since 2026-11, for everything since 2026-12-22: in four recordings the pose predicted 11 ms
+ * ahead was 39-64 % nearer to where the headset then said it was (median), and nothing else got worse.
  */
-DEBUG_GET_ONCE_BOOL_OPTION(psvr2_accel_fusion, "PSVR2_ACCEL_FUSION", false)
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_accel_fusion, "PSVR2_ACCEL_FUSION", true)
 /*!
  * Gyro bias estimation time constant in seconds (pose filter gyro_bias_tau_s), 0: off. This headset's gyro reads
  * about (0.8, -0.2, 0.05) deg/s at rest (same in four recordings, 2026-11-17); steamvr_sim SIM_GYRO_BIAS_TAU replays.
@@ -404,6 +405,26 @@ psvr2_hmd_get_tracked_pose(struct xrt_device *xdev,
 	return XRT_SUCCESS;
 }
 
+//! Logs when the position is lost and when it's back (psvr2_pose_filter_position_lost). data_lock held.
+static void
+position_lost_locked(struct psvr2_hmd *hmd, timepoint_ns now)
+{
+	const bool lost = hmd->use_pose_filter && psvr2_pose_filter_position_lost(&hmd->pose_filter);
+	if (lost == hmd->position_lost) {
+		return;
+	}
+	hmd->position_lost = lost;
+	if (lost) {
+		hmd->position_lost_since = now;
+		PSVR2_WARN(hmd, "Head position lost (%s): rotation only until it's back; headset %s",
+		           psvr2_slam_watch_stuck(&hmd->slam_watch) ? "the headset sends the same one again and again"
+		                                                    : "none from the headset",
+		           hmd->proximity_sensor != 0 ? "worn" : "not worn");
+	} else {
+		PSVR2_INFO(hmd, "Head position back after %.2f s", time_ns_to_s(now - hmd->position_lost_since));
+	}
+}
+
 static xrt_result_t
 psvr2_hmd_get_view_poses(struct xrt_device *xdev,
                          const struct xrt_vec3 *default_eye_relation,
@@ -527,6 +548,7 @@ process_imu_record(struct psvr2_hmd *hmd, size_t index, struct imu_usb_record *i
 	m_ff_vec3_f32_push(hmd->ff_gyro, &hmd->last_gyro, sample.timestamp_ns);
 	psvr2_pose_filter_push_gyro(&hmd->pose_filter, sample.timestamp_ns, &hmd->last_gyro);
 	psvr2_pose_filter_push_accel(&hmd->pose_filter, sample.timestamp_ns, &hmd->last_accel);
+	position_lost_locked(hmd, sample.timestamp_ns);
 
 	if (hmd->basalt != NULL) {
 		// Basalt runs on the headset's clock (VTS), like the filter: IMU here, camera transfers by their header time.
@@ -957,17 +979,46 @@ psvr2_pose_stats_update_locked(struct psvr2_hmd *hmd, timepoint_ns vts_ns, const
 	hmd->pose_stats.window_start_ns = vts_ns;
 }
 
+//! Logs what the headset says about its tracking: every change (a burst only counted), and a summary every 30 s. data_lock held.
+static void
+slam_watch_locked(struct psvr2_hmd *hmd, timepoint_ns vts_ns, const uint8_t *record)
+{
+	struct psvr2_slam_watch *w = &hmd->slam_watch;
+	struct psvr2_slam_state before;
+	const bool first = !w->have;
+	if (psvr2_slam_watch_push(w, vts_ns, record, &before)) {
+		const struct psvr2_slam_state *s = &w->now;
+		if (first) {
+			PSVR2_INFO(hmd, "Headset tracking: record version %04x, state %u %u %u, restarts %u, 6DoF %u, map %08x", s->version,
+			           s->state[0], s->state[1], s->state[2], s->restarts, s->six_dof, s->map);
+		} else if (hmd->slam_changes_logged++ < 40) {
+			PSVR2_INFO(hmd,
+			           "Headset tracking: state %u %u %u -> %u %u %u, restarts %u -> %u, 6DoF %u -> %u, map %08x -> %08x; %s; "
+			           "mono %.1f ms",
+			           before.state[0], before.state[1], before.state[2], s->state[0], s->state[1], s->state[2],
+			           before.restarts, s->restarts, before.six_dof, s->six_dof, before.map, s->map,
+			           hmd->proximity_sensor != 0 ? "worn" : "not worn", (double)os_monotonic_get_ns() / 1e6);
+		}
+	}
+	const double s = time_ns_to_s(vts_ns - w->since);
+	if (s >= 30.0) {
+		PSVR2_INFO(hmd,
+		           "Headset tracking (%.0f s): %.1f positions a second, longest gap %.0f ms, %u not tracking, %u stuck; moved "
+		           "within %.2f x %.2f x %.2f m; restarts %u, 6DoF %u, %u state changes",
+		           s, w->poses / s, time_ns_to_ms_f(w->longest_gap), w->not_tracking, w->stuck_poses, w->high[0] - w->low[0],
+		           w->high[1] - w->low[1], w->high[2] - w->low[2], w->now.restarts, w->now.six_dof,
+		           hmd->slam_changes_logged);
+		psvr2_slam_watch_restart_report(w);
+		hmd->slam_changes_logged = 0;
+	}
+}
+
 static void
 process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 {
 	struct slam_usb_record slam;
 	assert(bytes_read >= (int)sizeof(struct slam_usb_record));
 	memcpy(&slam, buf, sizeof(struct slam_usb_record));
-
-	if (slam.unknown1 != 3) {
-		PSVR2_TRACE(hmd, "SLAM - unknown1 field was not 3, it was %d", slam.unknown1);
-	}
-	// assert(usb_data->unknown1 == 3 || usb_data->unknown1 == 0);
 
 	os_mutex_lock(&hmd->data_lock);
 
@@ -977,6 +1028,9 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	hmd->last_slam_vts_us = __le32_to_cpu(slam.vts_ts_us);
 	timepoint_ns vts_ns = hmd->last_slam_vts_ns +=
 	    (timepoint_ns)(hmd->last_slam_vts_us - last_slam_vts_us) * U_TIME_1US_IN_NS;
+
+	slam_watch_locked(hmd, vts_ns, buf);
+	const bool stuck = psvr2_slam_watch_stuck(&hmd->slam_watch);
 
 	//@todo: Manual axis correction should come from calibration somewhere I think
 	hmd->last_slam_pose.position.x = __lef32_to_cpu(slam.pos[2]);
@@ -1071,7 +1125,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	}
 
 	// Before anything uses the pose: the view, the controllers' cameras and the room all get the same position.
-	if (hmd->use_pose_filter) {
+	if (hmd->use_pose_filter && !stuck) {
 		const bool held = psvr2_pose_filter_settle(&hmd->pose_filter, vts_ns, restarted, &hmd->pose);
 		if (held && !hmd->slam_held) {
 			hmd->slam_held_since = vts_ns;
@@ -1086,8 +1140,12 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	// Copied under the lock for the constellation tracker's camera placement below.
 	const struct xrt_pose head_pose_for_tracker = hmd->pose;
 
-	struct psvr2_pose_filter_update filter_update;
-	psvr2_pose_filter_push_slam(&hmd->pose_filter, vts_ns, &hmd->pose, &filter_update);
+	struct psvr2_pose_filter_update filter_update = {0};
+	if (stuck) {
+		psvr2_pose_filter_push_slam_orientation(&hmd->pose_filter, vts_ns, &hmd->pose.orientation);
+	} else {
+		psvr2_pose_filter_push_slam(&hmd->pose_filter, vts_ns, &hmd->pose, &filter_update);
+	}
 	if (hmd->basalt != NULL) {
 		if (hmd->ref_pend_count == ARRAY_SIZE(hmd->ref_pend)) {
 			memmove(&hmd->ref_pend[0], &hmd->ref_pend[1], sizeof(hmd->ref_pend[0]) * (ARRAY_SIZE(hmd->ref_pend) - 1));

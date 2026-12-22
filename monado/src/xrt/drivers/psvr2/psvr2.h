@@ -66,6 +66,7 @@ extern "C" {
 #include <stdio.h>
 #include <assert.h>
 #include <libusb.h>
+#include "psvr2_slam_watch.h"
 #include "psvr2_interface.h"
 
 
@@ -240,6 +241,11 @@ struct psvr2_hmd
 	struct psvr2_slam_carry slam_carry;
 	//! SLAM slides: the position comes from the motion sensors (psvr2_pose_filter_settle), and since when.
 	bool slam_held;
+	//! What the headset says about its own tracking, and how its positions come in (psvr2_slam_watch_*).
+	struct psvr2_slam_watch slam_watch;
+	uint32_t slam_changes_logged; //!< since the last summary
+	bool position_lost;
+	timepoint_ns position_lost_since;
 	timepoint_ns slam_held_since;
 	//! The fastest turn (rad/s) since its last reset: whether the headset lay still.
 	float slam_reset_max_gyro;
