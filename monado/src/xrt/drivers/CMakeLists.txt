@@ -260,6 +260,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		psvr2/psvr2_camera_recorder.h
 		psvr2/psvr2_basalt.h
 		psvr2/psvr2_cam_mount.h
+		psvr2/psvr2_camera_users.h
 		psvr2/psvr2_passthrough.c
 		psvr2/psvr2_passthrough.h
 		psvr2/psvr2_decode_share.c

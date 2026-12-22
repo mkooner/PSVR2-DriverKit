@@ -6,7 +6,7 @@
  *
  * The USB thread only copies a transfer. The worker decodes and unwarps it, finds where the cameras were at the
  * exposure and hands it on; it also switches the camera mode (USB control transfers), so a caller never waits for that.
- * The camera mode is shared with hand tracking (psvr2_request_bottom_camera_images).
+ * The camera mode is shared with hand tracking (psvr2_camera_want).
  * @ingroup drv_psvr2
  */
 
@@ -198,7 +198,7 @@ pt_run(void *ptr)
 			pt->pushed = pt->replaced = 0;
 			pthread_mutex_unlock(&pt->lock);
 			U_LOG_I("Passthrough cameras %s", want ? "on" : "off");
-			psvr2_request_bottom_camera_images(pt->head, want);
+			psvr2_camera_want(pt->head, PSVR2_CAMERA_PASSTHROUGH, want ? PSVR2_CAMERA_WANT_BOTTOM : PSVR2_CAMERA_WANT_NONE);
 			log_ns = os_monotonic_get_ns();
 			spent_ns = slowest_ns = 0;
 			shown = skipped = 0;

@@ -56,10 +56,11 @@ psvr2_hmd_offer_hand_tracking_cameras(struct psvr2_hmd *hmd, const struct t_came
 }
 
 void
-psvr2_request_bottom_camera_images(struct xrt_device *xdev, bool on)
+psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psvr2_camera_want want)
 {
 	(void)xdev;
-	(void)on;
+	(void)user;
+	(void)want;
 }
 
 static struct xrt_device *g_ht;

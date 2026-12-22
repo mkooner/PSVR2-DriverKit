@@ -1297,7 +1297,7 @@ public:
 			m_cameraFn = std::move(fn);
 		}
 		psvr2_set_camera_image_callback(m_head, &MonadoBackend::cameraImage, this);
-		psvr2_request_bottom_camera_images(m_head, true);
+		psvr2_camera_want(m_head, PSVR2_CAMERA_STEAMVR, PSVR2_CAMERA_WANT_BOTTOM);
 		return true;
 	}
 
@@ -1307,7 +1307,7 @@ public:
 		if (m_head == NULL || m_head->name != XRT_DEVICE_PSVR2) {
 			return;
 		}
-		psvr2_request_bottom_camera_images(m_head, false);
+		psvr2_camera_want(m_head, PSVR2_CAMERA_STEAMVR, PSVR2_CAMERA_WANT_NONE);
 		psvr2_set_camera_image_callback(m_head, NULL, NULL);
 		std::lock_guard<std::mutex> lock(m_cameraMutex);
 		m_cameraFn = nullptr;

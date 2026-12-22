@@ -32,9 +32,10 @@ static xrt_pose g_head = {{0, 0.6f, 0, 0.8f}, {1, 1.6f, -2}};
 
 // Stand-ins for the headset driver.
 extern "C" void
-psvr2_request_bottom_camera_images(xrt_device *, bool on)
+psvr2_camera_want(xrt_device *, psvr2_camera_user user, enum psvr2_camera_want want)
 {
-	g_requests += on ? 1 : -1;
+	CHECK(user == PSVR2_CAMERA_PASSTHROUGH);
+	g_requests = want == PSVR2_CAMERA_WANT_BOTTOM ? 1 : 0;
 }
 
 extern "C" bool
@@ -181,4 +182,28 @@ TEST_CASE("Passthrough source: a press counts once, a bounce doesn't")
 	report(true, 300);
 	CHECK(src->get_button_presses(src) == 2);
 	psvr2_passthrough_destroy(&pt);
+}
+
+TEST_CASE("Camera users: nobody can take away what another wants")
+{
+	enum psvr2_camera_want w[PSVR2_CAMERA_USERS] = {};
+	const auto pick = [&] { return psvr2_camera_pick(w, PSVR2_CAMERA_MODE_OFF); };
+	CHECK(pick() == PSVR2_CAMERA_MODE_OFF);
+	w[PSVR2_CAMERA_HANDS] = PSVR2_CAMERA_WANT_ALL;
+	CHECK(pick() == PSVR2_CAMERA_MODE_10);
+	w[PSVR2_CAMERA_STEAMVR] = w[PSVR2_CAMERA_PASSTHROUGH] = PSVR2_CAMERA_WANT_BOTTOM;
+	CHECK(pick() == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4);
+	// One passthrough lets go, twice: the other still has its pictures.
+	for (int i = 0; i < 2; i++) {
+		w[PSVR2_CAMERA_PASSTHROUGH] = PSVR2_CAMERA_WANT_NONE;
+		CHECK(pick() == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4);
+	}
+	w[PSVR2_CAMERA_STEAMVR] = PSVR2_CAMERA_WANT_NONE;
+	CHECK(pick() == PSVR2_CAMERA_MODE_10);
+	// Hands on and off a hundred times with the room shown: the room's pictures stay.
+	w[PSVR2_CAMERA_STEAMVR] = PSVR2_CAMERA_WANT_BOTTOM;
+	for (int i = 0; i < 100; i++) {
+		w[PSVR2_CAMERA_HANDS] = i % 2 ? PSVR2_CAMERA_WANT_ALL : PSVR2_CAMERA_WANT_NONE;
+		CHECK(pick() == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4);
+	}
 }
