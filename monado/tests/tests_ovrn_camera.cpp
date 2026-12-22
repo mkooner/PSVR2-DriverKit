@@ -1227,14 +1227,14 @@ TEST_CASE("ovrn camera: the decode gives bcdec's picture bit for bit (random blo
 TEST_CASE("ovrn camera: the four-camera mode's smaller pictures give the same picture, and its time")
 {
 	unsetenv("OVRN_CAMERA_GAMMA");
-	// A smooth picture, different in each camera, as the headset would shrink it.
+	// A smooth picture, different in each camera, its middle cut out as the headset does.
 	auto at = [](int cam, double x, double y) { return 120 + 60 * sin(x / 90 + cam) + 50 * cos(y / 70 - cam); };
 	std::vector<uint8_t> small(PSVR2_SMALL_PAIR_BYTES);
 	for (int c = 0; c < 2; c++) {
 		for (int y = 0; y < PSVR2_SMALL_SIDE; y++) {
 			for (int x = 0; x < PSVR2_SMALL_SIDE; x++) {
 				small[(size_t)y * 2 * PSVR2_SMALL_SIDE + c * PSVR2_SMALL_SIDE + x] =
-				    (uint8_t)lround(at(c, x / PSVR2_SMALL_SCALE, y / PSVR2_SMALL_SCALE));
+				    (uint8_t)lround(at(c, x + PSVR2_SMALL_FIRST, y + PSVR2_SMALL_FIRST));
 			}
 		}
 	}
@@ -1251,10 +1251,13 @@ TEST_CASE("ovrn camera: the four-camera mode's smaller pictures give the same pi
 		}
 		auto t1 = std::chrono::steady_clock::now();
 		int worst = 0;
-		for (int y = 0; y < h - 2; y++) { // the last rows and columns are past the small picture's last pixel
+		bool black = true;
+		const int first = PSVR2_SMALL_FIRST / scale, last = (PSVR2_SMALL_FIRST + PSVR2_SMALL_SIDE) / scale;
+		for (int y = 0; y < h; y++) {
 			for (int x = 0; x < w; x++) {
 				const int c = x >= w / 2, cx = x - c * (w / 2);
-				if (cx >= w / 2 - 2) {
+				if (cx < first || cx >= last || y < first || y >= last) {
+					black = black && got[(size_t)y * w + x] == 0;
 					continue;
 				}
 				const double v = at(c, cx * scale + 0.5 * (scale - 1), y * scale + 0.5 * (scale - 1));
@@ -1262,6 +1265,7 @@ TEST_CASE("ovrn camera: the four-camera mode's smaller pictures give the same pi
 			}
 		}
 		CHECK(worst <= 2);
+		CHECK(black);
 		CHECK(std::all_of(got.begin() + (size_t)w * h, got.end(), [](uint8_t v) { return v == 128; }));
 		printf("smaller pictures to %s: %.2f ms per pair\n", half ? "half size" : "full size",
 		       std::chrono::duration<double, std::milli>(t1 - t0).count() / 30);

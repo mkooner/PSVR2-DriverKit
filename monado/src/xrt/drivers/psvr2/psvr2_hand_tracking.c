@@ -405,14 +405,12 @@ struct crop_record
 
 /*!
  * Mode 0xa: 640x640 pictures of all four cameras, two to a transfer side by side after the 256 byte header, the bottom
- * and the top pair in turn (120 transfers a second). Each is the camera's 1016x1016 picture times UT_PIC_SCALE plus
- * UT_PIC_OFFSET.
+ * and the top pair in turn (120 transfers a second). Each is cut out of the middle of the camera's own picture
+ * (psvr2_small_pair.h).
  */
 #define UT_HEADER 256
 #define UT_PIC PSVR2_SMALL_SIDE
-#define UT_PIC_SCALE PSVR2_SMALL_SCALE
-#define UT_PIC_OFFSET PSVR2_SMALL_OFFSET
-//! Bottom and top pictures this far apart are still one moment (they're taken 8 ms apart, in turn).
+//! Bottom and top pictures this far apart are still one moment (both are taken at once and have one time stamp).
 #define UT_PAIR_GAP_NS (12 * U_TIME_1MS_IN_NS)
 //! UmeTrack's own uncertainty (mean over the hand): 99% of real hands were below 0.012, 99% of places without one above 0.023.
 #define UT_MAX_UNCERTAINTY 0.017f
@@ -432,7 +430,7 @@ struct ut_pair
 struct ut_lens
 {
 	struct t_camera_model_params mp;
-	float scale, offset;
+	float first; //!< the camera's own column and row the picture starts at
 	int side;
 };
 
@@ -1096,8 +1094,8 @@ ut_project(const void *lens, float x, float y, float z, float *u, float *v)
 	if (z <= 0.02f * sqrtf(x * x + y * y) || !t_camera_models_project(&l->mp, x, y, z, u, v)) {
 		return false;
 	}
-	*u = *u * l->scale + l->offset;
-	*v = *v * l->scale + l->offset;
+	*u -= l->first;
+	*v -= l->first;
 	return *u >= 0 && *v >= 0 && *u < l->side - 1 && *v < l->side - 1;
 }
 
@@ -1459,8 +1457,7 @@ ut_start(struct psvr2_hand_tracking *h)
 			struct ut_lens *l = &h->ut_lens[size][c];
 			t_camera_model_params_from_t_camera_calibration(&h->ut_cal[c], &l->mp);
 			l->side = size == 0 ? UT_PIC : CAM_W;
-			l->scale = size == 0 ? UT_PIC_SCALE : 1.0f;
-			l->offset = size == 0 ? UT_PIC_OFFSET : 0.0f;
+			l->first = size == 0 ? (float)PSVR2_SMALL_FIRST : 0.0f;
 		}
 	}
 	for (int p = 0; p < 2; p++) {
@@ -1509,7 +1506,7 @@ ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_ha
 
 //! How well a camera sees a hand for MediaPipe: 0 not at all (the palm isn't whole in the unwarped view), else more is better.
 static float
-ut_view_score(const struct psvr2_hand_tracking *h, int cam, const struct xrt_pose *head, const struct xrt_pose room[21])
+ut_view_score(const struct psvr2_hand_tracking *h, bool all_four, int cam, const struct xrt_pose *head, const struct xrt_pose room[21])
 {
 	struct xrt_pose at, inv;
 	math_pose_transform(head, &h->ut_pose[cam], &at);
@@ -1522,7 +1519,7 @@ ut_view_score(const struct psvr2_hand_tracking *h, int cam, const struct xrt_pos
 		float u, v;
 		math_pose_transform(&inv, &room[i], &p);
 		const float x = p.position.x, y = -p.position.y, z = -p.position.z;
-		const bool ok = z > 0.02f && fabsf(x) < edge * z && fabsf(y) < edge * z && ut_project(&h->ut_lens[1][cam], x, y, z, &u, &v);
+		const bool ok = z > 0.02f && fabsf(x) < edge * z && fabsf(y) < edge * z && ut_project(&h->ut_lens[all_four ? 0 : 1][cam], x, y, z, &u, &v);
 		if (!ok && (i == 0 || i == 5 || i == 9 || i == 13 || i == 17)) {
 			return 0.0f;
 		}
@@ -1594,7 +1591,7 @@ ut_plan(struct psvr2_hand_tracking *h, int pair, bool all_four, int64_t ts)
 		int best = -1;
 		float best_score = 0;
 		for (int c = 0; c < (two ? 4 : 2); c++) {
-			float score = ut_view_score(h, c, &head, room);
+			float score = ut_view_score(h, all_four, c, &head, room);
 			if (score > 0) {
 				score += (c == g->cam ? 3.0f : 0.0f) - (ts < g->avoid_ns[c] ? 20.0f : 0.0f) + 40.0f;
 			}
@@ -1725,7 +1722,7 @@ decode_and_push(struct psvr2_hand_tracking *h, int pair, const uint8_t *transfer
 					val = (uint8_t)(top + (bot - top) * fy + 0.5f);
 				}
 				row[x] = lut[val];
-				if (((x | y) & 3) == 0 && mx[i] >= 0) {
+				if (((x | y) & 3) == 0 && mx[i] >= 0 && (!small || psvr2_small_has(mx[i], my[i]))) {
 					vh[val]++;
 					if (v + pair == 0) {
 						h->bright_hist[val]++;
