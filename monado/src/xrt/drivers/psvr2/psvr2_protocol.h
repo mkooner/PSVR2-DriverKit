@@ -262,7 +262,7 @@ struct slam_usb_record
 	uint8_t const1;        //< Constant 0x01?
 	__le32 pkt_size;       //< 0x0200 = 512 bytes;
 	__le32 vts_ts_us;      //< Timestamp
-	__le32 unknown1;       //< Unknown. Constant 3?
+	uint8_t state[4];      //< 3 0 0 0 while tracking, see psvr2_slam_watch.h
 	__lef32 pos[3];        //< 32-bit floats
 	__lef32 orient[4];     //< Orientation quaternion
 	__lef32 cam0offset[3]; //< Offset of cam0, relative to the headset pose
