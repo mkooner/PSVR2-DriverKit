@@ -1454,6 +1454,45 @@ TEST_CASE("hand cut-outs: upright, and a point of the hand is in the same place 
 	}
 }
 
+TEST_CASE("hand distance: found from two cameras' pictures, and not made up on plain skin")
+{
+	using namespace psvr2_ut;
+	// A board with a pattern 320 mm ahead of two cameras 79 mm apart, and a hand's joints tracked in front of or behind it.
+	constexpr int n = 640;
+	const float board = 320.0f;
+	auto camera = [](float x) {
+		Camera c;
+		c.width = c.height = n;
+		c.fx = c.fy = 349.2187f;
+		c.cx = c.cy = 319.5f;
+		c.c2w = {};
+		c.c2w.m[0] = c.c2w.m[5] = c.c2w.m[10] = c.c2w.m[15] = 1.0f;
+		c.c2w.m[3] = x;
+		return c;
+	};
+	const Camera a = camera(0.0f), b = camera(79.0f);
+	auto picture = [&](const Camera &c, float contrast) {
+		std::vector<uint8_t> img(n * n);
+		for (int i = 0; i < n * n; i++) {
+			const float x = (i % n - c.cx) / c.fx * board + c.c2w.m[3], y = (i / n - c.cy) / c.fy * board;
+			img[i] = (uint8_t)(128.0f + contrast * (sinf(x * 0.31f + 1.3f * sinf(y * 0.17f)) + sinf(y * 0.37f + 2.1f * sinf(x * 0.11f))));
+		}
+		return img;
+	};
+	for (float off : {0.94f, 1.0f, 1.06f}) {
+		// The joints lie 8 mm behind the skin; the tracker has them @p off times as far as they are.
+		float lm[21][3];
+		for (int j = 0; j < 21; j++) {
+			const float at[3] = {(j % 5) * 18.0f - 10.0f, (j / 5) * 20.0f - 40.0f, 0};
+			const float len = sqrtf(at[0] * at[0] + at[1] * at[1] + board * board), k = off * (len + 8.0f) / len;
+			lm[j][0] = at[0] * k, lm[j][1] = at[1] * k, lm[j][2] = board * k;
+		}
+		const std::vector<uint8_t> pa = picture(a, 40.0f), pb = picture(b, 40.0f), qa = picture(a, 0.5f), qb = picture(b, 0.5f);
+		CHECK(std::fabs(picture_distance(a, pa.data(), n, b, pb.data(), n, lm) * off - 1.0f) < 0.01f);
+		CHECK(picture_distance(a, qa.data(), n, b, qb.data(), n, lm) == 0.0f);
+	}
+}
+
 TEST_CASE("hand cut-outs: bent fingers don't move the wrist they are laid out from")
 {
 	float lm[21][3];

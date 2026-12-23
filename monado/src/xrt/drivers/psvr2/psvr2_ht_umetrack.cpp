@@ -36,6 +36,7 @@
 #include "psvr2_ht_ut_constants.h"
 
 #include "xrt/xrt_config_build.h"
+#include "os/os_time.h"
 #include "util/u_logging.h"
 
 // Via the aux-includes root (src/xrt/auxiliary), the same convention Mercury's hg_sync.hpp uses.
@@ -80,6 +81,10 @@ constexpr int k_min_vis = 19;
 constexpr int k_part_vis = 10;
 //! Pictures of a hand in two cameras that its size is learned from (the median).
 constexpr int k_scale_samples = 90;
+//! Distances from the pictures for one correction of the size. One is 2-3 % off, the middle of so many about half a percent.
+constexpr int k_distance_samples = 24;
+//! A hand's distance is looked at this often at most (it takes 2 ms), and not before the network has settled on a new size.
+constexpr int64_t k_distance_every_ns = 100 * 1000 * 1000, k_scale_settles_ns = 500 * 1000 * 1000;
 //! Cameras a hand is read from: the fusion takes exactly two. Which two of all four, see psvr2_ht_ut_process.
 constexpr int k_max_view = 2;
 //! Crop edge in pixels (the network's input).
@@ -341,6 +346,8 @@ struct psvr2_ht_ut {
 	float scale = K_UT_SCALE; //!< of the skeleton in use, over the generic hand
 	bool scale_learned = false;
 	std::vector<float> scale_samples;
+	std::vector<float> distances; //!< true over tracked, from the pictures (fit_scale)
+	int64_t distance_ns[2] = {0, 0}, scale_ns = 0;
 };
 
 //! The skeleton at ut->scale: its encoding for the regressor.
@@ -653,6 +660,38 @@ run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int first, int n_el
 	st.had_result = true;
 }
 
+/*!
+ * The hands' size, made to fit how far away the pictures say they are, for as long as hands are followed: whoever wears the
+ * headset next has other hands. The network's distance goes with the size it's given, by about half as much, so it takes a few turns.
+ */
+static void
+fit_scale(struct psvr2_ht_ut *ut, const struct psvr2_ht_ut_view *views, int hand, const struct psvr2_ht_ut_hand_out &o)
+{
+	const int64_t now = os_monotonic_get_ns();
+	if (!ut->scale_learned || !o.tracked || o.views[0] < 0 || o.views[1] < 0 || now - ut->distance_ns[hand] < k_distance_every_ns ||
+	    now - ut->scale_ns < k_scale_settles_ns) {
+		return;
+	}
+	ut->distance_ns[hand] = now;
+	const psvr2_ht_ut_view &a = views[o.views[0]], &b = views[o.views[1]];
+	const Camera ca = view_camera(a), cb = view_camera(b);
+	const float d = picture_distance(ca, a.img, a.stride > 0 ? a.stride : ca.width, cb, b.img, b.stride > 0 ? b.stride : cb.width, o.landmarks);
+	if (d == 0.0f) {
+		return;
+	}
+	ut->distances.push_back(d);
+	if ((int)ut->distances.size() < k_distance_samples) {
+		return;
+	}
+	std::nth_element(ut->distances.begin(), ut->distances.begin() + k_distance_samples / 2, ut->distances.end());
+	const float by = ut->distances[k_distance_samples / 2];
+	ut->distances.clear();
+	ut->scale = std::max(0.7f, std::min(1.4f, ut->scale * by));
+	ut->scale_ns = now;
+	encode_skeleton(ut);
+	U_LOG_I("UmeTrack: the hands are at %.3f of the tracked distance in the pictures, their size is now %.3f", by, ut->scale);
+}
+
 static void
 process(struct psvr2_ht_ut *ut,
         const struct psvr2_ht_ut_view *views,
@@ -774,6 +813,7 @@ process(struct psvr2_ht_ut *ut,
 	for (int h = 0; h < n_hands; h++) {
 		if (count[h] > 0) {
 			run_hand_chain(ut, h, hands[h].is_right, first[h], count[h], &out[h]);
+			fit_scale(ut, views, h, out[h]);
 		}
 	}
 }

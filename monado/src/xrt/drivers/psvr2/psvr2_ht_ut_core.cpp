@@ -14,6 +14,7 @@
 #include "tracking/t_hand_tracking.h"
 #include "hand/mercury/hg_gesture_geometry.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -676,6 +677,75 @@ landmarks_to_xrt26(const float lm[21][3], float out[26][3])
 		out[k_metacarpal_xr[i]][1] = wrist[1] + (prox[1] - wrist[1]) * k_metacarpal_frac;
 		out[k_metacarpal_xr[i]][2] = wrist[2] + (prox[2] - wrist[2]) * k_metacarpal_frac;
 	}
+}
+
+float
+picture_distance(const Camera &ca, const uint8_t *img_a, int stride_a, const Camera &cb, const uint8_t *img_b, int stride_b, const float lm[21][3])
+{
+	constexpr int steps = 33, half = 6, side = 2 * half + 1; // 0.84 .. 1.16 of the distance; 13 x 13 points over 4.4 degrees
+	constexpr float grid = 2.0f / 349.0f, skin_mm = 8.0f;    // the skin's distance from the middle of a finger's joint
+	auto pixel = [](const Camera &c, const uint8_t *img, int stride, const Vec3 &eye, float &out) {
+		float u, w;
+		if (eye.z < 50.0f || !cam_eye_to_window(c, eye, u, w) || !(u >= 0.0f && w >= 0.0f && u < c.width - 1 && w < c.height - 1)) {
+			return false;
+		}
+		const int x = (int)u, y = (int)w;
+		const uint8_t *p = img + (size_t)y * stride + x;
+		const float fx = u - x, fy = w - y;
+		out = (p[0] * (1 - fx) + p[1] * fx) * (1 - fy) + (p[stride] * (1 - fx) + p[stride + 1] * fx) * fy;
+		return true;
+	};
+	float like[steps] = {0};
+	int used = 0;
+	for (int j = 6; j < 20; j++) { // the fingers' joints, without their tips
+		const Vec3 mid = cam_world_to_eye(ca, {lm[j][0], lm[j][1], lm[j][2]});
+		if (mid.z < 100.0f) {
+			continue;
+		}
+		const float far = sqrtf(mid.x * mid.x + mid.y * mid.y + mid.z * mid.z);
+		float a[side * side], mean = 0, size_a = 0, one[steps];
+		bool in = true;
+		for (int k = 0; k < side * side && in; k++) {
+			in = pixel(ca, img_a, stride_a, {mid.x + (k % side - half) * grid * mid.z, mid.y + (k / side - half) * grid * mid.z, mid.z}, a[k]);
+			mean += in ? a[k] / (side * side) : 0;
+		}
+		for (int k = 0; k < side * side && in; k++) {
+			a[k] -= mean;
+			size_a += a[k] * a[k];
+		}
+		if (!in || size_a < 16.0f * side * side) { // plain skin or none of it
+			continue;
+		}
+		for (int i = 0; i < steps && in; i++) {
+			const float by = 0.84f + 0.01f * i - skin_mm / far;
+			float sum = 0, sq = 0, ab = 0, b;
+			for (int k = 0; k < side * side && in; k++) {
+				const Vec3 eye = {(mid.x + (k % side - half) * grid * mid.z) * by, (mid.y + (k / side - half) * grid * mid.z) * by, mid.z * by};
+				in = pixel(cb, img_b, stride_b, cam_world_to_eye(cb, cam_eye_to_world(ca, eye)), b);
+				sum += b;
+				sq += b * b;
+				ab += a[k] * b;
+			}
+			const float size_b = sq - sum * sum / (side * side);
+			one[i] = size_b > side * side ? ab / sqrtf(size_a * size_b) : 0.0f;
+		}
+		if (in) {
+			used++;
+			for (int i = 0; i < steps; i++) {
+				like[i] += one[i];
+			}
+		}
+	}
+	if (used < 6) {
+		return 0.0f;
+	}
+	const int best = (int)(std::max_element(like, like + steps) - like);
+	const int near_best = (int)std::count_if(like, like + steps, [&](float l) { return l > like[best] - 0.1f * used; });
+	if (best == 0 || best == steps - 1 || like[best] < 0.6f * used || near_best > 8) {
+		return 0.0f;
+	}
+	const float l = like[best - 1], r = like[best + 1];
+	return 0.84f + 0.01f * (best + 0.5f * (l - r) / (l - 2 * like[best] + r));
 }
 
 } // namespace psvr2_ut
