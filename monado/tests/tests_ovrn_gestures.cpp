@@ -1863,12 +1863,35 @@ TEST_CASE("the trained pinch: one pinch while neighbours share it, over when the
 	for (int i = 0; i < 20; i++) {
 		CHECK(h.look() >= 0);
 	}
-	h.s.tip_fit[1] = h.s.tip_fit[3] = 1.4f; // the ring finger's from here on, still the same pinch
+	h.look(25);
+	h.s.tip_fit[1] = h.s.tip_fit[3] = 1.4f; // the ring finger's from here on, held for long: still the same pinch
 	for (int i = 0; i < 10; i++) {
 		CHECK(h.look() >= 0);
 	}
 	CHECK(h.look() == 2);
 	h.s.tip_fit[2] = 1.4f;
+	h.look(2);
+	CHECK(h.look() == -1);
+}
+
+TEST_CASE("the trained pinch: one finger straight after another is a pinch each")
+{
+	Led h;
+	h.look(5);
+	for (int f = 3; f >= 0; f--) {
+		CAPTURE(f);
+		h.s.tip_fit[f] = 0.2f;
+		int off = 0, wrong = 0;
+		for (int i = 0; i < 20; i++) { // a third of a second each
+			const int is = h.look();
+			off += is < 0 ? 1 : 0;
+			wrong += i > 5 && is != f ? 1 : 0;
+		}
+		CHECK(off >= 1);
+		CHECK(off <= 4);
+		CHECK(wrong == 0);
+		h.s.tip_fit[f] = 1.4f; // and at once the next
+	}
 	h.look(2);
 	CHECK(h.look() == -1);
 }
