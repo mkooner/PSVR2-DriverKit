@@ -1817,6 +1817,12 @@ TEST_CASE("the trained pinch: the network sees one where the rules don't, and th
 	h.s.tip_fit[0] = 0.525f;
 	CHECK(h.look(2) == -1);
 	CHECK(h.look(2) == 0);
+	// The rules alone, and the network finds it unlikely (about 0.17): none.
+	Led unlikely;
+	unlikely.look(5);
+	unlikely.rules = true;
+	unlikely.s.tip_fit[0] = 0.54f;
+	CHECK(unlikely.look(40) == -1);
 	// The rules alone with nothing near the thumb: none.
 	Led far;
 	far.look(5);

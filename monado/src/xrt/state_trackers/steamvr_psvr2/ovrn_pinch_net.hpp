@@ -146,7 +146,7 @@ public:
 			m_ends = 0;
 			if (pressed) {
 				m_finger = m_net;
-			} else if (rules >= 0 && any > kSeen && m_p[Fist] < kOff && m_p[Point] < kOff) {
+			} else if (rules >= 0 && m_p[Index + rules] >= kLikely && m_p[Fist] < kOff && m_p[Point] < kOff) {
 				m_rules_ns = m_rules_ns != 0 ? m_rules_ns : in.timestamp_ns;
 				m_finger = in.timestamp_ns - m_rules_ns >= kWaitNs ? rules : -1;
 			} else {
@@ -298,7 +298,12 @@ private:
 	}
 
 	static constexpr float kOn = 0.6f, kOff = 0.4f;
-	static constexpr float kSeen = 0.15f; //!< under it no finger is at the thumb, whatever the rules say
+	/*!
+	 * Under it this finger isn't at the thumb, whatever the rules say: with the hand low or seen from behind the 3D hand's thumb and
+	 * index finger are too close, and the rules alone clicked. Higher takes more false clicks away, and pinches of people the network
+	 * wasn't trained on.
+	 */
+	static constexpr float kLikely = 0.2f;
 	static constexpr float kSure = 0.1f;  //!< under it the pinch is over, whatever the rules say
 	static constexpr float kShared = 0.6f; //!< over it, all fingers together, the thumb is at one of them
 	static constexpr int kFrames = 2;
