@@ -16,6 +16,7 @@
  *  - Where the network sees a pinch, it's one.
  *  - Where only the rules do, it's one kWaitNs later, unless the network sees a fist, a pointing finger or nothing close.
  *  - It ends when both say so, or the network is sure.
+ *  - From one finger straight to the next is two pinches: it lets go in between.
  *
  * The networks: ovrn_pinch_net_weights.hpp.
  *
@@ -127,6 +128,15 @@ public:
 		const int was = m_net;
 		decide();
 		const bool pressed = m_net >= 0 && m_net != was;
+		m_fist = m_p[Fist] > (m_fist ? kOff : kOn);
+		if (m_off > 0) {
+			m_off--;
+			m_finger = m_off == 0 ? m_net : -1;
+			m_ends = 0;
+		}
+		if (m_off > 0 || changed(in.timestamp_ns)) {
+			return false;
+		}
 
 		const int rules = in.rules_finger;
 		const float any = m_p[Index] + m_p[Middle] + m_p[Ring] + m_p[Little];
@@ -153,7 +163,6 @@ public:
 				m_rules_ns = 0;
 			}
 		}
-		m_fist = m_p[Fist] > (m_fist ? kOff : kOn);
 		return m_finger >= 0;
 	}
 
@@ -297,7 +306,42 @@ private:
 		}
 	}
 
+	/*!
+	 * The thumb went from the finger that pinched to another without the hand opening, as when all four are tapped one after another:
+	 * that's the next pinch, and buttons that any finger presses have to let go for it. Not in a pinch that's held for longer: there
+	 * the network took it for another finger's on the way, and what is held would drop. In two recordings of the author's hands
+	 * (2026-12-23) 172 of 209 pinches came out right instead of 168, and of the 115 of at least 0.6 s 3 more broke in two.
+	 */
+	bool
+	changed(int64_t now)
+	{
+		if (m_finger < 0) {
+			m_first = -1;
+			return false;
+		}
+		if (m_first < 0) {
+			m_first = m_finger;
+			m_first_ns = now;
+			m_turned = 0;
+		}
+		int next = -1;
+		for (int f = 0; f < kTips; f++) {
+			next = f != m_first && m_p[Index + f] >= kClear ? f : next;
+		}
+		const bool turned = next >= 0 && m_p[Index + m_first] < kSure;
+		m_turned = !turned ? 0 : next == m_next ? m_turned + 1 : 1;
+		m_next = next;
+		if (m_turned < kFrames || now - m_first_ns > kHeldNs) {
+			return false;
+		}
+		m_net = next;
+		m_finger = m_first = -1;
+		m_off = kFrames;
+		return true;
+	}
+
 	static constexpr float kOn = 0.6f, kOff = 0.4f;
+	static constexpr float kClear = 0.7f; //!< over it, it's this finger and no other
 	/*!
 	 * Under it this finger isn't at the thumb, whatever the rules say: with the hand low or seen from behind the 3D hand's thumb and
 	 * index finger are too close, and the rules alone clicked. Higher takes more false clicks away, and pinches of people the network
@@ -307,7 +351,7 @@ private:
 	static constexpr float kSure = 0.1f;  //!< under it the pinch is over, whatever the rules say
 	static constexpr float kShared = 0.6f; //!< over it, all fingers together, the thumb is at one of them
 	static constexpr int kFrames = 2;
-	static constexpr int64_t kWaitNs = 33'000'000, kGapNs = 250'000'000;
+	static constexpr int64_t kWaitNs = 33'000'000, kGapNs = 250'000'000, kHeldNs = 800'000'000;
 
 	const Full *m_full = nullptr;
 	const Bridge *m_bridge = nullptr;
@@ -316,6 +360,8 @@ private:
 	int64_t m_last = 0, m_rules_ns = 0;
 	int m_net = -1, m_best = -1, m_near = 0, m_open = 0;
 	int m_finger = -1, m_ends = 0;
+	int m_first = -1, m_next = -1, m_turned = 0, m_off = 0; //!< changed()
+	int64_t m_first_ns = 0;
 	bool m_fist = false;
 };
 

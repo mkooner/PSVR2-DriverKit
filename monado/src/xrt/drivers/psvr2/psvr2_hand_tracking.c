@@ -10,6 +10,7 @@
 #include "psvr2_hand_fresh.h"
 #include "psvr2_hand_depth.h"
 #include "psvr2_hand_glide.h"
+#include "psvr2_hand_predict.h"
 #include "psvr2_ht_fit_trust.h"
 #include "psvr2_ht_hold.h"
 #include "psvr2_ht_umetrack.h"
@@ -717,6 +718,9 @@ struct psvr2_hand_tracking
 	struct xrt_vec3 stats_wrist_head[2], stats_wrist_world[2]; // last seen
 	//! Under pose_lock: each hand's smoothing state (PSVR2_HT_FILTER).
 	struct ht_hand_filter filter[2];
+	//! Under pose_lock: UmeTrack's hand carried on to now, in place of the filter and the glide; whether last_found is from it.
+	struct psvr2_ht_predict predict[2];
+	bool predicted[2];
 
 	// Read by get_hand_tracking.
 	struct os_mutex pose_lock;
@@ -1447,6 +1451,7 @@ room_follow(struct psvr2_hand_tracking *h, int hand)
 			f->rot = at.orientation;
 			f->pos = at.position;
 		}
+		psvr2_ht_predict_move(&h->predict[hand], &move);
 	}
 	os_mutex_unlock(&h->pose_lock);
 }
@@ -2842,10 +2847,10 @@ four_start(struct psvr2_hand_tracking *h)
 
 /*!
  * A hand from UmeTrack, in the room. False: UmeTrack isn't the source (off, only computing, or no pictures reach it);
- * true with out_value inactive: it is, and doesn't have this hand.
+ * true with out_value inactive: it is, and doesn't have this hand. @p out_lm: its 21 points (mm).
  */
 static bool
-ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_hand_joint_set *out_value, int64_t *out_ns)
+ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_hand_joint_set *out_value, int64_t *out_ns, float out_lm[21][3])
 {
 	os_mutex_lock(&h->ut_lock);
 	struct ut_result r = h->ut_result[hand];
@@ -2865,6 +2870,7 @@ ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_ha
 		room_move_points(&move, r.lm);
 	}
 	psvr2_ht_ut_joint_set(r.lm, hand == 1, out_value);
+	memcpy(out_lm, r.lm, sizeof(r.lm));
 	*out_ns = r.ns;
 	return true;
 }
@@ -3439,7 +3445,7 @@ worker_thread(void *ptr)
  * 30 Hz frame, so the hand slides to its new place instead of snapping there; after a longer loss it starts afresh.
  */
 static void
-smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *set, int64_t ts, struct xrt_vec3 head, bool from_ut)
+smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *set, int64_t ts, struct xrt_vec3 head)
 {
 	struct ht_hand_filter *f = &h->filter[hand];
 	const int64_t hold_ns = (int64_t)h->prof.hold_ms * U_TIME_1MS_IN_NS;
@@ -3465,7 +3471,7 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 	 * measured rationale). Only when the error is for this very frame. PSVR2_HT_FIT_TRUST=0: off.
 	 */
 	float trust = 1.0f;
-	if (debug_get_bool_option_psvr2_ht_fit_trust() && !from_ut && h->sync != NULL && f->palm.init) {
+	if (debug_get_bool_option_psvr2_ht_fit_trust() && h->sync != NULL && f->palm.init) {
 		struct t_hand_gestures g;
 		memset(&g, 0, sizeof(g));
 		if (t_hand_tracking_sync_mercury_get_gestures(h->sync, hand, &g) && g.timestamp_ns == ts) {
@@ -3496,13 +3502,24 @@ smooth_hand(struct psvr2_hand_tracking *h, int hand, struct xrt_hand_joint_set *
 	for (int j = 0; j < XRT_HAND_JOINT_COUNT; j++) {
 		struct xrt_pose rel;
 		math_pose_transform(&palm_inv, &world[j], &rel);
-		// UmeTrack's fingers opening the filter twice as fast with speed: 0.4 mm closer on the move (measured as psvr2_ht_glide_ahead).
-		const float open = from_ut ? 2.0f : 1.0f;
-		ht_oe_step(&f->joint[j], &rel, dt, 2.0f * min_cutoff, open * beta_pos, open * beta_rot, trust);
+		ht_oe_step(&f->joint[j], &rel, dt, 2.0f * min_cutoff, beta_pos, beta_rot, trust);
 		set->values.hand_joint_set_default[j].relation.pose.position = f->joint[j].pos;
 		set->values.hand_joint_set_default[j].relation.pose.orientation = f->joint[j].rot;
 	}
 	set->hand_pose.pose = palm;
+}
+
+//! UmeTrack's hand as it is at @p at_ns, into the place of @p set (under pose_lock).
+static void
+predicted_hand(const struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_hand_joint_set *set)
+{
+	float lm[21][3];
+	if (!psvr2_ht_predict_get(&h->predict[hand], at_ns, lm)) {
+		return;
+	}
+	const enum xrt_space_relation_flags flags = set->hand_pose.relation_flags;
+	psvr2_ht_ut_joint_set(lm, hand == 1, set);
+	set->hand_pose.relation_flags = flags;
 }
 
 /*!
@@ -3626,7 +3643,8 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 
 	int hand = name == XRT_INPUT_HT_UNOBSTRUCTED_RIGHT ? 1 : 0;
 	room_follow(h, hand);
-	const bool from_ut = ut_deliver(h, hand, at_timestamp_ns, out_value, out_timestamp_ns);
+	float ut_lm[21][3];
+	const bool from_ut = ut_deliver(h, hand, at_timestamp_ns, out_value, out_timestamp_ns, ut_lm);
 	struct xrt_pose cam_in_head = XRT_POSE_IDENTITY;
 	if (!from_ut) {
 		out_value->is_active = mercury_deliver(h, hand, at_timestamp_ns, out_value, out_timestamp_ns, &cam_in_head);
@@ -3652,7 +3670,9 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		if (hold) {
 			// The last found hand, where it was in the room, stands in for a moment (no velocity: it stays put).
 			*out_value = h->last_found[hand];
-			if (debug_get_bool_option_psvr2_ht_glide()) {
+			if (h->predicted[hand]) {
+				predicted_hand(h, hand, at_timestamp_ns, out_value);
+			} else if (debug_get_bool_option_psvr2_ht_glide()) {
 				psvr2_ht_glide_get(&h->glide[hand], at_timestamp_ns, 0, out_value);
 			}
 			*out_timestamp_ns = at_timestamp_ns;
@@ -3721,12 +3741,11 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		const bool older = *out_timestamp_ns < h->last_found_ns[hand];
 		*out_value = h->last_found[hand];
 		*out_timestamp_ns = h->last_found_ns[hand];
-		if (debug_get_bool_option_psvr2_ht_glide()) {
+		if (h->predicted[hand]) {
+			predicted_hand(h, hand, at_timestamp_ns, out_value);
+		} else if (debug_get_bool_option_psvr2_ht_glide()) {
 			psvr2_ht_glide_get(&h->glide[hand], at_timestamp_ns,
 			                   (int64_t)(debug_get_float_option_psvr2_ht_lead_ms() * 1e6f), out_value);
-			if (from_ut) {
-				psvr2_ht_glide_ahead(&h->glide[hand], at_timestamp_ns, out_value);
-			}
 		}
 		h->diag_holding[hand] = false;
 		if (older && t_hand_diag_on()) {
@@ -3743,20 +3762,21 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		os_mutex_unlock(&h->pose_lock);
 		return XRT_SUCCESS;
 	}
-	if (h->prof.filter) {
-		smooth_hand(h, hand, out_value, *out_timestamp_ns, head.pose.position, from_ut);
+	h->predicted[hand] = from_ut && h->prof.filter;
+	if (h->predicted[hand]) {
+		psvr2_ht_predict_push(&h->predict[hand], ut_lm, *out_timestamp_ns, at_timestamp_ns);
+		predicted_hand(h, hand, at_timestamp_ns, out_value);
+	} else if (h->prof.filter) {
+		smooth_hand(h, hand, out_value, *out_timestamp_ns, head.pose.position);
 	}
 	const bool new_result = *out_timestamp_ns != h->last_found_ns[hand];
 	h->last_found[hand] = *out_value;
-	if (debug_get_bool_option_psvr2_ht_glide()) {
+	if (!h->predicted[hand] && debug_get_bool_option_psvr2_ht_glide()) {
 		if (new_result) {
 			psvr2_ht_glide_push(&h->glide[hand], out_value, *out_timestamp_ns, at_timestamp_ns);
 		}
 		const int64_t lead_ns = (int64_t)(debug_get_float_option_psvr2_ht_lead_ms() * 1e6f);
 		psvr2_ht_glide_get(&h->glide[hand], at_timestamp_ns, lead_ns, out_value);
-		if (from_ut) {
-			psvr2_ht_glide_ahead(&h->glide[hand], at_timestamp_ns, out_value);
-		}
 	}
 	h->last_found_ns[hand] = *out_timestamp_ns;
 	h->found_head[hand] = head.pose;
