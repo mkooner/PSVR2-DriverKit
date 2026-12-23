@@ -473,6 +473,15 @@ if [ "$HAND_TRACKING" = 1 ]; then
 	done
 	# MediaPipe's hand models (in our repository, models/mediapipe; see its NOTICE): the driver uses them when present.
 	cp -f "$REPO"/models/mediapipe/*.onnx "$MODELS/" 2>/dev/null && echo "  MediaPipe hand models copied into $MODELS"
+	# UmeTrack's (models/umetrack; CC BY-NC 4.0, see its NOTICE): with all of them there the driver follows hands with
+	# UmeTrack, without any setting. A release from before UmeTrack doesn't have the folder.
+	if [ -d "$REPO/models/umetrack" ]; then
+		if cp -f "$REPO"/models/umetrack/*.onnx "$MODELS/"; then
+			echo "  UmeTrack hand models copied into $MODELS: hand tracking uses UmeTrack"
+		else
+			echo "NOTE: couldn't copy UmeTrack's hand models into $MODELS: hand tracking works without them, less precisely"
+		fi
+	fi
 fi
 
 echo "STEP 5/5 record the install location"
