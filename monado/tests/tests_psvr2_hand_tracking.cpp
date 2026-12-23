@@ -300,8 +300,18 @@ meet(const std::vector<std::pair<V, V>> &lines, float far)
 	return {(float)(m[0][3] / m[0][0]), (float)(m[1][3] / m[1][1]), (float)(m[2][3] / m[2][2])};
 }
 
+//! Something UmeTrack takes for the left hand once it follows it; MediaPipe and the detector don't. In the real room.
+struct Cup
+{
+	bool there = false;
+	V pos = {0, 0, 0};
+};
+Cup g_cup;
+std::atomic<bool> g_lure{false}; //!< the detector takes the cup for the left hand, before the hand itself, unless it's painted over
+
 std::atomic<bool> g_ut_there{true}, g_ut_starts{true};
 std::atomic<int> g_ut_views{0};          // most pictures UmeTrack ever got at once
+std::atomic<float> g_ut_angle[4];    // the turn of each view's cut-outs it was asked for
 std::atomic<unsigned> g_ut_with{0};      // cameras a hand's square was found in, ever
 std::atomic<int> g_mercury_frames[2]{};  // per pair
 
@@ -313,6 +323,18 @@ from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int
 	for (int i = 0; i < 21; i++) {
 		mid = m_vec3_add(mid, m_vec3_mul_scalar({seed[i][0], seed[i][1], seed[i][2]}, 1.0f / 21));
 	}
+	if (hand == 0) {
+		std::lock_guard<std::mutex> l(g_lock);
+		const V cup = m_vec3_mul_scalar(at(g_room, g_cup.pos), 1000);
+		if (g_cup.there && m_vec3_len(m_vec3_sub(mid, cup)) < (g_lure ? 150 : 90)) {
+			for (int i = 0; i < 21; i++) {
+				out[i][0] = cup.x + shape(0)[i][0];
+				out[i][1] = cup.y + shape(0)[i][1];
+				out[i][2] = cup.z + shape(0)[i][2];
+			}
+			return true;
+		}
+	}
 	std::vector<std::pair<V, V>> lines;
 	V only = {0, 0, 0};
 	for (int k = 0; k < n; k++) {
@@ -321,9 +343,17 @@ from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int
 		const V o = {m[3], m[7], m[11]}, r = m_vec3_sub(mid, o);
 		float u, v;
 		const bool full = w.w == 1016;
-		if (!w.project(w.lens, m[0] * r.x + m[4] * r.y + m[8] * r.z, m[1] * r.x + m[5] * r.y + m[9] * r.z,
-		               m[2] * r.x + m[6] * r.y + m[10] * r.z, &u, &v)) {
-			continue;
+		const V e = {m[0] * r.x + m[4] * r.y + m[8] * r.z, m[1] * r.x + m[5] * r.y + m[9] * r.z, m[2] * r.x + m[6] * r.y + m[10] * r.z};
+		if (w.project != nullptr) {
+			if (!w.project(w.lens, e.x, e.y, e.z, &u, &v)) {
+				continue;
+			}
+		} else {
+			u = w.fx * e.x / e.z + w.cx;
+			v = w.fy * e.y / e.z + w.cy;
+			if (e.z <= 0 || u < 0 || v < 0 || u > w.w - 1 || v > w.w - 1) {
+				continue;
+			}
 		}
 		for (const Spot &s : spots(w.img, w.stride, w.w)) {
 			if (s.hand != hand || hypotf(s.u - u, s.v - v) > 150) {
@@ -379,6 +409,9 @@ struct Mercury
 };
 Mercury *g_mercury[2];
 int g_made;
+std::atomic<unsigned> g_blind{0}; //!< hands (bits) MediaPipe can't read
+std::atomic<unsigned> g_too_far{0}; //!< hands (bits) the detector puts at 2.2 times their distance when one camera has them
+std::atomic<unsigned> g_beside{0}; //!< MediaPipe sees a hand 5 cm beside the one followed, where it sees none on it
 
 void
 mercury_look(Mercury *m, const xrt_frame *right)
@@ -392,7 +425,8 @@ mercury_look(Mercury *m, const xrt_frame *right)
 	g_mercury_frames[m->pair]++;
 	for (int h = 0; h < 2; h++) {
 		std::vector<std::pair<V, V>> lines;
-		unsigned in = 0;
+		unsigned in = 0, read = 0;
+		float off = -1.0f;
 		for (int v = 0; v < 2; v++) {
 			for (const Spot &p : s[v]) {
 				if (p.hand != h) {
@@ -405,25 +439,61 @@ mercury_look(Mercury *m, const xrt_frame *right)
 				}
 				lines.push_back({o, d});
 				in |= 1u << v;
+				// MediaPipe reads the cut-out around where it's told the hand is: a hand somewhere else isn't in it.
+				V mid = {0, 0, 0};
+				for (const xrt_vec3 &q : m->follow[h].points) {
+					mid = m_vec3_add(mid, m_vec3_mul_scalar(q, 1.0f / 21));
+				}
+				const V to = m_vec3_sub(mid, o);
+				const float c = m_vec3_dot(m_vec3_normalize(to), d);
+				if (c > cosf(7 * kRad)) {
+					read |= 1u << v;
+					if ((m->follow[h].views >> v & 1) != 0) {
+						off = 1000 * m_vec3_len(to) * acosf(std::min(1.0f, c));
+					}
+				}
 				break;
 			}
 		}
 		const bool search = !m->follows || m->follow[h].search;
 		m->found[h] = {};
 		m->got[h] = {};
-		m->got[h].valid = m->follows && !search ? (in & m->follow[h].views) != 0 : !lines.empty();
+		m->got[h].valid = m->follows && m->follow[h].placed ? (read & m->follow[h].views) != 0 : !lines.empty();
+		if (g_blind.load() >> h & 1) {
+			m->got[h].valid = false;
+		}
+		m->got[h].follow_off_mm = m->got[h].valid ? off : -1.0f;
+		if ((g_beside.load() >> h & 1) && m->follows && m->follow[h].views != 0 && !m->got[h].valid) {
+			m->got[h].valid = true; // a hand in the cut-out, and not the one followed
+			m->got[h].follow_off_mm = 50.0f;
+		}
 		m->got[h].confidence = 0.97f;
 		m->got[h].timestamp_ns = m->ns;
-		if (!search || lines.empty()) {
+		bool lured = false;
+		V bait = {};
+		if (search && h == 0 && g_lure) {
+			std::lock_guard<std::mutex> g(g_lock);
+			const xrt_pose head = g_head(m->ns);
+			const xrt_pose view = rig().cam[m->pair * 2]; // Mercury's pictures look the lens' way
+			xrt_pose cam, inv;
+			math_pose_transform(&head, &view, &cam);
+			math_pose_invert(&cam, &inv);
+			bait = at(inv, g_cup.pos);
+			lured = true;
+			for (int k = 0; m->follows && k < m->follow[h].not_here_count; k++) {
+				lured = lured && m_vec3_len(m_vec3_sub(m->follow[h].not_here[k], bait)) > 0.09f;
+			}
+		}
+		if (!search || (lines.empty() && !lured)) {
 			continue;
 		}
-		float far;
-		{ // the hand's size says it
+		float far = 0;
+		if (!lured) { // the hand's size says it
 			std::lock_guard<std::mutex> g(g_lock);
 			const xrt_pose head = g_head(m->ns);
 			far = m_vec3_len(m_vec3_sub(g_hand[h].pos, at(head, rig().cam[m->pair * 2 + (in == 2)].position)));
 		}
-		const V p = meet(lines, far);
+		const V p = lured ? bait : meet(lines, lines.size() == 1 && (g_too_far.load() >> h & 1) ? 2.2f * far : far);
 		m->found[h].is_active = true;
 		m->found[h].hand_pose.pose = XRT_POSE_IDENTITY;
 		for (int j = 0; j < XRT_HAND_JOINT_COUNT; j++) {
@@ -495,9 +565,12 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, 
                     psvr2_ht_ut_hand_out *out)
 {
 	g_ut_views = std::max<int>(g_ut_views, n);
+	for (int i = 0; i < n; i++) {
+		g_ut_angle[i] = views[i].angle;
+	}
 	for (int i = 0; i < hands; i++) {
 		out[i] = {};
-		out[i].views[0] = out[i].views[1] = -1;
+		std::fill_n(out[i].views, 4, -1);
 		if (in[i].has_seed) {
 			out[i].tracked = true;
 			const bool ok = from_pictures(views, n, in[i].seed, in[i].is_right, out[i].landmarks);
@@ -698,6 +771,9 @@ struct Session
 		g_made = 0;
 		g_wants.clear();
 		g_hand[0] = g_hand[1] = Hand{};
+		g_cup = Cup{};
+		g_blind = 0;
+		g_lure = false;
 		g_room = XRT_POSE_IDENTITY;
 		g_head = [](int64_t) { return xrt_pose{XRT_QUAT_IDENTITY, {0, 1.6f, 0}}; };
 		small.resize(256 + 1280 * 640);
@@ -901,6 +977,13 @@ TEST_CASE("hand tracking: all four cameras, whatever is seen and whatever follow
 	});
 	CHECK(Session::always_four());
 	CHECK(g_wants.size() == 1);
+	if (umetrack && known) {
+		// The top pictures are tilted: how much their cut-outs are to be turned for an upright hand. It's Meta's camera_angle.
+		CHECK(std::fabs(g_ut_angle[0]) < 1.0f);
+		CHECK(std::fabs(g_ut_angle[1]) < 1.0f);
+		CHECK(std::fabs(g_ut_angle[2] + 24.0f) < 1.5f);
+		CHECK(std::fabs(g_ut_angle[3] - 19.4f) < 1.5f);
+	}
 	if (umetrack) {
 		CHECK(g_ut_views == (known ? 4 : 2)); // the first time the top ones are of use once it's measured which way they look
 	}
@@ -1266,4 +1349,324 @@ TEST_CASE("camera views: saved and read back, and nothing from a broken file")
 	std::copy_n(rig().cam, 4, other);
 	other[2].position.x += 0.001f;
 	CHECK(psvr2_camera_views_key(rig().cam, &rig().straight) != psvr2_camera_views_key(other, &rig().straight));
+}
+
+TEST_CASE("hand cut-outs: upright, and a point of the hand is in the same place from every camera")
+{
+	using namespace psvr2_ut;
+	const auto mm = [](V v) { return Vec3{v.x * 1000, v.y * 1000, v.z * 1000}; };
+	const float turn[4] = {0, 0, -24.0f, 19.4f};
+	const xrt_pose head = {turned(-8, 35, 6), {0.4f, 1.6f, -0.7f}};
+	for (int c = 0; c < 4; c++) {
+		for (int right = 0; right < 2; right++) {
+			CAPTURE(c, right);
+			// The camera in the room, in OpenCV axes (x right, y down, z ahead).
+			xrt_pose p = rig().picture(c, false);
+			math_pose_transform(&head, &p, &p);
+			Camera cam;
+			cam.width = cam.height = 640;
+			cam.fx = cam.fy = 349.21872f;
+			cam.cx = cam.cy = 319.5f;
+			cam.c2w = mat4_identity();
+			const V axis[3] = {{1, 0, 0}, {0, -1, 0}, {0, 0, -1}};
+			for (int k = 0; k < 3; k++) {
+				V a;
+				math_quat_rotate_vec3(&p.orientation, &axis[k], &a);
+				cam.c2w.m[k] = a.x, cam.c2w.m[4 + k] = a.y, cam.c2w.m[8 + k] = a.z;
+			}
+			cam.c2w.m[3] = p.position.x * 1000, cam.c2w.m[7] = p.position.y * 1000, cam.c2w.m[11] = p.position.z * 1000;
+
+			// A hand's box 40 cm out, off the middle, and one point of it as a spot in the picture.
+			const V middle = at(p, {0.08f, -0.05f, -0.4f}), point = at(p, {0.11f, -0.02f, -0.38f});
+			std::vector<Vec3> box;
+			for (int i = 0; i < 8; i++) {
+				box.push_back(mm(m_vec3_add(middle, {i & 1 ? 0.07f : -0.07f, i & 2 ? 0.07f : -0.07f, i & 4 ? 0.07f : -0.07f})));
+			}
+			float u, v;
+			REQUIRE(cam_eye_to_window(cam, cam_world_to_eye(cam, mm(point)), u, v));
+			std::vector<uint8_t> picture(640 * 640);
+			for (int y = 0; y < 640; y++) {
+				for (int x = 0; x < 640; x++) {
+					picture[y * 640 + x] = (uint8_t)(250 * std::exp(-((x - u) * (x - u) + (y - v) * (y - v)) / 18.0f));
+				}
+			}
+			const CropCam cut = gen_crop_parameters(cam, box.data(), 8, 96, 96, right, turn[c], 0.95f);
+			REQUIRE(cut.ok);
+			std::vector<float> small(96 * 96);
+			warp_view_to_crop(cam, picture.data(), 640, 640, 640, cut.cam, small.data(), 96, 96);
+			double n = 0, su = 0, sv = 0;
+			for (int i = 0; i < 96 * 96; i++) {
+				n += small[i], su += small[i] * (i % 96), sv += small[i] * (i / 96);
+			}
+			REQUIRE(n > 1);
+			// From the spot in the cut-out back out into the room: through the point itself.
+			const Vec3 from = cam_eye_to_world(cut.cam, {0, 0, 0}), to = cam_eye_to_world(cut.cam, cam_window_to_eye(cut.cam, su / n, sv / n));
+			const V a = {from.x, from.y, from.z}, dir = m_vec3_normalize(m_vec3_sub({to.x, to.y, to.z}, a)),
+			        w = m_vec3_sub({point.x * 1000, point.y * 1000, point.z * 1000}, a);
+			const float past = m_vec3_len(m_vec3_sub(w, m_vec3_mul_scalar(dir, m_vec3_dot(w, dir))));
+			CHECK(past < 0.8f); // mm
+
+			// The head's down is down in the picture of a cut-out from the middle of the camera's.
+			const Vec3 ahead[2] = {mm(at(p, {-0.05f, -0.05f, -0.4f})), mm(at(p, {0.05f, 0.05f, -0.4f}))};
+			const CropCam mid = gen_crop_parameters(cam, ahead, 2, 96, 96, right, turn[c], 0.95f);
+			const V down = at(head, {0, -1, 0}), o = head.position;
+			const Vec3 d = mat4_xform_dir(mat4_inv_affine(mid.cam.c2w), {down.x - o.x, down.y - o.y, down.z - o.z});
+			CHECK(std::fabs(std::atan2(d.x, d.y)) < 2 * kRad);
+		}
+	}
+}
+
+TEST_CASE("hand cut-outs: bent fingers don't move the wrist they are laid out from")
+{
+	float lm[21][3];
+	for (int i = 0; i < 21; i++) {
+		std::copy_n(&k_ut_open_hand[i * 3], 3, lm[i]);
+	}
+	for (const int finger : {0, 1, 2, 3, 4, 6, 7, 9, 10, 12, 13, 15, 16, 18, 19, 20}) {
+		lm[finger][1] -= finger == 20 ? 4.0f : 25.0f; // the palm's middle goes with them
+	}
+	psvr2_ut::Vec3 out[63];
+	psvr2_ut::crop_points(lm, k_ut_open_hand, k_ut_relaxed_hand, 1.0f, false, out);
+	for (int i = 0; i < 21; i++) { // the open hand's points are among them, where the wrist puts them
+		float best = 1e9f;
+		for (const auto &o : out) {
+			best = std::min(best, hypotf(hypotf(o.x - k_ut_open_hand[i * 3], o.y - k_ut_open_hand[i * 3 + 1]), o.z - k_ut_open_hand[i * 3 + 2]));
+		}
+		CAPTURE(i);
+		CHECK(best < 0.01f);
+	}
+}
+
+TEST_CASE("hand tracking: UmeTrack on something else goes back to the hand, or lets go of it")
+{
+	// 2026-12-22: the left hand's went to a cup on the desk and stayed there for 14 s, with the hand in full view.
+	const bool hand_there = GENERATE(true, false);
+	// Later that day a right one floated for 13 s: MediaPipe saw a hand in the cut-out now and then, only not that one.
+	const bool beside = GENERATE(false, true);
+	CAPTURE(hand_there, beside);
+	Session s(true);
+	s.run(1.0, [](double) { both(kLeft, kRight); });
+	const V cup = {kLeft.x + 0.02f, kLeft.y - 0.04f, kLeft.z}, desk = {-0.05f, 1.32f, -0.55f};
+	double right_place = -1, gone = -1;
+	bool taken = false;
+	Off after, other;
+	s.run(5.0,
+	      [&](double t) {
+		      const float k = std::clamp((float)(t / 0.3), 0.0f, 1.0f); // it goes from the hand to the desk with the head's turn
+		      both(kLeft, kRight);
+		      g_hand[0].there = hand_there;
+		      g_beside = beside ? 1u : 0u;
+		      g_cup.there = true;
+		      g_cup.pos = m_vec3_add(m_vec3_mul_scalar(cup, 1 - k), m_vec3_mul_scalar(desk, k));
+	      },
+	      [&](double t, Session::Shown l, Session::Shown r) {
+		      taken = taken || (l.there && l.off_mm > 100);
+		      right_place = t > 0.4 && right_place < 0 && l.there && l.off_mm < 20 ? t : right_place;
+		      gone = t > 0.4 && gone < 0 && !l.there ? t : gone;
+		      if (t > 3.5) {
+			      after(l);
+		      }
+		      other(r);
+	      });
+	g_beside = 0;
+	std::printf("UmeTrack on a cup, the hand %s%s: %s after %.1f s\n", hand_there ? "in view" : "gone",
+	            beside ? ", MediaPipe seeing one beside it" : "", hand_there ? "back on it" : "let go",
+	            hand_there ? right_place : gone);
+	CHECK(taken); // else this shows nothing
+	if (hand_there) {
+		CHECK(right_place > 0);
+		CHECK(right_place < 2.5);
+		CHECK(after.shown() == 1.0f);
+		CHECK(after.part(0.95) < 8.0f);
+	} else {
+		CHECK(gone > 0);
+		CHECK(gone < 3.0);
+		CHECK(after.shown() < 0.05f);
+	}
+	CHECK(other.shown() == 1.0f);
+	CHECK(other.part(0.95) < 8.0f);
+}
+
+TEST_CASE("hand tracking: a thing the detector prefers to the hand doesn't keep the hand from being found")
+{
+	const bool hand_there = GENERATE(true, false);
+	// Out of every camera's view MediaPipe can't be asked: nothing is shown on UmeTrack's word alone.
+	const bool in_view = GENERATE(true, false);
+	CAPTURE(hand_there, in_view);
+	Session s(true);
+	const V cup = in_view ? V{-0.02f, 1.30f, -0.60f} : V{-0.55f, 1.15f, 0.10f};
+	s.run(0.5, [](double) {
+		both(kLeft, kRight);
+		g_hand[0].there = false;
+	});
+	double first = -1;
+	float wrong = 0;
+	int shown = 0;
+	Off after, there, other;
+	const auto look = [&](Session::Shown l) {
+		shown += l.there;
+		wrong = l.there ? std::max(wrong, l.off_mm) : wrong;
+	};
+	g_lure = true;
+	s.run(
+	    4.0,
+	    [&](double) {
+		    both(kLeft, kRight);
+		    g_hand[0].there = hand_there;
+		    g_cup.there = true;
+		    g_cup.pos = cup;
+	    },
+	    [&](double t, Session::Shown l, Session::Shown r) {
+		    look(l);
+		    first = first < 0 && l.there ? t : first;
+		    if (t > 2.0) {
+			    after(l);
+		    }
+		    other(r);
+	    });
+	std::printf("a thing the detector prefers, %s, the hand %s: shown after %.2f s, %.0f mm off at most, then %.0f%% shown\n",
+	            in_view ? "in view" : "out of view", hand_there ? "there" : "gone", first, wrong, 100 * after.shown());
+	if (hand_there) {
+		CHECK(first >= 0);
+		CHECK(first < 1.6);
+		CHECK(wrong < 30.0f);
+		CHECK(after.shown() == 1.0f);
+	} else {
+		CHECK(shown == 0);
+	}
+	CHECK(other.shown() == 1.0f);
+	if (!hand_there && in_view) {
+		// The hand comes to that very place: found there.
+		g_lure = false;
+		s.run(
+		    2.5,
+		    [&](double) {
+			    both(cup, kRight);
+			    g_hand[0].there = true;
+			    g_cup.there = false;
+		    },
+		    [&](double t, Session::Shown l, Session::Shown) {
+			    if (t > 1.2) {
+				    there(l);
+			    }
+		    });
+		CHECK(there.shown() == 1.0f);
+		CHECK(there.part(0.95) < 10.0f);
+	}
+	g_lure = false;
+}
+
+TEST_CASE("hand tracking: a thing UmeTrack refuses each time doesn't keep the hand from being found")
+{
+	// 2026-12-23: with the right hand missing the detector gave the same thing 26 degrees to the left for 4 s.
+	Session s(true);
+	s.run(0.5, [](double) {
+		both(kLeft, kRight);
+		g_hand[0].there = false;
+	});
+	double first = -1;
+	float wrong = 0;
+	Off after, other;
+	g_lure = true;
+	s.run(
+	    3.0,
+	    [&](double) {
+		    both(kLeft, kRight);
+		    g_hand[0].there = true;
+		    g_cup.there = false; // UmeTrack sees no hand in it
+		    g_cup.pos = {0.45f, 1.75f, -0.60f};
+	    },
+	    [&](double t, Session::Shown l, Session::Shown r) {
+		    first = first < 0 && l.there ? t : first;
+		    wrong = l.there ? std::max(wrong, l.off_mm) : wrong;
+		    if (t > 1.5) {
+			    after(l);
+		    }
+		    other(r);
+	    });
+	g_lure = false;
+	std::printf("a thing the detector prefers and UmeTrack refuses: the hand shown after %.2f s, %.0f mm off at most, then %.0f%% shown\n", first,
+	            wrong, 100 * after.shown());
+	CHECK(first >= 0);
+	CHECK(first < 1.0);
+	CHECK(wrong < 30.0f);
+	CHECK(after.shown() == 1.0f);
+	CHECK(other.shown() == 1.0f);
+}
+
+TEST_CASE("hand tracking: a hand one camera has, found further than an arm reaches")
+{
+	// 2026-12-22: the left hand at the edge of the bottom left picture was put 76 cm away and followed there.
+	Session s(true);
+	s.run(0.5, [](double) {
+		both(kLeft, kRight);
+		g_hand[0].there = false;
+	});
+	Off left, right;
+	double first = -1;
+	float most = 0;
+	g_too_far = 1u;
+	s.run(
+	    3.0,
+	    [](double) {
+		    both(kLeft, kRight);
+		    g_hand[0].there = true;
+		    g_hand[0].cameras = 1;
+	    },
+	    [&](double t, Session::Shown l, Session::Shown r) {
+		    first = first < 0 && l.there ? t : first;
+		    most = l.there ? std::max(most, l.off_mm) : most;
+		    if (t > 1.0) {
+			    left(l);
+		    }
+		    right(r);
+	    });
+	g_too_far = 0;
+	std::printf("one camera, found too far: shown after %.2f s, %.1f mm off at most, then %.0f%% shown\n", first, most, 100 * left.shown());
+	CHECK(first >= 0);
+	CHECK(first < 0.5);
+	CHECK(most < 30.0f);
+	CHECK(left.shown() == 1.0f);
+	CHECK(right.shown() == 1.0f);
+}
+
+TEST_CASE("hand tracking: UmeTrack's 3D hand bridges MediaPipe's short gaps, and only short ones")
+{
+	Session s(true);
+	int64_t last_ns = 0;
+	int read = 0, bridged_at_once = 0, bridged_late = 0, back = 0, backwards = 0;
+	s.run(1.0, [](double) { both(kLeft, kRight); });
+	s.run(2.0,
+	      [&](double t) {
+		      both(kLeft, kRight);
+		      g_blind = t > 0.5 && t < 1.5 ? 1u : 0u;
+	      },
+	      [&](double t, Session::Shown, Session::Shown) {
+		      t_hand_gestures g = {};
+		      REQUIRE(psvr2_hand_tracking_get_gestures(s.ht, 0, &g));
+		      if (!g.valid) {
+			      return;
+		      }
+		      backwards += g.timestamp_ns < last_ns;
+		      last_ns = g.timestamp_ns;
+		      read += t < 0.5 && !g.bridged;
+		      bridged_at_once += t > 0.6 && t < 0.9 && g.bridged;
+		      bridged_late += t > 1.15 && t < 1.5;
+		      back += t > 1.6 && !g.bridged;
+		      if (g.bridged) {
+			      CHECK(g.tips_fit_valid);
+			      CHECK(g.tips_fit_led);
+			      CHECK(g.fit_features_valid);
+			      CHECK_FALSE(g.tips_valid);
+			      CHECK_FALSE(g.joint_features_valid);
+			      // The open hand's own shape: thumb and index well apart.
+			      CHECK(g.tip_fit[0] > 0.6f);
+		      }
+	      });
+	std::printf("MediaPipe blind for 1 s: read %d before, bridged %d of 18, then %d, read %d after\n", read, bridged_at_once, bridged_late, back);
+	CHECK(read > 25);
+	CHECK(bridged_at_once >= 16);
+	CHECK(bridged_late == 0);
+	CHECK(back > 20);
+	CHECK(backwards == 0);
 }

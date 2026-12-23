@@ -944,6 +944,11 @@ public:
 			out->tip_fit[f] = g.tip_fit[f];
 		}
 		out->fit_palm_m = g.fit_palm_m;
+		out->fit_features_valid = g.fit_features_valid;
+		out->bridged = g.bridged;
+		for (int f = 0; f < 22; f++) {
+			out->fit_features[f] = g.fit_features[f];
+		}
 		out->custom_valid = g.custom_valid;
 		out->custom = (int)g.custom;
 		for (int c = 0; c < gest::CustomCount && c < T_HAND_CUSTOM_COUNT; c++) {

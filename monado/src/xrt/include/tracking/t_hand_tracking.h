@@ -176,6 +176,15 @@ struct t_hand_gestures
 	bool tips_fit_led;
 	float tip_fit[4];
 	float fit_palm_m;
+	//! A hand followed elsewhere (t_hand_follow): how far MediaPipe's landmarks in the picture are from where it was said to be,
+	//! at its distance (mm, the median over the 21). Below 0: MediaPipe saw none.
+	float follow_off_mm;
+	//! joint_features of that 3D hand (only with tips_fit_led). False: not meaningful.
+	bool fit_features_valid;
+	float fit_features[22];
+	//! The camera didn't show the hand well enough to read it just now: only the 3D hand's measurements above are from this
+	//! moment (tips_valid and joint_features_valid are false), the confidence is the last reading's.
+	bool bridged;
 	bool custom_valid;                     //!< false: the custom mapping below isn't meaningful
 	enum t_hand_custom_gesture custom;     //!< the custom mapping's gesture (over its last frames)
 	float custom_scores[T_HAND_CUSTOM_COUNT]; //!< its probability per gesture, 0..1

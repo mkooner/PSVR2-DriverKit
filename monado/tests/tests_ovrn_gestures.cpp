@@ -10,6 +10,8 @@
 #include "hg_gesture_geometry.hpp"
 #include "ovrn_touch_pinch.hpp"
 #include "ovrn_contact_pinch.hpp"
+#include "ovrn_led_pinch.hpp"
+#include "ovrn_pinch_net_weights.hpp"
 #include "ovrn_gesture_state.hpp"
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
@@ -1481,8 +1483,14 @@ struct ContactRun
 	ContactRun()
 	{
 		in.confidence = 0.95f;
-		in.reach = 1.5f;
-		in.straightest = 1.9f;
+		hand(1.5f, 1.9f);
+	}
+	//! The fingers' mean reach, and the little finger's, the straightest.
+	void
+	hand(float mean, float straightest)
+	{
+		in.reach[3] = straightest;
+		in.reach[0] = in.reach[1] = in.reach[2] = (4.0f * mean - straightest) / 3.0f;
 	}
 	void
 	on(int f, float d = 0.35f)
@@ -1559,25 +1567,64 @@ TEST_CASE("UmeTrack's pinch: none in a fist, and a held thing isn't dropped")
 	ContactRun r;
 	r.on(-1);
 	r.feed(5);
-	r.on(1);
-	r.in.reach = 0.95f;
-	r.in.straightest = 1.05f;
+	// a fist: the thumb lies on the fingers, not at a tip
+	r.on(0, 0.8f);
+	r.hand(0.95f, 1.05f);
+	r.in.rules = true;
 	CHECK_FALSE(r.feed(20));
+	r.in.rules = false;
 	// a loose grip around a thing: all four fingers around it, the thumb at one of them
-	r.in.reach = 1.15f;
-	r.in.straightest = 1.25f;
+	r.hand(1.15f, 1.25f);
 	r.in.grip = true;
+	CHECK_FALSE(r.feed(20));
+	r.on(1);
 	CHECK_FALSE(r.feed(20));
 	r.in.rules = true;
 	CHECK_FALSE(r.feed(5));
 	// the left hand's fist goes by the index finger alone: with the others straight that's a pinch
 	r.in.rules = false;
-	r.in.straightest = 1.8f;
-	r.in.reach = 1.5f;
+	r.hand(1.5f, 1.8f);
 	CHECK(r.feed(3));
-	// closing the hand ends it
-	r.in.reach = 0.95f;
+	// closing the hand to a fist ends it
+	r.on(0, 0.8f);
+	r.hand(0.95f, 1.0f);
 	CHECK_FALSE(r.feed(1));
+}
+
+TEST_CASE("UmeTrack's pinch: with the other fingers curled in as in a fist, any finger's, also where a grip has only just begun")
+{
+	for (int f = 0; f < 4; f++) {
+		ContactRun r;
+		r.on(-1);
+		r.feed(5);
+		r.hand(0.93f, 1.2f);
+		r.on(f, 0.2f);
+		CHECK(r.feed(2));
+		CHECK(r.feed(30));
+		CHECK(r.presses == 1);
+
+		// not so close, but the finger reaches out to the thumb over the bent ones; bent as they are, it's a fist with the
+		// thumb beside it
+		for (bool out : {true, false}) {
+			ContactRun b;
+			b.on(-1);
+			b.feed(5);
+			b.hand(0.95f, 0.95f);
+			b.in.reach[f] = out ? 1.15f : 0.95f;
+			b.on(f, 0.45f);
+			CHECK(b.feed(10) == out);
+		}
+
+		// the closing hand reads as a grip for a moment, then the fingertips meet
+		ContactRun g;
+		g.on(-1);
+		g.feed(5);
+		g.in.grip = true;
+		g.hand(1.12f, 1.2f);
+		g.feed(6);
+		g.on(f, 0.3f);
+		CHECK(g.feed(2));
+	}
 }
 
 TEST_CASE("UmeTrack's pinch in the dashboard: the index finger's only")
@@ -1586,18 +1633,33 @@ TEST_CASE("UmeTrack's pinch in the dashboard: the index finger's only")
 	r.in.index_only = true;
 	r.on(-1);
 	r.feed(5);
-	r.on(1);
-	r.in.fit[0] = 0.5f; // the index tip is close by
-	r.in.rules = true;
-	CHECK_FALSE(r.feed(10));
-	r.in.rules = false;
+	for (int f = 1; f < 4; f++) {
+		r.on(f);
+		r.in.fit[0] = 0.7f; // the index tip is close by
+		r.in.rules = true;
+		CHECK_FALSE(r.feed(10));
+		r.in.rules = false;
+		r.feed(1);
+	}
+	// the middle finger comes along with the index, and is the nearer one now and then: one click, held
+	r.on(-1);
+	r.feed(5);
+	r.presses = 0;
+	r.on(1, 0.1f);
+	r.in.fit[0] = 0.4f;
+	CHECK(r.feed(2));
+	for (int i = 0; i < 20; i++) {
+		r.in.fit[0] = i % 4 < 2 ? 0.3f : 0.58f;
+		CHECK(r.feed(1));
+	}
+	CHECK(r.presses == 1);
 	r.on(-1);
 	r.feed(5);
 	r.on(0);
 	CHECK(r.feed(3));
 	// slid on to the ring finger, the index tip still near
 	r.in.fit[2] = 0.15f;
-	r.in.fit[0] = 0.45f;
+	r.in.fit[0] = 0.7f;
 	CHECK_FALSE(r.feed(2));
 }
 
@@ -1653,4 +1715,214 @@ TEST_CASE("gesture rules: a full fist that takes over from one pinch isn't beate
 	CHECK(fists == 1);
 	CHECK(pinches <= 1);
 	CHECK(e.activeOutput(rl::Output::Grip));
+}
+
+/*
+ *
+ * The trained network with the rules (ovrn_pinch_net.hpp, ovrn_led_pinch.hpp).
+ *
+ */
+
+namespace {
+
+//! A network that goes by the 3D distances alone: a finger under about 0.5 pinches.
+template <int I>
+constexpr NetWeights<I>
+by_distance()
+{
+	NetWeights<I> n = {};
+	for (float &d : n.deviation) {
+		d = 1.0f;
+	}
+	for (int f = 0; f < 4; f++) {
+		n.w1[f * I + f] = -1.0f; // how far under 1
+		n.b1[f] = 1.0f;
+		n.w2[f * 32 + f] = 1.0f;
+		n.w3[(1 + f) * 32 + f] = 40.0f;
+		n.b3[1 + f] = -20.0f;
+	}
+	n.b3[PinchNet::Fist] = n.b3[PinchNet::Point] = -20.0f; // never
+	return n;
+}
+
+const PinchNet::Full kFull[3] = {by_distance<83>(), by_distance<83>(), by_distance<83>()};
+const PinchNet::Bridge kBridge[3] = {by_distance<38>(), by_distance<38>(), by_distance<38>()};
+
+//! A hand at 60 pictures a second through LedPinch.
+struct Led
+{
+	LedPinch p{kFull, kBridge};
+	Sample s;
+	LedPinch::Hand hand;
+	float reach[4] = {1.8f, 1.8f, 1.8f, 1.8f};
+	bool rules = false; //!< the rules engine's pinch
+
+	Led()
+	{
+		s.valid = s.features_valid = s.tips_valid = s.tips_fit_valid = s.tips_fit_led = s.fit_features_valid = true;
+		s.confidence = 0.9f;
+		s.timestamp_ns = 1'000'000'000;
+		std::fill_n(s.tip_fit, 4, 1.4f);
+		std::fill_n(s.tip_distance, 4, 1.4f);
+		std::fill_n(s.tip_reach, 4, 1.8f);
+		hand.reach = reach;
+	}
+	//! @p n pictures; the pinching finger after them.
+	int
+	look(int n = 1)
+	{
+		for (int i = 0; i < n; i++) {
+			s.timestamp_ns += 16'666'667;
+			s.rule_pinch_decides = !s.bridged;
+			s.rule_pinch = rules && !s.bridged;
+			REQUIRE(p.takes(s));
+			p.update(s, hand);
+			CHECK(s.rule_pinch_decides);
+			CHECK(s.rule_pinch == (p.finger() >= 0));
+		}
+		return p.finger();
+	}
+	void
+	bridge(bool on)
+	{
+		s.bridged = on;
+		s.tips_valid = s.features_valid = !on;
+	}
+};
+
+} // namespace
+
+TEST_CASE("the trained pinch: every finger's by its own name, two pictures after it closes and opens")
+{
+	for (int f = 0; f < 4; f++) {
+		CAPTURE(f);
+		Led h;
+		CHECK(h.look(5) == -1);
+		h.s.tip_fit[f] = 0.2f;
+		CHECK(h.look() == -1);
+		CHECK(h.look() == f);
+		CHECK(h.look(30) == f);
+		h.s.tip_fit[f] = 1.4f;
+		h.look(2);
+		CHECK(h.look() == -1);
+	}
+}
+
+TEST_CASE("the trained pinch: the network sees one where the rules don't, and the rules' own waits for what the network says")
+{
+	// The rules alone, and the network sees a finger halfway (about 0.27): a pinch, 33 ms after theirs.
+	Led h;
+	h.look(5);
+	h.rules = true;
+	h.s.tip_fit[0] = 0.525f;
+	CHECK(h.look(2) == -1);
+	CHECK(h.look(2) == 0);
+	// The rules alone with nothing near the thumb: none.
+	Led far;
+	far.look(5);
+	far.rules = true;
+	far.s.tip_fit[0] = 0.8f; // MediaPipe's pinch, and the 3D hand has them apart
+	CHECK(far.look(40) == -1);
+}
+
+TEST_CASE("the trained pinch: goes on through a gap of MediaPipe's on the 3D hand, begins and ends there too")
+{
+	Led h;
+	h.look(5);
+	h.s.tip_fit[2] = 0.2f;
+	CHECK(h.look(4) == 2);
+	h.bridge(true);
+	CHECK(h.look(12) == 2);
+	h.bridge(false);
+	CHECK(h.look(4) == 2);
+	h.bridge(true);
+	h.s.tip_fit[2] = 1.4f;
+	CHECK(h.look(3) == -1);
+	h.s.tip_fit[0] = 0.2f;
+	CHECK(h.look(3) == 0);
+	// Without the trained network a bridged moment is nothing to go by.
+	CHECK_FALSE(LedPinch().takes(h.s));
+	// A longer gap lets go.
+	h.s.timestamp_ns += 300'000'000;
+	CHECK(h.look() == -1);
+}
+
+TEST_CASE("the trained pinch: one pinch while neighbours share it, over when the thumb leaves them")
+{
+	Led h;
+	h.look(5);
+	h.s.tip_fit[1] = 0.2f;
+	REQUIRE(h.look(4) == 1);
+	h.s.tip_fit[2] = h.s.tip_fit[3] = 0.2f; // a third each: none of them is sure by itself
+	for (int i = 0; i < 20; i++) {
+		CHECK(h.look() >= 0);
+	}
+	h.s.tip_fit[1] = h.s.tip_fit[3] = 1.4f; // the ring finger's from here on, still the same pinch
+	for (int i = 0; i < 10; i++) {
+		CHECK(h.look() >= 0);
+	}
+	CHECK(h.look() == 2);
+	h.s.tip_fit[2] = 1.4f;
+	h.look(2);
+	CHECK(h.look() == -1);
+}
+
+TEST_CASE("the trained pinch: a late reading isn't a pinch let go, a missing hand is")
+{
+	Led h;
+	h.look(5);
+	Sample none = h.s;
+	none.valid = false;
+	CHECK_FALSE(h.p.waits(none, h.s.timestamp_ns + 40'000'000)); // no pinch: nothing to keep
+	h.s.tip_fit[0] = 0.2f;
+	REQUIRE(h.look(4) == 0);
+	CHECK_FALSE(h.p.waits(h.s, h.s.timestamp_ns + 40'000'000)); // a reading: that's what counts
+	CHECK(h.p.waits(none, h.s.timestamp_ns + 40'000'000));
+	CHECK(h.p.waits(none, h.s.timestamp_ns + 200'000'000));
+	CHECK_FALSE(h.p.waits(none, h.s.timestamp_ns + 230'000'000));
+	// The next one comes 0.18 s after the last: still that pinch, or let go in the meantime.
+	Led open = h;
+	h.s.timestamp_ns += 160'000'000;
+	CHECK(h.look() == 0);
+	open.hand.reach = open.reach;
+	open.s.timestamp_ns += 160'000'000;
+	open.s.tip_fit[0] = 1.4f;
+	open.look(2);
+	CHECK(open.look() == -1);
+	h.p.reset();
+	CHECK_FALSE(h.p.waits(none, h.s.timestamp_ns + 40'000'000));
+}
+
+TEST_CASE("the trained pinch in the dashboard: only the index finger clicks")
+{
+	Led h;
+	h.hand.index_only = true;
+	h.look(5);
+	h.s.tip_fit[1] = 0.2f;
+	CHECK(h.look(10) == -1);
+	h.s.tip_fit[1] = 1.4f;
+	h.look(4);
+	h.s.tip_fit[0] = 0.2f;
+	CHECK(h.look(3) == 0);
+}
+
+TEST_CASE("the trained networks: sane on an open hand and with nothing known")
+{
+	Led h;
+	h.p = LedPinch(kPinchNetFull, kPinchNetBridge);
+	for (const bool bridged : {false, true}) {
+		h.bridge(bridged);
+		h.look(5);
+		float sum = 0;
+		for (int g = 0; g < 7; g++) {
+			sum += h.p.net().probabilities()[g];
+		}
+		CHECK(sum == Catch::Approx(1.0f).margin(0.001));
+		std::fill_n(h.s.tip_fit, 4, NAN);
+		std::fill_n(h.s.fit_features, 22, NAN);
+		h.look(2);
+		CHECK(std::isfinite(h.p.net().probabilities()[0]));
+		std::fill_n(h.s.tip_fit, 4, 1.4f);
+		std::fill_n(h.s.fit_features, 22, 0.0f);
+	}
 }

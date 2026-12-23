@@ -1,5 +1,7 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
 // Copyright 2026, Mehrab Kooner
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: CC-BY-NC-4.0
+// Partly ported from UmeTrack (https://github.com/facebookresearch/UmeTrack), changed: for non-commercial use, see models/umetrack/NOTICE.
 /*!
  * @file
  * @brief  UmeTrack backend implementation: the staged ONNX chain + core geometry.
@@ -78,8 +80,8 @@ constexpr int k_min_vis = 19;
 constexpr int k_part_vis = 10;
 //! Pictures of a hand in two cameras that its size is learned from (the median).
 constexpr int k_scale_samples = 90;
-//! Hard cap on views per hand (UmeTrack's MAX_VIEW_NUM; multi-view fusion asserts exactly 2).
-constexpr int k_max_view = 2;
+//! Cameras a hand can be seen by: all of them. The multi-view fusion takes exactly two at a time (see run_hand_chain).
+constexpr int k_max_view = 4;
 //! Crop edge in pixels (the network's input).
 constexpr int k_crop = 96;
 //! Focal multiplier for the crop camera (the tracker's default).
@@ -314,6 +316,12 @@ struct psvr2_ht_ut {
 	float backbone_out[2 * k_max_view][72 * 6 * 6];    //!< per-view img features
 	float crop_K[2 * k_max_view][3 * 3];               //!< crop intrinsics
 	float crop_ws[2 * k_max_view][4 * 4];              //!< crop world_to_eye (metres)
+	struct
+	{
+		const uint8_t *img; //!< NULL: crop_img is there already
+		int stride;
+		Camera from, to;
+	} cut[2 * k_max_view]; //!< what each crop_img is cut out of
 	float fused[72 * 6 * 6];                       //!< fusion output
 	float mem_out[18 * 6 * 6];                     //!< temporal_step memory output
 	float fused2[72 * 6 * 6];                      //!< temporal_step fused output
@@ -323,6 +331,12 @@ struct psvr2_ht_ut {
 	float unc[21];
 	float wx_world[16];
 	float landmarks[21 * 3];
+	// Two views for the fusion, which wants them one after the other, and the memory while a hand's pairs are gone through.
+	float pair_feat[2][72 * 6 * 6];
+	float pair_K[2][3 * 3];
+	float pair_ws[2][4 * 4];
+	float mem_ref[18 * 6 * 6];
+	float mem_sum[18 * 6 * 6];
 	float skel_in_axes[22 * 3];
 	float skel_in_rest[22 * 3];
 	float temporal_unused[21];
@@ -469,17 +483,49 @@ psvr2_ht_ut_reset_hand(struct psvr2_ht_ut *ut, int hand_idx)
 }
 
 /*!
- * The picture network on the first @p n crops, of both hands: nearly all of the time is here (9 ms each on one core).
+ * The first @p n crops of both hands, cut out and through the picture network: nearly all of the time is here (9 ms each on one core).
  * One thread a crop: 4 crops together took 13 ms with onnxruntime's own 4 threads sharing each.
  */
 static void
 run_backbone(struct psvr2_ht_ut *ut, int n)
 {
 	ut->crew.run(n, [ut](int i) {
+		if (ut->cut[i].img != nullptr) {
+			const Camera &from = ut->cut[i].from;
+			warp_view_to_crop(from, ut->cut[i].img, from.width, from.height, ut->cut[i].stride, ut->cut[i].to, ut->crop_img[i], k_crop,
+			                  k_crop);
+		}
 		TensorIn ins[1] = {{"images", &ut->crop_img[i][0], {1, 1, k_crop, k_crop}, 4, (size_t)k_crop * k_crop}};
 		TensorOut outs[1] = {{"img_features", &ut->backbone_out[i][0], 72 * 6 * 6}};
 		run_stage(*ut->stage[STAGE_BACKBONE], ins, 1, outs, 1);
 	});
+}
+
+//! The features of views @p a and @p b (@p b < 0: only a) in a's axes, into ut->fused: the reference's own fusion.
+static void
+fuse_views(struct psvr2_ht_ut *ut, int a, int b)
+{
+	TensorOut outs[1] = {{"fused_features", ut->fused, 72 * 6 * 6}};
+	if (b < 0) {
+		TensorIn ins[2] = {
+		    {"img_features", &ut->backbone_out[a][0], {1, 72, 6, 6}, 4, 72 * 6 * 6},
+		    {"intrinsics", &ut->crop_K[a][0], {1, 3, 3}, 3, 3 * 3},
+		};
+		run_stage(*ut->stage[STAGE_FUSION_SINGLEV], ins, 2, outs, 1);
+		return;
+	}
+	for (int i = 0; i < 2; i++) {
+		const int v = i == 0 ? a : b;
+		memcpy(ut->pair_feat[i], ut->backbone_out[v], sizeof(ut->pair_feat[i]));
+		memcpy(ut->pair_K[i], ut->crop_K[v], sizeof(ut->pair_K[i]));
+		memcpy(ut->pair_ws[i], ut->crop_ws[v], sizeof(ut->pair_ws[i]));
+	}
+	TensorIn ins[3] = {
+	    {"img_features", &ut->pair_feat[0][0], {1, 2, 72, 6, 6}, 5, 2 * 72 * 6 * 6},
+	    {"intrinsics", &ut->pair_K[0][0], {1, 2, 3, 3}, 4, 2 * 3 * 3},
+	    {"extrinsics_xf", &ut->pair_ws[0][0], {1, 2, 4, 4}, 4, 2 * 4 * 4},
+	};
+	run_stage(*ut->stage[STAGE_FUSION_MULTIV], ins, 3, outs, 1);
 }
 
 /*!
@@ -487,6 +533,12 @@ run_backbone(struct psvr2_ht_ut *ut, int n)
  * n_eligible of them) through to the reported landmarks, including the per-hand temporal-memory
  * update. Shared by psvr2_ht_ut_process (after its view selection + crop generation) and the
  * diagnostic psvr2_ht_ut_process_crops entry point, so the chain logic is exercised identically.
+ *
+ * One or two views go through it exactly as in the reference, whose fusion was trained on two and takes no more; it leaves
+ * the others out. Here three or four cameras can have a hand, and the first two, the bottom pair, are the closest together:
+ * every pair goes through the fusion, the temporal step and the regressor, and the answers are averaged, in the first
+ * view's axes, before the skeleton is put on them. On Meta's footage seen from this headset's cameras: 10.1 mm off with
+ * all of them, 15.5 with the reference's two (370 hands, three cameras each). One memory a hand, as ever.
  */
 static void
 run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int first, int n_eligible,
@@ -496,67 +548,80 @@ run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int first, int n_el
 	// The first selected view's world_to_eye (metres) is the reference for FTL + wrist recovery.
 	const Mat4 cur_ext = load_mat4_from(ut->crop_ws[first]);
 
-	// -- 4. Fusion: multiv (static batch 1, two views) or singlev (one view).
-	{
-		OnnxWrapper &wrap = *ut->stage[n_eligible == 2 ? STAGE_FUSION_MULTIV : STAGE_FUSION_SINGLEV];
-		if (n_eligible == 2) {
-			TensorIn ins[3] = {
-			    {"img_features", &ut->backbone_out[first][0], {1, 2, 72, 6, 6}, 5, 2 * 72 * 6 * 6},
-			    {"intrinsics", &ut->crop_K[first][0], {1, 2, 3, 3}, 4, 2 * 3 * 3},
-			    {"extrinsics_xf", &ut->crop_ws[first][0], {1, 2, 4, 4}, 4, 2 * 4 * 4},
+	// -- 4. The memory: FTL-transformed into the first view's axes, or zero.
+	if (st.had_result) {
+		Mat4 prev = load_mat4_from(st.prev_ext);
+		Mat4 rel = mat4_mul(cur_ext, mat4_inv_affine(prev));
+		apply_ftl(st.mem, rel);
+	} else {
+		memset(st.mem, 0, sizeof(st.mem));
+	}
+	memcpy(ut->mem_ref, st.mem, sizeof(ut->mem_ref));
+
+	const int n_runs = n_eligible > 2 ? n_eligible * (n_eligible - 1) / 2 : 1;
+	float ja[22] = {0}, wrist[21] = {0}, unc[21] = {0};
+	memset(ut->mem_sum, 0, sizeof(ut->mem_sum));
+	for (int a = 0, run = 0; run < n_runs; a++) {
+		for (int b = a + 1; run < n_runs && (b < n_eligible || n_eligible == 1); b++, run++) {
+			// This pair's own reference is its first view: into its axes and back.
+			const Mat4 a_ext = load_mat4_from(ut->crop_ws[first + a]);
+			const Mat4 to_a = mat4_mul(a_ext, mat4_inv_affine(cur_ext)), from_a = mat4_mul(cur_ext, mat4_inv_affine(a_ext));
+
+			// -- 5. Fusion of the views, and the temporal step.
+			fuse_views(ut, first + a, n_eligible > 1 ? first + b : -1);
+			memcpy(st.mem, ut->mem_ref, sizeof(st.mem));
+			if (a > 0) {
+				apply_ftl(st.mem, to_a);
+			}
+			{
+				TensorIn ins[2] = {
+				    {"mem_features", st.mem, {1, 18, 6, 6}, 4, 18 * 6 * 6},
+				    {"img_features", ut->fused, {1, 72, 6, 6}, 4, 72 * 6 * 6},
+				};
+				TensorOut outs[2] = {
+				    {"mem_out", ut->mem_out, 18 * 6 * 6},
+				    {"fused_features", ut->fused2, 72 * 6 * 6},
+				};
+				run_stage(*ut->stage[STAGE_TEMPORAL], ins, 2, outs, 2);
+			}
+			if (a > 0) {
+				apply_ftl(ut->mem_out, from_a);
+			}
+			for (int i = 0; i < 18 * 6 * 6; i++) {
+				ut->mem_sum[i] += ut->mem_out[i] / n_runs;
+			}
+
+			// -- 6. regressor_k on fused2 ++ the cached skeleton prior.
+			memcpy(ut->img_skel, ut->fused2, sizeof(ut->fused2));
+			memcpy(&ut->img_skel[72 * 36], ut->skel_features, 4 * 36 * sizeof(float));
+			TensorIn ins[1] = {{"img_skel_features", ut->img_skel, {1, 76, 6, 6}, 4, 76 * 6 * 6}};
+			TensorOut outs[3] = {
+			    {"joint_angles", ut->ja, 22},
+			    {"wrist_pts_raw", ut->wrist_raw, 21},
+			    {"unc_sigmas", ut->unc, 21},
 			};
-			TensorOut outs[1] = {{"fused_features", ut->fused, 72 * 6 * 6}};
-			run_stage(wrap, ins, 3, outs, 1);
-		} else {
-			TensorIn ins[2] = {
-			    {"img_features", &ut->backbone_out[first][0], {1, 72, 6, 6}, 4, 72 * 6 * 6},
-			    {"intrinsics", &ut->crop_K[first][0], {1, 3, 3}, 3, 3 * 3},
-			};
-			TensorOut outs[1] = {{"fused_features", ut->fused, 72 * 6 * 6}};
-			run_stage(wrap, ins, 2, outs, 1);
+			run_stage(*ut->stage[STAGE_REGRESSOR_K], ins, 1, outs, 3);
+			for (int i = 0; i < 7; i++) {
+				Vec3 p = {ut->wrist_raw[i * 3], ut->wrist_raw[i * 3 + 1], ut->wrist_raw[i * 3 + 2]};
+				p = a > 0 ? mat4_xform_point(from_a, p) : p;
+				wrist[i * 3] += p.x / n_runs;
+				wrist[i * 3 + 1] += p.y / n_runs;
+				wrist[i * 3 + 2] += p.z / n_runs;
+			}
+			for (int i = 0; i < 22; i++) {
+				ja[i] += ut->ja[i] / n_runs;
+			}
+			for (int i = 0; i < 21; i++) {
+				unc[i] += ut->unc[i] / n_runs;
+			}
 		}
 	}
-
-	// -- 5. Temporal: FTL-transform the memory (or zero it), then the conv step.
-	{
-		if (st.had_result) {
-			Mat4 prev = load_mat4_from(st.prev_ext);
-			Mat4 rel = mat4_mul(cur_ext, mat4_inv_affine(prev));
-			apply_ftl(st.mem, rel);
-		} else {
-			memset(st.mem, 0, sizeof(st.mem));
-		}
-		OnnxWrapper &wrap = *ut->stage[STAGE_TEMPORAL];
-		TensorIn ins[2] = {
-		    {"mem_features", st.mem, {1, 18, 6, 6}, 4, 18 * 6 * 6},
-		    {"img_features", ut->fused, {1, 72, 6, 6}, 4, 72 * 6 * 6},
-		};
-		TensorOut outs[2] = {
-		    {"mem_out", ut->mem_out, 18 * 6 * 6},
-		    {"fused_features", ut->fused2, 72 * 6 * 6},
-		};
-		run_stage(wrap, ins, 2, outs, 2);
-		// State update: memory <- mem_out, prev_ext <- cur_ext.
-		memcpy(st.mem, ut->mem_out, sizeof(st.mem));
-		memcpy(st.prev_ext, cur_ext.m, sizeof(st.prev_ext));
-	}
-
-	// -- 6. regressor_k on fused2 ++ the cached skeleton prior.
-	{
-		for (int c = 0; c < 72; c++) {
-			memcpy(&ut->img_skel[c * 36], &ut->fused2[c * 36], 36 * sizeof(float));
-		}
-		memcpy(&ut->img_skel[72 * 36], ut->skel_features, 4 * 36 * sizeof(float));
-
-		OnnxWrapper &wrap = *ut->stage[STAGE_REGRESSOR_K];
-		TensorIn ins[1] = {{"img_skel_features", ut->img_skel, {1, 76, 6, 6}, 4, 76 * 6 * 6}};
-		TensorOut outs[3] = {
-		    {"joint_angles", ut->ja, 22},
-		    {"wrist_pts_raw", ut->wrist_raw, 21},
-		    {"unc_sigmas", ut->unc, 21},
-		};
-		run_stage(wrap, ins, 1, outs, 3);
-	}
+	memcpy(ut->ja, ja, sizeof(ja));
+	memcpy(ut->wrist_raw, wrist, sizeof(wrist));
+	memcpy(ut->unc, unc, sizeof(unc));
+	// State update: memory <- what came out, prev_ext <- cur_ext.
+	memcpy(st.mem, ut->mem_sum, sizeof(st.mem));
+	memcpy(st.prev_ext, cur_ext.m, sizeof(st.prev_ext));
 
 	// -- 7. SVD Procrustes: align the canonical rigid source onto the predicted wrist points.
 	Mat4 wxs = procrustes_kabsch(k_ut_rigid_src, ut->wrist_raw);
@@ -635,6 +700,7 @@ process(struct psvr2_ht_ut *ut,
 	for (int h = 0; h < n_hands; h++) {
 		struct psvr2_ht_ut_hand_out *o = &out[h];
 		memset(o, 0, sizeof(*o));
+		std::fill_n(o->views, 4, -1);
 		HandState &st = ut->hand[h];
 
 		// No seed: skip, and reset the memory (the reference resets on any absent frame).
@@ -645,11 +711,8 @@ process(struct psvr2_ht_ut *ut,
 		}
 
 		/*
-		 * -- 1. The cameras for this hand: those with at least 19 of its 21 points in the picture, two at most (the network
-		 * takes no more). The first two (the bottom pair) when both have it, as the reference does; else the two furthest
-		 * apart, for depth. Not the two that look at it most directly: a hand to one side is then seen by the lower and the
-		 * upper camera of that side, and with those in one place it came out 20% too far away (63 mm off instead of 11).
-		 * In index order: the first is the reference of the memory.
+		 * -- 1. The cameras for this hand: all with at least 19 of its 21 points in the picture. (The reference takes the first
+		 * two of them; run_hand_chain says why not here.) In index order: the first is the reference of the memory.
 		 */
 		const bool is_right = hands[h].is_right;
 		int sees[4] = {-1, -1, -1, -1}, n_sees = 0, points[4] = {0};
@@ -687,23 +750,8 @@ process(struct psvr2_ht_ut *ut,
 				sees[n_sees++] = next < best ? best : next;
 			}
 		}
-		int eligible[k_max_view] = {sees[0], n_sees > 1 ? sees[1] : -1};
-		const int n_eligible = n_sees < k_max_view ? n_sees : k_max_view;
-		if (n_sees > 2 && !(sees[0] == 0 && sees[1] == 1)) {
-			float widest = -1.0f;
-			for (int a = 0; a < n_sees; a++) {
-				for (int b = a + 1; b < n_sees; b++) {
-					const float *ca = views[sees[a]].c2w, *cb = views[sees[b]].c2w;
-					const float dx = ca[3] - cb[3], dy = ca[7] - cb[7], dz = ca[11] - cb[11];
-					const float d = dx * dx + dy * dy + dz * dz;
-					if (d > widest) {
-						widest = d;
-						eligible[0] = sees[a];
-						eligible[1] = sees[b];
-					}
-				}
-			}
-		}
+		const int *eligible = sees, n_eligible = n_sees;
+		memcpy(o->points, points, sizeof(o->points));
 		if (n_eligible < 1) {
 			memset(st.mem, 0, sizeof(st.mem));
 			st.had_result = false;
@@ -717,17 +765,25 @@ process(struct psvr2_ht_ut *ut,
 		for (int i = 0; i < n_eligible; i++) {
 			const psvr2_ht_ut_view &v = views[eligible[i]];
 			Camera vc = view_camera(v);
-			CropCam cc = gen_crop_parameters(vc, seed_pts, 63, k_crop, k_crop, is_right, 0.0f, k_focal_mult);
+			CropCam cc = gen_crop_parameters(vc, seed_pts, 63, k_crop, k_crop, is_right, v.angle, k_focal_mult);
 			if (!cc.ok) {
 				crop_ok = false;
 				break;
 			}
-			warp_view_to_crop(vc, v.img, vc.width, vc.height, v.stride > 0 ? v.stride : vc.width, cc.cam,
-			                  ut->crop_img[n_crops + i], k_crop, k_crop);
+			ut->cut[n_crops + i] = {v.img, v.stride > 0 ? v.stride : vc.width, vc, cc.cam};
 			Mat3 K = cam_intrinsics_k(cc.cam);
 			memcpy(ut->crop_K[n_crops + i], K.m, sizeof(K.m));
 			Mat4 w2e = world_to_eye_m(cc.cam.c2w);
 			memcpy(ut->crop_ws[n_crops + i], w2e.m, sizeof(w2e.m));
+			// Where that is in the camera's picture: the cut-out's middle, and its side's.
+			float at[2][2] = {{-1, -1}, {-1, -1}};
+			for (int k = 0; k < 2; k++) {
+				const Vec3 ray = cam_window_to_eye(cc.cam, k == 0 ? cc.cam.cx : 0.0f, cc.cam.cy);
+				(void)cam_eye_to_window(vc, cam_world_to_eye(vc, cam_eye_to_world(cc.cam, ray)), at[k][0], at[k][1]);
+			}
+			o->crop[i][0] = at[0][0];
+			o->crop[i][1] = at[0][1];
+			o->crop[i][2] = at[1][0] < 0.0f ? -1.0f : hypotf(at[1][0] - at[0][0], at[1][1] - at[0][1]);
 		}
 		if (!crop_ok) {
 			memset(st.mem, 0, sizeof(st.mem));
@@ -735,8 +791,7 @@ process(struct psvr2_ht_ut *ut,
 			continue;
 		}
 
-		o->views[0] = eligible[0];
-		o->views[1] = n_eligible > 1 ? eligible[1] : -1;
+		std::copy_n(eligible, n_eligible, o->views);
 		first[h] = n_crops;
 		count[h] = n_eligible;
 		n_crops += n_eligible;
@@ -802,7 +857,10 @@ psvr2_ht_ut_process_crops(struct psvr2_ht_ut *ut, int hand_idx, bool is_right, c
 	}
 	struct psvr2_ht_ut_hand_out *o = out;
 	memset(o, 0, sizeof(*o));
+	std::fill_n(o->views, 4, -1);
 	for (int i = 0; i < n_views; i++) {
+		o->views[i] = i;
+		ut->cut[i].img = nullptr;
 		memcpy(ut->crop_img[i], crops + (size_t)i * k_crop * k_crop,
 		       (size_t)k_crop * k_crop * sizeof(float));
 		memcpy(ut->crop_K[i], Ks + (size_t)i * 9, 9 * sizeof(float));

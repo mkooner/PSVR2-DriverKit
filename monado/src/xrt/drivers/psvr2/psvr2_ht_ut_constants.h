@@ -1,5 +1,7 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
 // Copyright 2026, Mehrab Kooner
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: CC-BY-NC-4.0
+// Values from UmeTrack (https://github.com/facebookresearch/UmeTrack), changed: for non-commercial use, see models/umetrack/NOTICE.
 /*!
  * @file
  * @brief  GENERATED static constants for the UmeTrack hand tracking backend.

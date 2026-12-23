@@ -1,5 +1,7 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
 // Copyright 2026, Mehrab Kooner
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: CC-BY-NC-4.0
+// Ported from UmeTrack (https://github.com/facebookresearch/UmeTrack), changed: for non-commercial use, see models/umetrack/NOTICE.
 /*!
  * @file
  * @brief  UmeTrack backend core geometry — implementation (see psvr2_ht_ut_core.hpp).
@@ -7,6 +9,10 @@
  */
 
 #include "psvr2_ht_ut_core.hpp"
+#include "psvr2_ht_umetrack.h"
+
+#include "tracking/t_hand_tracking.h"
+#include "hand/mercury/hg_gesture_geometry.hpp"
 
 #include <cmath>
 #include <cstring>
@@ -313,8 +319,8 @@ bilinear_uint8(const uint8_t *img, int w, int h, int stride, float u, float v)
 }
 
 /*!
- * The same through a lens: its (slow) model at every 5th pixel, straight lines between; a crop is a small, smooth part of
- * the picture. A cell with a corner off the picture is done pixel by pixel.
+ * The same through a lens: its (slow) model at every 2nd pixel, straight lines between; a crop is a small, smooth part of
+ * the picture. (Every 5th, as before, moved the joints by 0.4 mm.) A cell with a corner off the picture is done pixel by pixel.
  */
 static void
 warp_lens_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_h, int src_stride, const Camera &dst,
@@ -334,7 +340,7 @@ warp_lens_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_
 	const auto pixel = [&](const At &a) {
 		return a.on ? roundf(bilinear_uint8(src_img, src_w, src_h, src_stride, a.u, a.v)) / 255.0f : 0.0f;
 	};
-	constexpr int step = 5;
+	constexpr int step = 2;
 	for (int y0 = 0; y0 < dst_h; y0 += step) {
 		At c00 = at(0, (float)y0), c01 = at(0, (float)(y0 + step));
 		for (int x0 = 0; x0 < dst_w; x0 += step) {
@@ -368,22 +374,27 @@ warp_view_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_
 		warp_lens_to_crop(src, src_img, src_w, src_h, src_stride, dst, dst_img, dst_w, dst_h);
 		return;
 	}
+	// Both cameras are in one place (a cut-out's camera is the picture's, turned), so one matrix takes a pixel of the one to the other's.
+	float m[9];
+	for (int r = 0; r < 3; r++) {
+		float k[3]; // the source's axes from the cut-out's
+		for (int c = 0; c < 3; c++) {
+			k[c] = src.c2w.m[r] * dst.c2w.m[c] + src.c2w.m[4 + r] * dst.c2w.m[4 + c] + src.c2w.m[8 + r] * dst.c2w.m[8 + c];
+		}
+		m[r * 3 + 0] = k[0] / dst.fx;
+		m[r * 3 + 1] = k[1] / dst.fy;
+		m[r * 3 + 2] = k[2] - k[0] * dst.cx / dst.fx - k[1] * dst.cy / dst.fy;
+	}
 	for (int y = 0; y < dst_h; y++) {
 		for (int x = 0; x < dst_w; x++) {
-			// Destination (crop) pixel -> unit ray -> world -> source eye -> source window.
-			const Vec3 eye_dst = cam_window_to_eye(dst, (float)x, (float)y);
-			const Vec3 world = cam_eye_to_world(dst, eye_dst);
-			const Vec3 eye_src = cam_world_to_eye(src, world);
-			float &outpx = dst_img[y * dst_w + x];
-			if (eye_src.z < 0.0f) {
-				outpx = 0.0f; // depth check (the Python sets these to -1 -> remap border 0).
-				continue;
+			const float ex = m[0] * x + m[1] * y + m[2], ey = m[3] * x + m[4] * y + m[5], ez = m[6] * x + m[7] * y + m[8];
+			float val = 0.0f; // behind it (the Python sets these to -1 -> remap border 0)
+			if (ez > 0.0f) {
+				const float u = src.fx * (ex / ez) + src.cx, v = src.fy * (ey / ez) + src.cy;
+				// Round to uint8 like cv2.remap(INTER_LINEAR) on a uint8 image, then to [0,1].
+				val = u > -2.0f && v > -2.0f && u < src_w + 1.0f && v < src_h + 1.0f ? bilinear_uint8(src_img, src_w, src_h, src_stride, u, v) : 0.0f;
 			}
-			const float u = src.fx * (eye_src.x / eye_src.z) + src.cx;
-			const float v = src.fy * (eye_src.y / eye_src.z) + src.cy;
-			// Round to uint8 like cv2.remap(INTER_LINEAR) on a uint8 image, then to [0,1].
-			const float val = bilinear_uint8(src_img, src_w, src_h, src_stride, u, v);
-			outpx = roundf(val) / 255.0f;
+			dst_img[y * dst_w + x] = roundf(val) / 255.0f;
 		}
 	}
 }
@@ -619,7 +630,8 @@ void
 crop_points(const float lm[21][3], const float open_hand[63], const float relaxed_hand[63], float scale, bool is_right,
             Vec3 out[63])
 {
-	static const int palm[7] = {5, 8, 11, 14, 17, 20, 5}; // rigid with the wrist
+	// Rigid with the wrist. Not the palm centre (20): it goes with the fingers a little, which put the wrist up to 1 mm off.
+	static const int palm[7] = {5, 8, 11, 14, 17, 5, 17};
 	const float mx = is_right ? -scale : scale;           // the right hand is the left one's mirror image
 	float from[21], to[21];
 	for (int i = 0; i < 7; i++) {
@@ -667,3 +679,22 @@ landmarks_to_xrt26(const float lm[21][3], float out[26][3])
 }
 
 } // namespace psvr2_ut
+
+bool
+psvr2_ht_ut_gestures(const float landmarks[21][3], struct t_hand_gestures *out)
+{
+	namespace g = xrt::tracking::hand::mercury::gesture;
+	static const int k_mp_to_xr[21] = {1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13, 14, 15, 17, 18, 19, 20, 22, 23, 24, 25}; // MediaPipe's points
+	float xr[26][3];
+	psvr2_ut::landmarks_to_xrt26(landmarks, xr);
+	g::Landmarks lm;
+	for (int i = 0; i < 21; i++) {
+		const float *p = xr[k_mp_to_xr[i]];
+		lm.p[i] = {p[0] * 0.001f, p[1] * 0.001f, p[2] * 0.001f};
+	}
+	lm.valid = true;
+	out->tips_fit_valid = out->tips_fit_led = g::tipDistances(lm, out->tip_fit);
+	out->fit_features_valid = out->tips_fit_valid && g::jointFeatures(lm, out->fit_features);
+	out->fit_palm_m = g::palmWidth(lm).value;
+	return out->fit_features_valid;
+}

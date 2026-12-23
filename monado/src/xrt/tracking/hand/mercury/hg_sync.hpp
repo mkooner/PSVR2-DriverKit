@@ -518,6 +518,10 @@ void
 run_gesture_mediapipe(void *ptr);
 };
 
+//! The camera direction (Mercury's view frame) of a MediaPipe crop pixel (u, v), the crop never mirrored.
+Eigen::Vector3f
+mediapipe_crop_direction(const Eigen::Quaternionf &rot, float radius, float u, float v);
+
 //! After the keypoint jobs: keeps MediaPipe's landmarks (mp_prev) to place the next frame's crops from.
 void
 mediapipe_remember(HandTracking *hgt);

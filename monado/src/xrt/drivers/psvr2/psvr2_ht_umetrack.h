@@ -55,12 +55,14 @@ struct psvr2_ht_ut_view {
 	float c2w[16];      //!< camera_to_world, row-major 4x4, head frame, MILLIMETRES
 	/*!
 	 * The camera's own picture instead of an unwarped one: where a direction (x right, y down, z ahead) is in it, false when
-	 * it's not on it. The crops are then taken straight from it, over all the lens sees (f and c are unused). It may be
+	 * it's not on it (NULL: a pinhole's, f and c). The crops are then taken straight from it, over all the lens sees (f and c are unused). It may be
 	 * @p w * @p h with @p stride bytes a row (0: @p n square). As the reference does with its fisheye cameras.
 	 */
 	bool (*project)(const void *lens, float x, float y, float z, float *u, float *v);
 	const void *lens;
 	int w, h, stride;
+	//! The reference's camera_angle, degrees: how far the cut-outs are turned for a hand to be upright in them (0: the picture is).
+	float angle;
 };
 
 //! One hand's seed for this frame: 21 points (UmeTrack landmark order) in world/head mm.
@@ -75,7 +77,9 @@ struct psvr2_ht_ut_hand_out {
 	bool tracked;          //!< the chain ran and produced landmarks
 	float landmarks[21][3]; //!< UmeTrack landmark order, world/head mm (valid when tracked)
 	float unc[21];          //!< regressor_k per-landmark uncertainty sigma (valid when tracked)
-	int views[2];           //!< the views it was seen in (-1: only one)
+	int views[4];           //!< the views its cut-outs came from, all of them fused (-1: no more)
+	int points[4];          //!< how many of the seed's 21 points each view has in its picture
+	float crop[4][3];       //!< the cut-out from each of @p views: its middle and half its width in that picture, pixels
 };
 
 /*!
@@ -125,6 +129,12 @@ psvr2_ht_ut_which(struct psvr2_ht_ut *ut,
 //! The hands' size over the generic hand's, learned from the pictures (0: not yet, the built-in one is used).
 float
 psvr2_ht_ut_scale(const struct psvr2_ht_ut *ut);
+
+struct t_hand_gestures;
+
+//! The gestures' measurements on a hand's 21 landmarks (tip_fit, fit_palm_m, fit_features and their flags). False: not measurable.
+bool
+psvr2_ht_ut_gestures(const float landmarks[21][3], struct t_hand_gestures *out);
 
 //! Drop one hand's temporal memory (0 = left, 1 = right), e.g. after a re-acquisition.
 void

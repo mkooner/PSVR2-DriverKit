@@ -502,6 +502,29 @@ without_followed(struct HandTracking *hgt, int view_idx)
 			}
 		}
 	}
+	for (int h = 0; h < 2; h++) {
+		for (int k = 0; hgt->follow_on && hgt->follow[h].search && k < hgt->follow[h].not_here_count; k++) {
+			const xrt_pose move = view_idx == 0 ? xrt_pose XRT_POSE_IDENTITY : hgt->left_in_right;
+			const Eigen::Vector3f p = map_quat(move.orientation) * map_vec3(hgt->follow[h].not_here[k]) + map_vec3(move.position);
+			xrt_vec2 at = {};
+			if (p.z() >= -0.05f || !t_camera_models_flip_and_project(&view.hgdist, p.x(), p.y(), p.z(), &at.x, &at.y) ||
+			    !(std::fabs(at.x) < 1e4f && std::fabs(at.y) < 1e4f)) {
+				continue;
+			}
+			const cv::Point mid((int)(at.x / hgt->multiply_px_coord_for_undistort), (int)(at.y / hgt->multiply_px_coord_for_undistort));
+			// A hand's length across, at an arm's reach at most: further away the distance is a wrong guess.
+			const int r = std::max(3, (int)(0.09f * view.hgdist.fx / hgt->multiply_px_coord_for_undistort / std::min(p.norm(), 0.6f)));
+			const cv::Rect box = cv::Rect(mid.x - r, mid.y - r, 2 * r, 2 * r) & cv::Rect(0, 0, out.cols, out.rows);
+			if (box.empty()) {
+				continue;
+			}
+			if (out.data == view.run_model_on_this.data) {
+				out = out.clone();
+			}
+			const cv::Scalar grey = cv::mean(out(box));
+			cv::circle(out, mid, r, grey, cv::FILLED);
+		}
+	}
 	return out;
 }
 
@@ -1250,6 +1273,36 @@ run_gestures(void *ptr)
 	}
 }
 
+/*!
+ * How far MediaPipe's landmarks are from the followed hand's points in the camera it read them in (mm at the hand's distance,
+ * the median over the points), below 0 when it saw no hand. Its crop is placed on that hand: seeing one isn't yet seeing that one.
+ */
+static float
+followed_off_mm(const struct HandTracking *hgt, int hand)
+{
+	float best = -1.0f, presence = 0.0f;
+	for (int v = 0; v < 2; v++) {
+		const HandTracking::mp_view_output &o = hgt->mp_outputs[hand][v];
+		if ((hgt->follow[hand].views & (1u << v)) == 0 || !o.valid || o.presence < hgt->tuneable_values.mediapipe_presence ||
+		    o.presence <= presence) {
+			continue;
+		}
+		const xrt_pose move = v == 0 ? xrt_pose XRT_POSE_IDENTITY : hgt->left_in_right;
+		std::array<float, 21> off;
+		for (int i = 0; i < 21; i++) {
+			const Eigen::Vector3f p =
+			    map_quat(move.orientation) * map_vec3(hgt->follow[hand].points[i]) + map_vec3(move.position);
+			const Eigen::Vector3f d =
+			    mediapipe_crop_direction(o.rot, o.radius, o.landmarks[i * 3], o.landmarks[i * 3 + 1]).normalized();
+			off[i] = 1e3f * p.norm() * acosf(std::clamp(p.normalized().dot(d), -1.0f, 1.0f));
+		}
+		std::nth_element(off.begin(), off.begin() + 10, off.end());
+		best = off[10];
+		presence = o.presence;
+	}
+	return best;
+}
+
 //! One hand's 3D fit: the hands' fits share nothing that changes.
 struct hand_fit_job
 {
@@ -1872,6 +1925,7 @@ callback_process_unsafe(HandTracking *hgt,
 		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 			struct t_hand_gestures g = hgt->gestures_enabled ? hgt->gestures_pending[hand_idx] : t_hand_gestures{};
 			const bool elsewhere = hgt->followed(hand_idx) && hgt->follow[hand_idx].views != 0;
+			g.follow_off_mm = elsewhere ? followed_off_mm(hgt, hand_idx) : -1.0f;
 			if (elsewhere) {
 				gesture::Landmarks lm;
 				for (int i = 0; i < 21; i++) {
@@ -1881,6 +1935,7 @@ callback_process_unsafe(HandTracking *hgt,
 				lm.valid = true;
 				g.tips_fit_valid = gesture::tipDistances(lm, g.tip_fit);
 				g.tips_fit_led = g.tips_fit_valid;
+				g.fit_features_valid = g.tips_fit_valid && gesture::jointFeatures(lm, g.fit_features);
 				g.fit_palm_m = gesture::palmWidth(lm).value;
 			}
 			g.valid = g.valid && (hgt->this_frame_hand_detected[hand_idx] || elsewhere);

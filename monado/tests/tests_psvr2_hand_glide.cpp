@@ -168,3 +168,51 @@ TEST_CASE("Hand glide: no result yet")
 	xrt_hand_joint_set out;
 	CHECK_FALSE(psvr2_ht_glide_get(&g, kT0, 0, &out));
 }
+
+TEST_CASE("Hand glide: carried ahead when moving, left alone at rest")
+{
+	// Results every 16 ms, as UmeTrack's; the hand and a fingertip in it at speed @p v, by turns still.
+	const auto shown = [](float v, bool ahead) {
+		psvr2_ht_glide g = {};
+		xrt_hand_joint_set out = {};
+		int64_t now = 0;
+		for (int i = 0; i < 40; i++) {
+			const int64_t ts = kT0 + i * 16 * kMs;
+			xrt_hand_joint_set s = at(v * i * 0.016f);
+			auto &tip = s.values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_TIP].relation.pose;
+			tip.position.y = v * i * 0.016f;
+			tip.orientation = {std::sin(10 * v * i * 0.016f), 0, 0, std::cos(10 * v * i * 0.016f)}; // 20 v rad/s
+			now = ts + kAge;
+			psvr2_ht_glide_push(&g, &s, ts, now);
+		}
+		REQUIRE(psvr2_ht_glide_get(&g, now, 0, &out));
+		if (ahead) {
+			psvr2_ht_glide_ahead(&g, now, &out);
+		}
+		return out;
+	};
+	const float ms = PSVR2_HT_AHEAD_S;
+	const auto tip = [](const xrt_hand_joint_set &s) { return s.values.hand_joint_set_default[XRT_HAND_JOINT_INDEX_TIP].relation.pose; };
+	const auto a = shown(0.4f, false), b = shown(0.4f, true);
+	CHECK(std::abs(b.hand_pose.pose.position.x - a.hand_pose.pose.position.x - 0.4f * ms) < 1e-4f);
+	CHECK(std::abs(tip(b).position.y - tip(a).position.y - 0.4f * ms) < 1e-4f);
+	const float turned = 2 * (std::atan2(tip(b).orientation.x, tip(b).orientation.w) - std::atan2(tip(a).orientation.x, tip(a).orientation.w));
+	CHECK(std::abs(turned - 8.0f * ms) < 1e-3f);
+	const auto c = shown(0.04f, false), d = shown(0.04f, true); // slower than anything is carried at
+	CHECK(c.hand_pose.pose.position.x == d.hand_pose.pose.position.x);
+	CHECK(tip(c).position.y == tip(d).position.y);
+	CHECK(tip(c).orientation.x == tip(d).orientation.x);
+
+	// Nothing new for long: not carried away.
+	psvr2_ht_glide g = {};
+	for (int i = 0; i < 4; i++) {
+		const xrt_hand_joint_set s = at(0.01f * i);
+		psvr2_ht_glide_push(&g, &s, kT0 + i * 16 * kMs, kT0 + i * 16 * kMs + kAge);
+	}
+	xrt_hand_joint_set out, was;
+	const int64_t late = kT0 + 48 * kMs + kAge + 101 * kMs;
+	REQUIRE(psvr2_ht_glide_get(&g, late, 0, &out));
+	was = out;
+	psvr2_ht_glide_ahead(&g, late, &out);
+	CHECK(out.hand_pose.pose.position.x == was.hand_pose.pose.position.x);
+}

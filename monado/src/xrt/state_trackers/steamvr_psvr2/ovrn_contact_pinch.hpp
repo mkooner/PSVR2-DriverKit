@@ -17,7 +17,12 @@
  *  - It lets go once the 3D distance is kRise over its smallest and over the limit by kOver, for kFrames pictures. A pinch the
  *    3D hand never had together ends with the rules' own.
  *  - Not in a fist: the thumb lies on the fingers there. That goes by all four fingers' mean reach, not by the rules' fist,
- *    which on the left hand is the index finger's alone and on in many pinches.
+ *    which on the left hand is the index finger's alone and on in many pinches. A pinch with the other fingers curled reads
+ *    0.87 to 1.1 there as fists do, so with the hand that closed it goes by the finger at the thumb: it's a pinch if it's
+ *    close (Params::tight) or reaches out over the others (Params::out). Fists read 0.74 to 0.9 in 3D, those with the thumb
+ *    beside the bent index finger 0.4 to 0.5 (25 recordings with known finger positions, 2026-12-22).
+ *  - In the dashboard the index finger's counts whenever its tip is at the thumb, though another one is nearer: the middle
+ *    finger often comes along, and 11 of 18 such pinches didn't click. With another finger's alone the index reads over 0.66.
  *
  * Mercury's own 3D hand gets stuck, so without UmeTrack it isn't asked this way (ovrn_touch_pinch.hpp, ovrn_finger_pinch.hpp).
  *
@@ -43,9 +48,13 @@ public:
 		float apart = 0.12f; //!< so much over it the fingers are apart
 		float rise = 0.15f;  //!< let go: so much over the smallest,
 		float over = 0.08f;  //!< and over the limit
-		float fist = 1.05f;  //!< the four fingers' mean reach, smoothed: a fist is at most this
+		float fist = 1.05f;  //!< the four fingers' mean reach, smoothed: a fist is at most this,
+		float tight = 0.35f; //!< without a finger this close to the thumb
+		float out = 0.15f;   //!< or one together with it that reaches so much farther than the others
 		//! A grip that's on gives way to a pinch only with a finger this straight: a held thing has all four around it.
 		float straight = 1.35f;
+		//! Unless the grip began only now: fingers closing to a pinch pass through what reads as a grip.
+		int64_t grip_ns = 300'000'000;
 		int frames = 2;
 	};
 
@@ -53,8 +62,7 @@ public:
 	{
 		int64_t timestamp_ns = 0; //!< of the camera picture; the same again changes nothing
 		float fit[kTips] = {kNone, kNone, kNone, kNone}; //!< the 3D hand's thumb to fingertip distances
-		float reach = kNone;    //!< the four fingers' mean reach, smoothed
-		float straightest = kNone; //!< the largest of them
+		float reach[kTips] = {kNone, kNone, kNone, kNone}; //!< each finger's reach, smoothed
 		bool grip = false;      //!< the hand holds something (a game's grip is on)
 		bool rules = false;     //!< the rules' pinch (MediaPipe's distances)
 		bool index_only = false; //!< the dashboard: only the index finger's pinch clicks
@@ -80,9 +88,18 @@ public:
 		for (int f = 1; f < kTips; f++) {
 			near = at(in, f) < at(in, near) ? f : near;
 		}
-		// With only the index finger asked for, another one at the thumb is no pinch (the index tip is close by then).
+		if (in.index_only && at(in, 0) <= m_p.on) {
+			near = 0; // the middle finger may have come along, and be nearer
+		}
+		// With only the index finger asked for, another one at the thumb is no pinch.
 		const bool asked = !in.index_only || near == 0;
-		const bool fist = in.reach <= m_p.fist;
+		const float mean = (in.reach[0] + in.reach[1] + in.reach[2] + in.reach[3]) / kTips;
+		const float straightest =
+		    std::fmax(std::fmax(in.reach[0], in.reach[1]), std::fmax(in.reach[2], in.reach[3]));
+		const float over_others = (in.reach[near] - mean) * kTips / (kTips - 1);
+		const bool touching = at(in, near) <= m_p.tight + (m_down ? 0.05f : 0.0f) ||
+		                      (at(in, near) <= m_p.on && over_others >= m_p.out);
+		const bool fist = mean <= m_p.fist && !touching;
 		const bool begins = in.rules && !m_rules;
 		m_rules = in.rules;
 		for (int f = 0; f < kTips; f++) {
@@ -94,12 +111,14 @@ public:
 			m_near = 0;
 		}
 		m_nearest = near;
+		m_grip = !in.grip ? 0 : m_grip != 0 ? m_grip : in.timestamp_ns;
 		if (in.confidence < 0.5f) {
 			m_down = false;
 			return false;
 		}
 		if (!m_down) {
-			const bool holding = in.grip && in.straightest < m_p.straight;
+			const bool holding =
+			    in.grip && straightest < m_p.straight && in.timestamp_ns - m_grip > m_p.grip_ns;
 			// Straight from one finger to the next the thumb hardly leaves either: only the same finger has to have been apart.
 			const bool touch = m_near >= m_p.frames && (m_apart[near] || near != m_finger);
 			if (!fist && !holding && (touch || (begins && asked && at(in, near) <= m_p.agree))) {
@@ -115,8 +134,8 @@ public:
 		const float d = at(in, m_finger);
 		m_min = std::fmin(m_min, d);
 		const bool together = m_min <= m_p.on + m_p.over;
-		// The index tip stays close to a thumb on another finger.
-		const bool moved = in.index_only && near != 0 && at(in, near) + m_p.rise < d;
+		// Slid on to another finger: the index is off the thumb, not only the farther of two at it.
+		const bool moved = in.index_only && near != 0 && d > m_p.on + m_p.over && at(in, near) + m_p.rise < d;
 		const bool open = moved || (together ? d > m_min + m_p.rise && d > m_p.on + m_p.over : !in.rules);
 		m_open = open ? m_open + 1 : 0;
 		if (m_open >= (together ? m_p.frames : 1) || fist) {
@@ -149,7 +168,7 @@ private:
 
 	static constexpr int64_t kGapNs = 100'000'000;
 	Params m_p;
-	int64_t m_last = 0;
+	int64_t m_last = 0, m_grip = 0; //!< the last look; since when it's been a grip
 	bool m_rules = false, m_down = false;
 	bool m_apart[kTips] = {true, true, true, true}; //!< since the last press with that finger
 	float m_min = kNone;
