@@ -9,6 +9,7 @@
 
 #include "hg_gesture_geometry.hpp"
 #include "ovrn_touch_pinch.hpp"
+#include "ovrn_contact_pinch.hpp"
 #include "ovrn_gesture_state.hpp"
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
@@ -1465,4 +1466,191 @@ TEST_CASE("activeFingerPinch: true for the middle, ring and little pinch rules, 
 		t = feedRules(e, open, t, 10);
 		CHECK_FALSE(e.activeFingerPinch());
 	}
+}
+
+namespace {
+
+//! A hand whose thumb is on finger @p f (-1: none), as UmeTrack's 3D hand reads it; the others straight.
+struct ContactRun
+{
+	ContactPinch c;
+	int64_t t = 1'000'000'000;
+	ContactPinch::Input in;
+	int presses = 0;
+
+	ContactRun()
+	{
+		in.confidence = 0.95f;
+		in.reach = 1.5f;
+		in.straightest = 1.9f;
+	}
+	void
+	on(int f, float d = 0.35f)
+	{
+		const float open[4] = {1.3f, 1.4f, 1.5f, 1.7f};
+		for (int k = 0; k < 4; k++) {
+			in.fit[k] = k == f ? d : open[k];
+		}
+	}
+	bool
+	feed(int frames)
+	{
+		bool out = false;
+		for (int i = 0; i < frames; i++) {
+			const bool was = c.finger() >= 0;
+			in.timestamp_ns = t += 16'666'667;
+			out = c.update(in);
+			presses += out && !was ? 1 : 0;
+		}
+		return out;
+	}
+};
+
+} // namespace
+
+TEST_CASE("UmeTrack's pinch: every finger's, without the cameras' reading, and each by its own name")
+{
+	for (int f = 0; f < 4; f++) {
+		ContactRun r;
+		r.on(-1);
+		CHECK_FALSE(r.feed(10));
+		r.on(f);
+		CHECK_FALSE(r.feed(1)); // one picture isn't enough
+		CHECK(r.feed(1));
+		CHECK(r.c.finger() == f);
+		// a held pinch that wobbles stays one press
+		for (int i = 0; i < 20; i++) {
+			r.on(f, i % 2 ? 0.45f : 0.33f);
+			CHECK(r.feed(1));
+		}
+		r.on(-1);
+		CHECK_FALSE(r.feed(2));
+		CHECK(r.c.finger() == -1);
+		CHECK(r.presses == 1);
+	}
+}
+
+TEST_CASE("UmeTrack's pinch: from finger to finger each is its own press; the same finger has to open first")
+{
+	ContactRun r;
+	r.on(-1);
+	r.feed(5);
+	for (int f = 0; f < 4; f++) {
+		r.on(f);
+		CHECK(r.feed(8));
+		CHECK(r.c.finger() == f);
+		CHECK(r.presses == f + 1);
+	}
+	r.on(-1);
+	r.feed(5);
+	// hovering just over the limit isn't open: no second press
+	r.on(2);
+	r.feed(5);
+	CHECK(r.presses == 5);
+	r.on(2, 0.65f);
+	r.feed(5);
+	r.on(2);
+	CHECK_FALSE(r.feed(5));
+	CHECK(r.presses == 5);
+}
+
+TEST_CASE("UmeTrack's pinch: none in a fist, and a held thing isn't dropped")
+{
+	ContactRun r;
+	r.on(-1);
+	r.feed(5);
+	r.on(1);
+	r.in.reach = 0.95f;
+	r.in.straightest = 1.05f;
+	CHECK_FALSE(r.feed(20));
+	// a loose grip around a thing: all four fingers around it, the thumb at one of them
+	r.in.reach = 1.15f;
+	r.in.straightest = 1.25f;
+	r.in.grip = true;
+	CHECK_FALSE(r.feed(20));
+	r.in.rules = true;
+	CHECK_FALSE(r.feed(5));
+	// the left hand's fist goes by the index finger alone: with the others straight that's a pinch
+	r.in.rules = false;
+	r.in.straightest = 1.8f;
+	r.in.reach = 1.5f;
+	CHECK(r.feed(3));
+	// closing the hand ends it
+	r.in.reach = 0.95f;
+	CHECK_FALSE(r.feed(1));
+}
+
+TEST_CASE("UmeTrack's pinch in the dashboard: the index finger's only")
+{
+	ContactRun r;
+	r.in.index_only = true;
+	r.on(-1);
+	r.feed(5);
+	r.on(1);
+	r.in.fit[0] = 0.5f; // the index tip is close by
+	r.in.rules = true;
+	CHECK_FALSE(r.feed(10));
+	r.in.rules = false;
+	r.on(-1);
+	r.feed(5);
+	r.on(0);
+	CHECK(r.feed(3));
+	// slid on to the ring finger, the index tip still near
+	r.in.fit[2] = 0.15f;
+	r.in.fit[0] = 0.45f;
+	CHECK_FALSE(r.feed(2));
+}
+
+TEST_CASE("UmeTrack's pinch: MediaPipe's presses too, and ends with it when the 3D hand never closes; a loss lets go")
+{
+	ContactRun r;
+	// not with the 3D hand's fingers well apart: an open hand seen from its edge
+	r.on(-1);
+	r.feed(5);
+	r.in.rules = true;
+	CHECK_FALSE(r.feed(10));
+	r.in.rules = false;
+	r.feed(1);
+	r.on(0, 0.9f);
+	r.feed(5);
+	r.in.rules = true;
+	CHECK(r.feed(1));
+	CHECK(r.feed(10));
+	r.in.rules = false;
+	CHECK_FALSE(r.feed(1));
+	r.on(2);
+	CHECK(r.feed(3));
+	r.t += 300'000'000;
+	CHECK_FALSE(r.feed(1));
+	r.on(2, NAN);
+	CHECK_FALSE(r.feed(5));
+}
+
+TEST_CASE("gesture rules: a full fist that takes over from one pinch isn't beaten by the next in the same picture")
+{
+	std::string err;
+	const rl::Config c = rl::parse(rl::kDefaultConfig, &err);
+	REQUIRE(c.valid);
+	rl::Engine e(c.hands[0], c.smooth_frames, 100'000'000);
+	float f[kFeatureCount];
+	REQUIRE(jointFeatures(open_hand(), f));
+	int64_t t = feedRules(e, f, 1000, 10);
+	f[F_THUMB_INDEX] = f[F_THUMB_MIDDLE] = 0.3f; // both rules hold, with the hand closed
+	for (int k = 0; k < 4; k++) {
+		f[F_INDEX_REACH + k] = 0.95f;
+	}
+	rl::Change ch[16];
+	int fists = 0, pinches = 0;
+	for (int i = 0; i < 60; i++, t += 16) {
+		e.setFist(true, true);
+		const int n = e.update(f, true, 0.9f, t * 1'000'000LL, ch, 16);
+		for (int k = 0; k < n; k++) {
+			if (ch[k].to == rl::Phase::Active) {
+				(c.hands[0].gestures[ch[k].gesture].output == rl::Output::Grip ? fists : pinches)++;
+			}
+		}
+	}
+	CHECK(fists == 1);
+	CHECK(pinches <= 1);
+	CHECK(e.activeOutput(rl::Output::Grip));
 }

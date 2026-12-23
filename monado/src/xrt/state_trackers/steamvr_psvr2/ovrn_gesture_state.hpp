@@ -74,6 +74,7 @@ struct Sample
 	float features[22] = {};
 	//! Thumb tip to the four fingertips (t_hand_gestures: over both cameras, and in the hand fitted in 3D).
 	bool tips_valid = false, tips_fit_valid = false;
+	bool tips_fit_led = false; //!< UmeTrack's 3D hand: leads the pinch (ovrn_contact_pinch.hpp)
 	int tips_cameras = 0;
 	float tip_distance[4] = {}, tip_spread[4] = {}, tip_reach[4] = {}, tip_fit[4] = {};
 	float fit_palm_m = 0.0f;

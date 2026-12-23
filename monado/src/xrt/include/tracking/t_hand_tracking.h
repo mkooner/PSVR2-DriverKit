@@ -172,6 +172,8 @@ struct t_hand_gestures
 	float tip_reach[4];
 	//! The same distances in the hand fitted in 3D this frame, and its palm width (m). False: not meaningful.
 	bool tips_fit_valid;
+	//! That hand is another tracker's that follows it steadily (UmeTrack), not Mercury's fit: it may lead a pinch.
+	bool tips_fit_led;
 	float tip_fit[4];
 	float fit_palm_m;
 	bool custom_valid;                     //!< false: the custom mapping below isn't meaningful

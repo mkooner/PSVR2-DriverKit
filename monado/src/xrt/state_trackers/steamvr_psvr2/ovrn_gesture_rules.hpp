@@ -17,7 +17,8 @@
  * A fist rule goes by one finger, and a pinching hand can bend that one too (2026-11-29 22:48: the left "fist" was on for
  * 42 of 53 s, all four fingers were curled for 4; it blocked the pinch). With setFist(true, ...) a grip that isn't a full
  * fist neither blocks a pinch nor ends one. A grip that has been a full fist keeps its priority until it ends: the hand
- * opening from it passes a pinch's distance.
+ * opening from it passes a pinch's distance. A grip is a full one from its first frame: it took over from the index pinch
+ * and lost to the waiting middle one in the same frame, 60 times in one dashboard session (2026-12-21 16:33).
  *
  * With setTouch(true, ...) a pinch may also begin when the hand fitted in 3D has the fingers touching and the cameras'
  * distance is not far off (2026-11-29 22:58: 8 of about 10 left pinches read 0.53 to 0.65 with the limit at 0.558, the 3D
@@ -526,7 +527,7 @@ private:
 	bool
 	before(const Gesture &g, const Gesture &a) const
 	{
-		if (m_fistNeeded && g.output == Output::Pinch && a.output == Output::Grip && !m_wasFull) {
+		if (m_fistNeeded && g.output == Output::Pinch && a.output == Output::Grip && !m_wasFull && !m_fullNow) {
 			return true;
 		}
 		if ((m_fistNeeded || m_pinchKeeps) && g.output == Output::Grip && a.output == Output::Pinch && !m_fullNow) {

@@ -46,6 +46,7 @@ struct World
 	float reach = 1.9f;            // every finger: 1.9 straight, 1.0 curled
 	float bend = 0.1f;             // every finger joint's angle (rad)
 	float fit = 0.0f;              // the 3D hand's thumb to index tip over the palm width (0: none)
+	bool led = false;              // that hand is UmeTrack's
 	float middle = 1.3f;           // MediaPipe's thumb to middle tip
 	int category = 0;
 	int destroyed = 0;
@@ -135,6 +136,7 @@ gestures(struct xrt_device *, int hand, struct t_hand_gestures *g)
 	g->tips_valid = true;
 	g->tips_cameras = 2;
 	g->tips_fit_valid = w.fit > 0.0f;
+	g->tips_fit_led = g->tips_fit_valid && w.led;
 	for (int f = 0; f < 4; f++) {
 		g->tip_distance[f] = f == 0 ? w.thumb_index : f == 1 ? w.middle : 1.5f;
 		g->tip_reach[f] = w.reach;
@@ -431,6 +433,31 @@ TEST_CASE("hand_interaction_the_3d_hand_leads_the_pinch")
 	w.reach = 1.9f;
 	w.fit = 0.7f;
 	r.run(150);
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.pinch(1));
+}
+
+TEST_CASE("hand_interaction_umetracks_hand_leads_the_pinch_with_its_own_limit")
+{
+	Rig r;
+	w.led = true;
+	w.fit = 0.9f;
+	r.run(150);
+	// Touching reads wider in UmeTrack's hand than in Mercury's, the same on both hands; the camera reads it open.
+	w.thumb_index = 0.85f;
+	w.fit = 0.45f;
+	r.run(150);
+	CHECK(r.pinch(0));
+	CHECK(r.pinch(1));
+	w.fit = 0.9f;
+	r.run(150);
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.pinch(1));
+	// The thumb on the middle finger, the index tip close by.
+	w.middle = 0.2f;
+	w.thumb_index = 0.48f;
+	w.fit = 0.45f;
+	r.run(300);
 	CHECK_FALSE(r.pinch(0));
 	CHECK_FALSE(r.pinch(1));
 }
