@@ -506,6 +506,7 @@ struct ut_hand
 	bool by_known;         //!< the next find is tried at the last known distance first
 	int name_wait, name_n; //!< pictures to the next look at which hand it is, and looks so far
 	float name[2];         //!< how uncertain UmeTrack was in those as the left and as the right hand, summed
+	bool partly;          //!< two cameras have some of it and none the whole hand: MediaPipe can't tell whether it's there
 	int64_t own_since_ns; //!< UmeTrack has been certain of it since then without a break, 0: it isn't (UT_OWN_UNCERTAINTY)
 };
 
@@ -552,6 +553,15 @@ struct ut_wrong
  */
 #define UT_OWN_UNCERTAINTY 0.0139f
 #define UT_OWN_NS (200 * (int64_t)U_TIME_1MS_IN_NS)
+/*!
+ * And only while no camera has the whole hand, so many of its 21 points: with one that has, MediaPipe can tell, and its no counts.
+ * UmeTrack starts from where it had the hand itself, and is at its most certain when it follows nothing but that: on 2026-12-23
+ * a left hand ran off over the wall, in the middle of the picture, with an uncertainty of 0.006. Its
+ * word was needed 49 times in two runs over the user's recording of that day: in 45 of them no camera had 19 points.
+ */
+#define UT_WHOLE_POINTS 19
+//! In a doubt its own word keeps the hand, but only this much longer once that no longer counts.
+#define UT_OWN_LEFT_NS (300 * (int64_t)U_TIME_1MS_IN_NS)
 #define UT_WRONGS T_HAND_FOLLOW_NOT_HERE
 #define UT_WRONG_MM 90.0f
 #define UT_WRONG_KEPT_NS (4 * (int64_t)U_TIME_1S_IN_NS)
@@ -1954,6 +1964,8 @@ ut_pick_up(struct psvr2_hand_tracking *h, const struct xrt_pose *head, int hd, c
 	u->tracked = true;
 	u->seen = back ? u->known_seen : 0;
 	u->silent_ns = 0; // that was about the place it left
+	u->own_since_ns = 0;
+	u->partly = false;
 	u->ns = ts;
 	u->head = *head;
 	u->name_wait = u->name_n = 0;
@@ -2164,12 +2176,14 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 	// Where the detector sees hands. Which hand is there is for UmeTrack to say: with crossed arms the detector mixes them up.
 	float seen_by[2][2][21][3];
 	int64_t seen_ns[2][2], sure_ns[2];
+	bool confirmed_once[2];
 	struct ut_seen mp[2];
 	bool found[2][2], astray_now[2], doubt[2];
 	os_mutex_lock(&h->ut_lock);
 	for (int hd = 0; hd < 2; hd++) {
 		const int64_t confirmed = h->ut_confirmed_ns[hd], start = h->ut_hand[hd].start_ns;
 		sure_ns[hd] = confirmed > start ? confirmed : start;
+		confirmed_once[hd] = confirmed >= start;
 		mp[hd] = h->ut_seen[hd];
 		h->ut_seen[hd].on = 0;
 	}
@@ -2191,14 +2205,15 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 		 */
 		if (!u->tracked) {
 			u->silent_ns = 0;
-		} else if (mp[place].asked) {
+		} else if (mp[place].asked && (!u->partly || confirmed_once[place] || mp[place].on > 0)) {
+			/*
+			 * Not for a hand it can't tell and hasn't seen yet: UmeTrack gets the second to become certain. On 2026-12-23 a right hand
+			 * at the picture's edge was found in its place 9 times in 7 s, each time surer, and dropped after 0.2 s of MediaPipe's silence.
+			 */
 			const int64_t since = ts - h->ut_ran_ns;
 			u->silent_ns += since < 50 * U_TIME_1MS_IN_NS ? since : 50 * U_TIME_1MS_IN_NS;
 			u->silent_ns -= mp[place].on * UT_SEEN_WORTH_NS;
 			u->silent_ns = u->silent_ns > 0 ? u->silent_ns : 0;
-		}
-		if (ut_vouched(u, h->ut_ran_ns)) {
-			u->silent_ns = 0;
 		}
 		u->seen += (uint32_t)mp[place].on;
 		if (u->tracked && mp[place].on > 0 && u->seen >= UT_SEEN_NEEDED) {
@@ -2222,6 +2237,14 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 		const int64_t nobody = u->seen >= UT_WELL_SEEN                      ? UT_NOBODY_NS
 		                       : u->at_wrong && u->seen < UT_SEEN_NEEDED ? UT_WRONG_NOBODY_NS
 		                                                                 : UT_NEW_NOBODY_NS;
+		/*
+		 * Its own word keeps the hand, and the doubt stays: with that gone the detector stopped looking for it elsewhere. Once its
+		 * word doesn't count any more there's little time left.
+		 */
+		if (u->tracked && ut_vouched(u, h->ut_ran_ns)) {
+			const int64_t most = nobody - UT_OWN_LEFT_NS > UT_DOUBT_NS ? nobody - UT_OWN_LEFT_NS : UT_DOUBT_NS + 1;
+			u->silent_ns = u->silent_ns < most ? u->silent_ns : most;
+		}
 		if (u->silent_ns > nobody && !h->ut_shadow) {
 			HT_DEBUG(h, "UmeTrack: %s hand dropped, MediaPipe sees none there", place ? "right" : "left");
 			// One MediaPipe saw well is one it lost (against a bright screen it can for a second), not a wrong place.
@@ -2454,7 +2477,12 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 		}
 		// Further than an arm reaches it takes both.
 		struct ut_hand *u = &h->ut_hand[hd];
-		if (!out[hd].tracked || unc[hd] > UT_OWN_UNCERTAINTY || reach > UT_REACH_MM || out[hd].views[1] < 0) {
+		bool whole = false;
+		for (int c = 0; c < 4; c++) {
+			whole = whole || out[hd].points[c] >= UT_WHOLE_POINTS;
+		}
+		u->partly = out[hd].tracked ? out[hd].views[1] >= 0 && !whole : u->partly;
+		if (!out[hd].tracked || unc[hd] > UT_OWN_UNCERTAINTY || reach > UT_REACH_MM || out[hd].views[1] < 0 || whole) {
 			u->own_since_ns = 0;
 		} else if (u->own_since_ns == 0) {
 			u->own_since_ns = ts;
@@ -2480,10 +2508,11 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 		if (out[hd].tracked && ut_vouched(u, ts)) {
 			s->own[hd] += h->ut_confirmed_ns[hd] < u->start_ns;
 			h->ut_confirmed_ns[hd] = ts;
+			u->at_wrong = false;
 		}
 		const int64_t chance = h->ut_chance_ns[hd] > u->start_ns ? h->ut_chance_ns[hd] : u->start_ns;
 		if (out[hd].tracked && !h->ut_shadow && h->ut_confirmed_ns[hd] < u->start_ns && h->ut_chance_ns[hd] != 0 &&
-		    ts - chance > (h->ut_chance_ns[hd] > 0 ? 500 : 1000) * U_TIME_1MS_IN_NS) {
+		    ts - chance > (h->ut_chance_ns[hd] > 0 && !u->partly ? 500 : 1000) * U_TIME_1MS_IN_NS) {
 			never[hd] = true;
 			u->known_start_ns = 0;
 			HT_DEBUG(h, "UmeTrack: %s hand dropped, never seen by MediaPipe", hd ? "right" : "left");
@@ -3371,7 +3400,7 @@ ut_plan(struct psvr2_hand_tracking *h, int pair, bool all_four, int64_t ts)
 		for (int c = 0; c < (two ? 4 : 2); c++) {
 			int points;
 			float score = ut_view_score(h, all_four, c, &head, room, &points);
-			whole = whole || points >= 19;
+			whole = whole || points >= UT_WHOLE_POINTS;
 			if (score > 0) {
 				// One where MediaPipe saw none comes after every other that has some of the hand, also after one with the palm cut.
 				score += (c == g->cam ? 3.0f : 0.0f) - (ts < g->avoid_ns[c] ? 60.0f : 0.0f) + 70.0f;

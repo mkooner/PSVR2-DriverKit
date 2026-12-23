@@ -10,6 +10,7 @@
  * What this can't show is how well the real networks see real hands.
  */
 extern "C" {
+#include "psvr2_hand_predict.h"
 #include "psvr2_hand_tracking.h"
 #include "psvr2_top_turn.h"
 #include "tracking/t_hand_tracking.h"
@@ -311,14 +312,32 @@ std::atomic<bool> g_lure{false}; //!< the detector takes the cup for the left ha
 
 std::atomic<bool> g_ut_there{true}, g_ut_starts{true};
 std::atomic<int> g_ut_views{0};          // most pictures UmeTrack ever got at once
+std::atomic<int> g_ut_points{0};         // most of the left hand's points in one picture, the last time
 std::atomic<float> g_ut_angle[4];    // the turn of each view's cut-outs it was asked for
 std::atomic<unsigned> g_ut_with{0};      // cameras a hand's square was found in, ever
 std::atomic<int> g_mercury_frames[2]{};  // per pair
 
-//! One hand from the pictures, @p seed: about where. False: in none.
+//! Where @p p (the room, mm) is in the picture. False: not in it.
 bool
-from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int hand, float out[21][3])
+in_picture(const psvr2_ht_ut_view &w, V p, float *u, float *v)
 {
+	const float *m = w.c2w;
+	const V r = m_vec3_sub(p, {m[3], m[7], m[11]});
+	const V e = {m[0] * r.x + m[4] * r.y + m[8] * r.z, m[1] * r.x + m[5] * r.y + m[9] * r.z, m[2] * r.x + m[6] * r.y + m[10] * r.z};
+	if (w.project != nullptr) {
+		return w.project(w.lens, e.x, e.y, e.z, u, v);
+	}
+	*u = w.fx * e.x / e.z + w.cx;
+	*v = w.fy * e.y / e.z + w.cy;
+	return e.z > 0 && *u >= 0 && *v >= 0 && *u <= w.w - 1 && *v <= w.w - 1;
+}
+
+//! One hand from the pictures, @p seed: about where. False: in none. @p used: the views it's from, two at most, as UmeTrack's.
+bool
+from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int hand, float out[21][3], int used[4])
+{
+	int n_used = 0;
+	std::fill_n(used, 4, -1);
 	V mid = {0, 0, 0};
 	for (int i = 0; i < 21; i++) {
 		mid = m_vec3_add(mid, m_vec3_mul_scalar({seed[i][0], seed[i][1], seed[i][2]}, 1.0f / 21));
@@ -332,6 +351,12 @@ from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int
 				out[i][1] = cup.y + shape(0)[i][1];
 				out[i][2] = cup.z + shape(0)[i][2];
 			}
+			float u, v;
+			for (int k = 0; k < n && n_used < 2; k++) {
+				if (in_picture(views[k], cup, &u, &v)) {
+					used[n_used++] = k;
+				}
+			}
 			return true;
 		}
 	}
@@ -340,20 +365,11 @@ from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int
 	for (int k = 0; k < n; k++) {
 		const psvr2_ht_ut_view &w = views[k];
 		const float *m = w.c2w;
-		const V o = {m[3], m[7], m[11]}, r = m_vec3_sub(mid, o);
+		const V o = {m[3], m[7], m[11]};
 		float u, v;
 		const bool full = w.w == 1016;
-		const V e = {m[0] * r.x + m[4] * r.y + m[8] * r.z, m[1] * r.x + m[5] * r.y + m[9] * r.z, m[2] * r.x + m[6] * r.y + m[10] * r.z};
-		if (w.project != nullptr) {
-			if (!w.project(w.lens, e.x, e.y, e.z, &u, &v)) {
-				continue;
-			}
-		} else {
-			u = w.fx * e.x / e.z + w.cx;
-			v = w.fy * e.y / e.z + w.cy;
-			if (e.z <= 0 || u < 0 || v < 0 || u > w.w - 1 || v > w.w - 1) {
-				continue;
-			}
+		if (!in_picture(w, mid, &u, &v)) {
+			continue;
 		}
 		for (const Spot &s : spots(w.img, w.stride, w.w)) {
 			if (s.hand != hand || hypotf(s.u - u, s.v - v) > 150) {
@@ -365,6 +381,9 @@ from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int
 			                     m[8] * d.x + m[9] * d.y + m[10] * d.z}});
 			only = o;
 			g_ut_with |= 1u << k;
+			if (n_used < 2) {
+				used[n_used++] = k;
+			}
 			break;
 		}
 	}
@@ -585,8 +604,17 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, 
 		std::fill_n(out[i].views, 4, -1);
 		if (in[i].has_seed) {
 			out[i].tracked = true;
-			const bool ok = from_pictures(views, n, in[i].seed, in[i].is_right, out[i].landmarks);
+			const bool ok = from_pictures(views, n, in[i].seed, in[i].is_right, out[i].landmarks, out[i].views);
 			std::fill_n(out[i].unc, 21, ok ? 0.009f : 0.05f);
+			for (int k = 0; k < n; k++) {
+				for (const auto &p : in[i].seed) {
+					float u, v;
+					out[i].points[k] += in_picture(views[k], {p[0], p[1], p[2]}, &u, &v);
+				}
+			}
+			if (!in[i].is_right) {
+				g_ut_points = *std::max_element(out[i].points, out[i].points + 4);
+			}
 			if (!ok) {
 				memcpy(out[i].landmarks, in[i].seed, sizeof(in[i].seed));
 			}
@@ -600,7 +628,7 @@ psvr2_ht_ut_which(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, co
 	for (int h = 0; h < 2; h++) {
 		out[h] = {};
 		out[h].tracked = true;
-		const bool ok = from_pictures(views, n, seed, h, out[h].landmarks);
+		const bool ok = from_pictures(views, n, seed, h, out[h].landmarks, out[h].views);
 		std::fill_n(out[h].unc, 21, ok ? 0.009f : 0.05f);
 		if (!ok) {
 			memcpy(out[h].landmarks, seed, sizeof(out[h].landmarks));
@@ -1556,8 +1584,9 @@ TEST_CASE("hand tracking: UmeTrack on something else goes back to the hand, or l
 		CHECK(after.shown() == 1.0f);
 		CHECK(after.part(0.95) < 8.0f);
 	} else {
+		// UmeTrack is certain of the thing all along: without the detector that's no reason to keep it.
 		CHECK(gone > 0);
-		CHECK(gone < 3.0);
+		CHECK(gone < 2.0);
 		CHECK(after.shown() < 0.05f);
 	}
 	CHECK(other.shown() == 1.0f);
@@ -1746,4 +1775,83 @@ TEST_CASE("hand tracking: UmeTrack's 3D hand bridges MediaPipe's short gaps, and
 	CHECK(bridged_late == 0);
 	CHECK(back > 20);
 	CHECK(backwards == 0);
+}
+
+TEST_CASE("a hand is carried on as one: it keeps up, and a shaky fingertip isn't made shakier")
+{
+	// A flat hand, wrist to fingertips 180 mm, moving 400 mm/s and turning 3 rad/s about its wrist.
+	float hand[21][3];
+	for (int i = 0; i < 21; i++) {
+		hand[i][0] = (float)((i * 7) % 5) * 20.0f - 40.0f;
+		hand[i][1] = (float)((i * 3) % 7) * 5.0f;
+		hand[i][2] = i < 5 ? -180.0f : -90.0f * (float)(i % 3) / 2.0f;
+	}
+	const auto at = [&](double t, float out[21][3]) {
+		const float c = cosf(3.0f * (float)t), s = sinf(3.0f * (float)t);
+		for (int i = 0; i < 21; i++) {
+			out[i][0] = c * hand[i][0] + s * hand[i][2] + 400.0f * (float)t;
+			out[i][1] = hand[i][1];
+			out[i][2] = -s * hand[i][0] + c * hand[i][2];
+		}
+	};
+	const auto apart = [](const float a[3], const float b[3]) {
+		return sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+	};
+	const int64_t ms = 1000000;
+	for (const bool shaky : {false, true}) {
+		struct psvr2_ht_predict p = {};
+		float worst = 0, tip = 0;
+		for (int n = 0; n < 60; n++) {
+			const int64_t ts = 1000 * ms + n * 16667 * 1000LL, now = ts + 36 * ms;
+			float lm[21][3], out[21][3], is[21][3];
+			at((double)n * 0.016667, lm);
+			lm[1][1] += shaky ? (n % 2 ? 2.0f : -2.0f) : 0.0f; // the index fingertip, 2 mm to and fro
+			psvr2_ht_predict_push(&p, lm, ts, now);
+			REQUIRE(psvr2_ht_predict_get(&p, now, out));
+			// The filter also looks a little past the moment asked for (PSVR2_HT_PREDICT_EXTRA_S).
+			at((double)n * 0.016667 + 0.036 + PSVR2_HT_PREDICT_EXTRA_S, is);
+			for (int i = 0; n > 30 && i < 21; i++) {
+				worst = fmaxf(worst, i == 1 ? 0.0f : apart(out[i], is[i]));
+			}
+			tip = n > 30 ? fmaxf(tip, fabsf(out[1][1] - hand[1][1])) : 0.0f;
+		}
+		INFO("shaky " << shaky << ", worst " << worst << " mm, tip " << tip << " mm");
+		// Each point carried on by its own speed alone: 20 mm, and 4.5 mm of shaking.
+		CHECK(worst < 15.0f);
+		CHECK(tip < 2.5f);
+	}
+}
+
+TEST_CASE("hand tracking: at the pictures' edge, where MediaPipe reads nothing, UmeTrack's own word shows a hand")
+{
+	// 2026-12-23: a right hand with only its thumb and index finger in the pictures was missing for 9 s, followed all along.
+	const bool edge = GENERATE(true, false); // else in the middle of the pictures: there MediaPipe's no counts
+	CAPTURE(edge);
+	Session s(true);
+	const V low = {kLeft.x, kLeft.y - (edge ? 0.26f : 0.0f), kLeft.z};
+	Off left, right;
+	int most = 0;
+	s.run(
+	    4.0,
+	    [&](double) {
+		    both(low, kRight);
+		    g_blind = 1u;
+	    },
+	    [&](double t, Session::Shown l, Session::Shown r) {
+		    if (t > 1.0) {
+			    most = std::max<int>(most, g_ut_points);
+			    left(l);
+			    right(r);
+		    }
+	    });
+	g_blind = 0;
+	std::printf("MediaPipe blind, the hand %s (%d points): shown %.0f%%\n", edge ? "at the edge" : "in full view", most, 100 * left.shown());
+	CHECK((most < 19) == edge); // else this shows nothing
+	if (edge) {
+		CHECK(left.shown() == 1.0f);
+		CHECK(left.part(0.95) < 10.0f);
+	} else {
+		CHECK(left.shown() < 0.05f);
+	}
+	CHECK(right.shown() == 1.0f);
 }
