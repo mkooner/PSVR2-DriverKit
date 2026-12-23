@@ -3907,15 +3907,17 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 	}
 
 	int hand = name == XRT_INPUT_HT_UNOBSTRUCTED_RIGHT ? 1 : 0;
+	// Asked for the moment it will be seen: that's no reason to call a result old, or a lost hand gone, sooner.
+	const int64_t real_ns = os_monotonic_get_ns(), age_at_ns = at_timestamp_ns < real_ns ? at_timestamp_ns : real_ns;
 	room_follow(h, hand);
 	float ut_lm[21][3];
-	const bool from_ut = ut_deliver(h, hand, at_timestamp_ns, out_value, out_timestamp_ns, ut_lm);
+	const bool from_ut = ut_deliver(h, hand, age_at_ns, out_value, out_timestamp_ns, ut_lm);
 	struct xrt_pose cam_in_head = XRT_POSE_IDENTITY;
 	if (!from_ut) {
-		out_value->is_active = mercury_deliver(h, hand, at_timestamp_ns, out_value, out_timestamp_ns, &cam_in_head);
+		out_value->is_active = mercury_deliver(h, hand, age_at_ns, out_value, out_timestamp_ns, &cam_in_head);
 	}
 	// The async helper keeps its last result: when frames stop, that hand would stay valid where it was.
-	if (out_value->is_active && !psvr2_ht_result_fresh(at_timestamp_ns, *out_timestamp_ns)) {
+	if (out_value->is_active && !psvr2_ht_result_fresh(age_at_ns, *out_timestamp_ns)) {
 		out_value->is_active = false;
 	}
 	os_mutex_lock(&h->pose_lock);
@@ -3931,7 +3933,7 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 		const int64_t hold_ns = (int64_t)h->prof.hold_ms * U_TIME_1MS_IN_NS;
 		os_mutex_lock(&h->pose_lock);
 		h->stats_queries[hand]++;
-		const bool hold = psvr2_ht_hold(hold_ns, h->last_found_ns[hand], at_timestamp_ns);
+		const bool hold = psvr2_ht_hold(hold_ns, h->last_found_ns[hand], age_at_ns);
 		if (hold) {
 			// The last found hand, where it was in the room, stands in for a moment (no velocity: it stays put).
 			*out_value = h->last_found[hand];
