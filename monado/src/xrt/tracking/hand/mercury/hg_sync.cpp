@@ -1842,6 +1842,7 @@ callback_process_unsafe(HandTracking *hgt,
 				}
 				lm.valid = true;
 				g.tips_fit_valid = gesture::tipDistances(lm, g.tip_fit);
+				g.tips_fit_led = g.tips_fit_valid;
 				g.fit_palm_m = gesture::palmWidth(lm).value;
 			}
 			g.valid = g.valid && (hgt->this_frame_hand_detected[hand_idx] || elsewhere);

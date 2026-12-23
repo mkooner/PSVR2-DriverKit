@@ -28,6 +28,7 @@
 
 #include "ovrn_device.hpp"
 #include "ovrn_hand_gestures.hpp"
+#include "ovrn_contact_pinch.hpp"
 #include "ovrn_finger_pinch.hpp"
 #include "ovrn_touch_pinch.hpp"
 #include "ovrn_gesture_state.hpp"
@@ -117,6 +118,7 @@ public:
 			shareHand(nullptr, now_ns);
 			m_aim.reset();
 			m_fingers.reset();
+			m_contact.reset();
 			m_dash.lost(now_ns);
 			m_touchPinch.reset();
 			sendDash({});
@@ -212,7 +214,13 @@ public:
 			    !sample.rule_pinch_decides && !sample.pinch_image_valid && sample.custom_valid ? 1 : 0;
 			// The middle, ring and little finger pinches; while one has the thumb, the index finger's doesn't begin.
 			updateFingers(j, sample, now_ns);
-			updateTouchPinch(sample);
+			const bool led = sample.tips_valid && sample.tips_fit_valid && sample.tips_fit_led;
+			if (led) {
+				updateContactPinch(sample);
+			} else {
+				m_contact.reset();
+				updateTouchPinch(sample);
+			}
 			/*
 			 * The finger detector having the thumb blocks the index finger's pinch only. Since the middle, ring and little
 			 * pinches are the trigger too (2026-12-04), its claim blocked exactly those (16:40 session: 640 left and 859
@@ -220,7 +228,7 @@ public:
 			 * of 24, right 19 -> 28 of 35 with the claim kept for the index pinch).
 			 */
 			sample.rule_block_pinch = sample.rule_block_pinch ||
-			                          (thumbClaimed() && !m_mp.state().pinch);
+			                          (!led && thumbClaimed() && !m_mp.state().pinch);
 			logGestureEvents(m_mp.update(sample, now_ns), now_ns, &sample);
 			diagRules(sample);
 			updateFormulaGestures(j, now_ns, sample);
@@ -269,6 +277,9 @@ public:
 			// The fingers' own pinches (ovrn_finger_pinch.hpp): 1 while pinching, under kOpenValue otherwise.
 			for (int i = 0; i < gest::fingers::kFingers; i++) {
 				out.finger_pinch[1 + i] = m_fingers.state(i).value;
+			}
+			if (const int f = st.pinch ? m_contact.finger() : -1; f > 0) {
+				out.finger_pinch[f] = 1.0f;
 			}
 			setOutputs(out, st.pinch, st.fist);
 			setHandGestures(&st);
@@ -605,6 +616,15 @@ private:
 					}
 				}
 				m_fingers.takeCounts();
+				if (const uint32_t *p = m_contactPresses; p[0] + p[1] + p[2] + p[3] > 0) {
+					log("ovrn: %s hand pinches with UmeTrack's 3D hand (10 s): index %u, middle %u, ring %u, little %u; MediaPipe "
+					    "saw %u of them when they began\n",
+					    m_hand == Hand::Left ? "left" : "right", p[0], p[1], p[2], p[3], m_contactRules);
+				}
+				for (uint32_t &c : m_contactPresses) {
+					c = 0;
+				}
+				m_contactRules = 0;
 				const uint32_t pn = m_stat.pinch_formula + m_stat.pinch_image + m_stat.pinch_mapping;
 				log("ovrn: %s hand pinch source (10 s): formula %.0f%%, image detector %.0f%%, gesture mapping "
 				    "%.0f%% of %u frames\n",
@@ -767,8 +787,42 @@ private:
 	const bool m_fingerDebug = envFlag("OVRN_PINCH_DEBUG");
 	//! With the dashboard open the hand fitted in 3D leads the index pinch (ovrn_touch_pinch.hpp); OVRN_PINCH_3D=0: not.
 	const bool m_touchOn = envOn("OVRN_PINCH_3D");
+	gest::ContactPinch m_contact;
+	uint32_t m_contactPresses[gest::ContactPinch::kTips] = {}, m_contactRules = 0; //!< for the log
 	gest::TouchPinch m_touchPinch =
 	    gest::TouchPinch(m_hand == Hand::Left ? gest::TouchPinch::kOnLeft : gest::TouchPinch::kOnRight);
+
+	//! The pinch while UmeTrack follows the hand (ovrn_contact_pinch.hpp): any finger's in games, the index's in the dashboard.
+	void
+	updateContactPinch(gest::Sample &sample)
+	{
+		if (!sample.rule_pinch_decides || !sample.valid || !sample.features_valid) {
+			return;
+		}
+		namespace r = gest::rules;
+		gest::ContactPinch::Input in;
+		in.timestamp_ns = sample.timestamp_ns;
+		in.reach = in.straightest = 0.0f;
+		for (int f = 0; f < gest::ContactPinch::kTips; f++) {
+			const float reach = m_rules.smoothed()[r::geo::F_INDEX_REACH + f];
+			in.fit[f] = sample.tip_fit[f];
+			in.reach += reach / 4.0f;
+			in.straightest = std::fmax(in.straightest, reach);
+		}
+		in.rules = sample.rule_pinch;
+		in.index_only = m_dashboard != dash::Dashboard::Closed;
+		in.grip = !in.index_only && m_mp.state().fist;
+		in.confidence = sample.confidence;
+		const bool was = m_contact.finger() >= 0;
+		sample.rule_pinch = m_contact.update(in);
+		if (sample.rule_pinch) {
+			sample.rule_fist = false; // a pinch bends the finger the left hand's fist goes by
+		}
+		if (const int f = m_contact.finger(); f >= 0 && !was) {
+			m_contactPresses[f]++;
+			m_contactRules += in.rules ? 1 : 0;
+		}
+	}
 
 	void
 	updateTouchPinch(gest::Sample &sample)

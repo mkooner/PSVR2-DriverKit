@@ -936,6 +936,7 @@ public:
 		out->tips_valid = g.tips_valid;
 		out->tips_cameras = g.tips_cameras;
 		out->tips_fit_valid = g.tips_fit_valid;
+		out->tips_fit_led = g.tips_fit_led;
 		for (int f = 0; f < 4; f++) {
 			out->tip_distance[f] = g.tip_distance[f];
 			out->tip_spread[f] = g.tip_spread[f];
