@@ -469,7 +469,8 @@ struct ut_stats
 	uint32_t started[2];       //!< picked up from the detector
 	uint32_t renamed;          //!< of these, the detector had taken for the other hand
 	uint32_t refused;          //!< places of the detector's where UmeTrack saw no hand
-	uint32_t unsure[2];        //!< dropped: not a hand any more by its own uncertainty
+	uint32_t unsure[2];        //!< pictures in which its own uncertainty says it's no hand
+	uint32_t between[2];       //!< pictures in which no camera had enough of the hand
 	uint32_t moved[2];         //!< started again where the detector had it
 	uint32_t unconfirmed[2];   //!< dropped: MediaPipe saw no hand there
 	uint32_t twice;            //!< both on one hand: one dropped
@@ -1322,9 +1323,9 @@ ut_report(struct psvr2_hand_tracking *h, int64_t now)
 	        s->twice, s->refused, s->renamed, psvr2_ht_ut_scale(h->ut));
 	for (int hd = 0; hd < 2; hd++) {
 		HT_INFO(h,
-		        "UmeTrack %s: picked up %u times, dropped as not a hand %u, never confirmed by MediaPipe %u, moved to the detector's place %u; seen by "
+		        "UmeTrack %s: picked up %u times, unsure in %u pictures, between the cameras in %u, never confirmed by MediaPipe %u, moved to the detector's place %u; seen by "
 		        "bottom left %u, bottom right %u, top left %u, top right %u",
-		        hd ? "right" : "left", s->started[hd], s->unsure[hd], s->unconfirmed[hd], s->moved[hd], s->seen_by[hd][0], s->seen_by[hd][1],
+		        hd ? "right" : "left", s->started[hd], s->unsure[hd], s->between[hd], s->unconfirmed[hd], s->moved[hd], s->seen_by[hd][0], s->seen_by[hd][1],
 		        s->seen_by[hd][2], s->seen_by[hd][3]);
 	}
 	os_mutex_lock(&h->ut_lock);
@@ -1531,10 +1532,14 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 	psvr2_ht_ut_process(h->ut, views, n_pairs * 2, in, 2, out);
 
 	float unc[2];
+	bool wait[2]; // followed, and in no camera's picture or unsure now: that can be one picture
 	for (int hd = 0; hd < 2; hd++) {
+		wait[hd] = in[hd].has_seed && !out[hd].tracked;
+		s->between[hd] += wait[hd];
 		unc[hd] = ut_uncertainty(&out[hd]);
 		if (out[hd].tracked && !(unc[hd] <= UT_MAX_UNCERTAINTY)) {
 			out[hd].tracked = false;
+			wait[hd] = true;
 			s->unsure[hd]++;
 		}
 	}
@@ -1555,7 +1560,8 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 			s->unconfirmed[hd]++;
 		}
 		h->ut_result[hd].start_ns = u->start_ns;
-		u->tracked = out[hd].tracked;
+		// Looked for there again until that's too old (above).
+		u->tracked = out[hd].tracked || wait[hd];
 		h->ut_result[hd].tracked = out[hd].tracked;
 		if (!out[hd].tracked) {
 			continue;
@@ -3030,6 +3036,7 @@ psvr2_hand_tracking_create(struct xrt_device *head)
 	 */
 	setenv("CEMU_PINCH_ON_MM", "40", 0);
 	setenv("CEMU_PINCH_OFF_MM", "55", 0);
+	h->bottom_look[0] = h->bottom_look[1] = (struct xrt_quat)XRT_QUAT_IDENTITY;
 	h->head = head;
 	// Same space as the head: hands are placed with the head pose.
 	h->base.tracking_origin = head->tracking_origin;
@@ -3094,7 +3101,6 @@ psvr2_hand_tracking_set_all_cameras(struct xrt_device *xdev,
 	memcpy(h->ut_cal, cams, sizeof(h->ut_cal));
 	memcpy(h->ut_pose, cam_in_head, sizeof(h->ut_pose));
 	h->ut_straight = *straight;
-	h->bottom_look[0] = h->bottom_look[1] = (struct xrt_quat)XRT_QUAT_IDENTITY;
 	h->ut_cams_valid = true;
 	h->cameras_pending = true; // wake the worker so it can start UmeTrack once Mercury is up
 	os_thread_helper_signal_locked(&h->worker);
