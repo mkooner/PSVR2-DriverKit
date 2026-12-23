@@ -434,7 +434,7 @@ run(const std::string &config_path, const std::string &profile)
 			} else {
 				s.even.lost();
 			}
-			bool show = s.track.update(now, tracked, valid, joints, config.track) && head.bPoseIsValid &&
+			bool show = s.track.update(now, tracked, s.joints.held != 0, valid, joints, config.track) && head.bPoseIsValid &&
 			            config.show[h] && !off;
 			Bone b[kBones];
 			Square sq;
