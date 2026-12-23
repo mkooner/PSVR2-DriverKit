@@ -186,4 +186,15 @@ extern const int k_ut_unobserved_joints[5];
 //! UmeTrack landmark i).
 extern const int k_ut_lm_to_xr[21];
 
+/*!
+ * How far a followed hand is, from two cameras' pictures alone: the skin at its finger joints, cut out of the one, is looked for
+ * in the other as if it were nearer or farther. Returns the true distance over the tracked one, 0 when the pictures don't tell
+ * (too little on the skin: many distances fit alike).
+ *
+ * The network's distance goes with the size it's given, and the size it finds itself (regressor_u) depends on how far apart the
+ * cameras are: about 6 % too large here.
+ */
+float
+picture_distance(const Camera &ca, const uint8_t *img_a, int stride_a, const Camera &cb, const uint8_t *img_b, int stride_b, const float lm[21][3]);
+
 } // namespace psvr2_ut
