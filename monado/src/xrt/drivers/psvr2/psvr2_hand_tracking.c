@@ -506,6 +506,7 @@ struct ut_hand
 	bool by_known;         //!< the next find is tried at the last known distance first
 	int name_wait, name_n; //!< pictures to the next look at which hand it is, and looks so far
 	float name[2];         //!< how uncertain UmeTrack was in those as the left and as the right hand, summed
+	int64_t own_since_ns; //!< UmeTrack has been certain of it since then without a break, 0: it isn't (UT_OWN_UNCERTAINTY)
 };
 
 //! A find UmeTrack wasn't sure enough of, and where it made the hand out: the next picture goes on from there.
@@ -543,6 +544,14 @@ struct ut_wrong
 //! Found again this soon and this close (mm) to where it was, a hand MediaPipe had confirmed stays confirmed.
 #define UT_BACK_NS (500 * (int64_t)U_TIME_1MS_IN_NS)
 #define UT_BACK_MM 100.0f
+/*!
+ * UmeTrack vouches for a hand itself when it has been this certain of it for so long. MediaPipe wants most of a hand: at the picture's
+ * edge it sees none in a thumb and a finger that UmeTrack follows well (the user's recording of 2026-12-23: 284 of 345 finds
+ * that it didn't confirm were on the hand). 99 of 100 readings of confirmed hands are below this, 7 of 100 of finds elsewhere.
+ * Only with two cameras: from one it was as certain of a bare wall that a fast hand had left behind.
+ */
+#define UT_OWN_UNCERTAINTY 0.0139f
+#define UT_OWN_NS (200 * (int64_t)U_TIME_1MS_IN_NS)
 #define UT_WRONGS T_HAND_FOLLOW_NOT_HERE
 #define UT_WRONG_MM 90.0f
 #define UT_WRONG_KEPT_NS (4 * (int64_t)U_TIME_1S_IN_NS)
@@ -637,6 +646,7 @@ struct ut_stats
 	uint32_t between[2];       //!< pictures in which no camera had enough of the hand
 	uint32_t moved[2];         //!< started again where the detector had it
 	uint32_t unconfirmed[2];   //!< dropped: MediaPipe saw no hand there
+	uint32_t own[2];           //!< shown on UmeTrack's own word, before MediaPipe saw it
 	uint32_t looked_past;      //!< refused again and again, painted over for a moment
 	uint32_t others[2], other_found[2]; //!< looks at the detector's other finds, hands picked up there
 	uint32_t late[2], back[2]; //!< kept through a picture that took long; back where it was and still confirmed
@@ -1831,10 +1841,10 @@ ut_report(struct psvr2_hand_tracking *h, int64_t now)
 	        s->other_found[0], s->others[1], s->other_found[1], psvr2_ht_ut_scale(h->ut));
 	for (int hd = 0; hd < 2; hd++) {
 		HT_INFO(h,
-		        "UmeTrack %s: picked up %u times, unsure in %u pictures, between the cameras in %u, never confirmed by MediaPipe %u, dropped with no hand seen there %u, moved to the detector's place %u, further than an arm reaches %u (found nearer on that line %u), kept through a slow picture %u, back "
+		        "UmeTrack %s: picked up %u times, unsure in %u pictures, between the cameras in %u, never confirmed by MediaPipe %u, shown on its own word %u, dropped with no hand seen there %u, moved to the detector's place %u, further than an arm reaches %u (found nearer on that line %u), kept through a slow picture %u, back "
 		        "where it was %u, found at its last distance %u; seen by "
 		        "bottom left %u, bottom right %u, top left %u, top right %u",
-		        hd ? "right" : "left", s->started[hd], s->unsure[hd], s->between[hd], s->unconfirmed[hd], s->nobody[hd], s->moved[hd], s->beyond[hd], s->nearer[hd], s->late[hd], s->back[hd], s->by_known[hd], s->seen_by[hd][0], s->seen_by[hd][1],
+		        hd ? "right" : "left", s->started[hd], s->unsure[hd], s->between[hd], s->unconfirmed[hd], s->own[hd], s->nobody[hd], s->moved[hd], s->beyond[hd], s->nearer[hd], s->late[hd], s->back[hd], s->by_known[hd], s->seen_by[hd][0], s->seen_by[hd][1],
 		        s->seen_by[hd][2], s->seen_by[hd][3]);
 	}
 	HT_INFO(h,
@@ -2073,6 +2083,13 @@ ut_other_places(struct psvr2_hand_tracking *h, const struct psvr2_ht_ut_view vie
 	}
 }
 
+//! UmeTrack has been certain of this hand for long enough at @p ts to vouch for it without MediaPipe.
+static bool
+ut_vouched(const struct ut_hand *u, int64_t ts)
+{
+	return u->own_since_ns != 0 && ts - u->own_since_ns >= UT_OWN_NS;
+}
+
 /*!
  * One moment's pictures (ut_now): the bottom pair, with the top pair when @p n_pairs is 2. Everything is in the room
  * (the head's pose at each pair's own time), so neither a turning head nor the 8 ms between the pairs moves a still hand.
@@ -2179,6 +2196,9 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 			u->silent_ns += since < 50 * U_TIME_1MS_IN_NS ? since : 50 * U_TIME_1MS_IN_NS;
 			u->silent_ns -= mp[place].on * UT_SEEN_WORTH_NS;
 			u->silent_ns = u->silent_ns > 0 ? u->silent_ns : 0;
+		}
+		if (ut_vouched(u, h->ut_ran_ns)) {
+			u->silent_ns = 0;
 		}
 		u->seen += (uint32_t)mp[place].on;
 		if (u->tracked && mp[place].on > 0 && u->seen >= UT_SEEN_NEEDED) {
@@ -2432,6 +2452,13 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 			wait[hd] = false;
 			s->beyond[hd]++;
 		}
+		// Further than an arm reaches it takes both.
+		struct ut_hand *u = &h->ut_hand[hd];
+		if (!out[hd].tracked || unc[hd] > UT_OWN_UNCERTAINTY || reach > UT_REACH_MM || out[hd].views[1] < 0) {
+			u->own_since_ns = 0;
+		} else if (u->own_since_ns == 0) {
+			u->own_since_ns = ts;
+		}
 	}
 	// Both on one hand: the wrong one of them is less certain, and hardly ever this certain.
 	const int worse = unc[0] > unc[1] ? 0 : 1;
@@ -2450,6 +2477,10 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 		 * one that has it, MediaPipe often sees nothing, and the hand was dropped and picked up again without end. There it's twice
 		 * as long, and not shown until then.
 		 */
+		if (out[hd].tracked && ut_vouched(u, ts)) {
+			s->own[hd] += h->ut_confirmed_ns[hd] < u->start_ns;
+			h->ut_confirmed_ns[hd] = ts;
+		}
 		const int64_t chance = h->ut_chance_ns[hd] > u->start_ns ? h->ut_chance_ns[hd] : u->start_ns;
 		if (out[hd].tracked && !h->ut_shadow && h->ut_confirmed_ns[hd] < u->start_ns && h->ut_chance_ns[hd] != 0 &&
 		    ts - chance > (h->ut_chance_ns[hd] > 0 ? 500 : 1000) * U_TIME_1MS_IN_NS) {
