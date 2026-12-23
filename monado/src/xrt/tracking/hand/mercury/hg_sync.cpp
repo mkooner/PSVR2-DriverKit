@@ -407,6 +407,42 @@ handle_changed_image_size(HandTracking *hgt, xrt_size &new_one_view_size)
 
 
 
+/*!
+ * The frame shows the other kind of view (t_hand_tracking_sync_mercury_set_small_view). What was tracked is in the old one's axes
+ * and pixels, so is what a search that still runs will find: both are dropped, the hands are looked for in this frame.
+ */
+static void
+show_view_kind(HandTracking *hgt, int kind)
+{
+	if (kind == hgt->view_kind_now) {
+		return;
+	}
+	hgt->view_kind_now = kind;
+	const HandTracking::view_kind &k = hgt->view_kinds[kind];
+	if (hgt->search_group != nullptr) {
+		hgt->search_job.discard();
+	}
+	for (int v = 0; v < 2; v++) {
+		hgt->views[v].hgdist_orig = k.lens[v];
+	}
+	hgt->left_in_right = k.left_in_right;
+	hgt->hand_pose_camera_offset = XRT_POSE_IDENTITY;
+	hgt->hand_pose_camera_offset.orientation = k.to_first;
+	hgt->tuneable_values.detection_tiles = k.tiles;
+	xrt_size size = hgt->last_frame_one_view_size_px;
+	handle_changed_image_size(hgt, size);
+	for (int h = 0; h < 2; h++) {
+		lm::optimizer_set_left_in_right(hgt->kinematic_hands[h], k.left_in_right);
+		hgt->this_frame_hand_detected[h] = hgt->last_frame_hand_detected[h] = false;
+		hgt->history_hands[h].clear();
+		hgt->display_gate.lost(h);
+		for (int v = 0; v < 2; v++) {
+			hgt->views[v].regions_of_interest_this_frame[h].found = false;
+			hgt->mp_prev[h][v].valid = false;
+		}
+	}
+}
+
 xrt_vec3
 correct_direction(xrt_vec2 in)
 {
@@ -1435,6 +1471,9 @@ callback_process_unsafe(HandTracking *hgt,
 			                                   hgt->fine_small_height);
 		}
 	}
+	if (hgt->has_small_view && hgt->views[0].fine.data != nullptr) {
+		show_view_kind(hgt, hgt->views[0].fine_is_small ? 1 : 0);
+	}
 
 	hgt->debug_scribble =
 	    u_sink_debug_is_active(&hgt->debug_sink_ann) && u_sink_debug_is_active(&hgt->debug_sink_model);
@@ -1495,6 +1534,19 @@ callback_process_unsafe(HandTracking *hgt,
 		hgt->follow_on = hgt->follow_next_on;
 		hgt->follow[0] = hgt->follow_next[0], hgt->follow[1] = hgt->follow_next[1];
 		hgt->follow_next[0].let_go = hgt->follow_next[1].let_go = false;
+		if (hgt->view_kind_now != 0) {
+			// Given in the first view's axes, used in this one's.
+			xrt_quat into;
+			math_quat_invert(&hgt->view_kinds[hgt->view_kind_now].to_first, &into);
+			for (t_hand_follow &f : hgt->follow) {
+				for (xrt_vec3 &p : f.points) {
+					math_quat_rotate_vec3(&into, &p, &p);
+				}
+				for (int k = 0; k < f.not_here_count; k++) {
+					math_quat_rotate_vec3(&into, &f.not_here[k], &f.not_here[k]);
+				}
+			}
+		}
 		for (int v = 0; v < 2 && hgt->small_turn_new; v++) {
 			const xrt_quat &q = hgt->small_turn_next[v];
 			hgt->views[v].fine_small_turn = Eigen::Quaternionf(q.w, q.x, q.y, q.z);
@@ -2328,12 +2380,11 @@ t_hand_tracking_sync_mercury_create(struct t_stereo_camera_calibration *calib,
 	hgt->views[1].view = 1;
 
 	/*
-	 * 4 threads used to be all: the two views' detection, then the keypoint models. The zoomed-in detection tiles
-	 * (MERCURY_DETECTION_TILES) run in parallel too, up to 9 per view, so use up to half the CPU's threads (at
-	 * most 12, the pool allows 16), never fewer than 4.
+	 * Three, for the tracking and for the search each. With up to 12 each, and two of these trackers, their threads took the
+	 * cores from UmeTrack and from each other: one look of the detector cost 3.5 ms of processor time instead of 2.5, and with
+	 * a game running (6 or 4 threads left) hands were gone for longer (the user's recording of 2026-12-23).
 	 */
-	int num_threads = (int)std::thread::hardware_concurrency() / 2;
-	num_threads = std::max(4, std::min(12, num_threads));
+	const int num_threads = 3;
 	hgt->pool = u_worker_thread_pool_create(num_threads - 1, num_threads, "Hand Tracking");
 	hgt->group = u_worker_group_create(hgt->pool);
 	hgt->views[0].tile_group = u_worker_group_create(hgt->pool);
@@ -2536,6 +2587,31 @@ t_hand_tracking_sync_mercury_set_fine_images_small(struct t_hand_tracking_sync *
 	}
 	hgt->fine_small_width = width;
 	hgt->fine_small_height = height;
+}
+
+void
+t_hand_tracking_sync_mercury_set_small_view(struct t_hand_tracking_sync *ht_sync,
+                                            const struct t_camera_calibration cams[2],
+                                            const struct xrt_quat turn[2],
+                                            int tiles)
+{
+	using namespace xrt::tracking::hand::mercury;
+	HandTracking *hgt = &HandTracking::fromC(ht_sync);
+	HandTracking::view_kind &first = hgt->view_kinds[0], &small = hgt->view_kinds[1];
+	for (int v = 0; v < 2; v++) {
+		first.lens[v] = hgt->views[v].hgdist_orig;
+		t_camera_model_params_from_t_camera_calibration(&cams[v], &small.lens[v]);
+	}
+	first.left_in_right = hgt->left_in_right;
+	first.tiles = hgt->tuneable_values.detection_tiles;
+	small.tiles = tiles > 0 ? tiles : first.tiles;
+	math_quat_invert(&turn[0], &small.to_first);
+	// A point: from the small view's first camera to the first view's, to its second camera, to the small view's second one.
+	xrt_quat second;
+	math_quat_rotate(&first.left_in_right.orientation, &small.to_first, &second);
+	math_quat_rotate(&turn[1], &second, &small.left_in_right.orientation);
+	math_quat_rotate_vec3(&turn[1], &first.left_in_right.position, &small.left_in_right.position);
+	hgt->has_small_view = true;
 }
 
 void

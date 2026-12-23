@@ -26,6 +26,10 @@ optimizer_create(xrt_pose left_in_right,
                  u_logging_level log_level,
                  KinematicHandLM **out_kinematic_hand);
 
+//! The cameras look elsewhere from now on (what the hand did before is in the old ones' axes: treat it as untracked).
+void
+optimizer_set_left_in_right(KinematicHandLM *hand, xrt_pose left_in_right);
+
 /*!
  * The main tracking code calls this function with some 2D(ish) camera observations of the hand, and this function
  * calculates a good 3D hand pose and writes it to out_viz_hand.

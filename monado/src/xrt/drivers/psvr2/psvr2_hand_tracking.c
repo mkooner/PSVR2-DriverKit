@@ -727,9 +727,8 @@ struct psvr2_hand_tracking
 	struct xrt_pose cam0_in_head;
 	struct xrt_pose cam1_in_head;
 	volatile bool running;
-	//! Worker thread: PSVR2_HT_CROPS output (NULL: off) and the unwarped views' focal length (pixels).
+	//! Worker thread: PSVR2_HT_CROPS output (NULL: off).
 	FILE *crops;
-	float view_f;
 	/*!
 	 * Whether hands are wanted now (psvr2_hand_tracking_set_active): only then are the four cameras asked for and
 	 * their frames processed. Under the worker's lock.
@@ -892,14 +891,28 @@ build_unwarp(const struct ut_lens *l, const struct xrt_quat *look, float fov_deg
 	*out_y = my;
 }
 
+//! Zoomed-in pieces a side that the detector looks at in the four cameras' pictures. With their views as wide as they are, 2x2
+//! find what 3x3 did in a view of 120 degrees, for half the work (188 marked hands).
+#define SMALL_VIEW_TILES 2
+
 /*!
- * How wide Mercury's views of a pair are (degrees). The top one's are the headset's pictures and nothing around them: at the
- * bottom one's width those would be a quarter of the view, with a quarter of the pixels.
+ * How wide Mercury's views of a pair are (degrees). Those of the four cameras' pictures (@p small) show these and nothing around
+ * them: in the wide view that the bottom cameras' full pictures need, a hand is half the size, and one look in two misses it.
  */
 static float
-view_fov(const struct psvr2_hand_tracking *h, int pair)
+view_fov(const struct psvr2_hand_tracking *h, int pair, bool small)
 {
-	return pair == 1 ? 86.0f : h->prof.fov;
+	return pair == 1 || (small && h->fine) ? 86.0f : h->prof.fov;
+}
+
+/*!
+ * Which way Mercury's view of a camera looks, in the head: as the camera does, or where the headset has turned the four cameras'
+ * pictures to. Mercury tells them apart by the picture a frame carries (h->fine), without it there's one view for both.
+ */
+static struct xrt_quat
+view_look(const struct psvr2_hand_tracking *h, int cam, bool small)
+{
+	return cam < 2 && small && h->fine ? h->ut_straight : h->view_pose[cam].orientation;
 }
 
 //! A straightened picture's lens as a calibration, for Mercury.
@@ -913,6 +926,23 @@ small_calibration(void)
 	c.intrinsics[0][2] = c.intrinsics[1][2] = PSVR2_SMALL_CENTRE;
 	c.intrinsics[2][2] = 1;
 	return c;
+}
+
+//! Mercury's view of a pair's straightened pictures: straight ahead and as wide as they are.
+static void
+set_small_view(struct psvr2_hand_tracking *h, struct t_hand_tracking_sync *sync, int pair)
+{
+	struct t_camera_calibration view = small_calibration();
+	const int n = h->out_size;
+	view.image_size_pixels.w = view.image_size_pixels.h = n;
+	view.intrinsics[0][0] = view.intrinsics[1][1] = (n / 2.0f) / tanf(view_fov(h, pair, true) * (float)M_PI / 360.0f);
+	view.intrinsics[0][2] = view.intrinsics[1][2] = n / 2.0;
+	struct xrt_quat turns[2];
+	for (int v = 0; v < 2; v++) {
+		const struct xrt_quat look = view_look(h, pair * 2 + v, true);
+		turns[v] = turn_between(&h->view_pose[pair * 2 + v].orientation, &look);
+	}
+	t_hand_tracking_sync_mercury_set_small_view(sync, (const struct t_camera_calibration[2]){view, view}, turns, SMALL_VIEW_TILES);
 }
 
 /*!
@@ -1008,7 +1038,7 @@ start_mercury(struct psvr2_hand_tracking *h, int pair, const struct t_camera_cal
 		u_file_get_hand_tracking_models_dir(models_dir, sizeof(models_dir));
 		select_profile(h, models_dir);
 	}
-	const float fov = view_fov(h, pair);
+	const float fov = view_fov(h, pair, false);
 	float gamma = h->prof.gamma;
 	const bool raw = pair == 0 && debug_get_bool_option_psvr2_ht_raw();
 	int n = raw ? CAM_W : (int)debug_get_num_option_psvr2_ht_size();
@@ -1127,6 +1157,7 @@ start_mercury(struct psvr2_hand_tracking *h, int pair, const struct t_camera_cal
 		} else {
 			t_hand_tracking_sync_mercury_set_fine_images_small(
 			    sync, cams, (const struct xrt_quat[2]){XRT_QUAT_IDENTITY, XRT_QUAT_IDENTITY}, UT_PIC, UT_PIC);
+			set_small_view(h, sync, 1);
 		}
 		HT_INFO(h, "Hand tracking: far hands from the cameras' own pictures (PSVR2_HT_FINE)");
 	}
@@ -1153,7 +1184,6 @@ start_mercury(struct psvr2_hand_tracking *h, int pair, const struct t_camera_cal
 	h->cam0_in_head = poses[0];
 	h->cam1_in_head = poses[1];
 	os_mutex_unlock(&h->pose_lock);
-	h->view_f = f;
 	const char *crops = debug_get_option_psvr2_ht_crops();
 	if (crops != NULL && !raw) {
 		char path[1024];
@@ -1271,7 +1301,7 @@ update_levels(struct psvr2_hand_tracking *h, int v)
  * resized to CROP_SIZE.
  */
 static void
-write_crops(struct psvr2_hand_tracking *h, struct xrt_frame *const views[2], int64_t frame_ns)
+write_crops(struct psvr2_hand_tracking *h, struct xrt_frame *const views[2], bool small, int64_t frame_ns)
 {
 	if (h->crops == NULL || (h->processed % (uint64_t)debug_get_num_option_psvr2_ht_crop_every()) != 0) {
 		return;
@@ -1285,6 +1315,8 @@ write_crops(struct psvr2_hand_tracking *h, struct xrt_frame *const views[2], int
 		joints_ns = h->last_found_ns[hand];
 		cam_in_head[0] = h->cam0_in_head;
 		cam_in_head[1] = h->cam1_in_head;
+		cam_in_head[0].orientation = view_look(h, 0, small);
+		cam_in_head[1].orientation = view_look(h, 1, small);
 		os_mutex_unlock(&h->pose_lock);
 		// Only joints from within ~2 frames of this one (a found hand, not a stale or held one).
 		if (joints_ns == 0 || !set.is_active || llabs(frame_ns - joints_ns) > 40 * U_TIME_1MS_IN_NS) {
@@ -1299,6 +1331,7 @@ write_crops(struct psvr2_hand_tracking *h, struct xrt_frame *const views[2], int
 		for (int v = 0; v < 2; v++) {
 			struct xrt_frame *img = views[v];
 			const int n = (int)img->width;
+			const float view_f = (n / 2.0f) / tanf(view_fov(h, 0, small) * (float)M_PI / 360.0f);
 			struct xrt_pose cam_inv;
 			math_pose_invert(&cam_in_head[v], &cam_inv);
 			float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
@@ -1314,8 +1347,8 @@ write_crops(struct psvr2_hand_tracking *h, struct xrt_frame *const views[2], int
 					behind++;
 					continue;
 				}
-				const float u = n / 2.0f + h->view_f * p.x / -p.z;
-				const float w = n / 2.0f + h->view_f * p.y / p.z;
+				const float u = n / 2.0f + view_f * p.x / -p.z;
+				const float w = n / 2.0f + view_f * p.y / p.z;
 				minx = fminf(minx, u), maxx = fmaxf(maxx, u), miny = fminf(miny, w), maxy = fmaxf(maxy, w);
 				proj[j][0] = u, proj[j][1] = w;
 			}
@@ -2742,10 +2775,12 @@ aim_small_pictures(struct psvr2_hand_tracking *h)
 			if (changed[c]) {
 				free(h->map_x[0][c]);
 				free(h->map_y[0][c]);
-				build_unwarp(&h->ut_lens[0][c], &h->view_pose[c].orientation, view_fov(h, p), h->out_size, &h->map_x[0][c], &h->map_y[0][c]);
+				const struct xrt_quat view = view_look(h, c, true);
+				build_unwarp(&h->ut_lens[0][c], &view, view_fov(h, p, true), h->out_size, &h->map_x[0][c], &h->map_y[0][c]);
 				h->aimed[c] = look[c];
 			}
-			turns[c & 1] = turn_between(&h->view_pose[c].orientation, &look[c]);
+			const struct xrt_quat view = view_look(h, c, true);
+			turns[c & 1] = turn_between(&view, &look[c]);
 		}
 		if (h->fine) {
 			t_hand_tracking_sync_mercury_turn_fine_images_small(p == 1 ? h->top_sync : h->sync, turns);
@@ -2788,8 +2823,9 @@ four_start(struct psvr2_hand_tracking *h)
 		l->pose.position = h->ut_pose[c].position;
 		if (c < 2) {
 			math_quat_rotate(&h->ut_straight, &h->bottom_look[c], &l->pose.orientation);
-			build_unwarp(l, &h->view_pose[c].orientation, h->prof.fov, h->out_size, &h->map_x[0][c], &h->map_y[0][c]);
-			turns[c] = turn_between(&h->view_pose[c].orientation, &l->pose.orientation);
+			const struct xrt_quat view = view_look(h, c, true);
+			build_unwarp(l, &view, view_fov(h, 0, true), h->out_size, &h->map_x[0][c], &h->map_y[0][c]);
+			turns[c] = turn_between(&view, &l->pose.orientation);
 		}
 		h->aimed[c] = l->pose.orientation;
 	}
@@ -2797,6 +2833,7 @@ four_start(struct psvr2_hand_tracking *h)
 		const struct t_camera_calibration small = small_calibration();
 		t_hand_tracking_sync_mercury_set_fine_images_small(h->sync, (const struct t_camera_calibration[2]){small, small}, turns,
 		                                                   UT_PIC, UT_PIC);
+		set_small_view(h, h->sync, 0);
 	}
 	for (int p = 0; p < 2; p++) {
 		h->turn_pics[p] = U_TYPED_ARRAY_CALLOC(uint8_t, (size_t)UT_PIC * 2 * UT_PIC);
@@ -2994,11 +3031,12 @@ static float
 ut_view_score(const struct psvr2_hand_tracking *h, bool all_four, int cam, const struct xrt_pose *head, const struct xrt_pose room[21], int *points)
 {
 	const struct ut_lens *l = &h->ut_lens[all_four ? 0 : 1][cam];
+	const struct xrt_pose view = {view_look(h, cam, all_four), h->view_pose[cam].position};
 	struct xrt_pose at, inv;
-	math_pose_transform(head, &h->view_pose[cam], &at);
+	math_pose_transform(head, &view, &at);
 	math_pose_invert(&at, &inv);
-	const struct xrt_quat turn = turn_between(&h->view_pose[cam].orientation, &l->pose.orientation);
-	const float edge = 0.97f * tanf(view_fov(h, cam / 2) * (float)M_PI / 360.0f);
+	const struct xrt_quat turn = turn_between(&view.orientation, &l->pose.orientation);
+	const float edge = 0.97f * tanf(view_fov(h, cam / 2, all_four) * (float)M_PI / 360.0f);
 	int in = 0;
 	bool cut = false;
 	float mx = 0, my = 0, mz = 0;
@@ -3324,7 +3362,7 @@ decode_and_push(struct psvr2_hand_tracking *h, int pair, const uint8_t *transfer
 			}
 		}
 	}
-	write_crops(h, out, ts);
+	write_crops(h, out, small, ts);
 	if (h->ut_thread_made && !small) {
 		// The room is shown (mode 0x10): only the bottom pair comes, UmeTrack goes on with that.
 		ut_offer(h, 0, h->decoded[0], h->decoded[1], CAM_W, CAM_W, ts);

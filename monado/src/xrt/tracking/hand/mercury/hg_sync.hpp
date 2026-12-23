@@ -402,6 +402,17 @@ public:
 	//! The size of the camera's own picture the frames carry; 0: they don't.
 	int fine_width = 0, fine_height = 0;
 	int fine_small_width = 0, fine_small_height = 0;
+
+	//! What a view is, for the two kinds a frame can show (t_hand_tracking_sync_mercury_set_small_view).
+	struct view_kind
+	{
+		t_camera_model_params lens[2] = {};
+		xrt_pose left_in_right = XRT_POSE_IDENTITY;
+		xrt_quat to_first = XRT_QUAT_IDENTITY; //!< from its first camera's axes to those the hands are given in
+		int tiles = 0;
+	} view_kinds[2]; //!< the one Mercury was made with, the smaller pictures'
+	bool has_small_view = false;
+	int view_kind_now = 0;
 	//! The user's hand size, measured beside the fits.
 	HandSizeLearner size_learner{(float)STANDARD_HAND_SIZE, (float)MIN_HAND_SIZE, (float)MAX_HAND_SIZE};
 	//! Per [hand][view]: whether Mercury's model made this frame's landmarks (not MediaPipe's).
