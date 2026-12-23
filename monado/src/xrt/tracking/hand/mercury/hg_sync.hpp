@@ -28,6 +28,8 @@
 
 #include "onnx/onnx_wrapper.hpp"
 
+#include <vector>
+
 #include "xrt/xrt_defines.h"
 #include "xrt/xrt_frame.h"
 #include "xrt/xrt_tracking.h"
@@ -365,6 +367,8 @@ public:
 	struct t_hand_gestures gestures_pending[2] = {}; //!< this frame's, before the hand's outcome is known
 	std::mutex gestures_mutex;                       //!< guards gestures_out (read by other threads)
 	struct t_hand_gestures gestures_out[2] = {};
+	//! What the detector found last, per view and hand (t_hand_tracking_sync_mercury_get_places), guarded by gestures_mutex.
+	std::vector<t_hand_place> places[2][2];
 	//! t_hand_tracking_sync_mercury_set_follow, guarded by gestures_mutex; and this frame's copy (tracker thread).
 	bool follow_next_on = false, follow_on = false;
 	struct t_hand_follow follow_next[2] = {}, follow[2] = {};

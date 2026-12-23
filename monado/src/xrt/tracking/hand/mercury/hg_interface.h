@@ -105,6 +105,25 @@ struct t_hand_follow
 	int not_here_count;
 };
 
+//! A place the detector took for a hand (t_hand_tracking_sync_mercury_get_places).
+struct t_hand_place
+{
+	struct xrt_vec3 from; //!< the camera that sees it, in the first camera's space (OpenXR axes, m)
+	struct xrt_vec3 dir;  //!< from there to its middle, length 1
+	float confidence;
+	int view;
+	int64_t ns; //!< the picture's time
+};
+#define T_HAND_PLACES 8 //!< per camera and hand
+
+/*!
+ * Every place the detector took for hand @p hand in the last pictures it searched, the surest first in each camera. Tracking starts from
+ * the surest alone, and that can be a thing in the room with the hand itself in view, only less sure.
+ * @return how many of @p out were filled, at most 2 * T_HAND_PLACES.
+ */
+int
+t_hand_tracking_sync_mercury_get_places(struct t_hand_tracking_sync *ht_sync, int hand, struct t_hand_place out[2 * T_HAND_PLACES]);
+
 /*!
  * Another tracker follows the hands: Mercury only searches for the ones it is asked to and reads the gestures of the
  * others where they are, without a detector, keypoint model or 3D fit for them. @p follow NULL: everything itself again.

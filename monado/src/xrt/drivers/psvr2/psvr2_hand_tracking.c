@@ -550,6 +550,31 @@ struct ut_wrong
 //! Picked up at such a place it's dropped sooner.
 #define UT_WRONG_NOBODY_NS (200 * (int64_t)U_TIME_1MS_IN_NS)
 
+/*!
+ * A direction the detector found a missing hand in and UmeTrack looked at: the next look there is at another distance, and after the
+ * directions not looked at yet. The detector's surest find can be a glass or a coat with the hand in plain view, only less sure
+ * (headset run 2026-12-23: the left hand gone for 22 s, 81 finds refused, 2 of them where it usually was).
+ */
+struct ut_tried
+{
+	float dir[3]; //!< in the room, from the head
+	int64_t ns;   //!< 0: none
+	int looks;
+};
+#define UT_TRIED 16
+//! Forgotten after so long without a look.
+#define UT_TRIED_NS (700 * (int64_t)U_TIME_1MS_IN_NS)
+//! What one look without a hand takes off the detector's confidence (0 to 1).
+#define UT_TRIED_COST 0.3f
+/*!
+ * So far from the camera a look starts, one after the other (mm). Near first: with the whole hand in the cut-out UmeTrack finds the
+ * distance by itself, from too far it sees a part. Of 40 real hands (the author's recording, looked for from nothing) it took all 40
+ * from 26 cm, 35 from 50 and 13 from 62; of 20 places without one none.
+ */
+static const float ut_look_mm[3] = {280.0f, 400.0f, 220.0f};
+//! Looks at the detector's other finds, per picture.
+#define UT_PLACE_LOOKS 1
+
 //! The detector's last find for a hand that UmeTrack didn't take, for the finger log.
 struct ut_no
 {
@@ -613,6 +638,7 @@ struct ut_stats
 	uint32_t moved[2];         //!< started again where the detector had it
 	uint32_t unconfirmed[2];   //!< dropped: MediaPipe saw no hand there
 	uint32_t looked_past;      //!< refused again and again, painted over for a moment
+	uint32_t others[2], other_found[2]; //!< looks at the detector's other finds, hands picked up there
 	uint32_t late[2], back[2]; //!< kept through a picture that took long; back where it was and still confirmed
 	uint32_t by_known[2];      //!< picked up at the last known distance, not the detector's
 	uint32_t skipped_wrong;    //!< finds not taken: no hand there a moment ago
@@ -814,6 +840,7 @@ struct psvr2_hand_tracking
 	int64_t ut_confirmed_ns[2];       //!< MediaPipe last saw this hand where UmeTrack has it, under ut_lock
 	struct ut_seen ut_seen[2];
 	struct ut_no ut_last_no[2]; //!< UmeTrack's thread
+	struct ut_tried ut_tried[2][UT_TRIED]; //!< UmeTrack's thread, per hand
 	struct ut_wrong ut_wrong[UT_WRONGS]; //!< written by UmeTrack's thread, under ut_lock
 	int64_t ut_finger_ns[2];          //!< UmeTrack's thread: the last line of the finger log, per hand
 	bool ut_doubt[2];                 //!< MediaPipe doesn't see the followed hand there: the detector looks for it as well, under ut_lock
@@ -1796,10 +1823,12 @@ ut_report(struct psvr2_hand_tracking *h, int64_t now)
 	        "UmeTrack (%.1f s%s): camera pairs in: bottom %u, top %u; ran %u times, %u with all four cameras, %.1f ms each "
 	        "(max %.1f); left hand found %.0f%%, right %.0f%%; both on one hand %u times; the detector's places: %u refused, %u had the "
 	        "hands mixed up; places without a hand: %u noted, %u finds there passed over, %u had the hand later; "
-	        "%u refused again and again and looked past; hand size %.3f",
+	        "%u refused again and again and looked past; the detector's other places: %u looks for the left hand, there in %u, %u for the "
+	        "right, there in %u; hand size %.3f",
 	        (now - s->since_ns) / 1e9, h->ut_shadow ? ", not shown" : "", bottom, top, s->runs, s->four,
 	        s->runs > 0 ? s->busy_ns / 1e6 / s->runs : 0.0, s->busy_max_ns / 1e6, s->tracked[0] * k, s->tracked[1] * k,
-	        s->twice, s->refused, s->renamed, s->wrongs, s->skipped_wrong, s->cleared, s->looked_past, psvr2_ht_ut_scale(h->ut));
+	        s->twice, s->refused, s->renamed, s->wrongs, s->skipped_wrong, s->cleared, s->looked_past, s->others[0],
+	        s->other_found[0], s->others[1], s->other_found[1], psvr2_ht_ut_scale(h->ut));
 	for (int hd = 0; hd < 2; hd++) {
 		HT_INFO(h,
 		        "UmeTrack %s: picked up %u times, unsure in %u pictures, between the cameras in %u, never confirmed by MediaPipe %u, dropped with no hand seen there %u, moved to the detector's place %u, further than an arm reaches %u (found nearer on that line %u), kept through a slow picture %u, back "
@@ -1895,6 +1924,152 @@ ut_record(struct psvr2_hand_tracking *h, int n_pairs, const struct psvr2_ht_ut_v
 			        crop[2], at >= 0 ? n : 0, at >= 0 && shown[hd]);
 		}
 		fputc('\n', h->ut_frames);
+	}
+}
+
+//! Follows hand @p hd from @p lm on.
+static void
+ut_pick_up(struct psvr2_hand_tracking *h, const struct xrt_pose *head, int hd, const float lm[21][3], int64_t ts)
+{
+	struct ut_hand *u = &h->ut_hand[hd];
+	const bool was = u->tracked;
+	// Put right, a hand stays shown: the detector and UmeTrack both see it there, and at a picture's edge MediaPipe may not for seconds.
+	const bool back = !was && u->known_ns != 0 && u->known_start_ns != 0 && ts - u->known_ns < UT_BACK_NS &&
+	                  ut_apart(u->known_lm, lm) < UT_BACK_MM;
+	h->ut_stats.started[hd]++;
+	h->ut_stats.back[hd] += back;
+	if (!was) {
+		u->start_ns = back ? u->known_start_ns : ts;
+	}
+	u->tracked = true;
+	u->seen = back ? u->known_seen : 0;
+	u->silent_ns = 0; // that was about the place it left
+	u->ns = ts;
+	u->head = *head;
+	u->name_wait = u->name_n = 0;
+	u->name[0] = u->name[1] = 0;
+	memcpy(u->lm, lm, sizeof(u->lm));
+	psvr2_ht_ut_reset_hand(h->ut, hd);
+}
+
+//! How far the middle of @p lm is from the line from @p from along @p dir (mm).
+static float
+ut_off_line(const float lm[21][3], const float from[3], const float dir[3])
+{
+	float to[3], along = 0, all = 0;
+	for (int a = 0; a < 3; a++) {
+		to[a] = lm[20][a] - from[a];
+		along += to[a] * dir[a];
+		all += to[a] * to[a];
+	}
+	return along <= 0 ? INFINITY : sqrtf(fmaxf(all - along * along, 0.0f));
+}
+
+/*!
+ * Looks for the missing hand @p hd in every place the detector took for one, not only the surest, and from UmeTrack's own distances:
+ * the detector's is often twice the real one, and from there UmeTrack refuses the hand itself.
+ */
+static void
+ut_other_places(struct psvr2_hand_tracking *h, const struct psvr2_ht_ut_view views[4], int n_pairs, const struct xrt_pose *head_now, int hd, int64_t ts)
+{
+	struct place
+	{
+		float from[3], dir[3], score;
+		struct ut_tried *tried;
+	} places[4 * T_HAND_PLACES];
+	int n = 0;
+	os_mutex_lock(&h->pose_lock);
+	struct t_hand_tracking_sync *syncs[2] = {h->sync, h->top_sync};
+	os_mutex_unlock(&h->pose_lock);
+	for (int pair = 0; pair < n_pairs; pair++) {
+		struct t_hand_place got[2 * T_HAND_PLACES];
+		const int n_got = syncs[pair] != NULL ? t_hand_tracking_sync_mercury_get_places(syncs[pair], hd, got) : 0;
+		for (int i = 0; i < n_got; i++) {
+			struct xrt_pose head, cam;
+			if (ts - got[i].ns > 100 * U_TIME_1MS_IN_NS || !ut_head_at(h, got[i].ns, &head)) {
+				continue;
+			}
+			math_pose_transform(&head, &h->view_pose[pair * 2], &cam);
+			struct xrt_vec3 from, dir;
+			math_pose_transform_point(&cam, &got[i].from, &from);
+			math_quat_rotate_vec3(&cam.orientation, &got[i].dir, &dir);
+			struct place *p = &places[n];
+			p->from[0] = from.x * 1000.0f, p->from[1] = from.y * 1000.0f, p->from[2] = from.z * 1000.0f;
+			p->dir[0] = dir.x, p->dir[1] = dir.y, p->dir[2] = dir.z;
+			p->tried = NULL;
+			p->score = got[i].confidence;
+			const struct ut_hand *o = &h->ut_hand[1 - hd];
+			if (o->tracked && ut_off_line(o->lm, p->from, p->dir) < 70.0f) {
+				continue; // the other hand
+			}
+			for (int k = 0; k < UT_TRIED; k++) {
+				struct ut_tried *t = &h->ut_tried[hd][k];
+				if (t->ns != 0 && ts - t->ns < UT_TRIED_NS &&
+				    t->dir[0] * dir.x + t->dir[1] * dir.y + t->dir[2] * dir.z > UT_SAME_DIR) {
+					p->tried = t;
+					p->score -= UT_TRIED_COST * t->looks;
+				}
+			}
+			n++;
+		}
+	}
+	for (int look = 0; look < UT_PLACE_LOOKS && n > 0; look++) {
+		int best = 0;
+		for (int i = 1; i < n; i++) {
+			best = places[i].score > places[best].score ? i : best;
+		}
+		struct place p = places[best];
+		places[best] = places[--n];
+		struct ut_tried *t = p.tried;
+		if (t == NULL) {
+			t = &h->ut_tried[hd][0];
+			for (int k = 1; k < UT_TRIED; k++) {
+				t = h->ut_tried[hd][k].ns < t->ns ? &h->ut_tried[hd][k] : t;
+			}
+			t->looks = 0;
+		}
+		const float far = ut_look_mm[t->looks % 3];
+		memcpy(t->dir, p.dir, sizeof(t->dir));
+		t->ns = ts;
+		t->looks++;
+		h->ut_stats.others[hd]++;
+
+		// Fingers up and ahead, as hands are mostly held.
+		const struct xrt_vec3 ahead = {0, 0.7071f, -0.7071f}, up = {0, 0.7071f, 0.7071f};
+		struct xrt_vec3 f, y;
+		math_quat_rotate_vec3(&head_now->orientation, &ahead, &f);
+		math_quat_rotate_vec3(&head_now->orientation, &up, &y);
+		const float mid[3] = {p.from[0] + p.dir[0] * far, p.from[1] + p.dir[1] * far, p.from[2] + p.dir[2] * far};
+		float seed[21][3];
+		psvr2_ht_ut_hand_at(hd == 1, mid, &f.x, &y.x, seed);
+		struct psvr2_ht_ut_hand_out which[2];
+		psvr2_ht_ut_which(h->ut, views, n_pairs * 2, seed, which);
+		float unc[2] = {ut_uncertainty(&which[0]), ut_uncertainty(&which[1])};
+		// One camera hardly knows how far a hand is: once more from where UmeTrack makes it out.
+		if (unc[hd] > UT_MAX_UNCERTAINTY && unc[hd] <= 2 * UT_MAX_UNCERTAINTY) {
+			memcpy(seed, which[hd].landmarks, sizeof(seed));
+			psvr2_ht_ut_which(h->ut, views, n_pairs * 2, seed, which);
+			unc[0] = ut_uncertainty(&which[0]);
+			unc[1] = ut_uncertainty(&which[1]);
+		}
+		// It has to be this hand: the detector mixes them up, and UmeTrack is less certain of the wrong one.
+		const bool clearly = unc[hd] <= UT_NEW_UNCERTAINTY && unc[hd] < 0.75f * unc[1 - hd];
+		if ((!(unc[hd] <= UT_MAX_UNCERTAINTY) && !clearly) || unc[1 - hd] < unc[hd] ||
+		    ut_reach(head_now, hd, which[hd].landmarks) > UT_REACH_MM) {
+			continue;
+		}
+		const struct ut_hand *o = &h->ut_hand[1 - hd];
+		const struct ut_wrong *none_there = ut_wrong_at(h, which[hd].landmarks, ts);
+		if ((o->tracked && ut_apart(o->lm, which[hd].landmarks) < 80.0f) ||
+		    (none_there != NULL && ts - none_there->ns < UT_WRONG_LOOK_NS)) {
+			continue;
+		}
+		HT_DEBUG(h, "UmeTrack: %s hand picked up at another of the detector's places, look %d there, %.4f", hd ? "right" : "left",
+		         t->looks, unc[hd]);
+		h->ut_hand[hd].at_wrong = none_there != NULL;
+		h->ut_stats.other_found[hd]++;
+		ut_pick_up(h, head_now, hd, which[hd].landmarks, ts);
+		return;
 	}
 }
 
@@ -2148,7 +2323,6 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 			h->ut_last_no[place].unc = fminf(l, r);
 			h->ut_tried_ns[pair][place] = seen_ns[pair][place]; // the same find isn't tried again
 			const bool enough = ++h->ut_no[pair][place] >= 8;
-			ut_let_go(h, pair, place, enough);
 			if (enough && !u->tracked) {
 				ut_note_refused(h, &head_now, pair, place, seen, ts);
 			}
@@ -2156,6 +2330,11 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 			                ut_reach(&head_now, hd, which[hd].landmarks) <= UT_REACH_MM;
 			near->ns = on ? ts : 0;
 			near->steps += on;
+			// Mercury searches again at once: while it follows this it finds nothing else.
+			os_mutex_lock(&h->ut_lock);
+			h->ut_drop[pair][place] = true;
+			os_mutex_unlock(&h->ut_lock);
+			h->ut_no[pair][place] = enough ? 0 : h->ut_no[pair][place];
 			if (on) {
 				memcpy(near->lm, which[hd].landmarks, sizeof(near->lm));
 			}
@@ -2185,26 +2364,14 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 		const bool was = h->ut_hand[hd].tracked;
 		HT_DEBUG(h, "UmeTrack: %s hand %s", hd ? "right" : "left", was ? "moved there" : "picked up there");
 		s->moved[hd] += was;
-		s->started[hd]++;
 		s->renamed += hd != place;
-		h->ut_hand[hd].tracked = true;
-		// Put right, a hand stays shown: the detector and UmeTrack both see it there, and at a picture's edge MediaPipe may not for seconds.
 		s->by_known[hd] += by_known;
-		struct ut_hand *now = &h->ut_hand[hd];
-		const bool back = !was && now->known_ns != 0 && now->known_start_ns != 0 && ts - now->known_ns < UT_BACK_NS &&
-		                  ut_apart(now->known_lm, which[hd].landmarks) < UT_BACK_MM;
-		s->back[hd] += back;
-		if (!was) {
-			now->start_ns = back ? now->known_start_ns : ts;
+		ut_pick_up(h, &head_now, hd, which[hd].landmarks, ts);
+	}
+	for (int hd = 0; hd < 2; hd++) {
+		if (!h->ut_hand[hd].tracked) {
+			ut_other_places(h, views, n_pairs, &head_now, hd, ts);
 		}
-		now->seen = back ? now->known_seen : 0;
-		h->ut_hand[hd].silent_ns = 0; // that was about the place it left
-		h->ut_hand[hd].ns = ts;
-		h->ut_hand[hd].head = head_now;
-		h->ut_hand[hd].name_wait = h->ut_hand[hd].name_n = 0;
-		h->ut_hand[hd].name[0] = h->ut_hand[hd].name[1] = 0;
-		memcpy(h->ut_hand[hd].lm, which[hd].landmarks, sizeof(h->ut_hand[hd].lm));
-		psvr2_ht_ut_reset_hand(h->ut, hd);
 	}
 	// One picture can take a hand for the other one, and following it as that never shows it: a few more looks after the pick-up.
 	for (int hd = 0; hd < 2; hd++) {

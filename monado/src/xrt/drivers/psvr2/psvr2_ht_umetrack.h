@@ -126,6 +126,13 @@ psvr2_ht_ut_which(struct psvr2_ht_ut *ut,
                   const float seed[21][3],
                   struct psvr2_ht_ut_hand_out out[2]);
 
+/*!
+ * An open hand with its palm's middle at @p mid (mm), fingers along @p ahead, @p up out of its back (both of length 1): a seed for
+ * a place of which only the direction is known.
+ */
+void
+psvr2_ht_ut_hand_at(bool is_right, const float mid[3], const float ahead[3], const float up[3], float out[21][3]);
+
 //! The hands' size over the generic hand's, learned from the pictures (0: not yet, the built-in one is used).
 float
 psvr2_ht_ut_scale(const struct psvr2_ht_ut *ut);

@@ -463,6 +463,20 @@ psvr2_ht_ut_which(struct psvr2_ht_ut *ut,
 	ut->hand[1] = right;
 }
 
+void
+psvr2_ht_ut_hand_at(bool is_right, const float mid[3], const float ahead[3], const float up[3], float out[21][3])
+{
+	const float side[3] = {ahead[1] * up[2] - ahead[2] * up[1], ahead[2] * up[0] - ahead[0] * up[2],
+	                       ahead[0] * up[1] - ahead[1] * up[0]};
+	const float *o = k_ut_open_hand, *c = &o[20 * 3];
+	for (int i = 0; i < 21; i++) {
+		const float x = o[i * 3] - c[0], y = o[i * 3 + 1] - c[1], z = (o[i * 3 + 2] - c[2]) * (is_right ? -1.0f : 1.0f);
+		for (int a = 0; a < 3; a++) {
+			out[i][a] = mid[a] + x * ahead[a] + y * up[a] + z * side[a];
+		}
+	}
+}
+
 float
 psvr2_ht_ut_scale(const struct psvr2_ht_ut *ut)
 {
