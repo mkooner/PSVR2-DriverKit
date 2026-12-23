@@ -468,6 +468,8 @@ private:
 		if (j != nullptr) {
 			out.active = 1;
 			out.seen_ns = j->timestamp_ns;
+			// A measured hand is some 40 ms old; one the tracker keeps in place has the time it was asked for.
+			out.held = j->timestamp_ns >= out.at_ns ? 1 : 0;
 			const WorldTransform t = m_backend->worldFromDriver();
 			for (int i = 0; i < share::kJoints; i++) {
 				share::toWorld(t.rotation, t.translation, j->joint[i].position, out.pos[i]);

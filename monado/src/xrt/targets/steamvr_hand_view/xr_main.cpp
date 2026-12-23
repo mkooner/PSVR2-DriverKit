@@ -790,7 +790,7 @@ private:
 			}
 		}
 		Track &track = m_track[h];
-		const bool hand = track.update(t, tracked, valid, joints, m_config.track);
+		const bool hand = track.update(t, tracked, false, valid, joints, m_config.track);
 		if (grip.isActive) {
 			track.opacity = 0; // no hand fading out around the controller
 		}
