@@ -12,23 +12,8 @@
 #pragma once
 
 #include <cstdint>
-#include <string>
 
 namespace ovrn {
-
-//! Whether the playspace handed to SteamVR has walls (@p chaperone_json; empty: SteamVR uses its own, which may).
-inline bool
-playspace_has_walls(const std::string &chaperone_json)
-{
-	static const std::string key = "\"collision_bounds\"";
-	const size_t at = chaperone_json.find(key);
-	if (at == std::string::npos) {
-		return chaperone_json.empty();
-	}
-	const size_t open = chaperone_json.find('[', at + key.size());
-	const size_t next = open == std::string::npos ? open : chaperone_json.find_first_not_of(" \t\r\n", open + 1);
-	return next == std::string::npos || chaperone_json[next] != ']';
-}
 
 struct CameraShown
 {
@@ -46,11 +31,17 @@ struct CameraShown
 		bool window = true;          //!< camera/showOnController: a camera window with the dashboard
 		bool dashboard = true;       //!< open, or not known to be closed
 		bool bounds = true;          //!< camera/enableCameraForCollisionBounds: the cameras near the playspace's walls
-		bool walls = true;           //!< SteamVR has a playspace with walls
+		bool walls = true;           //!< someone is near them, or that isn't known (ovrd_room_at_walls)
 	};
 
 	//! After the last reason is gone, so the headset isn't switched back and forth (as PT_LINGER_NS on monado-service).
 	static constexpr int64_t kLingerNs = 2000000000;
+	/*!
+	 * How much further from a wall than where SteamVR starts to show it (collisionBounds/CollisionBoundsFadeDistance): the
+	 * headset has changed its pictures by the time a hand at 1.5 m/s is there. A playspace with walls by itself is no reason:
+	 * it kept hand tracking on two cameras the whole session, wherever the user stood.
+	 */
+	static constexpr float kWallAhead = 0.25f;
 
 	//! Why the cameras may be on the screen; nullptr: they're not.
 	static const char *

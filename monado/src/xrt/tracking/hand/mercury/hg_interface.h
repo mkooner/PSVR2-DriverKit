@@ -80,6 +80,7 @@ struct t_hand_follow
 	bool any_name;
 	uint32_t views;            //!< else, bit v: MediaPipe's gestures in view v, at the points below
 	bool placed;               //!< the points below are set: the detector doesn't take that hand for the other one
+	bool let_go;               //!< drop what is tracked as it, once, before the next frame's search. Never lost to a skipped frame.
 	struct xrt_vec3 points[21]; //!< MediaPipe's order, in the first camera's space (OpenXR axes, m)
 };
 

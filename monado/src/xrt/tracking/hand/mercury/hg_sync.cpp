@@ -18,6 +18,7 @@
 #include "tracking/t_hand_tracking.h"
 #include "util/u_box_iou.hpp"
 #include "hg_detection_select.hpp"
+#include "hg_detection_pair.hpp"
 #include "hg_joint_flags.hpp"
 #include "util/u_hand_tracking.h"
 #include "math/m_vec2.h"
@@ -454,17 +455,21 @@ without_followed(struct HandTracking *hgt, int view_idx)
 		}
 		const xrt_pose move = view_idx == 0 ? xrt_pose XRT_POSE_IDENTITY : hgt->left_in_right;
 		std::vector<cv::Point> px(21);
+		bool seen[21];
 		float far = 0;
-		bool all = true;
-		for (int i = 0; i < 21 && all; i++) {
+		std::vector<cv::Point> in;
+		for (int i = 0; i < 21; i++) {
 			const Eigen::Vector3f p = map_quat(move.orientation) * map_vec3(hgt->follow[h].points[i]) + map_vec3(move.position);
 			xrt_vec2 at = {};
-			all = p.z() < -0.05f && t_camera_models_flip_and_project(&view.hgdist, p.x(), p.y(), p.z(), &at.x, &at.y) &&
-			      std::fabs(at.x) < 1e4f && std::fabs(at.y) < 1e4f;
+			seen[i] = p.z() < -0.05f && t_camera_models_flip_and_project(&view.hgdist, p.x(), p.y(), p.z(), &at.x, &at.y) &&
+			          std::fabs(at.x) < 1e4f && std::fabs(at.y) < 1e4f;
 			px[i] = cv::Point((int)(at.x / hgt->multiply_px_coord_for_undistort), (int)(at.y / hgt->multiply_px_coord_for_undistort));
 			far += p.norm() / 21.0f;
+			if (seen[i]) {
+				in.push_back(px[i]);
+			}
 		}
-		if (!all) {
+		if (in.empty()) {
 			continue;
 		}
 		if (out.data == view.run_model_on_this.data) {
@@ -472,20 +477,28 @@ without_followed(struct HandTracking *hgt, int view_idx)
 		}
 		// A finger with some room around it: 3 cm wide.
 		const int wide = std::max(3, (int)(0.03f * view.hgdist.fx / hgt->multiply_px_coord_for_undistort / far));
-		cv::Rect box = cv::boundingRect(px);
+		cv::Rect box = cv::boundingRect(in);
 		box = cv::Rect(box.x - wide, box.y - wide, box.width + 2 * wide, box.height + 2 * wide) & cv::Rect(0, 0, out.cols, out.rows);
 		if (box.empty()) {
 			continue;
 		}
 		const cv::Scalar grey = cv::mean(out(box));
-		const std::vector<cv::Point> palm = {px[0], px[1], px[5], px[9], px[13], px[17]};
-		std::vector<cv::Point> hull;
-		cv::convexHull(palm, hull);
-		cv::fillConvexPoly(out, hull, grey);
-		cv::polylines(out, hull, true, grey, wide);
+		std::vector<cv::Point> palm, hull;
+		for (int i : {0, 1, 5, 9, 13, 17}) {
+			if (seen[i]) {
+				palm.push_back(px[i]);
+			}
+		}
+		if (!palm.empty()) {
+			cv::convexHull(palm, hull);
+			cv::fillConvexPoly(out, hull, grey);
+			cv::polylines(out, hull, true, grey, wide);
+		}
 		for (int finger = 0; finger < 5; finger++) {
 			for (int i = 1; i < 4; i++) {
-				cv::line(out, px[finger * 4 + i], px[finger * 4 + i + 1], grey, wide);
+				if (seen[finger * 4 + i] && seen[finger * 4 + i + 1]) {
+					cv::line(out, px[finger * 4 + i], px[finger * 4 + i + 1], grey, wide);
+				}
 			}
 		}
 	}
@@ -565,6 +578,24 @@ use_detections(struct HandTracking *hgt, hand_detection_run_info (&infos)[2], in
 		if (outcome.refused[hand_idx]) {
 			HG_DEBUG(hgt, "Refused a detection of hand %d: it overlaps the other hand", hand_idx);
 			hgt->frame_note[hand_idx] = "refused-overlap";
+		}
+		if (outcome.assign[hand_idx] && det[0][hand_idx].found && det[1][hand_idx].found) {
+			Eigen::Vector3f d[2];
+			bool ok = true;
+			for (int v = 0; v < 2; v++) {
+				const xrt_vec2 c = det[v][hand_idx].center_px;
+				ok = t_camera_models_unproject_and_flip(&hgt->views[v].hgdist, c.x, c.y, &d[v].x(), &d[v].y(), &d[v].z()) && ok;
+			}
+			// The second camera in the first one's axes.
+			const Eigen::Quaternionf back = map_quat(hgt->left_in_right.orientation).conjugate();
+			const Eigen::Vector3f from = -(back * Eigen::Vector3f(map_vec3(hgt->left_in_right.position)));
+			if (ok && !can_be_one_hand(d[0], back * d[1], from)) {
+				// Two things, one of them the hand at most: the surer first, the other one the next time.
+				const int surer = det[1][hand_idx].hand_detection_confidence > det[0][hand_idx].hand_detection_confidence;
+				const int pick = surer ^ (int)(hgt->split_turn[hand_idx]++ & 1);
+				det[1 - pick][hand_idx].found = false;
+				HG_DEBUG(hgt, "Hand %d: finds in two cameras that aren't one hand, camera %d's taken", hand_idx, pick);
+			}
 		}
 		if (outcome.assign[hand_idx]) {
 			// Note we already initialized the previous-keypoints-input to nonexistent above this.
@@ -1052,6 +1083,7 @@ check_tracks(struct HandTracking *hgt)
 				seen = TrackSeen::Hand;
 			} else {
 				p.valid = false;
+				hgt->mp_outputs[hand][view].other_hand = true; // no gestures from it either
 				hgt->mp_filter[hand][view].reset();
 				// Not this hand's marks: out of this frame's fit too (until 2026-12-04 only MediaPipe's own state was
 				// cleared and the other object's 21 points were still fitted, pulling the hand toward it).
@@ -1409,6 +1441,7 @@ callback_process_unsafe(HandTracking *hgt,
 		std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
 		hgt->follow_on = hgt->follow_next_on;
 		hgt->follow[0] = hgt->follow_next[0], hgt->follow[1] = hgt->follow_next[1];
+		hgt->follow_next[0].let_go = hgt->follow_next[1].let_go = false;
 		for (int v = 0; v < 2 && hgt->small_turn_new; v++) {
 			const xrt_quat &q = hgt->small_turn_next[v];
 			hgt->views[v].fine_small_turn = Eigen::Quaternionf(q.w, q.x, q.y, q.z);
@@ -1416,7 +1449,7 @@ callback_process_unsafe(HandTracking *hgt,
 		hgt->small_turn_new = false;
 	}
 	for (int h = 0; h < 2; h++) {
-		if (hgt->followed(h)) {
+		if (hgt->followed(h) || hgt->follow[h].let_go) {
 			hgt->this_frame_hand_detected[h] = hgt->last_frame_hand_detected[h] = false;
 			hgt->views[0].regions_of_interest_this_frame[h].found = false;
 			hgt->views[1].regions_of_interest_this_frame[h].found = false;
@@ -1443,7 +1476,11 @@ callback_process_unsafe(HandTracking *hgt,
 			for (int v = 0; v < 2; v++) {
 				hand_region_of_interest &roi = hgt->views[v].regions_of_interest_this_frame[h];
 				roi.provenance = ROIProvenance::POSE_PREDICTION;
-				roi.found = outside[v] < hgt->tuneable_values.max_num_outside_view;
+				/*
+				 * Any part of it in the picture counts. With max_num_outside_view's 5 joints a hand half out of a top
+				 * picture was neither painted over nor told apart, and found again as the missing one.
+				 */
+				roi.found = outside[v] < 19;
 			}
 		}
 		dispatch_and_process_hand_detections(hgt);
@@ -1483,6 +1520,7 @@ callback_process_unsafe(HandTracking *hgt,
 	}
 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 		hgt->mp_outputs[hand_idx][0].valid = hgt->mp_outputs[hand_idx][1].valid = false;
+		hgt->mp_outputs[hand_idx][0].other_hand = hgt->mp_outputs[hand_idx][1].other_hand = false;
 		hgt->mp_outputs[hand_idx][0].pinch = hgt->mp_outputs[hand_idx][1].pinch = -1.0f;
 		// Only this frame's scores count (a view with no region keeps 0).
 		hgt->keypoint_outputs[hand_idx].views[0].hand_score = hgt->keypoint_outputs[hand_idx].views[1].hand_score = 0;
@@ -2490,7 +2528,10 @@ t_hand_tracking_sync_mercury_set_follow(struct t_hand_tracking_sync *ht_sync, co
 	auto *hgt = reinterpret_cast<xrt::tracking::hand::mercury::HandTracking *>(ht_sync);
 	std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
 	hgt->follow_next_on = follow != nullptr;
-	for (int h = 0; h < 2 && follow != nullptr; h++) {
-		hgt->follow_next[h] = follow[h];
+	for (int h = 0; h < 2; h++) {
+		// Still to be done if no frame has started since.
+		const bool let_go = hgt->follow_next[h].let_go;
+		hgt->follow_next[h] = follow != nullptr ? follow[h] : t_hand_follow{};
+		hgt->follow_next[h].let_go = hgt->follow_next[h].let_go || let_go;
 	}
 }

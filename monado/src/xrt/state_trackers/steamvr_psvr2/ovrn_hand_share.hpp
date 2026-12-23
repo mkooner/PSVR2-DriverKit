@@ -35,7 +35,7 @@ struct Hand
 	int64_t stored_ns = 0; //!< when the driver stored them (monotonic)
 	float pos[kJoints][3] = {};
 	float ray_pos[3] = {}; //!< the dashboard laser
-	float ray_dir[3] = {};
+	float ray_dir[3] = {}; //!< all 0: none
 	uint32_t ray_held = 0;   //!< it's held still for a click
 	uint32_t click_down = 0; //!< the dashboard's click
 	uint32_t pinch_down = 0; //!< the pinch (the trigger)

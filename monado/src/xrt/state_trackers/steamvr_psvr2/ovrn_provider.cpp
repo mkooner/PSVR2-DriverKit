@@ -19,6 +19,8 @@
 #include "ovrn_log.hpp"
 #include "ovrn_mode_order.hpp"
 #include "ovrn_settings.hpp"
+#include "ovrn_room.hpp"
+#include "math/m_api.h"
 #include "ovrn_theater_screen.hpp"
 
 #include "util/u_git_tag.h"
@@ -851,6 +853,10 @@ private:
 		const bool bounds = vr::VRSettings()->GetBool(vr::k_pch_Camera_Section,
 		                                              vr::k_pch_Camera_EnableCameraForCollisionBounds_Bool, &err);
 		m_cameraViews.bounds = err != vr::VRSettingsError_None || bounds;
+		err = vr::VRSettingsError_None;
+		const float fade = vr::VRSettings()->GetFloat(vr::k_pch_CollisionBounds_Section,
+		                                              vr::k_pch_CollisionBounds_FadeDistance_Float, &err);
+		m_wallsFade = err == vr::VRSettingsError_None && fade >= 0.0f ? fade : 0.7f;
 	}
 
 	//! After SteamVR's events (RunFrame thread): who has the cameras, SteamVR or hand tracking.
@@ -864,7 +870,28 @@ private:
 		if (!m_wallsKnown || version != m_wallsVersion) {
 			m_wallsKnown = true;
 			m_wallsVersion = version;
-			m_cameraViews.walls = playspace_has_walls(m_backend->chaperoneJson());
+			// Empty: SteamVR uses a playspace of its own, which may have walls anywhere.
+			m_walls = ovrd_room_read_walls(m_backend->chaperoneJson());
+		}
+		m_cameraViews.walls = !m_walls.known;
+		if (m_walls.known && !m_walls.ends.empty() && m_cameraViews.bounds) {
+			const auto near = [&](const vr::DriverPose_t &p) {
+				const double *v = p.vecPosition, *w = p.vecWorldFromDriverTranslation;
+				const vr::HmdQuaternion_t &q = p.qWorldFromDriverRotation;
+				const struct xrt_quat turn = {(float)q.x, (float)q.y, (float)q.z, (float)q.w};
+				const struct xrt_vec3 at = {(float)v[0], (float)v[1], (float)v[2]};
+				struct xrt_vec3 room;
+				math_quat_rotate_vec3(&turn, &at, &room);
+				room = {room.x + (float)w[0], room.y + (float)w[1], room.z + (float)w[2]};
+				return p.poseIsValid && ovrd_room_at_walls(m_walls, room, m_wallsFade + CameraShown::kWallAhead);
+			};
+			m_cameraViews.walls = near(m_hmd->GetPose());
+			for (auto &c : m_controllers) {
+				m_cameraViews.walls = m_cameraViews.walls || near(c->GetPose());
+			}
+			for (auto &h : m_hands) {
+				m_cameraViews.walls = m_cameraViews.walls || near(h->GetPose());
+			}
 		}
 		m_hmd->shareCameras(m_cameraViews, now);
 	}
@@ -872,6 +899,8 @@ private:
 	CameraShown::In m_cameraViews;
 	bool m_wallsKnown = false;
 	uint64_t m_wallsVersion = 0;
+	ovrd_room_walls m_walls;
+	float m_wallsFade = 0.7f; //!< (m) SteamVR's own default
 
 	int64_t m_constructNextNs = 0;
 	std::string m_constructLogged;

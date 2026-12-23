@@ -319,6 +319,7 @@ public:
 	struct mp_view_output
 	{
 		bool valid = false;
+		bool other_hand = false; //!< the landmarks aren't on this hand (check_tracks)
 		float presence = 0;
 		float handedness = 0; //!< the model's "right hand" score for the crop as seen (the right hand is mirrored)
 		float landmarks[63] = {}; //!< 21 x (x, y, z) in crop pixels (z: relative depth, model units)
@@ -422,6 +423,8 @@ public:
 	std::atomic<uint32_t> mp_rejected_views[2] = {};
 
 	int detection_counter = 0;
+	//! Finds in the two cameras that can't be one hand: which one is tried, in turn.
+	unsigned split_turn[2] = {0, 0};
 
 	/// Regularly updated from `hand_size_refinement`.
 	float target_hand_size = STANDARD_HAND_SIZE;

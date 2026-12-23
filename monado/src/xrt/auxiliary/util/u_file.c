@@ -109,7 +109,7 @@ u_file_get_config_dir(char *out_path, size_t out_path_size)
 {
 	const char *xdg_home = getenv("XDG_CONFIG_HOME");
 	const char *home = getenv("HOME");
-	if (xdg_home != NULL) {
+	if (xdg_home != NULL && xdg_home[0] != '\0') { // empty is the same as not set (XDG base directory specification)
 		return snprintf(out_path, out_path_size, "%s/monado", xdg_home);
 	}
 	if (home != NULL) {

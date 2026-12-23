@@ -326,3 +326,31 @@ TEST_CASE("dash click: which hand has the laser")
 	h.set(0xffffffffu);
 	CHECK(h.of(4) == Laser::Unknown);
 }
+
+TEST_CASE("dash click: a pinch held through a short loss of the hand isn't a second click, as the driver calls it")
+{
+	// ovrn_hand.hpp: lost() alone in every frame without the hand; until 2026-12-22 update(false) came after it in the same frame
+	// and made the pinch a new one when the hand was back.
+	const auto clicks = [](int64_t lost_ms, bool held) {
+		Hand h;
+		h.go(true, 300);
+		for (const int64_t end = h.t + lost_ms * ms; h.t < end; h.t += 1000000000LL / h.hz) {
+			h.c.lost(h.t);
+			h.f.push_back({h.t / ms, Click::Out{}});
+		}
+		h.go(held, 300);
+		h.go(false, 200);
+		return h.count(&Click::Out::down);
+	};
+	CHECK(clicks(100, true) == 1);
+	CHECK(clicks(400, true) == 1);
+	CHECK(clicks(700, true) == 2); // long gone: a new one
+	CHECK(clicks(100, false) == 1);
+	Hand h; // opened while it was away, then pinched again
+	h.go(true, 200);
+	h.c.lost(h.t);
+	h.go(false, 100);
+	h.go(true, 200);
+	h.go(false, 200);
+	CHECK(h.count(&Click::Out::down) == 2);
+}
