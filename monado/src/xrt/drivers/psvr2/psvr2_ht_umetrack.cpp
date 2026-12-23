@@ -70,6 +70,8 @@ enum Stage {
 
 //! Minimum visible seed landmarks for a view to be eligible (UmeTrack's min_required_vis_landmarks).
 constexpr int k_min_vis = 19;
+//! And when no view has that many: between two cameras' pictures each has a part of the hand.
+constexpr int k_part_vis = 10;
 //! Pictures of a hand in two cameras that its size is learned from (the median).
 constexpr int k_scale_samples = 90;
 //! Hard cap on views per hand (UmeTrack's MAX_VIEW_NUM; multi-view fusion asserts exactly 2).
@@ -570,7 +572,7 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
 		 * In index order: the first is the reference of the memory.
 		 */
 		const bool is_right = hands[h].is_right;
-		int sees[4] = {-1, -1, -1, -1}, n_sees = 0;
+		int sees[4] = {-1, -1, -1, -1}, n_sees = 0, points[4] = {0};
 		for (int v = 0; v < n_views; v++) {
 			Camera vc = view_camera(views[v]);
 			int vis = 0;
@@ -582,8 +584,27 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
 					vis++;
 				}
 			}
+			points[v] = vis;
 			if (vis >= k_min_vis) {
 				sees[n_sees++] = v;
+			}
+		}
+		if (n_sees == 0) {
+			// The two with the most of it, in index order.
+			int best = -1, next = -1;
+			for (int v = 0; v < n_views; v++) {
+				if (points[v] >= k_part_vis && (best < 0 || points[v] > points[best])) {
+					next = best;
+					best = v;
+				} else if (points[v] >= k_part_vis && (next < 0 || points[v] > points[next])) {
+					next = v;
+				}
+			}
+			if (best >= 0) {
+				sees[n_sees++] = next >= 0 && next < best ? next : best;
+			}
+			if (next >= 0) {
+				sees[n_sees++] = next < best ? best : next;
 			}
 		}
 		int eligible[k_max_view] = {sees[0], n_sees > 1 ? sees[1] : -1};
