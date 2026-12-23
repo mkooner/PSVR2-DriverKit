@@ -21,9 +21,10 @@
 #include "ovrn_gesture_rules.hpp"
 #include "ovrn_gesture_rules_default.hpp"
 #include "ovrn_dash_fist.hpp"
-#include "ovrn_contact_pinch.hpp"
 #include "ovrn_finger_pinch.hpp"
 #include "ovrn_hand_aim.hpp"
+#include "ovrn_led_pinch.hpp"
+#include "ovrn_pinch_net_weights.hpp"
 #include "ovrn_touch_pinch.hpp"
 
 #include "math/m_api.h"
@@ -117,7 +118,7 @@ public:
 		m_machine.reset("hand not tracked");
 		m_fingers.reset();
 		m_touch.reset();
-		m_contact.reset();
+		m_ledPinch.reset();
 		if (gone) {
 			m_aim.reset();
 		}
@@ -209,6 +210,11 @@ public:
 			s.tip_fit[f] = g.tip_fit[f];
 		}
 		s.fit_palm_m = g.fit_palm_m;
+		s.fit_features_valid = g.fit_features_valid;
+		s.bridged = g.bridged;
+		for (int f = 0; f < 22; f++) {
+			s.fit_features[f] = g.fit_features[f];
+		}
 
 		const float fit = s.tips_valid && s.tips_fit_valid ? s.tip_fit[0] : NAN;
 		if (m_led) {
@@ -223,15 +229,21 @@ public:
 		s.rule_pinch_decides =
 		    m_rules.decides(Output::Pinch) && ((s.valid && s.features_valid) || s.rule_pinch);
 		updateFingers(s, now_ns);
-		const bool followed = m_led && s.tips_valid && s.tips_fit_valid && s.tips_fit_led;
-		if (!followed) {
-			m_contact.reset();
-		}
-		if (m_led && s.rule_pinch_decides && s.valid && s.features_valid) {
-			followed ? updateContact(s) : updateTouch(s, fit);
+		const bool followed = m_led && m_ledPinch.takes(s), waits = m_led && m_ledPinch.waits(s, now_ns);
+		if (waits) {
+			// as it was
+		} else if (followed) {
+			updateLed(s);
+		} else {
+			m_ledPinch.reset();
+			if (m_led && s.rule_pinch_decides && s.valid && s.features_valid) {
+				updateTouch(s, fit);
+			}
 		}
 		s.rule_block_pinch = s.rule_block_pinch || (!followed && m_fingers.claimsThumb() && !m_machine.state().pinch);
-		m_machine.update(s, now_ns);
+		if (!waits) {
+			m_machine.update(s, now_ns);
+		}
 
 		const gest::State &st = m_machine.state();
 		Outputs out;
@@ -287,28 +299,15 @@ private:
 		m_fingers.update(in, now_ns);
 	}
 
-	//! The pinch while UmeTrack follows the hand, as ovrn_hand.hpp's updateContactPinch; the index finger's only, as here before.
+	//! The pinch while UmeTrack follows the hand, as ovrn_hand.hpp's updateLedPinch; the index finger's only, as here before.
 	void
-	updateContact(gest::Sample &s)
+	updateLed(gest::Sample &s)
 	{
-		namespace geo = gest::rules::geo;
-		gest::ContactPinch::Input in;
-		in.timestamp_ns = s.timestamp_ns;
-		in.reach = in.straightest = 0.0f;
-		for (int f = 0; f < gest::ContactPinch::kTips; f++) {
-			const float reach = m_rules.smoothed()[geo::F_INDEX_REACH + f];
-			in.fit[f] = s.tip_fit[f];
-			in.reach += reach / 4.0f;
-			in.straightest = std::fmax(in.straightest, reach);
-		}
-		in.rules = s.rule_pinch;
-		in.index_only = true;
-		in.grip = m_machine.state().fist;
-		in.confidence = s.confidence;
-		s.rule_pinch = m_contact.update(in);
-		if (s.rule_pinch) {
-			s.rule_fist = false; // a pinch bends the finger the fist goes by
-		}
+		gest::LedPinch::Hand hand;
+		hand.reach = &m_rules.smoothed()[gest::rules::geo::F_INDEX_REACH];
+		hand.index_only = true;
+		hand.grip = m_machine.state().fist;
+		m_ledPinch.update(s, hand);
 	}
 
 	//! The pinch led by the 3D hand, as ovrn_hand.hpp's updateTouchPinch.
@@ -343,7 +342,7 @@ private:
 	gest::Machine m_machine;
 	gest::fingers::Detector m_fingers;
 	gest::TouchPinch m_touch;
-	gest::ContactPinch m_contact;
+	gest::LedPinch m_ledPinch{gest::kPinchNetFull, gest::kPinchNetBridge};
 	dash::Fist m_fist;
 	aim::Aim m_aim;
 	float m_pinchOn;

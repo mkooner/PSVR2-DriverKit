@@ -1,5 +1,7 @@
+// Copyright (c) Meta Platforms, Inc. and affiliates.
 // Copyright 2026, Mehrab Kooner
-// SPDX-License-Identifier: BSL-1.0
+// SPDX-License-Identifier: CC-BY-NC-4.0
+// Ported from UmeTrack (https://github.com/facebookresearch/UmeTrack), changed: for non-commercial use, see models/umetrack/NOTICE.
 /*!
  * @file
  * @brief  UmeTrack backend core geometry — pure math, no Monado/ONNX dependency.

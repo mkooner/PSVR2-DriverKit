@@ -313,6 +313,8 @@ struct psvr2_hmd
 
 	//! PSVR2_RECORD_CAMERA: continuous recording of the camera transfers, or NULL.
 	struct psvr2_camera_recorder *camera_recorder;
+	bool camera_recorder_hands; //!< only while the headset is worn and hands are tracked
+	int64_t camera_noted_ns;    //!< USB thread: the time of the last recorded picture (0: none)
 	//! PSVR2_RECORD_SLAM_RAW: every raw SLAM transfer, or NULL.
 	struct psvr2_camera_recorder *slam_recorder;
 	//! PSVR2_RECORD_RELOC: every RelocPre (interface 9) transfer, or NULL.

@@ -47,6 +47,8 @@ struct World
 	float bend = 0.1f;             // every finger joint's angle (rad)
 	float fit = 0.0f;              // the 3D hand's thumb to index tip over the palm width (0: none)
 	bool led = false;              // that hand is UmeTrack's
+	const struct Reading *real = nullptr; // these measurements instead
+	bool bridged = false;                 // of them only the 3D hand's
 	float middle = 1.3f;           // MediaPipe's thumb to middle tip
 	int category = 0;
 	int destroyed = 0;
@@ -66,6 +68,22 @@ device(enum xrt_device_type type)
 	d->update_inputs = u_device_noop_update_inputs;
 	return d;
 }
+
+//! Two readings of a right hand out of a real recording: thumb on the index finger, and open.
+struct Reading
+{
+	float distance[4], reach[4], fit[4], features[22], fit_features[22];
+};
+const Reading kPinching = {{0.384f, 0.856f, 1.119f, 1.267f},
+    {1.290f, 1.292f, 1.166f, 1.289f},
+    {0.114f, 0.285f, 0.444f, 0.893f},
+    {131.535f, 155.451f, 132.891f, 154.328f, 149.050f, 166.528f, 164.719f, 149.010f, 1.290f, 1.292f, 1.166f, 1.289f, 0.384f, 0.856f, 1.119f, 1.267f, 170.849f, 1.515f, 0.522f, 1.477f, 0.323f, 0.097f},
+    {147.305f, 173.360f, 149.695f, 178.620f, 142.782f, 164.811f, 146.730f, 166.416f, 1.409f, 1.444f, 1.474f, 1.595f, 0.114f, 0.285f, 0.444f, 0.893f, 150.171f, 1.339f, 0.404f, 1.334f, 0.017f, -0.112f}};
+const Reading kOpen = {{0.809f, 0.950f, 1.130f, 1.115f},
+    {1.406f, 1.299f, 1.155f, 1.252f},
+    {1.234f, 0.413f, 0.930f, 1.567f},
+    {141.253f, 160.505f, 122.729f, 165.430f, 143.838f, 166.373f, 158.309f, 149.705f, 1.406f, 1.299f, 1.155f, 1.252f, 0.809f, 0.950f, 1.130f, 1.115f, 169.795f, 0.739f, 0.662f, 0.532f, 0.257f, -0.444f},
+    {149.828f, 171.482f, 162.684f, 175.770f, 148.325f, 168.604f, 157.142f, 171.348f, 1.734f, 1.603f, 1.791f, 1.818f, 1.234f, 0.413f, 0.930f, 1.567f, 152.351f, 1.408f, 1.192f, 0.840f, -0.491f, -1.018f}};
 
 xrt_result_t
 head_pose(struct xrt_device *, enum xrt_input_name, int64_t, struct xrt_space_relation *out)
@@ -141,6 +159,20 @@ gestures(struct xrt_device *, int hand, struct t_hand_gestures *g)
 		g->tip_distance[f] = f == 0 ? w.thumb_index : f == 1 ? w.middle : 1.5f;
 		g->tip_reach[f] = w.reach;
 		g->tip_fit[f] = f == 0 ? w.fit : w.fit > 0.0f && f == 1 ? w.middle : 1.5f;
+	}
+	if (w.real != nullptr) {
+		g->tips_fit_valid = g->tips_fit_led = g->fit_features_valid = true;
+		g->bridged = w.bridged;
+		g->tips_valid = g->joint_features_valid = !w.bridged;
+		for (int f = 0; f < 4; f++) {
+			g->tip_distance[f] = w.bridged ? 0.0f : w.real->distance[f];
+			g->tip_reach[f] = w.bridged ? 0.0f : w.real->reach[f];
+			g->tip_fit[f] = w.real->fit[f];
+		}
+		for (int f = 0; f < 22; f++) {
+			g->joint_features[f] = w.bridged ? 0.0f : w.real->features[f];
+			g->fit_features[f] = w.real->fit_features[f];
+		}
 	}
 	return true;
 }
@@ -453,10 +485,39 @@ TEST_CASE("hand_interaction_umetracks_hand_leads_the_pinch_with_its_own_limit")
 	r.run(150);
 	CHECK_FALSE(r.pinch(0));
 	CHECK_FALSE(r.pinch(1));
-	// The thumb on the middle finger, the index tip close by.
+	// The thumb on the middle finger, the index tip close by (it reads over 0.66 then).
 	w.middle = 0.2f;
 	w.thumb_index = 0.48f;
-	w.fit = 0.45f;
+	w.fit = 0.7f;
+	r.run(300);
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.pinch(1));
+	// The index at the thumb too: a pinch, though the middle finger is nearer.
+	w.fit = 0.4f;
+	r.run(300);
+	CHECK(r.pinch(0));
+	CHECK(r.pinch(1));
+}
+
+TEST_CASE("hand_interaction_the_trained_pinch_on_real_readings")
+{
+	Rig r;
+	w.led = true;
+	w.real = &kOpen;
+	r.run(300);
+	CHECK_FALSE(r.pinch(0));
+	CHECK_FALSE(r.pinch(1));
+	w.real = &kPinching;
+	r.run(200);
+	CHECK(r.pinch(0));
+	CHECK(r.pinch(1));
+	// MediaPipe loses the hand for a moment: the 3D hand holds the pinch.
+	w.bridged = true;
+	r.run(300);
+	CHECK(r.pinch(0));
+	CHECK(r.pinch(1));
+	w.bridged = false;
+	w.real = &kOpen;
 	r.run(300);
 	CHECK_FALSE(r.pinch(0));
 	CHECK_FALSE(r.pinch(1));

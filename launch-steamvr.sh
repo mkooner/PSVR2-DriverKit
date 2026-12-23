@@ -486,6 +486,21 @@ if [ "${RECORD_CAMERA:-0}" = 1 ]; then
 	export PSVR2_RECORD_CAMERA_HZ="${RECORD_CAMERA_HZ:-30}"
 	echo "  RECORD_CAMERA=1: camera transfers to $PSVR2_RECORD_CAMERA at up to ${PSVR2_RECORD_CAMERA_HZ}/s"
 fi
+# RECORD_HANDS=1 (with HAND_TRACKING=1): record every picture of all four cameras with its time and where the head was, and what
+# hand tracking made of it, to try hand tracking changes on later. From when the headset is on and hands are tracked (controllers
+# off), for RECORD_HANDS_SECONDS (150). About 6 GB a minute, in logs/. The pictures show the room: they stay on this PC.
+if [ "${RECORD_HANDS:-0}" = 1 ]; then
+	hands_s="${RECORD_HANDS_SECONDS:-150}"
+	hands_need=$((hands_s / 10 + 5)) # GB, with some to spare
+	hands_free=$(df -BG --output=avail "$LOGDIR" | tail -1 | tr -dc 0-9)
+	if [ "${hands_free:-0}" -lt "$hands_need" ]; then
+		echo "RECORD_HANDS=1 needs $hands_need GB in $LOGDIR for $hands_s s, there are ${hands_free:-0}: nothing started (RECORD_HANDS_SECONDS=60 needs 11)"
+		exit 1
+	fi
+	export PSVR2_RECORD_CAMERA="$LOGDIR/hands-$STAMP.pv2c" PSVR2_RECORD_CAMERA_HZ=0 PSVR2_RECORD_CAMERA_SECONDS="$hands_s"
+	export PSVR2_RECORD_HT_FRAMES="$LOGDIR/hands-$STAMP.frames.csv"
+	echo "  RECORD_HANDS=1: all four cameras for $hands_s s from when the headset is on and hands are tracked, to $PSVR2_RECORD_CAMERA"
+fi
 # RECORD_IMAGES=1: save a pair of bottom camera images every 2 s (to judge a room relocalizer, ~1 MB each).
 if [ "${RECORD_IMAGES:-0}" = 1 ]; then
 	export PSVR2_RECORD_IMAGES="$LOGDIR/images-$STAMP"
@@ -714,7 +729,7 @@ esac
 # the kept file: with any of them on, SteamVR is started directly as before, with this environment. STEAMVR_DIRECT=1
 # starts directly too.
 direct_reasons=""
-for v in RECORD_SLAM RECORD_RELOC RECORD_CAMERA RECORD_IMAGES RECORD_DATASET TRACKING POSELOG JITTER_CHECK GESTURE_DEBUG ROOM_SETUP STEAMVR_DIRECT; do
+for v in RECORD_SLAM RECORD_RELOC RECORD_CAMERA RECORD_HANDS RECORD_IMAGES RECORD_DATASET TRACKING POSELOG JITTER_CHECK GESTURE_DEBUG ROOM_SETUP STEAMVR_DIRECT; do
 	[ "${!v:-0}" = 1 ] && direct_reasons="$direct_reasons $v=1"
 done
 [ "$LOG_LEVEL" != info ] && direct_reasons="$direct_reasons LOG_LEVEL=$LOG_LEVEL"

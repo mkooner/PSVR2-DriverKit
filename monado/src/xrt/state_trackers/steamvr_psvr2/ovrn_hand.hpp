@@ -28,7 +28,8 @@
 
 #include "ovrn_device.hpp"
 #include "ovrn_hand_gestures.hpp"
-#include "ovrn_contact_pinch.hpp"
+#include "ovrn_led_pinch.hpp"
+#include "ovrn_pinch_net_weights.hpp"
 #include "ovrn_finger_pinch.hpp"
 #include "ovrn_touch_pinch.hpp"
 #include "ovrn_gesture_state.hpp"
@@ -118,7 +119,7 @@ public:
 			shareHand(nullptr, now_ns);
 			m_aim.reset();
 			m_fingers.reset();
-			m_contact.reset();
+			m_ledPinch.reset();
 			m_dash.lost(now_ns);
 			m_touchPinch.reset();
 			sendDash({});
@@ -129,6 +130,7 @@ public:
 			// Nothing held any more, but not to the dashboard's click: it remembers a pinch held through a short loss.
 			setOutputs(skel::Gestures{}, false, false, false);
 			setHandGestures(nullptr);
+			pressLog(nullptr, now_ns);
 			sendSystem(); // the headset button still works
 
 			return;
@@ -215,11 +217,13 @@ public:
 			    !sample.rule_pinch_decides && !sample.pinch_image_valid && sample.custom_valid ? 1 : 0;
 			// The middle, ring and little finger pinches; while one has the thumb, the index finger's doesn't begin.
 			updateFingers(j, sample, now_ns);
-			const bool led = sample.tips_valid && sample.tips_fit_valid && sample.tips_fit_led;
-			if (led) {
-				updateContactPinch(sample);
+			const bool led = m_ledPinch.takes(sample), waits = m_ledPinch.waits(sample, now_ns);
+			if (waits) {
+				m_pressWaits++;
+			} else if (led) {
+				updateLedPinch(sample);
 			} else {
-				m_contact.reset();
+				m_ledPinch.reset();
 				updateTouchPinch(sample);
 			}
 			/*
@@ -230,7 +234,9 @@ public:
 			 */
 			sample.rule_block_pinch = sample.rule_block_pinch ||
 			                          (!led && thumbClaimed() && !m_mp.state().pinch);
-			logGestureEvents(m_mp.update(sample, now_ns), now_ns, &sample);
+			if (!waits) {
+				logGestureEvents(m_mp.update(sample, now_ns), now_ns, &sample);
+			}
 			diagRules(sample);
 			updateFormulaGestures(j, now_ns, sample);
 			m_stat.mp_frames++;
@@ -279,7 +285,7 @@ public:
 			for (int i = 0; i < gest::fingers::kFingers; i++) {
 				out.finger_pinch[1 + i] = m_fingers.state(i).value;
 			}
-			if (const int f = st.pinch ? m_contact.finger() : -1; f > 0) {
+			if (const int f = st.pinch ? m_ledPinch.finger() : -1; f > 0) {
 				out.finger_pinch[f] = 1.0f;
 			}
 			setOutputs(out, st.pinch, st.fist);
@@ -287,6 +293,7 @@ public:
 		} else {
 			setGestures(out);
 		}
+		pressLog(&j.joint[0], now_ns);
 		shareHand(&j, now_ns); // last: with this frame's laser and clicks
 	}
 
@@ -621,15 +628,16 @@ private:
 					}
 				}
 				m_fingers.takeCounts();
-				if (const uint32_t *p = m_contactPresses; p[0] + p[1] + p[2] + p[3] > 0) {
-					log("ovrn: %s hand pinches with UmeTrack's 3D hand (10 s): index %u, middle %u, ring %u, little %u; MediaPipe "
-					    "saw %u of them when they began\n",
-					    m_hand == Hand::Left ? "left" : "right", p[0], p[1], p[2], p[3], m_contactRules);
+				if (const uint32_t *p = m_ledPresses; p[0] + p[1] + p[2] + p[3] + m_bridged > 0) {
+					log("ovrn: %s hand pinches by the trained network and the rules (10 s): index %u, middle %u, ring %u, little "
+					    "%u; the rules' own pinch was on for %u of them when they began, %u began on the 3D hand alone; %u "
+					    "readings bridged with the 3D hand\n",
+					    m_hand == Hand::Left ? "left" : "right", p[0], p[1], p[2], p[3], m_ledRules, m_ledBridged, m_bridged);
 				}
-				for (uint32_t &c : m_contactPresses) {
+				for (uint32_t &c : m_ledPresses) {
 					c = 0;
 				}
-				m_contactRules = 0;
+				m_ledRules = m_ledBridged = m_bridged = 0;
 				const uint32_t pn = m_stat.pinch_formula + m_stat.pinch_image + m_stat.pinch_mapping;
 				log("ovrn: %s hand pinch source (10 s): formula %.0f%%, image detector %.0f%%, gesture mapping "
 				    "%.0f%% of %u frames\n",
@@ -641,6 +649,47 @@ private:
 		m_stat = GestureStats{};
 		m_stat.since_ns = now_ns;
 		m_stat.system_was = system_was;
+	}
+
+	/*!
+	 * Every press of the trigger, when it ends (RunFrame thread): how long, which finger, and how far the palm moved and turned from 0.1 s
+	 * before it began until then. Games point from the palm (/pose/raw), which a pinch can swing off what was aimed at.
+	 */
+	void
+	pressLog(const Pose *palm, int64_t now_ns)
+	{
+		if (palm != nullptr) {
+			m_palms[m_palmN++ % kPalms] = {now_ns, *palm};
+		}
+		if (m_triggerOn == (m_pressNs != 0)) {
+			return;
+		}
+		if (m_triggerOn) {
+			m_pressNs = now_ns;
+			m_pressWaits = 0;
+			m_pressFinger = m_ledPinch.finger();
+			m_pressTurn = m_pressMove = -1.0;
+			const PalmAt *before = nullptr; // the newest at least 0.1 s old
+			for (const PalmAt &p : m_palms) {
+				if (p.ns != 0 && now_ns - p.ns >= 100'000'000 && now_ns - p.ns < 300'000'000 && (before == nullptr || p.ns > before->ns)) {
+					before = &p;
+				}
+			}
+			if (before != nullptr && palm != nullptr) {
+				const Pose &a = before->pose, &b = *palm;
+				const double d = a.orientation.w * b.orientation.w + a.orientation.x * b.orientation.x + a.orientation.y * b.orientation.y +
+				                 a.orientation.z * b.orientation.z;
+				m_pressTurn = 2.0 * std::acos(std::min(1.0, std::fabs(d))) * 180.0 / M_PI;
+				m_pressMove = 1000.0 * std::hypot(a.position.x - b.position.x, a.position.y - b.position.y, a.position.z - b.position.z);
+			}
+			return;
+		}
+		static const char *const names[] = {"index", "middle", "ring", "little"};
+		log("ovrn: %s trigger: pressed for %.0f ms (%s finger), %s; the palm moved %.0f mm and turned %.1f deg while it closed; kept through %d moments without a reading\n",
+		    m_hand == Hand::Left ? "left" : "right", (now_ns - m_pressNs) / 1e6,
+		    m_pressFinger >= 0 && m_pressFinger < 4 ? names[m_pressFinger] : "no",
+		    m_dashboard != dash::Dashboard::Closed ? "dashboard" : "game", m_pressMove, m_pressTurn, m_pressWaits);
+		m_pressNs = 0;
 	}
 
 	//! The joint-based gestures: clicks from the values with their hysteresis.
@@ -779,6 +828,18 @@ private:
 	vr::VRInputComponentHandle_t m_dashLock = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t m_dashSwitch = vr::k_ulInvalidInputComponentHandle;
 	dash::Click m_dash; //!< SteamVR's dashboard's own click (RunFrame thread)
+	// pressLog
+	struct PalmAt
+	{
+		int64_t ns = 0;
+		Pose pose = {};
+	};
+	static constexpr uint32_t kPalms = 48;
+	PalmAt m_palms[kPalms];
+	uint32_t m_palmN = 0;
+	int64_t m_pressNs = 0;
+	int m_pressFinger = -1, m_pressWaits = 0;
+	double m_pressTurn = -1.0, m_pressMove = -1.0;
 
 	// ---------------------------------------------------------------- formula gestures (ovrn_microgestures.hpp)
 	gest::micro::Params m_microParams = gest::micro::Params::fromMap(m_hand == Hand::Left ? 0 : 1,
@@ -794,40 +855,30 @@ private:
 	const bool m_fingerDebug = envFlag("OVRN_PINCH_DEBUG");
 	//! With the dashboard open the hand fitted in 3D leads the index pinch (ovrn_touch_pinch.hpp); OVRN_PINCH_3D=0: not.
 	const bool m_touchOn = envOn("OVRN_PINCH_3D");
-	gest::ContactPinch m_contact;
-	uint32_t m_contactPresses[gest::ContactPinch::kTips] = {}, m_contactRules = 0; //!< for the log
+	gest::LedPinch m_ledPinch{gest::kPinchNetFull, gest::kPinchNetBridge};
+	//! For the log: presses by finger, how many with the rules' pinch, and in moments only the 3D hand showed; such moments.
+	uint32_t m_ledPresses[gest::ContactPinch::kTips] = {}, m_ledRules = 0, m_ledBridged = 0, m_bridged = 0;
+	int64_t m_bridgedNs = 0;
 	gest::TouchPinch m_touchPinch =
 	    gest::TouchPinch(m_hand == Hand::Left ? gest::TouchPinch::kOnLeft : gest::TouchPinch::kOnRight);
 
-	//! The pinch while UmeTrack follows the hand (ovrn_contact_pinch.hpp): any finger's in games, the index's in the dashboard.
+	//! The pinch and fist while UmeTrack follows the hand (ovrn_led_pinch.hpp): any finger's in games, the index's in the dashboard.
 	void
-	updateContactPinch(gest::Sample &sample)
+	updateLedPinch(gest::Sample &sample)
 	{
-		if (!sample.rule_pinch_decides || !sample.valid || !sample.features_valid) {
-			return;
-		}
-		namespace r = gest::rules;
-		gest::ContactPinch::Input in;
-		in.timestamp_ns = sample.timestamp_ns;
-		in.reach = in.straightest = 0.0f;
-		for (int f = 0; f < gest::ContactPinch::kTips; f++) {
-			const float reach = m_rules.smoothed()[r::geo::F_INDEX_REACH + f];
-			in.fit[f] = sample.tip_fit[f];
-			in.reach += reach / 4.0f;
-			in.straightest = std::fmax(in.straightest, reach);
-		}
-		in.rules = sample.rule_pinch;
-		in.index_only = m_dashboard != dash::Dashboard::Closed;
-		in.grip = !in.index_only && m_mp.state().fist;
-		in.confidence = sample.confidence;
-		const bool was = m_contact.finger() >= 0;
-		sample.rule_pinch = m_contact.update(in);
-		if (sample.rule_pinch) {
-			sample.rule_fist = false; // a pinch bends the finger the left hand's fist goes by
-		}
-		if (const int f = m_contact.finger(); f >= 0 && !was) {
-			m_contactPresses[f]++;
-			m_contactRules += in.rules ? 1 : 0;
+		gest::LedPinch::Hand hand;
+		hand.reach = &m_rules.smoothed()[gest::rules::geo::F_INDEX_REACH];
+		hand.index_only = m_dashboard != dash::Dashboard::Closed;
+		hand.grip = !hand.index_only && m_mp.state().fist;
+		hand.net_fist = !hand.index_only;
+		const bool was = m_ledPinch.finger() >= 0, rules = sample.rule_pinch;
+		m_ledPinch.update(sample, hand);
+		m_bridged += sample.bridged && sample.timestamp_ns != m_bridgedNs ? 1 : 0;
+		m_bridgedNs = sample.bridged ? sample.timestamp_ns : m_bridgedNs;
+		if (const int f = m_ledPinch.finger(); f >= 0 && !was) {
+			m_ledPresses[f]++;
+			m_ledRules += rules ? 1 : 0;
+			m_ledBridged += sample.bridged ? 1 : 0;
 		}
 	}
 

@@ -185,12 +185,14 @@ DEBUG_GET_ONCE_OPTION(psvr2_record_reloc, "PSVR2_RECORD_RELOC", NULL)
 //! Optical hand tracking from the bottom camera pair (Mercury), see psvr2_hand_tracking.h. Off when unset.
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_hand_tracking, "PSVR2_HAND_TRACKING", false)
 /*!
- * Record the bottom camera pair's image transfers (camera mode 10) to this file, continuously, for offline work on the
- * images (hand tracking prototype). Format in psvr2_camera_recorder.h. Off when unset.
+ * Record the camera transfers (all four cameras' while hand tracking has them, else the bottom pair at full size) to this
+ * file, for offline work on the images. Format in psvr2_camera_recorder.h. Off when unset.
  */
 DEBUG_GET_ONCE_OPTION(psvr2_record_camera, "PSVR2_RECORD_CAMERA", NULL)
 //! At most this many transfers per second in PSVR2_RECORD_CAMERA (0: all).
 DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_record_camera_hz, "PSVR2_RECORD_CAMERA_HZ", 30.0f)
+//! End PSVR2_RECORD_CAMERA this long after its first transfer, and record only while the headset is worn and hands are tracked (0: neither).
+DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_record_camera_seconds, "PSVR2_RECORD_CAMERA_SECONDS", 0.0f)
 
 static void
 psvr2_usb_stop(struct psvr2_hmd *hmd);
@@ -899,9 +901,28 @@ img_xfer_cb(struct libusb_transfer *xfer)
 			}
 		}
 
+		const int64_t age_ns = arrival_ns - exposure_ns;
+		const bool use_exposure = exposure_ns != 0 && age_ns > -50 * (int64_t)U_TIME_1MS_IN_NS &&
+		                          age_ns < 200 * (int64_t)U_TIME_1MS_IN_NS;
+		const int64_t picture_ns = use_exposure ? exposure_ns : arrival_ns; // the picture's time, for hand tracking
+
 		// Whatever mode the headset sends: with mode 10 requested it streamed 819456 byte (mode 1) transfers at
 		// 120/s (19:58 run), which the mode 10 only hook never saw.
-		psvr2_camera_recorder_push(hmd->camera_recorder, arrival_ns, xfer->buffer, (size_t)xfer->actual_length);
+		os_mutex_lock(&hmd->data_lock);
+		const bool hands_on = hmd->proximity_sensor != 0 && hmd->camera_wants[PSVR2_CAMERA_HANDS] == PSVR2_CAMERA_WANT_ALL;
+		os_mutex_unlock(&hmd->data_lock);
+		if (hmd->camera_recorder != NULL && (hands_on || !hmd->camera_recorder_hands)) {
+			struct psvr2_camera_note note = {.exposure_ns = picture_ns, .before_ns = hmd->camera_noted_ns};
+			struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO, before = XRT_SPACE_RELATION_ZERO;
+			xrt_device_get_tracked_pose(&hmd->base, XRT_INPUT_GENERIC_HEAD_POSE, picture_ns, &head);
+			if (note.before_ns != 0) {
+				xrt_device_get_tracked_pose(&hmd->base, XRT_INPUT_GENERIC_HEAD_POSE, note.before_ns, &before);
+			}
+			note.head = head.pose;
+			note.head_before = before.pose;
+			hmd->camera_noted_ns = picture_ns;
+			psvr2_camera_recorder_push(hmd->camera_recorder, arrival_ns, xfer->buffer, (size_t)xfer->actual_length, &note);
+		}
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 		/*
 		 * Copies the camera transfer for hand tracking -- all four cameras' pairs in turn (mode 0xa), or while the room
@@ -914,11 +935,7 @@ img_xfer_cb(struct libusb_transfer *xfer)
 		struct xrt_device *ht = hmd->hand_tracker;
 		os_mutex_unlock(&hmd->data_lock);
 		if (ht != NULL) {
-			const int64_t d = arrival_ns - exposure_ns;
-			const bool use_exposure = exposure_ns != 0 && d > -50 * (int64_t)U_TIME_1MS_IN_NS &&
-			                          d < 200 * (int64_t)U_TIME_1MS_IN_NS;
-			psvr2_hand_tracking_push_transfer(ht, xfer->buffer, (size_t)xfer->actual_length,
-			                                  use_exposure ? exposure_ns : arrival_ns);
+			psvr2_hand_tracking_push_transfer(ht, xfer->buffer, (size_t)xfer->actual_length, picture_ns);
 		}
 #endif
 		PSVR2_TRACE(hmd, "Camera frame - %d bytes", xfer->actual_length);
@@ -1319,7 +1336,7 @@ slam_xfer_cb(struct libusb_transfer *xfer)
 	struct psvr2_hmd *hmd = xfer->user_data;
 	if (xfer->actual_length > 0) {
 		psvr2_camera_recorder_push(hmd->slam_recorder, os_monotonic_get_ns(), xfer->buffer,
-		                           (size_t)xfer->actual_length);
+		                           (size_t)xfer->actual_length, NULL);
 	}
 	if (xfer->actual_length == sizeof(struct slam_usb_record)) {
 		process_slam_record(hmd, xfer->buffer, xfer->actual_length);
@@ -1731,7 +1748,7 @@ dump_xfer_cb(struct libusb_transfer *xfer)
 		}
 		const int64_t host_ns = os_monotonic_get_ns();
 		if (hmd->reloc_recorder != NULL) {
-			psvr2_camera_recorder_push(hmd->reloc_recorder, host_ns, xfer->buffer, (size_t)xfer->actual_length);
+			psvr2_camera_recorder_push(hmd->reloc_recorder, host_ns, xfer->buffer, (size_t)xfer->actual_length, NULL);
 		}
 		os_mutex_lock(&hmd->data_lock);
 		psvr2_reloc_cb cb = hmd->reloc_cb;
@@ -3053,17 +3070,18 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	if (debug_get_option_psvr2_record_camera() != NULL) {
 		hmd->camera_recorder = psvr2_camera_recorder_create(
 		    debug_get_option_psvr2_record_camera(), debug_get_float_option_psvr2_record_camera_hz(),
-		    USB_CAM_MODE10_XFER_SIZE);
+		    USB_CAM_MODE10_XFER_SIZE, debug_get_float_option_psvr2_record_camera_seconds());
+		hmd->camera_recorder_hands = debug_get_float_option_psvr2_record_camera_seconds() > 0.0f;
 	}
 	if (debug_get_option_psvr2_record_slam_raw() != NULL) {
 		// Every record (no rate limit), up to the transfer size.
 		hmd->slam_recorder =
-		    psvr2_camera_recorder_create(debug_get_option_psvr2_record_slam_raw(), 0.0f, USB_SLAM_XFER_SIZE);
+		    psvr2_camera_recorder_create(debug_get_option_psvr2_record_slam_raw(), 0.0f, USB_SLAM_XFER_SIZE, 0.0f);
 	}
 	if (debug_get_option_psvr2_record_reloc() != NULL) {
 		// Every transfer, up to the transfer size.
 		hmd->reloc_recorder =
-		    psvr2_camera_recorder_create(debug_get_option_psvr2_record_reloc(), 0.0f, USB_RP_XFER_SIZE);
+		    psvr2_camera_recorder_create(debug_get_option_psvr2_record_reloc(), 0.0f, USB_RP_XFER_SIZE, 0.0f);
 	}
 	psvr2_slam_carry_init(&hmd->slam_carry, debug_get_bool_option_psvr2_slam_carry());
 

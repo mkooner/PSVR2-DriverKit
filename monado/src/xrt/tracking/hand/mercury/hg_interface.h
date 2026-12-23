@@ -69,6 +69,8 @@ t_hand_tracking_sync_mercury_set_fine_images_small(struct t_hand_tracking_sync *
 void
 t_hand_tracking_sync_mercury_turn_fine_images_small(struct t_hand_tracking_sync *ht_sync, const struct xrt_quat turn[2]);
 
+#define T_HAND_FOLLOW_NOT_HERE 4
+
 //! What Mercury does about one hand in the coming frames (t_hand_tracking_sync_mercury_set_follow).
 struct t_hand_follow
 {
@@ -82,6 +84,12 @@ struct t_hand_follow
 	bool placed;               //!< the points below are set: the detector doesn't take that hand for the other one
 	bool let_go;               //!< drop what is tracked as it, once, before the next frame's search. Never lost to a skipped frame.
 	struct xrt_vec3 points[21]; //!< MediaPipe's order, in the first camera's space (OpenXR axes, m)
+	/*!
+	 * With @ref search: places without a hand that the detector took for one, painted over for it. It gives one place per hand, the
+	 * most hand-like, so such a thing hides the hand itself. The same space as the points; the middle of each.
+	 */
+	struct xrt_vec3 not_here[T_HAND_FOLLOW_NOT_HERE];
+	int not_here_count;
 };
 
 /*!

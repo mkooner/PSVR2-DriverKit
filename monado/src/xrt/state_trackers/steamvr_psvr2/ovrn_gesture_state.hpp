@@ -78,6 +78,9 @@ struct Sample
 	int tips_cameras = 0;
 	float tip_distance[4] = {}, tip_spread[4] = {}, tip_reach[4] = {}, tip_fit[4] = {};
 	float fit_palm_m = 0.0f;
+	//! The 3D hand's own joint features, and whether only the 3D hand's measurements are from this moment (t_hand_gestures).
+	bool fit_features_valid = false, bridged = false;
+	float fit_features[22] = {};
 	//! The calibrated rules' results this frame (ovrn_gesture_rules.hpp; set by the hand before update()).
 	bool rule_fist_decides = false; //!< an enabled fist rule decides the fist (else the custom mapping / category)
 	bool rule_fist = false;         //!< it is active

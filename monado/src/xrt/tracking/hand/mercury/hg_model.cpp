@@ -805,8 +805,7 @@ mediapipe_object_normalize(const float in[63], float out[63])
 	}
 }
 
-//! The camera direction (Mercury's view frame) of a MediaPipe crop pixel (u, v), the crop never mirrored.
-static Eigen::Vector3f
+Eigen::Vector3f
 mediapipe_crop_direction(const Eigen::Quaternionf &rot, float radius, float u, float v)
 {
 	const float s = (float)MP_SIZE;
