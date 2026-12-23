@@ -126,13 +126,14 @@ public:
 			setHandGestures(nullptr);
 			releaseFormulaGestures();
 			ruleChanges(m_rules.reset(now_ns, "hand not tracked", m_ruleChanges, kRuleChanges), &sample_none());
-			setGestures(skel::Gestures{});
+			// Nothing held any more, but not to the dashboard's click: it remembers a pinch held through a short loss.
+			setOutputs(skel::Gestures{}, false, false, false);
+			setHandGestures(nullptr);
 			sendSystem(); // the headset button still works
 
 			return;
 		}
 		m_stat.tracked++;
-		shareHand(&j, now_ns);
 		const skel::Joints in_root = inPalm(j);
 		vr::VRBoneTransform_t bones[skel::kBoneCount];
 		if (m_joints.convert(in_root, bones)) {
@@ -283,9 +284,10 @@ public:
 			}
 			setOutputs(out, st.pinch, st.fist);
 			setHandGestures(&st);
-			return;
+		} else {
+			setGestures(out);
 		}
-		setGestures(out);
+		shareHand(&j, now_ns); // last: with this frame's laser and clicks
 	}
 
 	//! SteamVR opened or closed the dashboard (RunFrame thread).
@@ -453,16 +455,18 @@ private:
 				share::toWorld(t.rotation, t.translation, j->joint[i].position, out.pos[i]);
 				out.valid |= j->joint_valid[i] ? 1u << i : 0;
 			}
-			// As last sent to SteamVR (this frame's aren't known yet).
-			const Vec3 pos{m_ray.pos.x, m_ray.pos.y, m_ray.pos.z}, dir{m_ray.dir.x, m_ray.dir.y, m_ray.dir.z};
-			share::toWorld(t.rotation, t.translation, pos, out.ray_pos);
-			share::toWorld(t.rotation, Vec3{}, dir, out.ray_dir);
+			if (m_rayOn) {
+				const Vec3 pos{m_ray.pos.x, m_ray.pos.y, m_ray.pos.z}, dir{m_ray.dir.x, m_ray.dir.y, m_ray.dir.z};
+				share::toWorld(t.rotation, t.translation, pos, out.ray_pos);
+				share::toWorld(t.rotation, Vec3{}, dir, out.ray_dir);
+			}
 			out.ray_held = m_aim.holding() ? 1 : 0;
 			out.click_down = m_dashOut.down ? 1 : 0;
 			out.pinch_down = m_triggerOn ? 1 : 0;
 			out.lock_down = m_dashOut.lock ? 1 : 0;
 		}
 		writer.put(m_hand == Hand::Left ? 0 : 1, out);
+		m_rayOn = m_rayOn && j != nullptr;
 	}
 
 	//! The joints in the palm's frame (the skeleton's root).
@@ -528,6 +532,7 @@ private:
 		const bool held = m_aim.holding();
 		const aim::Ray ray = m_aim.update(in);
 		m_ray = ray;
+		m_rayOn = true;
 		m_aimHolds += !held && m_aim.holding() ? 1 : 0;
 		const aim::Q inv = aim::conj(in.palm_rot);
 		const aim::V p = aim::rotate(inv, ray.pos - v(j.joint[0].position));
@@ -648,7 +653,7 @@ private:
 
 	//! The trigger, grip and finger pinch inputs (values from @p g, clicks given).
 	void
-	setOutputs(const skel::Gestures &g, bool trigger_click, bool grip_click)
+	setOutputs(const skel::Gestures &g, bool trigger_click, bool grip_click, bool dash = true)
 	{
 		const bool trigger_was = m_triggerOn, grip_was = m_gripOn;
 		m_triggerOn = trigger_click;
@@ -660,7 +665,9 @@ private:
 		vr::IVRDriverInput *in = vr::VRDriverInput();
 		in->UpdateScalarComponent(m_trigger, g.pinch, 0.0);
 		in->UpdateBooleanComponent(m_triggerClick, m_triggerOn, 0.0);
-		sendDash(m_dash.update(now_ns(), m_triggerOn, m_laser.of(m_objectId.load())));
+		if (dash) {
+			sendDash(m_dash.update(now_ns(), m_triggerOn, m_laser.of(m_objectId.load())));
+		}
 		if (m_dash.takeRefused() > 0) {
 			log("ovrn: %s hand: a pinch under %d ms didn't take the dashboard's laser\n",
 			    m_hand == Hand::Left ? "left" : "right", (int)(dash::Click::kTakeNs / 1000000));
@@ -1220,6 +1227,7 @@ private:
 	const bool m_aimOn = envOn("OVRN_HAND_AIM") || envOn("OVRN_HAND_HOLD");
 	float m_pinchOn = gest::rules::pinchOn(gestureRules(), m_hand == Hand::Left ? 0 : 1); //!< the formula pinch's threshold (thumb_index)
 	aim::Ray m_ray;          //!< the laser as last sent (RunFrame thread)
+	bool m_rayOn = false;    //!< it's from after the hand was last lost
 	dash::Click::Out m_dashOut; //!< the dashboard inputs as last sent (RunFrame thread)
 	dash::LaserHand m_laser;    //!< which hand has the dashboard's laser (RunFrame thread)
 	uint32_t m_aimHolds = 0;   //!< times the laser was held for a pinch (10 s log)

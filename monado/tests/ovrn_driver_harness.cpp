@@ -1543,8 +1543,8 @@ main(int argc, char **argv)
 			check(published.empty(),
 			      "the driver leaves the rooms in SteamVR's own file (no Prop_DriverProvidedChaperonePath_String: "
 			      "SteamVR failed to save into the driver's file)");
-			check(prop(0, Prop_CurrentUniverseId_Uint64, &universe) && universe == 5023,
-			      "the session universe (5023) is active until a floor capture anchors the room");
+			check(prop(0, Prop_CurrentUniverseId_Uint64, &universe) && universe == 5022,
+			      "the room's universe (5022) is active from the start (playspace mode: the room comes as JSON)");
 			const std::string global = room_steam_config + "/chaperone_info.vrchap";
 			FILE *gf = fopen(global.c_str(), "r");
 			std::string text;
@@ -1560,8 +1560,8 @@ main(int argc, char **argv)
 				return text.find(std::string("\"universeID\":\t\"") + id + "\"") != std::string::npos ||
 				       text.find(std::string("\"universeID\":\"") + id + "\"") != std::string::npos;
 			};
-			check(has("5022") && has("5023"),
-			      "SteamVR's file holds the room universe (5022) and the session universe (5023)");
+			check(has("5022") && !has("5023"),
+			      "SteamVR's file holds the old room (5022) and no session universe (5023)");
 			check(has("1234"), "another headset's room in SteamVR's file is left alone");
 			// Both 4 x 2 m rooms (the other headset's and the moved one) are in SteamVR's file now.
 			size_t rooms = 0;
@@ -1856,7 +1856,11 @@ main(int argc, char **argv)
 		      "head pose: valid, connected, unit rotation, the backend's position");
 		check(hp.poseTimeOffset <= 0.0 && hp.poseTimeOffset > -0.001,
 		      "head pose: its age is handed over (a time offset between -1 ms and 0)");
-		if (!monado) {
+		if (predicted) {
+			const double *v = hp.vecVelocity, *w = hp.vecAngularVelocity;
+			check(v[0] == 0 && v[1] == 0 && v[2] == 0 && w[0] == 0 && w[1] == 0 && w[2] == 0,
+			      "head pose: predicted by the driver, so without velocities");
+		} else if (!monado) {
 			// The simulated head yaws at 0.5 rad/s with a 0.3 rad pitch and drifts at 0.1 m/s: extrapolating one pose
 			// with its own velocities, as SteamVR does, must land on the next pose.
 			const DriverPose_t &a = poses[0].prev, &b = poses[0].last;

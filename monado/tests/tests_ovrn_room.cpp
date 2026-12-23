@@ -724,6 +724,41 @@ world_corner(cJSON *u, int w, int k)
 
 } // namespace
 
+TEST_CASE("ovrn room: near the playspace's walls, outside them, and in the middle")
+{
+	cJSON *u = cJSON_Parse(kDrawn);
+	const ovrd_room_walls w = ovrd_room_read_walls(kDrawn);
+	REQUIRE(w.known);
+	REQUIRE(w.ends.size() == 8);
+	xrt_vec3 c[4], mid = {0, 1.2f, 0};
+	for (int i = 0; i < 4; i++) {
+		c[i] = world_corner(u, i, 0);
+		mid.x += c[i].x / 4;
+		mid.z += c[i].z / 4;
+	}
+	cJSON_Delete(u);
+	const auto at = [&](int wall, float along, float in) { // from the wall's first corner, in metres
+		const xrt_vec3 a = c[wall], b = c[(wall + 1) % 4], d = c[(wall + 3) % 4];
+		const float l = hypotf(b.x - a.x, b.z - a.z), m = hypotf(d.x - a.x, d.z - a.z);
+		return xrt_vec3{a.x + along * (b.x - a.x) / l + in * (d.x - a.x) / m, 1.0f, a.z + along * (b.z - a.z) / l + in * (d.z - a.z) / m};
+	};
+	CHECK_FALSE(ovrd_room_at_walls(w, mid, 0.45f)); // 1.6 x 1.2 m: 0.6 m to the nearest
+	CHECK(ovrd_room_at_walls(w, mid, 0.65f));
+	for (int i = 0; i < 4; i++) {
+		CHECK_FALSE(ovrd_room_at_walls(w, at(i, 0.6f, 0.30f), 0.25f));
+		CHECK(ovrd_room_at_walls(w, at(i, 0.6f, 0.20f), 0.25f));
+		CHECK(ovrd_room_at_walls(w, at(i, 0.6f, -0.10f), 0.25f));
+		CHECK(ovrd_room_at_walls(w, at(i, 0.6f, -3.0f), 0.25f)); // far outside
+	}
+	// A file with the one universe, no walls, one that can't be read, none.
+	CHECK(ovrd_room_read_walls("{\"universes\":[" + std::string(kDrawn) + "]}").ends.size() == w.ends.size());
+	const ovrd_room_walls open = ovrd_room_read_walls(R"({"standing":{"translation":[0,0,0],"yaw":0},"play_area":[2,2]})");
+	CHECK(open.known);
+	CHECK_FALSE(ovrd_room_at_walls(open, mid, 5.0f));
+	CHECK_FALSE(ovrd_room_read_walls(R"({"standing":{"translation":[0,0,0],"yaw":0},"collision_bounds":[[[0,0]]]})").known);
+	CHECK_FALSE(ovrd_room_read_walls("").known);
+}
+
 TEST_CASE("ovrd_room playspace: placing a universe moves its origins only, by the transform")
 {
 	const float yaw = 1.5707963f;

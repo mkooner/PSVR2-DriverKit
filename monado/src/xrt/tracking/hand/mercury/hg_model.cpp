@@ -823,7 +823,7 @@ compute_hand_gestures(HandTracking *hgt, int hand, struct t_hand_gestures *out, 
 			continue;
 		}
 		const HandTracking::mp_view_output &o = hgt->mp_outputs[hand][v];
-		if (o.valid && o.presence >= hgt->tuneable_values.mediapipe_presence &&
+		if (o.valid && !o.other_hand && o.presence >= hgt->tuneable_values.mediapipe_presence &&
 		    (best < 0 || o.presence > hgt->mp_outputs[hand][best].presence)) {
 			best = v;
 		}
@@ -853,7 +853,7 @@ compute_hand_gestures(HandTracking *hgt, int hand, struct t_hand_gestures *out, 
 		int seen = 0;
 		for (int v = 0; v < 2; v++) {
 			const HandTracking::mp_view_output &w = hgt->mp_outputs[hand][v];
-			if (!w.valid || w.presence < hgt->tuneable_values.mediapipe_presence) {
+			if (!w.valid || w.other_hand || w.presence < hgt->tuneable_values.mediapipe_presence) {
 				continue;
 			}
 			gesture::Landmarks l;
@@ -873,7 +873,7 @@ compute_hand_gestures(HandTracking *hgt, int hand, struct t_hand_gestures *out, 
 		int n = 0;
 		for (int v = 0; v < 2; v++) {
 			const HandTracking::mp_view_output &ov = hgt->mp_outputs[hand][v];
-			if (ov.valid && ov.presence >= hgt->tuneable_values.mediapipe_presence && ov.pinch >= 0.0f) {
+			if (ov.valid && !ov.other_hand && ov.presence >= hgt->tuneable_values.mediapipe_presence && ov.pinch >= 0.0f) {
 				sum += ov.pinch;
 				n++;
 			}

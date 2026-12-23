@@ -253,6 +253,13 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 	}
 	os_thread_helper_destroy(&hmd->usb_thread);
 	psvr2_free_et_data(hmd);            // likewise: its eye data callback uses it
+#ifdef XRT_BUILD_DRIVER_HANDTRACKING
+	// Destroyed after the headset, being made after it; its threads ask this one where the head is.
+	if (hmd->hand_tracker != NULL) {
+		psvr2_hand_tracking_stop(hmd->hand_tracker);
+		hmd->hand_tracker = NULL;
+	}
+#endif
 	psvr2_basalt_destroy(&hmd->basalt); // after the USB thread: nothing feeds it any more
 	psvr2_passthrough_destroy(&hmd->passthrough);
 
@@ -681,6 +688,23 @@ psvr2_usb_xfer_continue(struct libusb_transfer *xfer, const char *type)
 	return true;
 }
 
+/*!
+ * The stream's next transfer (its callback, data_lock held). One that can't be asked for is a stream, or one of the cameras'
+ * transfers, that has stopped: said, and no longer waited for at shutdown.
+ */
+void
+psvr2_usb_submit_again(struct psvr2_hmd *hmd, struct libusb_transfer *xfer, const char *type)
+{
+	const int res = libusb_submit_transfer(xfer);
+	if (res == 0) {
+		return;
+	}
+	os_mutex_lock(&hmd->xfer_lock);
+	hmd->usb_active_xfers--;
+	os_mutex_unlock(&hmd->xfer_lock);
+	PSVR2_ERROR(hmd, "USB stream stopped: %s transfer couldn't be asked for again: %s", type, libusb_error_name(res));
+}
+
 static void LIBUSB_CALL
 status_xfer_cb(struct libusb_transfer *xfer)
 {
@@ -703,7 +727,7 @@ status_xfer_cb(struct libusb_transfer *xfer)
 		process_status_report(hmd, xfer->buffer, xfer->actual_length, received_ns);
 	}
 
-	libusb_submit_transfer(xfer);
+	psvr2_usb_submit_again(hmd, xfer, "Status");
 	os_mutex_unlock(&hmd->data_lock);
 }
 
@@ -880,13 +904,15 @@ img_xfer_cb(struct libusb_transfer *xfer)
 		psvr2_camera_recorder_push(hmd->camera_recorder, arrival_ns, xfer->buffer, (size_t)xfer->actual_length);
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 		/*
-		 * Copies the camera transfer for the hand tracking worker if it's free -- the bottom pair (mode 0x10), or with
-		 * UmeTrack all four cameras' pairs in turn (mode 0xa; push_transfer ignores other sizes) -- stamped
+		 * Copies the camera transfer for hand tracking -- all four cameras' pairs in turn (mode 0xa), or while the room
+		 * is shown the bottom pair (mode 0x10); push_transfer ignores other sizes -- stamped
 		 * with its exposure time as passthrough's are: the hand is placed with the head pose at that time. Until
 		 * 2026-12-04 the USB arrival time, a camera-to-USB delay later and with the USB delivery's jitter (p95 ~2 ms
 		 * against the exposure stamps in a replay). Arrival while the clock offset isn't known yet or is implausible.
 		 */
+		os_mutex_lock(&hmd->data_lock);
 		struct xrt_device *ht = hmd->hand_tracker;
+		os_mutex_unlock(&hmd->data_lock);
 		if (ht != NULL) {
 			const int64_t d = arrival_ns - exposure_ns;
 			const bool use_exposure = exposure_ns != 0 && d > -50 * (int64_t)U_TIME_1MS_IN_NS &&
@@ -990,8 +1016,7 @@ img_xfer_cb(struct libusb_transfer *xfer)
 				xrt_frame_reference(&xf, NULL);
 			}
 		} else if (xfer->actual_length == USB_CAM_MODE12_XFER_SIZE) {
-			// Mode 0xc: the all-four-cameras stack. The UmeTrack 4-camera path consumes it through
-			// psvr2_hand_tracking_push_transfer above; the debug sinks have nothing to show for it.
+			// Mode 0xc: nothing asks for it, and nothing here reads it.
 		} else {
 			// wa
 			PSVR2_ERROR(hmd, "WAA");
@@ -999,7 +1024,7 @@ img_xfer_cb(struct libusb_transfer *xfer)
 	}
 
 	os_mutex_lock(&hmd->data_lock);
-	libusb_submit_transfer(xfer);
+	psvr2_usb_submit_again(hmd, xfer, "Camera frame");
 	os_mutex_unlock(&hmd->data_lock);
 }
 
@@ -1301,7 +1326,7 @@ slam_xfer_cb(struct libusb_transfer *xfer)
 	}
 
 	os_mutex_lock(&hmd->data_lock);
-	libusb_submit_transfer(xfer);
+	psvr2_usb_submit_again(hmd, xfer, "SLAM frame");
 	os_mutex_unlock(&hmd->data_lock);
 }
 
@@ -1521,7 +1546,7 @@ led_xfer_cb(struct libusb_transfer *xfer)
 
 led_xfer_end:
 	os_mutex_lock(&hmd->data_lock);
-	libusb_submit_transfer(xfer);
+	psvr2_usb_submit_again(hmd, xfer, "LED Detector");
 	os_mutex_unlock(&hmd->data_lock);
 }
 
@@ -1672,7 +1697,7 @@ vd_xfer_cb(struct libusb_transfer *xfer)
 
 vd_xfer_end:
 	os_mutex_lock(&hmd->data_lock);
-	libusb_submit_transfer(xfer);
+	psvr2_usb_submit_again(hmd, xfer, "GenData");
 	os_mutex_unlock(&hmd->data_lock);
 }
 
@@ -1723,7 +1748,7 @@ dump_xfer_cb(struct libusb_transfer *xfer)
 	}
 
 	os_mutex_lock(&hmd->data_lock);
-	libusb_submit_transfer(xfer);
+	psvr2_usb_submit_again(hmd, xfer, name);
 	os_mutex_unlock(&hmd->data_lock);
 }
 
@@ -1941,6 +1966,9 @@ static bool
 send_psvr2_control_value(
     struct psvr2_hmd *hmd, uint16_t report_id, uint8_t subcmd, uint16_t w_value, uint8_t *pkt_data, uint32_t pkt_len);
 
+static void
+psvr2_send_camera_mode(struct psvr2_hmd *hmd);
+
 static void *
 psvr2_usb_thread(void *ptr)
 {
@@ -1952,6 +1980,7 @@ psvr2_usb_thread(void *ptr)
 	timepoint_ns start_ns = os_monotonic_get_ns();
 	bool calib_checked = false;
 	struct psvr2_start_watch start_watch = {0};
+	int64_t camera_tried_ns = 0, camera_wait_ns = 200 * (int64_t)U_TIME_1MS_IN_NS;
 	os_thread_helper_lock(&hmd->usb_thread);
 	while (os_thread_helper_is_running_locked(&hmd->usb_thread) && !psvr2_usb_is_complete(hmd)) {
 		os_thread_helper_unlock(&hmd->usb_thread);
@@ -1961,6 +1990,19 @@ psvr2_usb_thread(void *ptr)
 		libusb_handle_events_timeout_completed(hmd->ctx, &wait, &hmd->usb_complete);
 
 		psvr2_watch_start(hmd, &start_watch);
+
+		// Every 200 ms at first, less and less often down to every 5 s (a headset that has left USB).
+		if (!__atomic_load_n(&hmd->camera_mode_unsent, __ATOMIC_ACQUIRE)) {
+			camera_wait_ns = 200 * (int64_t)U_TIME_1MS_IN_NS;
+		} else if (os_monotonic_get_ns() - camera_tried_ns > camera_wait_ns) {
+			if (camera_tried_ns != 0) {
+				camera_wait_ns = MIN(camera_wait_ns * 3 / 2, 5 * (int64_t)U_TIME_1S_IN_NS);
+			}
+			os_mutex_lock(&hmd->camera_mode_lock);
+			psvr2_send_camera_mode(hmd);
+			os_mutex_unlock(&hmd->camera_mode_lock);
+			camera_tried_ns = os_monotonic_get_ns();
+		}
 
 		if (hmd->reloc_enable_due && !hmd->reloc_on) {
 			hmd->reloc_enable_due = false;
@@ -2212,20 +2254,34 @@ psvr2_set_camera_mode(struct psvr2_hmd *hmd, enum psvr2_camera_mode mode)
 	return send_psvr2_control(hmd, PSVR2_REPORT_ID_SET_CAMERA_MODE, 0x1, (uint8_t *)(&cmd), sizeof(cmd));
 }
 
+/*!
+ * The camera mode as decided, sent to the headset (camera_mode_lock held). When it doesn't arrive the headset goes on with the
+ * old one, for hand tracking the bottom pair only: the USB thread sends it again until it does.
+ */
+static void
+psvr2_send_camera_mode(struct psvr2_hmd *hmd)
+{
+	const bool sent = psvr2_set_camera_mode(hmd, hmd->camera_enable ? hmd->camera_mode : PSVR2_CAMERA_MODE_OFF);
+	const bool was = __atomic_exchange_n(&hmd->camera_mode_unsent, !sent, __ATOMIC_ACQ_REL);
+	if (!sent && !was) {
+		PSVR2_WARN(hmd, "Camera mode 0x%x didn't reach the headset: sent again until it does", (unsigned)hmd->camera_mode);
+	} else if (sent && was) {
+		PSVR2_INFO(hmd, "Camera mode 0x%x has reached the headset now", (unsigned)hmd->camera_mode);
+	}
+}
+
 static void
 toggle_camera_enable(struct psvr2_hmd *hmd)
 {
+	os_mutex_lock(&hmd->camera_mode_lock);
 	hmd->camera_enable = !hmd->camera_enable;
 
 	struct u_var_button *btn = &hmd->camera_enable_btn;
 	snprintf(btn->label, sizeof(btn->label),
 	         hmd->camera_enable ? "Disable camera streams" : "Enable camera streams");
 
-	if (hmd->camera_enable) {
-		psvr2_set_camera_mode(hmd, hmd->camera_mode);
-	} else {
-		psvr2_set_camera_mode(hmd, PSVR2_CAMERA_MODE_OFF);
-	}
+	psvr2_send_camera_mode(hmd);
+	os_mutex_unlock(&hmd->camera_mode_lock);
 }
 
 bool
@@ -2319,6 +2375,7 @@ cycle_camera_mode(struct psvr2_hmd *hmd)
 {
 	struct u_var_button *btn = &hmd->camera_mode_btn;
 
+	os_mutex_lock(&hmd->camera_mode_lock);
 	switch (hmd->camera_mode) {
 	default:
 		hmd->camera_mode++;
@@ -2330,11 +2387,8 @@ cycle_camera_mode(struct psvr2_hmd *hmd)
 		break;
 	}
 
-	if (hmd->camera_enable) {
-		psvr2_set_camera_mode(hmd, hmd->camera_mode);
-	} else {
-		psvr2_set_camera_mode(hmd, PSVR2_CAMERA_MODE_OFF);
-	}
+	psvr2_send_camera_mode(hmd);
+	os_mutex_unlock(&hmd->camera_mode_lock);
 }
 
 
@@ -2371,7 +2425,7 @@ psvr2_usb_start(struct psvr2_hmd *hmd)
 	 * instead: the 1000x1000 BC4 bottom pair that the BC4 parsing below (USB_CAM_MODE10_XFER_SIZE, "10" = 0x10)
 	 * and the hand tracking prototype use. With 0xa the recordings got only 819456 byte mode 0xa transfers.
 	 */
-	// Hand tracking asks for the bottom pair only while hands are wanted (psvr2_hand_tracking_set_active).
+	// Hand tracking asks for all four cameras while hands are wanted (psvr2_hand_tracking_set_active).
 	hmd->camera_mode = hmd->camera_recorder != NULL || debug_get_bool_option_psvr2_basalt()
 	                       ? PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4
 	                       : PSVR2_CAMERA_MODE_10;
@@ -2388,7 +2442,9 @@ psvr2_usb_start(struct psvr2_hmd *hmd)
 		PSVR2_INFO(hmd, "Sent Sony's LED detector settings (0x14 %s, 0x09 %s)", ok14 ? "ok" : "failed",
 		           ok09 ? "ok" : "failed");
 	}
-	psvr2_set_camera_mode(hmd, hmd->camera_mode);
+	os_mutex_lock(&hmd->camera_mode_lock);
+	psvr2_send_camera_mode(hmd);
+	os_mutex_unlock(&hmd->camera_mode_lock);
 
 	for (int i = 0; i < NUM_CAM_XFERS; i++) {
 		hmd->camera_xfers[i] = libusb_alloc_transfer(0);
@@ -2640,7 +2696,9 @@ psvr2_usb_restart(struct psvr2_hmd *hmd, bool reset)
 		}                                                                                                      \
 	}
 	if (hmd->camera_enable) {
-		psvr2_set_camera_mode(hmd, hmd->camera_mode);
+		os_mutex_lock(&hmd->camera_mode_lock);
+		psvr2_send_camera_mode(hmd);
+		os_mutex_unlock(&hmd->camera_mode_lock);
 	}
 	os_mutex_lock(&hmd->data_lock);
 	TRANSFERS_LIST(X, hmd);
@@ -3333,11 +3391,10 @@ psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psv
 		           room && hands == PSVR2_CAMERA_WANT_ALL ? "the bottom pair at full size, for passthrough: hands have no top cameras"
 		           : room                                 ? "the bottom pair at full size, for passthrough"
 		           : hands == PSVR2_CAMERA_WANT_ALL       ? "all four cameras, for hand tracking"
-		           : hands == PSVR2_CAMERA_WANT_BOTTOM    ? "the bottom pair at full size, for hand tracking"
 		           : mode == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4 ? "the bottom pair at full size, for SteamVR's camera"
 		                                                  : "back to the default");
 		if (hmd->camera_enable) {
-			psvr2_set_camera_mode(hmd, mode);
+			psvr2_send_camera_mode(hmd);
 		}
 	}
 	os_mutex_unlock(&hmd->camera_mode_lock);

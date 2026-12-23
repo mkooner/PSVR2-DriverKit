@@ -1132,6 +1132,54 @@ ovrd_room_check_universe(const std::string &universe_json, ovrd_room_universe_in
 	return true;
 }
 
+ovrd_room_walls
+ovrd_room_read_walls(const std::string &universe_json)
+{
+	ovrd_room_walls out;
+	Json file(cJSON_Parse(universe_json.c_str()), cJSON_Delete);
+	// The driver hands over one universe, by itself or as a file with just that one.
+	cJSON *list = cJSON_GetObjectItemCaseSensitive(file.get(), "universes");
+	cJSON *entry = list == nullptr ? file.get() : cJSON_GetArraySize(list) == 1 ? cJSON_GetArrayItem(list, 0) : nullptr;
+	if (!cJSON_IsObject(entry) ||
+	    !(read_origin(entry, "setup_standing2", &out.origin) || read_origin(entry, "standing", &out.origin))) {
+		return out;
+	}
+	cJSON *quad = nullptr;
+	cJSON_ArrayForEach(quad, cJSON_GetObjectItemCaseSensitive(entry, "collision_bounds"))
+	{
+		xrt_vec3 a, b;
+		if (!read_vec3(cJSON_GetArrayItem(quad, 0), &a) || !read_vec3(cJSON_GetArrayItem(quad, 3), &b) || !finite3(a) ||
+		    !finite3(b)) {
+			return out;
+		}
+		out.ends.push_back({a.x, a.z});
+		out.ends.push_back({b.x, b.z});
+	}
+	out.known = true;
+	return out;
+}
+
+bool
+ovrd_room_at_walls(const ovrd_room_walls &walls, const xrt_vec3 &p, float distance)
+{
+	// A point q relative to the origin is at R_y(yaw) q - translation (ovrd_room_universe_placed).
+	const xrt_vec3 from = {p.x + walls.origin.position.x, 0.0f, p.z + walls.origin.position.z};
+	const xrt_vec3 q = ovrd_room_apply(ovrd_room_transform{ovrd_room_quat_from_yaw(-walls.origin.yaw), {0, 0, 0}}, from);
+	bool in = false;
+	for (size_t i = 0; i + 1 < walls.ends.size(); i += 2) {
+		const xrt_vec2 a = walls.ends[i], b = walls.ends[i + 1]; // y is z
+		const float dx = b.x - a.x, dz = b.y - a.y, len2 = dx * dx + dz * dz;
+		const float s = len2 > 0 ? fminf(1.0f, fmaxf(0.0f, ((q.x - a.x) * dx + (q.z - a.y) * dz) / len2)) : 0.0f;
+		if (hypotf(q.x - (a.x + s * dx), q.z - (a.y + s * dz)) <= distance) {
+			return true;
+		}
+		if ((a.y > q.z) != (b.y > q.z) && q.x < a.x + (q.z - a.y) * dx / dz) {
+			in = !in;
+		}
+	}
+	return !walls.ends.empty() && !in;
+}
+
 bool
 ovrd_room_read_universe(const std::string &path, const char *id, ovrd_room_universe_info *out)
 {

@@ -131,6 +131,13 @@ void
 psvr2_ht_ut_reset_hand(struct psvr2_ht_ut *ut, int hand_idx);
 
 /*!
+ * The room moved under a followed hand (the headset corrected where it is): what's remembered of it moves along.
+ * @p move is old room -> new room, row-major, mm.
+ */
+void
+psvr2_ht_ut_move_room(struct psvr2_ht_ut *ut, int hand_idx, const float move[16]);
+
+/*!
  * Diagnostic / test entry point: run the chain for ONE hand from PRE-COMPUTED crops, skipping view
  * selection, crop generation and the warp (which psvr2_ht_ut_process does internally). Lets a test
  * feed the C++ byte-identical crops to an independent reference and check the chain logic (models +

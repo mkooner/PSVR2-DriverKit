@@ -117,6 +117,7 @@ public:
 		m_machine.reset("hand not tracked");
 		m_fingers.reset();
 		m_touch.reset();
+		m_contact.reset();
 		if (gone) {
 			m_aim.reset();
 		}

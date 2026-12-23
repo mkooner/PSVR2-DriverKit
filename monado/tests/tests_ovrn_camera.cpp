@@ -880,14 +880,6 @@ TEST_CASE("ovrn camera: hands get all four cameras until SteamVR shows them, the
 	cam.shutdown();
 }
 
-TEST_CASE("ovrn camera: whether the playspace handed to SteamVR has walls")
-{
-	CHECK(ovrn::playspace_has_walls("")); // SteamVR's own, not known
-	CHECK_FALSE(ovrn::playspace_has_walls("{\"universes\":[{\"play_area\":[2,2]}]}"));
-	CHECK_FALSE(ovrn::playspace_has_walls("{\"collision_bounds\": [ ]}"));
-	CHECK(ovrn::playspace_has_walls("{\"collision_bounds\":[[[0,0,0]]]}"));
-}
-
 TEST_CASE("ovrn camera: no picture while Room View is hidden, every one while it's shown, 15 a second in room setup")
 {
 	FakeBackend backend;
@@ -1320,7 +1312,7 @@ TEST_CASE("ovrn camera: the decode gives bcdec's picture bit for bit (random blo
 		}
 		cam.decode(src.data(), got.data());
 		reference_decode(src.data(), want.data(), scale, lut);
-		CHECK(got == want);
+		CHECK((got == want)); // as one yes or no: Catch would write both pictures out as text
 		// The path for CPUs without SSSE3, row by row.
 		std::vector<uint8_t> plain(bytes);
 		const size_t row_bytes = (STRIDE / 4) * 8;
@@ -1331,7 +1323,7 @@ TEST_CASE("ovrn camera: the decode gives bcdec's picture bit for bit (random blo
 			}
 		}
 		memset(plain.data() + (size_t)(2 * W / scale) * (H / scale), 128, bytes - (size_t)(2 * W / scale) * (H / scale));
-		CHECK(plain == want);
+		CHECK((plain == want));
 		const int n = 30;
 		auto t0 = std::chrono::steady_clock::now();
 		for (int k = 0; k < n; k++) {

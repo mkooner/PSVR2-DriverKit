@@ -56,6 +56,7 @@ endif()
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_levenbergmarquardt)
 	list(APPEND tests tests_hand_detection_select)
+	list(APPEND tests tests_hand_detection_pair)
 	list(APPEND tests tests_hand_track_check)
 	list(APPEND tests tests_hand_grid_warp)
 	list(APPEND tests tests_hand_fine_image)
@@ -121,6 +122,7 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_psvr2_ht_fit_trust)
 	list(APPEND tests tests_psvr2_ht_hold)
 	list(APPEND tests tests_psvr2_top_turn)
+	list(APPEND tests tests_psvr2_hand_tracking)
 endif()
 
 if(XRT_MODULE_CONSTELLATION_TRACKING)
@@ -282,11 +284,30 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(tests_psvr2_ht_hold PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	target_sources(tests_psvr2_top_turn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_top_turn.c)
 	target_include_directories(tests_psvr2_top_turn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers)
+	# The hand tracker itself, with the test's own networks in place of UmeTrack's and Mercury's.
+	target_sources(
+		tests_psvr2_hand_tracking
+		PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_hand_tracking.c
+			${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_decode_share.c
+			${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_top_turn.c
+			${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_ht_ut_core.cpp
+		)
+	target_include_directories(
+		tests_psvr2_hand_tracking PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2 ${PROJECT_SOURCE_DIR}/src/xrt/tracking
+		)
+	target_link_libraries(
+		tests_psvr2_hand_tracking PRIVATE drv_includes aux_os aux_util aux_math aux_tracking xrt-interfaces
+						  xrt-external-bcdec
+		)
 endif()
 if(XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(
 		tests_hand_detection_select PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)
+	target_include_directories(
+		tests_hand_detection_pair PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
+		)
+	target_link_libraries(tests_hand_detection_pair PRIVATE Eigen3::Eigen)
 	target_include_directories(
 		tests_hand_stereo_joints PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury
 		)

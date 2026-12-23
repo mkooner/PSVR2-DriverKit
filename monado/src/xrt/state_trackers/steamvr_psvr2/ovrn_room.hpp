@@ -299,6 +299,22 @@ struct ovrd_room_universe_info
 bool
 ovrd_room_check_universe(const std::string &universe_json, struct ovrd_room_universe_info *out);
 
+//! Where a playspace's walls stand on the floor, for how close someone is to them.
+struct ovrd_room_walls
+{
+	bool known = false;                     //!< false: the playspace couldn't be read, or has a wall that can't
+	struct ovrd_room_yaw_pose origin = {{0, 0, 0}, 0}; //!< the walls are relative to it
+	std::vector<struct xrt_vec2> ends;      //!< x, z: two for each wall
+};
+
+//! The walls of @p universe_json, as SteamVR gets it from the driver.
+struct ovrd_room_walls
+ovrd_room_read_walls(const std::string &universe_json);
+
+//! Whether @p p (the tracking frame, as poses are handed to SteamVR) is within @p distance of a wall, or outside them.
+bool
+ovrd_room_at_walls(const struct ovrd_room_walls &walls, const struct xrt_vec3 &p, float distance);
+
 //! The same for universe @p id of the chaperone file at @p path (out->found false if it has no such universe).
 bool
 ovrd_room_read_universe(const std::string &path, const char *id, struct ovrd_room_universe_info *out);

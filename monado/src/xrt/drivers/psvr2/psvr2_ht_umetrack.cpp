@@ -40,9 +40,13 @@
 #include "onnx/onnx_wrapper.hpp"
 
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <algorithm>
+#include <exception>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -211,8 +215,92 @@ struct HandState
 	bool had_result;       //!< tracked last frame -> use_memory next frame
 };
 
+/*!
+ * Does a few jobs at once, the caller one of them. The threads stay: starting three for every picture was 180 a second. What
+ * goes wrong in a job is thrown in the caller once all are done, not in a thread of its own, which would end the program.
+ */
+class Crew
+{
+public:
+	~Crew()
+	{
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			m_stop = true;
+		}
+		m_wake.notify_all();
+		for (std::thread &t : m_threads) {
+			t.join();
+		}
+	}
+
+	void
+	run(int n, const std::function<void(int)> &job)
+	{
+		std::unique_lock<std::mutex> lock(m_mutex);
+		while ((int)m_threads.size() < n - 1) {
+			m_threads.emplace_back([this] { work(); });
+		}
+		m_job = &job;
+		m_next = 0;
+		m_count = m_left = n;
+		m_error = nullptr;
+		m_wake.notify_all();
+		take(lock);
+		m_done.wait(lock, [this] { return m_left == 0; });
+		m_job = nullptr;
+		if (m_error) {
+			std::rethrow_exception(m_error);
+		}
+	}
+
+private:
+	//! Jobs until there's none left to start.
+	void
+	take(std::unique_lock<std::mutex> &lock)
+	{
+		while (m_job != nullptr && m_next < m_count) {
+			const std::function<void(int)> &job = *m_job;
+			const int i = m_next++;
+			lock.unlock();
+			std::exception_ptr error;
+			try {
+				job(i);
+			} catch (...) {
+				error = std::current_exception();
+			}
+			lock.lock();
+			m_error = m_error ? m_error : error;
+			if (--m_left == 0) {
+				m_done.notify_one();
+			}
+		}
+	}
+
+	void
+	work()
+	{
+		std::unique_lock<std::mutex> lock(m_mutex);
+		while (!m_stop) {
+			take(lock);
+			m_wake.wait(lock, [this] { return m_stop || (m_job != nullptr && m_next < m_count); });
+		}
+	}
+
+	std::mutex m_mutex;
+	std::condition_variable m_wake, m_done;
+	std::vector<std::thread> m_threads;
+	const std::function<void(int)> *m_job = nullptr;
+	int m_next = 0, m_count = 0, m_left = 0;
+	std::exception_ptr m_error;
+	bool m_stop = false;
+};
+
 struct psvr2_ht_ut {
 	enum u_logging_level log_level;
+
+	Crew crew;
+	bool failed = false; //!< a model's error is in the log
 
 	std::unique_ptr<OnnxWrapper> stage[STAGE_COUNT];
 
@@ -387,19 +475,11 @@ psvr2_ht_ut_reset_hand(struct psvr2_ht_ut *ut, int hand_idx)
 static void
 run_backbone(struct psvr2_ht_ut *ut, int n)
 {
-	const auto one = [ut](int i) {
+	ut->crew.run(n, [ut](int i) {
 		TensorIn ins[1] = {{"images", &ut->crop_img[i][0], {1, 1, k_crop, k_crop}, 4, (size_t)k_crop * k_crop}};
 		TensorOut outs[1] = {{"img_features", &ut->backbone_out[i][0], 72 * 6 * 6}};
 		run_stage(*ut->stage[STAGE_BACKBONE], ins, 1, outs, 1);
-	};
-	std::thread others[2 * k_max_view];
-	for (int i = 1; i < n; i++) {
-		others[i] = std::thread(one, i);
-	}
-	one(0);
-	for (int i = 1; i < n; i++) {
-		others[i].join();
-	}
+	});
 }
 
 /*!
@@ -536,13 +616,13 @@ run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int first, int n_el
 	st.had_result = true;
 }
 
-void
-psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
-                    const struct psvr2_ht_ut_view *views,
-                    int n_views,
-                    const struct psvr2_ht_ut_hand_in *hands,
-                    int n_hands,
-                    struct psvr2_ht_ut_hand_out *out)
+static void
+process(struct psvr2_ht_ut *ut,
+        const struct psvr2_ht_ut_view *views,
+        int n_views,
+        const struct psvr2_ht_ut_hand_in *hands,
+        int n_hands,
+        struct psvr2_ht_ut_hand_out *out)
 {
 	if (ut == NULL || views == NULL || hands == NULL || out == NULL) {
 		return;
@@ -669,6 +749,44 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
 			run_hand_chain(ut, h, hands[h].is_right, first[h], count[h], &out[h]);
 		}
 	}
+}
+
+void
+psvr2_ht_ut_process(struct psvr2_ht_ut *ut,
+                    const struct psvr2_ht_ut_view *views,
+                    int n_views,
+                    const struct psvr2_ht_ut_hand_in *hands,
+                    int n_hands,
+                    struct psvr2_ht_ut_hand_out *out)
+{
+	try {
+		process(ut, views, n_views, hands, n_hands, out);
+	} catch (const std::exception &e) {
+		// No hands in this picture. The callers are C, on threads of their own: thrown further it would end the program.
+		if (!ut->failed) {
+			U_LOG_E("UmeTrack: a model failed: %s", e.what());
+		}
+		ut->failed = true;
+		for (int h = 0; h < n_hands && h < 2; h++) {
+			memset(&out[h], 0, sizeof(out[h]));
+			psvr2_ht_ut_reset_hand(ut, h);
+		}
+	}
+}
+
+void
+psvr2_ht_ut_move_room(struct psvr2_ht_ut *ut, int hand_idx, const float move[16])
+{
+	if (ut == NULL || hand_idx < 0 || hand_idx > 1 || !ut->hand[hand_idx].had_result) {
+		return;
+	}
+	Mat4 m = load_mat4_from(move);
+	for (int r = 0; r < 3; r++) {
+		m.m[r * 4 + 3] *= 0.001f; // the memory's camera is in metres
+	}
+	HandState &st = ut->hand[hand_idx];
+	const Mat4 ext = mat4_mul(load_mat4_from(st.prev_ext), mat4_inv_affine(m)); // old room -> eye, from the new room now
+	memcpy(st.prev_ext, ext.m, sizeof(st.prev_ext));
 }
 
 void

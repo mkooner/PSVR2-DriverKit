@@ -53,7 +53,8 @@ public:
 			const ovrn::share::Hand &s = h == 0 ? left : right;
 			bool on = false;
 			vr::VROverlayIntersectionResults_t r = {};
-			if (dashboard && s.active != 0 &&
+			const bool laser = s.ray_dir[0] != 0 || s.ray_dir[1] != 0 || s.ray_dir[2] != 0;
+			if (dashboard && s.active != 0 && laser &&
 			    role == (h == 0 ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand)) {
 				const vr::VROverlayIntersectionParams_t ray = rayOf(s);
 				for (const Panel &p : m_panels) {

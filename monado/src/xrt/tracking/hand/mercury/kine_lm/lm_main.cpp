@@ -970,6 +970,29 @@ optimizer_run(KinematicHandLM *hand,
 
 	xrt_pose blah = XRT_POSE_IDENTITY;
 	hand_init_guess(observation, target_hand_size, hand->is_right, state.left_in_right, blah);
+	/*
+	 * Too close to a camera that sees it, or behind it: 30 cm in front of that one then. Asked in each camera's own space:
+	 * the headset's top cameras look 117 degrees apart, a hand in front of the right one is behind the left one.
+	 */
+	bool too_close = false;
+	xrt_vec3 instead = {0.0f, 0.0f, -0.3f};
+	for (int i = 0; i < 2; i++) {
+		const one_frame_one_view &v = observation.views[i];
+		if (!v.active || too_close) {
+			continue;
+		}
+		xrt_vec3 at = blah.position, ahead = {0.0f, 0.0f, -0.3f};
+		if (i == 1) {
+			math_pose_transform_point(&state.left_in_right, &at, &at);
+		}
+		too_close = at.z > 0.05f;
+		if (too_close && i == 1) {
+			xrt_pose right_in_left;
+			math_pose_invert(&state.left_in_right, &right_in_left);
+			math_pose_transform_point(&right_in_left, &ahead, &ahead);
+		}
+		instead = too_close ? ahead : instead;
+	}
 
 	/*
 	 * This call's choice first: the vector below is packed with it (until 2026-12-04 with the previous call's, so after
@@ -985,12 +1008,12 @@ optimizer_run(KinematicHandLM *hand,
 		OptimizerHandInit(state.last_frame, state.this_frame_pre_rotation);
 		OptimizerHandPackIntoVector(state.last_frame, state.optimize_hand_size,
 		                            state.TinyOptimizerInput.data());
-		if (blah.position.z > 0.05) {
-			LM_WARN(state, "Initial position guess was too close to camera! Z axis was %f m",
-			        blah.position.z);
-			state.this_frame_pre_position.x = 0.0f;
-			state.this_frame_pre_position.y = 0.0f;
-			state.this_frame_pre_position.z = -0.3f;
+		if (too_close) {
+			LM_WARN(state, "Initial position guess was too close to camera! At %.2f %.2f %.2f m", blah.position.x,
+			        blah.position.y, blah.position.z);
+			state.this_frame_pre_position.x = instead.x;
+			state.this_frame_pre_position.y = instead.y;
+			state.this_frame_pre_position.z = instead.z;
 		} else {
 			state.this_frame_pre_position.x = blah.position.x;
 			state.this_frame_pre_position.y = blah.position.y;

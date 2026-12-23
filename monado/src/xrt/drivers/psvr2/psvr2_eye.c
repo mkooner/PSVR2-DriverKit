@@ -206,7 +206,7 @@ gaze_xfer_cb(struct libusb_transfer *xfer)
 		PSVR2_TRACE(hmd, "bad gaze - %d bytes", xfer->actual_length);
 	}
 
-	libusb_submit_transfer(xfer);
+	psvr2_usb_submit_again(hmd, xfer, "Gaze");
 }
 
 /*!

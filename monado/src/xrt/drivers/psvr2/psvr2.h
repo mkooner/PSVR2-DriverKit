@@ -232,6 +232,7 @@ struct psvr2_hmd
 
 	bool camera_enable;                 //< Whether the camera is enabled
 	enum psvr2_camera_mode camera_mode; //< The current camera mode
+	bool camera_mode_unsent;            //< It didn't reach the headset (atomic)
 	struct u_var_button camera_enable_btn;
 	struct u_var_button camera_mode_btn;
 
@@ -532,6 +533,9 @@ psvr2_compute_distortion_asymmetric(
 
 bool
 psvr2_usb_xfer_continue(struct libusb_transfer *xfer, const char *type);
+
+void
+psvr2_usb_submit_again(struct psvr2_hmd *hmd, struct libusb_transfer *xfer, const char *type);
 
 bool
 send_psvr2_control(struct psvr2_hmd *hmd, uint16_t report_id, uint8_t subcmd, uint8_t *pkt_data, uint32_t pkt_len);
