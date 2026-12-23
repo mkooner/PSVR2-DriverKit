@@ -80,8 +80,8 @@ constexpr int k_min_vis = 19;
 constexpr int k_part_vis = 10;
 //! Pictures of a hand in two cameras that its size is learned from (the median).
 constexpr int k_scale_samples = 90;
-//! Cameras a hand can be seen by: all of them. The multi-view fusion takes exactly two at a time (see run_hand_chain).
-constexpr int k_max_view = 4;
+//! Cameras a hand is read from: the fusion takes exactly two. Which two of all four, see psvr2_ht_ut_process.
+constexpr int k_max_view = 2;
 //! Crop edge in pixels (the network's input).
 constexpr int k_crop = 96;
 //! Focal multiplier for the crop camera (the tracker's default).
@@ -331,12 +331,10 @@ struct psvr2_ht_ut {
 	float unc[21];
 	float wx_world[16];
 	float landmarks[21 * 3];
-	// Two views for the fusion, which wants them one after the other, and the memory while a hand's pairs are gone through.
+	// Two views for the fusion, which wants them one after the other.
 	float pair_feat[2][72 * 6 * 6];
 	float pair_K[2][3 * 3];
 	float pair_ws[2][4 * 4];
-	float mem_ref[18 * 6 * 6];
-	float mem_sum[18 * 6 * 6];
 	float skel_in_axes[22 * 3];
 	float skel_in_rest[22 * 3];
 	float temporal_unused[21];
@@ -534,11 +532,7 @@ fuse_views(struct psvr2_ht_ut *ut, int a, int b)
  * update. Shared by psvr2_ht_ut_process (after its view selection + crop generation) and the
  * diagnostic psvr2_ht_ut_process_crops entry point, so the chain logic is exercised identically.
  *
- * One or two views go through it exactly as in the reference, whose fusion was trained on two and takes no more; it leaves
- * the others out. Here three or four cameras can have a hand, and the first two, the bottom pair, are the closest together:
- * every pair goes through the fusion, the temporal step and the regressor, and the answers are averaged, in the first
- * view's axes, before the skeleton is put on them. On Meta's footage seen from this headset's cameras: 10.1 mm off with
- * all of them, 15.5 with the reference's two (370 hands, three cameras each). One memory a hand, as ever.
+ * One or two views, as in the reference: its fusion was trained on two and takes no more.
  */
 static void
 run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int first, int n_eligible,
@@ -556,71 +550,35 @@ run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int first, int n_el
 	} else {
 		memset(st.mem, 0, sizeof(st.mem));
 	}
-	memcpy(ut->mem_ref, st.mem, sizeof(ut->mem_ref));
 
-	const int n_runs = n_eligible > 2 ? n_eligible * (n_eligible - 1) / 2 : 1;
-	float ja[22] = {0}, wrist[21] = {0}, unc[21] = {0};
-	memset(ut->mem_sum, 0, sizeof(ut->mem_sum));
-	for (int a = 0, run = 0; run < n_runs; a++) {
-		for (int b = a + 1; run < n_runs && (b < n_eligible || n_eligible == 1); b++, run++) {
-			// This pair's own reference is its first view: into its axes and back.
-			const Mat4 a_ext = load_mat4_from(ut->crop_ws[first + a]);
-			const Mat4 to_a = mat4_mul(a_ext, mat4_inv_affine(cur_ext)), from_a = mat4_mul(cur_ext, mat4_inv_affine(a_ext));
-
-			// -- 5. Fusion of the views, and the temporal step.
-			fuse_views(ut, first + a, n_eligible > 1 ? first + b : -1);
-			memcpy(st.mem, ut->mem_ref, sizeof(st.mem));
-			if (a > 0) {
-				apply_ftl(st.mem, to_a);
-			}
-			{
-				TensorIn ins[2] = {
-				    {"mem_features", st.mem, {1, 18, 6, 6}, 4, 18 * 6 * 6},
-				    {"img_features", ut->fused, {1, 72, 6, 6}, 4, 72 * 6 * 6},
-				};
-				TensorOut outs[2] = {
-				    {"mem_out", ut->mem_out, 18 * 6 * 6},
-				    {"fused_features", ut->fused2, 72 * 6 * 6},
-				};
-				run_stage(*ut->stage[STAGE_TEMPORAL], ins, 2, outs, 2);
-			}
-			if (a > 0) {
-				apply_ftl(ut->mem_out, from_a);
-			}
-			for (int i = 0; i < 18 * 6 * 6; i++) {
-				ut->mem_sum[i] += ut->mem_out[i] / n_runs;
-			}
-
-			// -- 6. regressor_k on fused2 ++ the cached skeleton prior.
-			memcpy(ut->img_skel, ut->fused2, sizeof(ut->fused2));
-			memcpy(&ut->img_skel[72 * 36], ut->skel_features, 4 * 36 * sizeof(float));
-			TensorIn ins[1] = {{"img_skel_features", ut->img_skel, {1, 76, 6, 6}, 4, 76 * 6 * 6}};
-			TensorOut outs[3] = {
-			    {"joint_angles", ut->ja, 22},
-			    {"wrist_pts_raw", ut->wrist_raw, 21},
-			    {"unc_sigmas", ut->unc, 21},
-			};
-			run_stage(*ut->stage[STAGE_REGRESSOR_K], ins, 1, outs, 3);
-			for (int i = 0; i < 7; i++) {
-				Vec3 p = {ut->wrist_raw[i * 3], ut->wrist_raw[i * 3 + 1], ut->wrist_raw[i * 3 + 2]};
-				p = a > 0 ? mat4_xform_point(from_a, p) : p;
-				wrist[i * 3] += p.x / n_runs;
-				wrist[i * 3 + 1] += p.y / n_runs;
-				wrist[i * 3 + 2] += p.z / n_runs;
-			}
-			for (int i = 0; i < 22; i++) {
-				ja[i] += ut->ja[i] / n_runs;
-			}
-			for (int i = 0; i < 21; i++) {
-				unc[i] += ut->unc[i] / n_runs;
-			}
-		}
+	// -- 5. Fusion of the views, and the temporal step.
+	fuse_views(ut, first, n_eligible > 1 ? first + 1 : -1);
+	{
+		TensorIn ins[2] = {
+		    {"mem_features", st.mem, {1, 18, 6, 6}, 4, 18 * 6 * 6},
+		    {"img_features", ut->fused, {1, 72, 6, 6}, 4, 72 * 6 * 6},
+		};
+		TensorOut outs[2] = {
+		    {"mem_out", ut->mem_out, 18 * 6 * 6},
+		    {"fused_features", ut->fused2, 72 * 6 * 6},
+		};
+		run_stage(*ut->stage[STAGE_TEMPORAL], ins, 2, outs, 2);
 	}
-	memcpy(ut->ja, ja, sizeof(ja));
-	memcpy(ut->wrist_raw, wrist, sizeof(wrist));
-	memcpy(ut->unc, unc, sizeof(unc));
+
+	// -- 6. regressor_k on fused2 ++ the cached skeleton prior.
+	{
+		memcpy(ut->img_skel, ut->fused2, sizeof(ut->fused2));
+		memcpy(&ut->img_skel[72 * 36], ut->skel_features, 4 * 36 * sizeof(float));
+		TensorIn ins[1] = {{"img_skel_features", ut->img_skel, {1, 76, 6, 6}, 4, 76 * 6 * 6}};
+		TensorOut outs[3] = {
+		    {"joint_angles", ut->ja, 22},
+		    {"wrist_pts_raw", ut->wrist_raw, 21},
+		    {"unc_sigmas", ut->unc, 21},
+		};
+		run_stage(*ut->stage[STAGE_REGRESSOR_K], ins, 1, outs, 3);
+	}
 	// State update: memory <- what came out, prev_ext <- cur_ext.
-	memcpy(st.mem, ut->mem_sum, sizeof(st.mem));
+	memcpy(st.mem, ut->mem_out, sizeof(st.mem));
 	memcpy(st.prev_ext, cur_ext.m, sizeof(st.prev_ext));
 
 	// -- 7. SVD Procrustes: align the canonical rigid source onto the predicted wrist points.
@@ -711,11 +669,11 @@ process(struct psvr2_ht_ut *ut,
 		}
 
 		/*
-		 * -- 1. The cameras for this hand: all with at least 19 of its 21 points in the picture. (The reference takes the first
-		 * two of them; run_hand_chain says why not here.) In index order: the first is the reference of the memory.
+		 * -- 1. The cameras for this hand, as the reference picks them: of all four, the first two in index order with at least 19
+		 * of its 21 points in the picture. The first is the reference of the memory.
 		 */
 		const bool is_right = hands[h].is_right;
-		int sees[4] = {-1, -1, -1, -1}, n_sees = 0, points[4] = {0};
+		int sees[2] = {-1, -1}, n_sees = 0, points[4] = {0};
 		for (int v = 0; v < n_views; v++) {
 			Camera vc = view_camera(views[v]);
 			int vis = 0;
@@ -728,7 +686,7 @@ process(struct psvr2_ht_ut *ut,
 				}
 			}
 			points[v] = vis;
-			if (vis >= k_min_vis) {
+			if (vis >= k_min_vis && n_sees < 2) {
 				sees[n_sees++] = v;
 			}
 		}

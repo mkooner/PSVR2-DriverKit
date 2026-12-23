@@ -399,6 +399,10 @@ struct Mercury
 	int pair = 0;
 	float f = 0, c = 0;
 	xrt_pose second = XRT_POSE_IDENTITY; //!< the second camera in the first one's axes
+	//! The other view, which frames with the smaller camera picture show (set_small_view).
+	bool has_small = false;
+	float small_f = 0, small_c = 0;
+	xrt_quat from_small[2] = {XRT_QUAT_IDENTITY, XRT_QUAT_IDENTITY}; //!< its axes to the first view's, per camera
 	std::mutex lock;
 	std::vector<uint8_t> left;
 	bool follows = false;
@@ -409,6 +413,7 @@ struct Mercury
 };
 Mercury *g_mercury[2];
 int g_made;
+std::atomic<unsigned> g_views_shown{0}; //!< bit 0: the first view, bit 1: the four-camera pictures' own
 std::atomic<unsigned> g_blind{0}; //!< hands (bits) MediaPipe can't read
 std::atomic<unsigned> g_too_far{0}; //!< hands (bits) the detector puts at 2.2 times their distance when one camera has them
 std::atomic<unsigned> g_beside{0}; //!< MediaPipe sees a hand 5 cm beside the one followed, where it sees none on it
@@ -423,6 +428,10 @@ mercury_look(Mercury *m, const xrt_frame *right)
 	s[1] = spots(right->data, (int)right->stride, side);
 	m->ns = right->timestamp;
 	g_mercury_frames[m->pair]++;
+	// As the real one: the camera's picture after the view's rows says which view this is.
+	const bool small = m->has_small && right->size - right->stride * (size_t)right->height < (size_t)1016 * 1016;
+	g_views_shown |= small ? 2u : 1u;
+	const float f = small ? m->small_f : m->f, c0 = small ? m->small_c : m->c;
 	for (int h = 0; h < 2; h++) {
 		std::vector<std::pair<V, V>> lines;
 		unsigned in = 0, read = 0;
@@ -432,7 +441,10 @@ mercury_look(Mercury *m, const xrt_frame *right)
 				if (p.hand != h) {
 					continue;
 				}
-				V d = m_vec3_normalize({(p.u - m->c) / m->f, -(p.v - m->c) / m->f, -1}), o = {0, 0, 0};
+				V d = m_vec3_normalize({(p.u - c0) / f, -(p.v - c0) / f, -1}), o = {0, 0, 0};
+				if (small) {
+					math_quat_rotate_vec3(&m->from_small[v], &d, &d);
+				}
 				if (v == 1) {
 					math_quat_rotate_vec3(&m->second.orientation, &d, &d);
 					o = m->second.position;
@@ -704,6 +716,19 @@ t_hand_tracking_sync_mercury_set_fine_images(t_hand_tracking_sync *, const t_cam
 void
 t_hand_tracking_sync_mercury_set_fine_images_small(t_hand_tracking_sync *, const t_camera_calibration[2], const xrt_quat[2], int, int)
 {}
+
+void
+t_hand_tracking_sync_mercury_set_small_view(t_hand_tracking_sync *sync, const t_camera_calibration cams[2], const xrt_quat turn[2], int)
+{
+	Mercury *m = container_of(sync, Mercury, sync);
+	std::lock_guard<std::mutex> l(m->lock);
+	m->has_small = true;
+	m->small_f = (float)cams[0].intrinsics[0][0];
+	m->small_c = (float)cams[0].intrinsics[0][2];
+	for (int v = 0; v < 2; v++) {
+		math_quat_invert(&turn[v], &m->from_small[v]);
+	}
+}
 
 void
 t_hand_tracking_sync_mercury_turn_fine_images_small(t_hand_tracking_sync *, const xrt_quat[2])
@@ -1295,6 +1320,7 @@ TEST_CASE("hand tracking: goes on with the bottom pair while the room is shown, 
 	s.run(1.0, [](double) { both(kLeft, kRight); });
 	for (int i = 0; i < 2; i++) {
 		s.room_shown = i == 0;
+		g_views_shown = 0;
 		if (i == 1) {
 			g_ut_with = 0;
 		}
@@ -1310,6 +1336,8 @@ TEST_CASE("hand tracking: goes on with the bottom pair while the room is shown, 
 			CHECK(off[h].shown() > 0.97f);
 			CHECK(off[h].part(0.95) < 12.0f);
 		}
+		// The wide view for the cameras' full pictures, the matched one for the four cameras' (a picture of before may still come).
+		CHECK((g_views_shown & (i == 0 ? 1u : 2u)) != 0);
 	}
 	if (umetrack) {
 		CHECK((g_ut_with & 8) != 0); // the top right camera's picture again

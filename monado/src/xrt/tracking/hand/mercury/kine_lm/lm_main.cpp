@@ -1135,8 +1135,16 @@ optimizer_create(xrt_pose left_in_right, bool is_right, u_logging_level log_leve
 	KinematicHandLM *hand = new KinematicHandLM();
 
 	hand->is_right = is_right;
-	hand->left_in_right = left_in_right;
 	hand->log_level = log_level;
+	optimizer_set_left_in_right(hand, left_in_right);
+
+	*out_kinematic_hand = hand;
+}
+
+void
+optimizer_set_left_in_right(KinematicHandLM *hand, xrt_pose left_in_right)
+{
+	hand->left_in_right = left_in_right;
 
 	hand->left_in_right_translation.x = left_in_right.position.x;
 	hand->left_in_right_translation.y = left_in_right.position.y;
@@ -1146,8 +1154,6 @@ optimizer_create(xrt_pose left_in_right, bool is_right, u_logging_level log_leve
 	hand->left_in_right_orientation.x = left_in_right.orientation.x;
 	hand->left_in_right_orientation.y = left_in_right.orientation.y;
 	hand->left_in_right_orientation.z = left_in_right.orientation.z;
-
-	*out_kinematic_hand = hand;
 }
 
 KinematicHandLM *

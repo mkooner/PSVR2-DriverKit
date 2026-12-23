@@ -69,6 +69,19 @@ t_hand_tracking_sync_mercury_set_fine_images_small(struct t_hand_tracking_sync *
 void
 t_hand_tracking_sync_mercury_turn_fine_images_small(struct t_hand_tracking_sync *ht_sync, const struct xrt_quat turn[2]);
 
+/*!
+ * Frames that carry the smaller kind of camera picture show another view: one that looks elsewhere or is less wide than the one
+ * Mercury was made with. Which one a frame shows is told by its picture, so both kinds can come in any order. @p cams: that
+ * view's lenses. @p turn: from the first view's axes to its own (OpenXR camera axes). @p tiles: how many zoomed-in pieces a side
+ * the detector looks at in it (0: as many as in the first view). Hands and @ref t_hand_follow stay in the first view's axes.
+ * After set_fine_images_small, before the first such frame.
+ */
+void
+t_hand_tracking_sync_mercury_set_small_view(struct t_hand_tracking_sync *ht_sync,
+                                            const struct t_camera_calibration cams[2],
+                                            const struct xrt_quat turn[2],
+                                            int tiles);
+
 #define T_HAND_FOLLOW_NOT_HERE 4
 
 //! What Mercury does about one hand in the coming frames (t_hand_tracking_sync_mercury_set_follow).
