@@ -42,7 +42,8 @@ you, flickering lights, a dim room's grainy camera picture) make it less reliabl
 See the [project comparison](PROJECT_COMPARISON.md).
 
 ### Is it free?
-Yes. It's open source under the Boost Software License 1.0, like Monado.
+Yes. It's under the Boost Software License 1.0, like Monado, except for the hand tracking parts from Meta's UmeTrack:
+those are CC BY-NC 4.0, for non-commercial use only.
 
 ### How do I report a problem?
 [Open an issue](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose) and attach your

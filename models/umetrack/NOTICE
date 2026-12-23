@@ -1,0 +1,20 @@
+UmeTrack's hand pose models, used by the PS VR2 driver's hand tracking.
+
+  backbone.onnx  fusion_multiv.onnx  fusion_singlev.onnx  temporal_step.onnx
+  skeleton_encoder.onnx  regressor_k.onnx  regressor_u.onnx  skinning_reference.onnx
+
+From UmeTrack: Unified multi-view end-to-end hand tracking for VR
+  https://github.com/facebookresearch/UmeTrack (commit e263ec0844abf73457468a050a75853444d33d69)
+  Copyright (c) Meta Platforms, Inc. and affiliates.
+
+License: Creative Commons Attribution-NonCommercial 4.0 International (LICENSE in this folder,
+https://creativecommons.org/licenses/by-nc/4.0/). For non-commercial use only. No warranty; Meta doesn't endorse this
+project.
+
+Changes: the pretrained PyTorch model (pretrained_models/pretrained_weights.torch) was split into eight stages and
+converted to ONNX. The weights weren't changed.
+
+Under the same license in this repository, in monado/src/xrt:
+  drivers/psvr2/psvr2_ht_ut_core.cpp, psvr2_ht_ut_core.hpp, psvr2_ht_umetrack.cpp   ported to C++ from UmeTrack's Python
+  drivers/psvr2/psvr2_ht_ut_constants.h, psvr2_ht_ut_core_testdata.h   values from its hand model and code
+  state_trackers/steamvr_psvr2/ovrn_pinch_net_weights.hpp   a pinch network trained partly on UmeTrack's data set

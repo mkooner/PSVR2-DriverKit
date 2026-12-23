@@ -35,7 +35,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | Recolor camera: colour for the camera picture in Mixed Reality games | Experimental, off by default |
 | Room setup in the headset (SteamVR Playspace menu) | Stable |
 | Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Stable |
-| Bare-hand tracking (Monado's Mercury tracker, MediaPipe's hand model) | Works, on by default; best in a clear area |
+| Bare-hand tracking (Meta's UmeTrack, Monado's Mercury, MediaPipe) | Works, on by default; best in a clear area |
 | Your desktop in VR through [WayVR](https://github.com/wayvr-org/wayvr) | Stable, off by default |
 | PSVR2-DriverKit app: install, compile, register, launch, settings, device status | Stable |
 
@@ -57,8 +57,9 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **PS button:** opens the SteamVR dashboard. See [Sense controllers](docs/psvr2-sense-controllers.md).
 
 ### Hand tracking
-- **Bare-hand tracking** with the headset's cameras, using Monado's Mercury hand tracker and MediaPipe's hand model,
-  while a Sense controller is off. On by default in SteamVR; DriverKit's Settings tab turns it off. It uses several CPU
+- **Bare-hand tracking** with all four of the headset's cameras while a Sense controller is off: Monado's Mercury finds
+  the hands, Meta's UmeTrack follows them and their fingers, MediaPipe reads the gestures. While the camera picture is
+  shown (Room View, passthrough), two cameras. On by default in SteamVR; DriverKit's Settings tab turns it off. It uses several CPU
   cores while it runs.
 - **Finger tracking** in SteamVR games: a pinch (the thumb on any finger) as the trigger, a closed hand as the grip.
   The headset's button opens the dashboard, where the index pinch clicks.
@@ -308,6 +309,9 @@ How this project relates to other PS VR2 Linux projects: [docs/PROJECT_COMPARISO
   aren't in this repository (no license is stated for them): Compile Driver downloads them from their authors.
 - **MediaPipe** (Google, Apache 2.0): the hand landmark and gesture models in `models/mediapipe`, converted to ONNX (see
   its NOTICE).
+- **[UmeTrack](https://github.com/facebookresearch/UmeTrack)** (Meta Platforms, CC BY-NC 4.0, non-commercial use only):
+  the hand pose models in `models/umetrack`, converted to ONNX, and the driver code ported from it (see its NOTICE). The
+  pinch network in the driver was trained partly on its data and has the same license.
 - **[PSVR2Toolkit](https://github.com/BnuuySolutions/PSVR2Toolkit)** (Bnuuy Solutions, MIT): our reference
   implementation for:
   - the SteamVR camera interfaces behind Room View, and the passthrough cameras' lens model;
@@ -344,3 +348,6 @@ of your own, point them at it with `MONADO_BUILD=$PWD/monado/build`. Logs go to 
 ## License
 
 [Boost Software License 1.0](LICENSE), like Monado. Third-party components keep their own licenses (see Credits).
+
+Hand tracking includes UmeTrack's models and code ported from it, under [CC BY-NC 4.0](models/umetrack/LICENSE): a driver
+compiled with hand tracking is for non-commercial use. Those files say so at their top.
