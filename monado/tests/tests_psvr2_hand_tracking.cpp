@@ -730,6 +730,16 @@ t_hand_tracking_sync_mercury_set_small_view(t_hand_tracking_sync *sync, const t_
 	}
 }
 
+int
+t_hand_tracking_sync_mercury_get_places(t_hand_tracking_sync *, int, t_hand_place[2 * T_HAND_PLACES])
+{
+	return 0; // only the surest, as found above
+}
+
+void
+psvr2_ht_ut_hand_at(bool, const float[3], const float[3], const float[3], float[21][3])
+{}
+
 void
 t_hand_tracking_sync_mercury_turn_fine_images_small(t_hand_tracking_sync *, const xrt_quat[2])
 {}

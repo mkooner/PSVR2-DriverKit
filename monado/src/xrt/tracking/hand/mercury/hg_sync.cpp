@@ -431,6 +431,12 @@ show_view_kind(HandTracking *hgt, int kind)
 	hgt->tuneable_values.detection_tiles = k.tiles;
 	xrt_size size = hgt->last_frame_one_view_size_px;
 	handle_changed_image_size(hgt, size);
+	{
+		std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
+		for (auto &view : hgt->places) {
+			view[0].clear(), view[1].clear();
+		}
+	}
 	for (int h = 0; h < 2; h++) {
 		lm::optimizer_set_left_in_right(hgt->kinematic_hands[h], k.left_in_right);
 		hgt->this_frame_hand_detected[h] = hgt->last_frame_hand_detected[h] = false;
@@ -2651,6 +2657,23 @@ t_hand_tracking_sync_mercury_get_gestures(struct t_hand_tracking_sync *ht_sync, 
 	std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
 	*out = hgt->gestures_out[hand];
 	return true;
+}
+
+extern "C" int
+t_hand_tracking_sync_mercury_get_places(struct t_hand_tracking_sync *ht_sync, int hand, struct t_hand_place out[2 * T_HAND_PLACES])
+{
+	auto *hgt = reinterpret_cast<xrt::tracking::hand::mercury::HandTracking *>(ht_sync);
+	if (hgt == nullptr || hand < 0 || hand > 1) {
+		return 0;
+	}
+	int n = 0;
+	std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
+	for (const auto &view : hgt->places) {
+		for (const t_hand_place &p : view[hand]) {
+			out[n++] = p;
+		}
+	}
+	return n;
 }
 
 extern "C" void

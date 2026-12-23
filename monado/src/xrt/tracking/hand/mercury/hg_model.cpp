@@ -454,6 +454,52 @@ run_detection_tile(void *ptr)
 	}
 }
 
+//! Finds less sure than this aren't worth a look.
+constexpr float kPlaceConfidence = 0.15f;
+
+//! Everything the detector found in @p view (its pixels) as directions, for t_hand_tracking_sync_mercury_get_places.
+static void
+publish_places(ht_view *view, int64_t ns, const bool look[2], std::vector<hand_region_of_interest> (&all)[2])
+{
+	HandTracking *hgt = view->hgt;
+	xrt_pose in_first = XRT_POSE_IDENTITY;
+	if (view->view == 1) {
+		math_pose_invert(&hgt->left_in_right, &in_first);
+	}
+	std::vector<t_hand_place> places[2];
+	for (int h = 0; h < 2; h++) {
+		std::sort(all[h].begin(), all[h].end(), [](const auto &a, const auto &b) {
+			return a.hand_detection_confidence > b.hand_detection_confidence;
+		});
+		std::vector<hand_region_of_interest> kept;
+		for (const hand_region_of_interest &r : all[h]) {
+			// The parts of the picture overlap: one thing is found in several.
+			const bool again = std::any_of(kept.begin(), kept.end(), [&r](const auto &o) {
+				return hypotf(r.center_px.x - o.center_px.x, r.center_px.y - o.center_px.y) < 0.35f * fmaxf(r.size_px, o.size_px);
+			});
+			xrt_vec3 d = {};
+			if (!look[h] || again || (int)kept.size() >= T_HAND_PLACES ||
+			    !t_camera_models_unproject_and_flip(&view->hgdist, r.center_px.x, r.center_px.y, &d.x, &d.y, &d.z)) {
+				continue;
+			}
+			kept.push_back(r);
+			t_hand_place p = {};
+			math_quat_rotate_vec3(&in_first.orientation, &d, &p.dir);
+			math_quat_rotate_vec3(&hgt->hand_pose_camera_offset.orientation, &p.dir, &p.dir); // as the hands are given
+			math_vec3_normalize(&p.dir);
+			math_quat_rotate_vec3(&hgt->hand_pose_camera_offset.orientation, &in_first.position, &p.from);
+			p.confidence = r.hand_detection_confidence;
+			p.view = view->view;
+			p.ns = ns;
+			places[h].push_back(p);
+		}
+	}
+	std::lock_guard<std::mutex> lock(hgt->gestures_mutex);
+	for (int h = 0; h < 2; h++) {
+		hgt->places[view->view][h] = std::move(places[h]);
+	}
+}
+
 static void
 run_hand_detection_unsafe(hand_detection_run_info *info)
 {
@@ -470,6 +516,17 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 	// Only for hands that are missing: a tracked hand's detection isn't used.
 	const bool *look = info->look;
 	detect_in(hgt, state, 0, orig_data, rot, conf, center, size, &binned_uint8, look[0]);
+	std::vector<hand_region_of_interest> all[2]; // every find, not only the surest
+	const auto keep = [&all](int h, float c, xrt_vec2 at, float across) {
+		if (c >= kPlaceConfidence) {
+			hand_region_of_interest r = {};
+			r.center_px = at, r.size_px = across, r.hand_detection_confidence = c;
+			all[h].push_back(r);
+		}
+	};
+	for (int h = 0; h < 2; h++) {
+		keep(h, conf[h], center[h], size[h]);
+	}
 	for (int h = 0; h < 2; h++) {
 		detection_log("D,%lld,%d,-1,%d,%.4f,%.1f,%.1f,%.1f\n", (long long)info->frame_ns, view->view, h,
 		              conf[h], center[h].x, center[h].y, size[h]);
@@ -582,6 +639,7 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 		}
 		for (int k = 0; k < n; k++) {
 			for (int h = 0; h < 2; h++) {
+				keep(h, jobs[k].conf[h], {jobs[k].center[h].x + jobs[k].x0, jobs[k].center[h].y + jobs[k].y0}, jobs[k].size[h]);
 				if (jobs[k].conf[h] > conf[h] &&
 				    jobs[k].conf[h] >= hgt->tuneable_values.detection_tile_min_confidence) {
 					conf[h] = jobs[k].conf[h];
@@ -620,6 +678,8 @@ run_hand_detection_unsafe(hand_detection_run_info *info)
 			cv::imwrite(path, img);
 		}
 	}
+
+	publish_places(view, info->frame_ns, look, all);
 
 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 		hand_region_of_interest &output = info->outputs[hand_idx];
