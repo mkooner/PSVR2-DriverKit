@@ -45,6 +45,24 @@
 #define byte win_byte_override
 #include <windows.h>
 #undef byte
+// Same Windows.h macro-hygiene block as in u_time.h (ERROR, near, far, min, max); this file
+// includes <windows.h> directly, so it cannot rely on u_time.h having run first. See u_time.h
+// for the full rationale.
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
 #endif
 
 #include <time.h>

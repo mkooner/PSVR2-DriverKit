@@ -2024,7 +2024,12 @@ pssense_log_return(struct pssense_device *pssense, int64_t at_timestamp_ns, cons
 	const time_t now = time(NULL);
 	struct tm tm_now;
 	char clock[16] = "";
+#ifdef XRT_OS_WINDOWS
+	// The Windows CRT provides localtime_s (result first — arguments swapped) instead of localtime_r.
+	if (localtime_s(&tm_now, &now) == 0) {
+#else
 	if (localtime_r(&now, &tm_now) != NULL) {
+#endif
 		strftime(clock, sizeof(clock), "%H:%M:%S", &tm_now);
 	}
 	struct xrt_quat d;
