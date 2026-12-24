@@ -3,9 +3,9 @@
 //! background.rs's Windows part: the icon in the notification area, and one DriverKit at a time (a named pipe where Linux
 //! has a socket).
 
-use super::wide;
+use super::{icon, wide};
 use crate::background::{summary, Msg, Wake};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::os::windows::fs::OpenOptionsExt;
@@ -22,6 +22,7 @@ use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_FIR
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -115,6 +116,9 @@ fn call(pipe: &Path) -> Option<File> {
     }
 }
 
+/// Started to uninstall (shell::UNINSTALL), or asked by a DriverKit that was: the window asks about it.
+pub static ASKED_TO_UNINSTALL: AtomicBool = AtomicBool::new(false);
+
 /// Asks a DriverKit that runs already to show its window. True: it will.
 pub fn show_running(pipe: &Path) -> bool {
     let Some(mut s) = call(pipe) else {
@@ -129,7 +133,8 @@ pub fn show_running(pipe: &Path) -> bool {
         }
     }
     let mut answer = [0u8; 2];
-    s.write_all(b"show\n").is_ok() && read_within(s.as_raw_handle(), &mut answer, Duration::from_secs(2)) && &answer == b"ok"
+    let word: &[u8; 5] = if ASKED_TO_UNINSTALL.load(Ordering::SeqCst) { b"gone\n" } else { b"show\n" };
+    s.write_all(word).is_ok() && read_within(s.as_raw_handle(), &mut answer, Duration::from_secs(2)) && &answer == b"ok"
 }
 
 /// False: another DriverKit has it.
@@ -142,7 +147,10 @@ fn listen(name: &Path, tx: Sender<Msg>, wake: Wake) -> bool {
             thread::sleep(Duration::from_millis(100));
         }
         let mut b = [0u8; 5];
-        if read_within(p.0, &mut b, Duration::from_secs(1)) && &b == b"show\n" {
+        if read_within(p.0, &mut b, Duration::from_secs(1)) && [b"show\n", b"gone\n"].contains(&&b) {
+            if &b == b"gone\n" {
+                ASKED_TO_UNINSTALL.store(true, Ordering::SeqCst);
+            }
             let _ = tx.send(Msg::Show);
             wake.wake();
             p.write(b"ok");
@@ -175,7 +183,8 @@ struct Tray {
     wake: Wake,
     shown: Arc<AtomicBool>,
     text: Arc<std::sync::Mutex<String>>,
-    icon: HICON,
+    /// In the size the taskbar wants, and that size.
+    icon: Cell<(HICON, i32)>,
     /// What Windows sends when the taskbar is new (Explorer started again): the icon has to be added again.
     taskbar_created: u32,
 }
@@ -195,7 +204,7 @@ impl Tray {
         // SAFETY: numbers and arrays of them.
         let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
         d.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
-        (d.hWnd, d.uID, d.uFlags, d.uCallbackMessage, d.hIcon) = (window, 1, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP, ICON, self.icon);
+        (d.hWnd, d.uID, d.uFlags, d.uCallbackMessage, d.hIcon) = (window, 1, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP, ICON, self.icon.get().0);
         let tip = wide(tip(&self.text.lock().unwrap()));
         let n = tip.len().min(d.szTip.len() - 1);
         d.szTip[..n].copy_from_slice(&tip[..n]);
@@ -208,6 +217,29 @@ impl Tray {
         // SAFETY: a filled in structure.
         let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &d) != 0 && Shell_NotifyIconW(NIM_SETVERSION, &d) != 0 };
         self.shown.store(ok, Ordering::SeqCst);
+    }
+
+    /// The icon in the size of the taskbar's screen now, if it isn't. Whether it's another one.
+    fn fit(&self) -> bool {
+        let (old, size) = self.icon.get();
+        let now = icon_size();
+        if now == size {
+            return false;
+        }
+        self.icon.set((icon::load(icon::TRAY, now), now));
+        // SAFETY: ours; the taskbar has a copy of its own.
+        unsafe { DestroyIcon(old) };
+        true
+    }
+}
+
+/// What the taskbar shows icons in: it's on the main screen, with that one's scaling.
+fn icon_size() -> i32 {
+    // SAFETY: a valid name.
+    unsafe {
+        let bar = FindWindowW(wide("Shell_TrayWnd").as_ptr(), null());
+        let dpi = if bar.is_null() { GetDpiForSystem() } else { GetDpiForWindow(bar) };
+        GetSystemMetricsForDpi(SM_CXSMICON, dpi)
     }
 }
 
@@ -263,6 +295,13 @@ unsafe extern "system" fn proc(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             DestroyWindow(window);
         },
         WM_DESTROY => unsafe { PostQuitMessage(0) },
+        // Another screen, or another scaling: our window isn't on any, so Windows only tells it about the settings.
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => with(&|t| {
+            if t.fit() {
+                // SAFETY: a filled in structure.
+                unsafe { Shell_NotifyIconW(NIM_MODIFY, &t.data(window)) };
+            }
+        }),
         // The user logs off or turns the PC off: the headset and the controllers are turned off first, and Windows waits.
         WM_QUERYENDSESSION => {
             if super::launcher::service_runs() {
@@ -289,17 +328,6 @@ unsafe extern "system" fn proc(window: HWND, message: u32, w: WPARAM, l: LPARAM)
         }
     }
     0
-}
-
-/// The app's icon, drawn simpler for small sizes, as near above @p size as there is.
-fn icon_file(size: i32) -> &'static [u8] {
-    match size {
-        ..=16 => include_bytes!("../../assets/icon/16.png"),
-        17..=24 => include_bytes!("../../assets/icon/24.png"),
-        25..=32 => include_bytes!("../../assets/icon/32.png"),
-        33..=48 => include_bytes!("../../assets/icon/tray-48.png"),
-        _ => include_bytes!("../../assets/icon/tray-64.png"),
-    }
 }
 
 /// The icon's thread: its window (not seen, but a real one: only those hear of a new taskbar) and its messages.
@@ -374,13 +402,10 @@ pub fn start() -> Background {
     let (made, window) = channel();
     let (wake2, shown2, text2) = (wake.clone(), shown.clone(), text.clone());
     let thread = thread::spawn(move || {
-        // SAFETY: valid names and sizes.
-        let (icon, taskbar_created) = unsafe {
-            let size = GetSystemMetrics(SM_CXSMICON);
-            let png = icon_file(size);
-            (CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, size, size, 0), RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()))
-        };
-        run(Tray { tx, wake: wake2, shown: shown2, text: text2, icon, taskbar_created }, made);
+        // SAFETY: a valid name.
+        let taskbar_created = unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) };
+        let size = icon_size();
+        run(Tray { tx, wake: wake2, shown: shown2, text: text2, icon: Cell::new((icon::load(icon::TRAY, size), size)), taskbar_created }, made);
     });
     let tray = window.recv().ok().map(|w| (w, thread));
     Background { rx, wake, shown, text, tray }
@@ -408,6 +433,11 @@ pub mod tests {
         assert!(listen(&p, tx, Wake::default()));
         assert!(show_running(&p));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Msg::Show));
+        assert!(!ASKED_TO_UNINSTALL.load(Ordering::SeqCst));
+        ASKED_TO_UNINSTALL.store(true, Ordering::SeqCst); // the second one, started by Installed apps
+        assert!(show_running(&p));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Msg::Show));
+        assert!(ASKED_TO_UNINSTALL.swap(false, Ordering::SeqCst));
         {
             let mut s = call(&p).unwrap(); // something else's words do nothing
             s.write_all(b"quit\n").unwrap();
@@ -420,17 +450,5 @@ pub mod tests {
         let (tx2, _rx2) = channel();
         assert!(!listen(&p, tx2, Wake::default())); // a second one doesn't take it
         assert!(show_running(&p));
-    }
-
-    #[test]
-    fn the_icons_are_ones() {
-        for size in [16, 20, 24, 32, 40, 48, 64] {
-            let png = icon_file(size);
-            // SAFETY: a valid buffer.
-            let icon = unsafe { CreateIconFromResourceEx(png.as_ptr(), png.len() as u32, 1, 0x0003_0000, size, size, 0) };
-            assert!(!icon.is_null(), "{size}");
-            // SAFETY: just made.
-            unsafe { DestroyIcon(icon) };
-        }
     }
 }

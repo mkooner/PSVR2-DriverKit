@@ -61,12 +61,16 @@ fn interface_drivers() -> Vec<Option<String>> {
         super::texts(&buf)
     };
     let of = |i: &str| {
-        let start = format!("USB\\VID_054C&PID_0CDE&MI_{i}\\");
-        let drivers: Vec<String> = devices.iter().filter(|d| d.to_ascii_uppercase().starts_with(&start)).map(|d| driver_of(d)).collect();
+        let drivers: Vec<String> = devices.iter().filter(|d| is_interface(d, i)).map(|d| driver_of(d)).collect();
         // One entry per port it was plugged into: all have to be right, so the first that isn't counts.
         drivers.iter().find(|d| !d.eq_ignore_ascii_case("WinUSB")).or(drivers.first()).cloned()
     };
     INTERFACES.iter().map(|i| of(i)).collect()
+}
+
+/// Whether device @p id is the headset's interface @p i. Windows writes these in capitals or not: MI_0A, MI_0a.
+fn is_interface(id: &str, i: &str) -> bool {
+    id.to_ascii_uppercase().starts_with(&format!("USB\\VID_054C&PID_0CDE&MI_{}\\", i.to_ascii_uppercase()))
 }
 
 /// The driver (service) of a device Windows knows; empty: none.
@@ -232,6 +236,14 @@ mod tests {
         assert!(c.ok == Some(false) && c.says.contains("6 of the 7"), "{}", c.says);
         one_wrong[2] = None;
         assert_eq!(headset(&one_wrong).ok, Some(false));
+    }
+
+    #[test]
+    fn the_headsets_interfaces() {
+        for id in [r"USB\VID_054C&PID_0CDE&MI_0A\7&2ef838e5&1&000A", r"USB\VID_054C&PID_0CDE&MI_0a\7&2ef838e5&1&000a", r"usb\vid_054c&pid_0cde&mi_0a\7"] {
+            assert!(is_interface(id, "0A") && is_interface(id, "0a") && !is_interface(id, "0B"), "{id}");
+        }
+        assert!(!is_interface(r"USB\VID_054C&PID_0CDE\6&35844985&0&5", "00"));
     }
 
     #[test]
