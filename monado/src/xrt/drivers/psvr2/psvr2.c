@@ -58,6 +58,10 @@
 #include <inttypes.h>
 #include <libusb.h>
 
+#ifdef XRT_OS_WINDOWS
+#include <direct.h> // _mkdir
+#endif
+
 // The implementation (u_sink_converter.c) is built with the precise BC4 decoder, so declare the same signature.
 #define BCDEC_BC4BC5_PRECISE
 #include "bcdec.h"
@@ -1776,6 +1780,16 @@ dump_xfer_cb(struct libusb_transfer *xfer)
 static bool
 calibration_cache_path(struct psvr2_hmd *hmd, char *out, size_t len)
 {
+#ifdef XRT_OS_WINDOWS
+	// Windows: the same file-naming scheme under %LOCALAPPDATA%, the XDG config dir's counterpart.
+	char dir[512];
+	const char *local_appdata = getenv("LOCALAPPDATA");
+	if (local_appdata != NULL && local_appdata[0] != '\0') {
+		snprintf(dir, sizeof dir, "%s/monado", local_appdata);
+	} else {
+		return false;
+	}
+#else
 	const char *xdg = getenv("XDG_CONFIG_HOME");
 	const char *home = getenv("HOME");
 	char dir[512];
@@ -1786,6 +1800,7 @@ calibration_cache_path(struct psvr2_hmd *hmd, char *out, size_t len)
 	} else {
 		return false;
 	}
+#endif
 	char serial[XRT_DEVICE_NAME_LEN];
 	size_t n = 0;
 	for (const char *c = hmd->base.serial; *c != '\0' && n + 1 < sizeof serial; c++) {
@@ -1793,7 +1808,11 @@ calibration_cache_path(struct psvr2_hmd *hmd, char *out, size_t len)
 	}
 	serial[n] = '\0';
 	snprintf(out, len, "%s/psvr2-calibration-%s.bin", dir, serial);
+#ifdef XRT_OS_WINDOWS
+	_mkdir(dir); // may exist already
+#else
 	mkdir(dir, 0755); // may exist already
+#endif
 	return true;
 }
 
