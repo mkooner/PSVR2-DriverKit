@@ -52,6 +52,11 @@ if(XRT_HAVE_HIDAPI
 	target_link_libraries(st_prober PRIVATE HIDAPI::hidapi)
 endif()
 
+if(WIN32 AND XRT_HAVE_HIDAPI)
+	# Bluetooth HID devices, which udev lists on Linux
+	target_sources(st_prober PRIVATE p_hidapi_windows.c)
+endif()
+
 if(XRT_HAVE_V4L2)
 	# Uses v4l2_ds_create
 	target_link_libraries(st_prober PRIVATE drv_v4l2)

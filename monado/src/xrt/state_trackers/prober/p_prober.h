@@ -335,3 +335,31 @@ p_udev_probe(struct prober *p);
  * @}
  */
 #endif
+
+#if defined(XRT_OS_WINDOWS) && defined(XRT_HAVE_HIDAPI)
+struct hid_device_info;
+
+/*!
+ * @name hidapi on Windows
+ * @{
+ */
+/*!
+ * Lists Bluetooth HID devices, libusb only lists those on USB.
+ *
+ * @private @memberof prober
+ */
+void
+p_hidapi_windows_probe(struct prober *p);
+
+/*!
+ * Is this entry of hidapi's list the given Bluetooth device?
+ *
+ * @private @memberof prober
+ */
+bool
+p_hidapi_windows_is_bluetooth_dev(const struct prober_device *pdev, const struct hid_device_info *info);
+
+/*!
+ * @}
+ */
+#endif
