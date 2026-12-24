@@ -22,6 +22,10 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+	// Windows CRT: directory creation is _mkdir (no mode argument), declared in <direct.h>.
+	#include <direct.h>
+#endif
 
 #define RING_SIZE 16384u // records; ~300 a second are made, the writer empties it every 50 ms
 #define HIST_SIZE 16384u // the writer's last 15 s or more
@@ -109,11 +113,19 @@ mkdirs(const char *path)
 	for (char *p = tmp + 1; *p != '\0'; p++) {
 		if (*p == '/') {
 			*p = '\0';
+#ifdef _WIN32
+			_mkdir(tmp); // Windows CRT: no mode argument
+#else
 			mkdir(tmp, 0755);
+#endif
 			*p = '/';
 		}
 	}
+#ifdef _WIN32
+	_mkdir(tmp); // Windows CRT: no mode argument
+#else
 	mkdir(tmp, 0755);
+#endif
 }
 
 static const char *
@@ -147,7 +159,13 @@ save(struct writer *w, int64_t trigger, int64_t from, int64_t to, const char *re
 	char stamp[32];
 	const time_t t = time(NULL);
 	struct tm tm;
+#ifdef _WIN32
+	// Windows CRT: localtime_s (result first, arguments swapped); the return value is
+	// ignored here exactly as the POSIX call below is (pre-existing behavior).
+	localtime_s(&tm, &t);
+#else
 	localtime_r(&t, &tm);
+#endif
 	strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
 	char path[700];
 	snprintf(path, sizeof(path), "%s/hand-diag-%s-%s.csv", w->dir, stamp, reason);
@@ -381,7 +399,13 @@ start_once(void)
 		char stamp[32], path[700];
 		const time_t t = time(NULL);
 		struct tm tm;
+#ifdef _WIN32
+		// Windows CRT: localtime_s (result first, arguments swapped); the return value is
+		// ignored here exactly as the POSIX call below is (pre-existing behavior).
+		localtime_s(&tm, &t);
+#else
 		localtime_r(&t, &tm);
+#endif
 		strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
 		snprintf(path, sizeof(path), "%s/hand-diag-%s-all.csv", w->dir, stamp);
 		mkdirs(w->dir);
