@@ -23,6 +23,7 @@ driver binding, build orchestration, runtime activation, and deployment layout
 | `setup-openxr.md` | OpenXR runtime activation: `XR_RUNTIME_JSON` env var (recommended for testing) and the registry route | Phase 3/9, first client connection |
 | `openxr-runtime-activate.reg` | Registry-import snippet for the HKLM active-runtime key (**reversible**, see the file's comments) | Only after `setup-openxr.md`'s caveats |
 | `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
+| `steamvr-plugin.md` | The SteamVR plugin: what is off on Windows and why, its settings, files and tests | Building or testing the plugin (Phase 10) |
 
 ## Framing: "run on Windows later"
 
