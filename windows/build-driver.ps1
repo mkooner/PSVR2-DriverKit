@@ -61,7 +61,7 @@
 [CmdletBinding()]
 param (
     # Repo root (contains monado/, models/, windows/). Default: parent of this script.
-    [string] $SourceDir = (Split-Path -Parent $PSScriptRoot),
+    [string] $SourceDir = "",
 
     # Build tree. Default: <repo>\build-win
     [string] $BuildDir = "",
@@ -104,6 +104,8 @@ $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest is painfully slow
 $env:PYTHONUTF8 = 1                        # Monado's CMake guards a non-WindowsApps Python (monado/CMakeLists.txt:87-93);
                                            # monado_build.ps1 sets the same.
 
+# Not in param(): PowerShell 5.1 leaves $PSScriptRoot empty there when the script is started with -File.
+if ($SourceDir -eq "")     { $SourceDir  = Split-Path -Parent $PSScriptRoot }
 if ($BuildDir -eq "")      { $BuildDir   = Join-Path $SourceDir "build-win" }
 if ($InstallDir -eq "")    { $InstallDir = Join-Path $SourceDir "install-win" }
 if ($OrtCacheDir -eq "")   { $OrtCacheDir = Join-Path $BuildDir "ort" }
