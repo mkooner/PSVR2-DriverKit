@@ -1563,6 +1563,12 @@ pssense_run_thread(void *ptr)
 #ifdef XRT_OS_LINUX
 	u_linux_try_to_set_realtime_priority_on_thread(pssense->log_level, "PS Sense");
 #endif
+#ifdef XRT_OS_WINDOWS
+	// Also the most this process may have: 15 of 31 in monado-service's "high" class, 31 in the "realtime" one (run as admin).
+	if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) {
+		PSSENSE_WARN(pssense, "Could not raise priority for thread 'PS Sense': error %lu", GetLastError());
+	}
+#endif
 
 	os_thread_helper_lock(&pssense->controller_thread);
 
