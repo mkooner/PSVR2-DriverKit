@@ -3,25 +3,51 @@
 /*!
  * @file
  * @brief  Windows: runs the built driver DLL against a fake SteamVR (ovrn_driver_harness, one mode after the other) and
- *         the hand renderer's snapshot, as processes of their own: under the test runner they get this test's private
- *         profile folders. SteamVR isn't started or looked for.
+ *         the hand renderer's snapshot, as processes of their own. They get a private settings folder from this test, also
+ *         when it isn't started by the test runner. SteamVR isn't started or looked for.
  */
 #include "xrt/xrt_windows.h"
 
 #include "catch_amalgamated.hpp"
+#include "ovrn_test_windows.hpp"
 
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace {
 
+/*!
+ * The settings folder of this test and all it starts: a new one, never the player's (whose eye calibration, rooms, settings
+ * and SteamVR's list of drivers are found through %LOCALAPPDATA%). Without one it throws, and nothing here runs.
+ */
+const std::string &
+private_settings()
+{
+	static const std::string made = [] {
+		char temp[MAX_PATH] = "";
+		const DWORD n = GetTempPathA(sizeof(temp), temp);
+		std::string dir = std::string(temp, n < sizeof(temp) ? n : 0) + "ovrn-driver-windows-XXXXXX";
+		if (mkdtemp(dir.data()) == nullptr || setenv("LOCALAPPDATA", dir.c_str(), 1) != 0) {
+			return std::string();
+		}
+		return dir;
+	}();
+	const char *now = getenv("LOCALAPPDATA");
+	if (made.empty() || now == nullptr || made != now) {
+		throw std::runtime_error("no private settings folder for this test");
+	}
+	return made;
+}
+
 //! The exit code; -1: it didn't start, -2: it took too long.
 long
 run(const char *program, const std::string &arguments)
 {
+	private_settings();
 	std::string line = std::string("\"") + program + "\"" + (arguments.empty() ? "" : " ") + arguments;
 	STARTUPINFOA si = {};
 	si.cb = sizeof(si);
@@ -100,9 +126,7 @@ TEST_CASE("the hand renderer draws on this PC's GPU (its snapshot, without Steam
  */
 TEST_CASE("eye calibration: stopped or closed, the player's calibration is back")
 {
-	const char *local = getenv("LOCALAPPDATA");
-	REQUIRE(local != nullptr);
-	const std::string dir = std::string(local) + "/monado", file = dir + "/psvr2-eye-calibration.txt";
+	const std::string dir = private_settings() + "/monado", file = dir + "/psvr2-eye-calibration.txt";
 	CreateDirectoryA(dir.c_str(), nullptr);
 	const auto text = [](const std::string &p) {
 		std::ifstream f(p);
@@ -148,5 +172,6 @@ TEST_CASE("eye calibration: stopped or closed, the player's calibration is back"
 		CloseHandle(pi.hProcess);
 	}
 	DeleteFileA(file.c_str());
+	RemoveDirectoryA(dir.c_str());
 }
 #endif

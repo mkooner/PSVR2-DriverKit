@@ -114,8 +114,9 @@ SteamVR, and ends with it.
 running. It says how it goes on its output, a line each; exit code 0: saved, 3: it was as good without, 1: it didn't work.
 While it measures, the player's calibration is put aside (`psvr2-eye-calibration.txt.before`). To stop it, send Ctrl+C to
 its console, the way the scripts do it for other programs (`Send-Console`, `CtrlC`), and wait for it to end: it puts the
-calibration back first. It does so too when its console is closed or the user logs off. Ended by force it can't; the next
-start of the program puts it back. Don't start it with `CREATE_NEW_PROCESS_GROUP` or `DETACHED_PROCESS`: Ctrl+C wouldn't
+calibration back first. It does so too when its console is closed. Ended by force, or when the user logs off or shuts
+Windows down meanwhile (Windows tells a program like this one nothing then), it can't: the next start of the program
+puts it back. Don't start it with `CREATE_NEW_PROCESS_GROUP` or `DETACHED_PROCESS`: Ctrl+C wouldn't
 reach it.
 
 ## What it shares with SteamVR's other drivers
