@@ -11,14 +11,21 @@ target_include_directories(
 	psvr2-hand-view PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
 	)
 target_link_libraries(
-	psvr2-hand-view PRIVATE xrt-external-openvr xrt-external-cjson Vulkan::Vulkan Threads::Threads ${CMAKE_DL_LIBS} rt
+	psvr2-hand-view PRIVATE xrt-external-openvr xrt-external-cjson Vulkan::Vulkan Threads::Threads ${CMAKE_DL_LIBS}
 	)
+if(WIN32)
+	target_sources(psvr2-hand-view PRIVATE hv_processes_windows.hpp)
+	target_link_libraries(psvr2-hand-view PRIVATE xrt-interfaces winmm)
+else()
+	target_link_libraries(psvr2-hand-view PRIVATE rt) # shm_open
+endif()
 # Everything else gets our own cJSON through aux_util, which this doesn't link.
 if(NOT XRT_HAVE_SYSTEM_CJSON)
 	target_sources(psvr2-hand-view PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
 endif()
 
-# The same hands and the controllers over WayVR, on monado-service.
+# The same hands and the controllers over WayVR, on monado-service. WayVR is a Linux program: not on Windows.
+if(NOT WIN32)
 add_executable(
 	psvr2-xr-models xr_main.cpp xr_side.hpp hv_gpu.cpp hv_gpu.hpp hv_model_file.hpp ${HV_SHADERS}
 	)
@@ -30,6 +37,9 @@ target_link_libraries(
 if(NOT XRT_HAVE_SYSTEM_CJSON)
 	target_sources(psvr2-xr-models PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
 endif()
+else()
+	message(STATUS "WIN32: psvr2-xr-models (hands and controllers over WayVR) is not built: WayVR is Linux only")
+endif() # NOT WIN32
 
 # The optional eye tracking calibration (DriverKit: Settings, "Calibrate eyes"), on SteamVR or monado-service.
 if(XRT_BUILD_DRIVER_PSVR2)
@@ -39,6 +49,9 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		psvr2-eye-calibration PRIVATE drv_includes aux_math xrt-external-openxr xrt-external-cjson Vulkan::Vulkan
 					      Threads::Threads ${CMAKE_DL_LIBS}
 		)
+	if(WIN32)
+		target_link_libraries(psvr2-eye-calibration PRIVATE winmm)
+	endif()
 	if(NOT XRT_HAVE_SYSTEM_CJSON)
 		target_sources(
 			psvr2-eye-calibration PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c
