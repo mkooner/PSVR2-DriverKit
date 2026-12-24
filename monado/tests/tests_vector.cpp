@@ -14,7 +14,7 @@ TEST_CASE("u_vector")
 	SECTION("Test interface generated from macros")
 	{
 		struct u_vector_float vf = u_vector_float_create();
-		CHECK(vf.ptr != NULL);
+		CHECK(vf.ptr != nullptr);
 
 		constexpr float A = 2.71f;
 		constexpr float B = 1.61f;
@@ -33,6 +33,6 @@ TEST_CASE("u_vector")
 		CHECK(c == C);
 
 		u_vector_float_destroy(&vf);
-		CHECK(vf.ptr == NULL);
+		CHECK(vf.ptr == nullptr);
 	}
 }
