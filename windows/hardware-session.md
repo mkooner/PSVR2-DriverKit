@@ -9,9 +9,9 @@ criterion of the plan.
 | Short check, controllers only | about 5 min | yes |
 | D1 USB connection | about 3 min | yes |
 | D3 first part, camera pictures | about 4 min | yes |
-| D4 hand tracking | about 3 min | yes |
+| D4 hand tracking | 3 to 5 min | yes |
 | D2 controllers | about 8 min | yes |
-| D3 second part, long run | 32 min | yes, wearing the headset |
+| D3 second part, long run | 32 min, at most 47 | yes, wearing the headset |
 | **Together** | **about 55 min** | |
 
 These are estimates: none of it has run with the real devices yet. The order differs from the numbers so that you
@@ -62,9 +62,9 @@ step (D7). A window may open on the monitor in D2.
 |---|---|
 | **D1** | Controllers off. Headset on, look around slowly for 40 s. |
 | **D3, first part** | Controllers off. Look around, twice for about 15 s. After each a picture opens on the screen: say whether it shows your room. The second has four views, the top cameras above. |
-| **D4** | Controllers off. When told, hold both hands up for a minute: open, fist, pinch. |
+| **D4** | Controllers off. First look around the room slowly, up to 2 minutes: the driver measures how the top cameras look, once. When told, hold both hands up for a minute: open, fist, pinch. |
 | **D2** | Controllers on, one in each hand. Move them for 100 s; squeeze the left grip, then the right (they should buzz); switch the right one off and on when told, then the left; move both once more. Then say whether you felt the buzzing. |
-| **D3, second part** | Keep the headset on for the whole 30 minutes and move around now and then. Taken off, it stops sending pictures and poses, and the result is SHORT with the minutes that count. |
+| **D3, second part** | Keep the headset on and move around now and then. The 30 minutes start when the first pictures arrive. If you take the headset off, it stops sending; the voice says so and the time stands still. The run goes on until 30 minutes are covered, but ends after 45 in any case. |
 
 If D1 fails, the script stops there and says what to do: the other steps build on it.
 
@@ -97,9 +97,9 @@ What it can't show:
 - **D3:** the relocalizer and gaze streams send nothing unless asked to. It shows that they are open and stay open, so
   that line is always `LOOK`.
 - **D3, the 30 minutes:** the driver's own watchdog only looks at the first seconds, so "no reset" proves little. The script
-  therefore allows no pause over 2 seconds in motion samples, head poses or pictures (2 seconds is when the driver itself
-  calls the headset silent). Pictures are counted in blocks of about 20 seconds, so a pause there is an estimate.
-- **D4:** the replay comparison of Phase 7 needs no headset and is not part of this.
+  looks at the data. Motion samples come whether the headset is worn or not: missing for over 2 seconds, or any reset, is a
+  `FAIL`. Head poses and pictures also pause for harmless reasons: such pauses are listed with their times and left out of
+  the 30 minutes. Pictures are counted in blocks of about 10 seconds, so their pauses are estimates.
 
 ## What is written to the devices
 

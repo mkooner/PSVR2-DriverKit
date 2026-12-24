@@ -44,6 +44,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $planMinutes = 30
+$longLimit = 1.5 # the long run goes on past pauses, but ends after this many times its length
 $headsetId = 'VID_054C&PID_0CDE'
 $interfaces = '03', '05', '06', '07', '08', '09', '0A' # what the driver claims (psvr2.c interface_list)
 $sensePid = @{ left = '0E45'; right = '0E46' }
@@ -188,10 +189,12 @@ public static class HwNative {
 public class HwCsv {
     public long I, S, C, Other, Bad; public string FirstBad = "";
     public double ISeconds, SSeconds, LongestGapI, LongestGapS; public double[] Low = { 1e9, 1e9, 1e9 }, High = { -1e9, -1e9, -1e9 };
-    public double CoveredI, CoveredS; // seconds of the wanted time without the gaps longer than MaxGap
+    public double CoveredI; // of a controller: seconds in which its samples came without a break
+    public List<double[]> Pauses = new List<double[]>(); // head poses missing for longer than MaxGap: start (s into the wanted time), length
     public const double MaxGap = 2;   // what the driver itself calls silent (psvr2_start_watch.h, PSVR2_START_WAIT_NS)
     public long After; public double Rate; // of a controller
     public string Letters = "";
+    void Gap(long a, long b, long from) { double g = (b - a) / 1e9; LongestGapS = Math.Max(LongestGapS, g); if (g > MaxGap && from > 0) Pauses.Add(new[] { (a - from) / 1e9, g }); }
     static bool Num(string[] f, int from) {
         double d; for (int i = from; i < f.Length; i++) if (!double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out d) || double.IsNaN(d) || double.IsInfinity(d)) return false;
         return true;
@@ -199,7 +202,7 @@ public class HwCsv {
     // PSVR2_RECORD_FILE: I = motion sensor, S = head pose, C = camera 0 pose; D, H, L, V are extra lines (psvr2.c).
     public static HwCsv Headset(string path, long from, long to) {
         var r = new HwCsv(); var seen = new SortedDictionary<char, long>();
-        long i0 = 0, il = from, s0 = 0, sl = from; double lostI = 0, lostS = 0;
+        long i0 = 0, il = from, s0 = 0, sl = from;
         using (var f = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) {
             string line, next = f.ReadLine();
             while ((line = next) != null) {
@@ -214,9 +217,9 @@ public class HwCsv {
                         long t = long.Parse(p[1], CultureInfo.InvariantCulture);
                         // With a wanted time given, only what is in it counts, and its start and end count as edges of a gap.
                         if (from > 0 && (t < from || t > to)) { if (k == 'I') r.I++; else r.S++; continue; }
-                        if (k == 'I') { if (i0 == 0) i0 = t; if (il > 0) { double g = (t - il) / 1e9; r.LongestGapI = Math.Max(r.LongestGapI, g); if (g > MaxGap) lostI += g; } il = t; }
+                        if (k == 'I') { if (i0 == 0) i0 = t; if (il > 0) { r.LongestGapI = Math.Max(r.LongestGapI, (t - il) / 1e9); } il = t; }
                         else {
-                            if (s0 == 0) s0 = t; if (sl > 0) { double g = (t - sl) / 1e9; r.LongestGapS = Math.Max(r.LongestGapS, g); if (g > MaxGap) lostS += g; } sl = t;
+                            if (s0 == 0) s0 = t; if (sl > 0) r.Gap(sl, t, from); sl = t;
                             for (int a = 0; a < 3; a++) { double v = double.Parse(p[3 + a], CultureInfo.InvariantCulture); r.Low[a] = Math.Min(r.Low[a], v); r.High[a] = Math.Max(r.High[a], v); }
                         }
                     }
@@ -226,11 +229,7 @@ public class HwCsv {
             }
         }
         r.ISeconds = i0 > 0 ? (il - i0) / 1e9 : 0; r.SSeconds = s0 > 0 ? (sl - s0) / 1e9 : 0;
-        if (from > 0) {
-            double gi = (to - il) / 1e9, gs = (to - sl) / 1e9, all = (to - from) / 1e9;
-            r.LongestGapI = Math.Max(r.LongestGapI, gi); if (gi > MaxGap) lostI += gi; r.LongestGapS = Math.Max(r.LongestGapS, gs); if (gs > MaxGap) lostS += gs;
-            r.CoveredI = Math.Max(0, all - lostI); r.CoveredS = Math.Max(0, all - lostS);
-        }
+        if (from > 0) { r.LongestGapI = Math.Max(r.LongestGapI, (to - il) / 1e9); r.Gap(sl, to, from); }
         foreach (var e in seen) r.Letters += (r.Letters == "" ? "" : ", ") + e.Key + " " + e.Value;
         return r;
     }
@@ -254,10 +253,31 @@ public class HwCsv {
     }
 }
 
+// Follows PSVR2_RECORD_FILE while the driver writes it.
+public class HwFollow : IDisposable {
+    readonly FileStream f; readonly byte[] b = new byte[1 << 20]; string rest = ""; public long LastI, LastS, From; public List<double[]> Pauses = new List<double[]>();
+    public HwFollow(string path) { f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite); f.Seek(0, SeekOrigin.End); }
+    // The wanted time starts now.
+    public void Begin(long ns) { From = ns; LastI = LastS = ns; Pauses.Clear(); }
+    public void Poll() {
+        int n;
+        while ((n = f.Read(b, 0, b.Length)) > 0) {
+            var l = (rest + Encoding.ASCII.GetString(b, 0, n)).Split('\n'); rest = l[l.Length - 1];
+            for (int i = 0; i < l.Length - 1; i++) {
+                if (l[i].Length < 4 || l[i][1] != ',' || (l[i][0] != 'I' && l[i][0] != 'S')) continue;
+                int c = l[i].IndexOf(',', 2); long t; if (c < 0 || !long.TryParse(l[i].Substring(2, c - 2), out t) || t < From) continue;
+                if (l[i][0] == 'I') LastI = t; else { if (From > 0 && (t - LastS) / 1e9 > HwCsv.MaxGap) Pauses.Add(new[] { (LastS - From) / 1e9, (t - LastS) / 1e9 }); LastS = t; }
+            }
+        }
+    }
+    public void Dispose() { f.Dispose(); }
+}
+
 public class HwPictures {
     public long Transfers, Bottom, Top, Full, OtherSize, Dropped; public double Seconds; public bool Cut; public string Png = ""; public string Contrast = "";
-    public int Blank; public bool Changed; // pictures with nothing in them; whether the later ones differ from the first ones
-    const double BlankBelow = 1; // grey levels of spread: a black or evenly grey picture has less
+    public int Black, Dim; public bool Changed; // pictures with every pixel the same; ones with hardly anything in them; whether the later ones differ from the first ones
+    const double DimBelow = 1; // grey levels of spread
+    void Note(double v) { if (v == 0) Black++; else if (v < DimBelow) Dim++; }
     static double Spread(byte[] b, int off, int stride, int w, int h) {
         double s = 0, q = 0; for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { double v = b[off + y * stride + x]; s += v; q += v * v; }
         double n = (double)w * h; return Math.Sqrt(Math.Max(0, q / n - s / n * s / n));
@@ -299,7 +319,7 @@ public class HwPictures {
             }
             r.Png = png; r.Changed = Differ(top, top0) && Differ(bottom, bottom0);
             var c = new[] { Spread(top, 0, 1280, 640, 640), Spread(top, 640, 1280, 640, 640), Spread(bottom, 0, 1280, 640, 640), Spread(bottom, 640, 1280, 640, 640) };
-            foreach (double v in c) if (v < BlankBelow) r.Blank++;
+            foreach (double v in c) r.Note(v);
             r.Contrast = string.Format(CultureInfo.InvariantCulture, "top left {0:F1}, top right {1:F1}, bottom left {2:F1}, bottom right {3:F1}", c[0], c[1], c[2], c[3]);
         }
         return r;
@@ -314,7 +334,7 @@ public class HwPictures {
             int w = int.Parse(s[0]), hh = int.Parse(s[1]), off = h[0].Length + h[1].Length + h[2].Length + 3;
             if (h[0] != "P5" || d.Length != off + w * hh) throw new InvalidDataException("not a whole picture: " + paths[i]);
             if (m == null) m = new Bitmap(w * 2, hh, PixelFormat.Format24bppRgb);
-            Put(m, i * w, 0, d, off, w, w, hh); double v = Spread(d, off, w, w, hh); if (v < BlankBelow) r.Blank++;
+            Put(m, i * w, 0, d, off, w, w, hh); double v = Spread(d, off, w, w, hh); r.Note(v);
             c += (i == 0 ? "left " : ", right ") + v.ToString("F1", CultureInfo.InvariantCulture);
         }
         m.Save(png, ImageFormat.Png); m.Dispose(); r.Png = png; r.Contrast = c; return r;
@@ -689,56 +709,70 @@ function Judge-D1([string] $Dir, [string] $Log, $F) {
 
 # Pictures count only when you have seen them and they aren't blank.
 function Get-PictureStatus($P, [bool] $Enough, $Answer) {
-    if (-not $P -or $P.Png -eq '' -or $P.Blank -gt 0 -or $Answer -eq 'no') { return 'FAIL' }
-    if ($Answer -ne 'yes' -or -not $Enough) { return 'LOOK' }
+    if (-not $P -or $P.Png -eq '' -or $P.Black -gt 0 -or $Answer -eq 'no') { return 'FAIL' }
+    if ($Answer -ne 'yes' -or -not $Enough -or $P.Dim -gt 0) { return 'LOOK' }
     return 'PASS'
 }
+# The headset sends 120 pairs a second in this camera mode, 60 bottom and 60 top (psvr2.c, img_xfer_cb: "at 120/s"). Three quarters must arrive.
+$pairsExpected = 120; $pairsNeeded = 90
 function Judge-D3a([string] $Dir, [string] $Log, $F) {
     $s = 'runbook D3; plan I Phase 5'; $p = $null
     if ($F.part -eq 'full') {
         $a = @(Get-ChildItem -LiteralPath $Dir -Filter 'cam0-*.pgm' | Sort-Object Name)
         if ($a.Count) { $l = $a[-1].FullName; $p = [HwPictures]::Pair($l, ($l -replace 'cam0-', 'cam1-'), (Join-Path $Dir 'bottom-pair.png')) }
-        Add-Judged D3 'compressed camera pictures decode (bcdec, the bottom pair at full size)' $s (Get-PictureStatus $p ($a.Count -ge 3) $F.answer) "$($a.Count) pairs decoded by the driver (one every 2 s, 3 needed), $(if ($p) { "$($p.Blank) of the 2 pictures blank, contrast $($p.Contrast)" }); real pictures according to you: $($F.answer); $(Join-Path $Dir 'bottom-pair.png')"
+        Add-Judged D3 'compressed camera pictures decode (bcdec, the bottom pair at full size)' $s (Get-PictureStatus $p ($a.Count -ge 3) $F.answer) "$($a.Count) pairs decoded by the driver (one every 2 s, 3 needed), $(if ($p) { "$($p.Black) of the 2 pictures black, $($p.Dim) very dim, contrast $($p.Contrast)" }); real pictures according to you: $($F.answer); $(Join-Path $Dir 'bottom-pair.png')"
         return
     }
     $file = Join-Path $Dir 'cameras.pv2c'; if (Test-Path -LiteralPath $file) { $p = [HwPictures]::Read($file, (Join-Path $Dir 'four-cameras.png')) }
-    Add-Judged D3 'all four cameras deliver pictures' $s (Get-PictureStatus $p ($p -and $p.Bottom -ge 100 -and $p.Top -ge 100 -and $p.Changed) $F.answer) $(if ($p) { '{0} bottom and {1} top pairs in {2:N1} s (100 of each needed), {3} left out by the recorder, {4} of the 4 pictures blank, they change: {5}, contrast {6}; real pictures according to you: {7}; {8}' -f $p.Bottom, $p.Top, $p.Seconds, $p.Dropped, $p.Blank, $p.Changed, $p.Contrast, $F.answer, $p.Png } else { 'no recording' })
+    $rate = if ($p -and $p.Seconds -gt 0) { ($p.Transfers + $p.Dropped) / $p.Seconds } else { 0 }
+    Add-Judged D3 'all four cameras deliver pictures' $s (Get-PictureStatus $p ($p -and $p.Bottom -ge 100 -and $p.Top -ge 100 -and $p.Changed -and $rate -ge $pairsNeeded) $F.answer) $(if ($p) { '{0} bottom and {1} top pairs in {2:N1} s (100 of each needed), {3} more came but the recorder missed them: {4:N0} a second ({5} expected, {6} needed); {7} of the 4 pictures black, {8} very dim, they change: {9}, contrast {10}; real pictures according to you: {11}; {12}' -f $p.Bottom, $p.Top, $p.Seconds, $p.Dropped, $rate, $pairsExpected, $pairsNeeded, $p.Black, $p.Dim, $p.Changed, $p.Contrast, $F.answer, $p.Png } else { 'no recording' })
 }
 
-# Where the four cameras' count, logged after every 1200 pairs (psvr2_camera_time), says they paused: returns the longest pause and the seconds lost.
-function Get-CameraGaps([string] $Log, [double] $From, [double] $To) {
+# How much of the wanted time (seconds on this script's clock) had head poses and pictures, and every pause over 2 s.
+# Pictures: the driver logs a count after every 1200 pairs (psvr2_camera_time), so a pause there is a count that came late.
+function Get-Coverage([string] $Log, $PosePauses, [double] $From, [double] $To) {
+    $max = [HwCsv]::MaxGap; $lost = 0.0; $said = @(); if ($null -eq $PosePauses) { $PosePauses = @() }
+    $at = { param($x) $q = [TimeSpan]::FromSeconds([Math]::Max(0, $x)); '{0}:{1:00}' -f [int][Math]::Floor($q.TotalMinutes), $q.Seconds }
+    foreach ($x in $PosePauses) { $lost += $x[1]; $said += "head poses $($x[1].ToString('F1', $inv)) s at $(& $at $x[0])" }
     $l = @([regex]::Matches($Log, '(?m)^\[\s*([\d.]+)\].*Four cameras: (\d+) bottom and (\d+) top pairs;') | ForEach-Object { [pscustomobject]@{ T = [double]::Parse($_.Groups[1].Value, $inv); B = [int]$_.Groups[2].Value; U = [int]$_.Groups[3].Value } } | Where-Object { $_.T -le $To })
-    $o = @{ Lines = $l.Count; Bottom = ($l | Measure-Object B -Sum).Sum; Top = ($l | Measure-Object U -Sum).Sum; OneSided = @($l | Where-Object { [Math]::Min($_.B, $_.U) -lt 400 }).Count; Longest = $To - $From; Lost = $To - $From; Usual = 0.0 }
+    $o = @{ Lines = $l.Count; Bottom = [int]($l | Measure-Object B -Sum).Sum; Top = [int]($l | Measure-Object U -Sum).Sum; OneSided = 0; Rate = 0.0; Covered = 0.0; Pauses = $said }
     if ($l.Count -lt 3) { return $o }
-    $d = @(for ($i = 1; $i -lt $l.Count; $i++) { $l[$i].T - $l[$i - 1].T }); $o.Usual = ($d | Sort-Object)[[int][Math]::Floor($d.Count / 2)]
-    # The wanted time's start and end count too: what is missing there is a pause as well.
-    $p = @($d) + @(($To - $l[-1].T)) + @(@($l | Where-Object { $_.T -ge $From } | Select-Object -First 1 | ForEach-Object { $_.T - $From }))
-    $over = @($p | ForEach-Object { [Math]::Max(0, $_ - $o.Usual) }); $o.Longest = ($over | Measure-Object -Maximum).Maximum; $o.Lost = (@($over | Where-Object { $_ -gt [HwCsv]::MaxGap }) | Measure-Object -Sum).Sum
-    return $o
+    $d = @(for ($i = 1; $i -lt $l.Count; $i++) { $l[$i].T - $l[$i - 1].T }); $usual = ($d | Sort-Object)[[int][Math]::Floor($d.Count / 2)]
+    $o.Rate = ($o.Bottom + $o.Top) / $l.Count / [Math]::Max(0.001, $usual)
+    for ($i = 0; $i -le $l.Count; $i++) {
+        $a = if ($i) { [Math]::Max($From, $l[$i - 1].T) } else { $From }; $b = if ($i -lt $l.Count) { $l[$i].T } else { $To }
+        if ($b -lt $From) { continue }
+        # What the head poses already lost in this time isn't counted twice.
+        $same = 0.0; foreach ($x in $PosePauses) { $same += [Math]::Max(0, [Math]::Min($b, $From + $x[0] + $x[1]) - [Math]::Max($a, $From + $x[0])) }
+        $late = $b - $a - $usual
+        if ($i -lt $l.Count -and [Math]::Min($l[$i].B, $l[$i].U) -lt ($l[$i].B + $l[$i].U) / 3) { $o.OneSided++; $lost += [Math]::Max(0, $b - $a - $same); $said += "one camera pair (almost) missing until $(& $at ($b - $From))" }
+        elseif ($late -gt $max) { $lost += [Math]::Max(0, $late - $same); $said += "pictures about $($late.ToString('F1', $inv)) s before $(& $at ($b - $From))" }
+    }
+    $o.Pauses = $said; $o.Covered = [Math]::Max(0, $To - $From - $lost); return $o
 }
 function Judge-D3b([string] $Dir, [string] $Log, $F) {
     $s = 'runbook D1 and D3; plan I Phase 5; supp 6.5 step 5'; $max = [HwCsv]::MaxGap; $sec = [Math]::Max(1, [double]$F.ran_seconds)
-    $from = [double]$F.from_clock; $to = [double]$F.to_clock; $min = ($to - $from) / 60
-    $file = Join-Path $Dir 'headset.csv'; $c = $null; if (Test-Path -LiteralPath $file) { $c = [HwCsv]::Headset($file, [long]$F.from_ns, [long]$F.to_ns) }
-    $cam = Get-CameraGaps $Log $from $to; $r = @(Get-Resets $Log)
+    $from = [double]$F.from_clock; $to = [double]$F.to_clock; $begun = $from -gt 0
+    $file = Join-Path $Dir 'headset.csv'; $c = $null; if ($begun -and (Test-Path -LiteralPath $file)) { $c = [HwCsv]::Headset($file, [long]$F.from_ns, [long]$F.to_ns) }
+    $poses = $null; if ($c) { $poses = $c.Pauses } # a list of pairs: not through a pipeline, which would take a single pair apart
+    $cov = Get-Coverage $Log $poses $from $to; $r = @(Get-Resets $Log)
     $m = [regex]::Match($Log, 'stopping the streams \((\d+) status reports, calibration (\w+), camera (\w+), SLAM (\w+)\)'); $n = if ($m.Success) { [int]$m.Groups[1].Value } else { 0 }
     $dead = Get-Count $Log 'USB stream stopped:|Could not (submit|alloc) USB|had already stopped'; $ld = $Log -match 'LED detector settings (NOT )?applied'
     $open = $Log -match 'startup: headset: USB streams started' -and $dead -eq 0 -and $m.Success
     Add-Test D3 'the five streams that send by themselves do so' $s ($open -and $n / $sec -ge 50 -and $m.Value -notmatch ' no\b' -and $ld) "$(Get-Line $Log 'stopping the streams') ($([int]($n / $sec)) status reports a second, 50 needed; the calibration comes over the VD stream); LED detector data: $ld; $dead streams stopped early"
     Add-Judged D3 'the other two (relocalizer, gaze) are open' $s $(if ($open) { 'LOOK' } else { 'FAIL' }) 'open to the end without an error. They send nothing unless asked to, so that data arrives on them is not shown here'
-    $covered = if ($c) { [Math]::Min($c.CoveredS, [Math]::Max(0, ($to - $from) - $cam.Lost)) / 60 } else { 0 }
-    # Motion samples come with the status reports, worn or not: a pause there is a fault. Poses and pictures also pause when the headset is taken off.
-    $fault = $r.Count -or $F.ended_early -or $dead -or -not $c -or $c.LongestGapI -gt $max
-    $whole = $c -and $c.LongestGapS -le $max -and $cam.Longest -le $max -and $cam.OneSided -eq 0
-    $st = if ($fault -or $covered -le 0) { 'FAIL' } elseif ($min -ge $planMinutes -and $whole) { 'PASS' } else { 'SHORT' }
-    $ev = '{0:N1} min, {1:N1} of them with head poses and pictures. Longest pause: motion samples {2:N1} s, head poses {3:N1} s, pictures {4:N1} s. Allowed: 2 s, the time after which the driver itself calls the headset silent; its own watchdog only looks at the start, so this looks at the data. {5}' -f $min, $covered, $(if ($c) { $c.LongestGapI } else { 0 }), $(if ($c) { $c.LongestGapS } else { 0 }), $cam.Longest, $(if ($r.Count) { "$($r.Count) resets, restarts or stopped streams, first: $($r[0])" } else { 'No reset, restart or stopped stream.' })
-    Add-Judged D3 "$planMinutes minutes with data throughout and no watchdog reset" $s $st $ev
-    $st = if (-not $cam.Bottom -or -not $cam.Top) { 'FAIL' } elseif ($cam.Longest -le $max -and $cam.OneSided -eq 0) { 'PASS' } else { 'LOOK' }
-    Add-Judged D3 'four cameras during the long run' $s $st "$($cam.Bottom) bottom and $($cam.Top) top pairs, counted $($cam.Lines) times, usually every $([Math]::Round($cam.Usual, 1)) s; $($cam.OneSided) counts with hardly any of one pair; $(Get-Line $Log 'Four cameras:' -Last)"
+    # Motion samples come with the status reports, worn or not: a pause there is a loss. Head poses and pictures alone say nothing (psvr2_start_watch.h): their pauses are left out of the 30 minutes and listed.
+    $gapI = if ($c) { $c.LongestGapI } else { 0 }; $covered = if ($c -and $c.S) { $cov.Covered / 60 } else { 0 }
+    $st = if (-not $begun -or $r.Count -or $F.ended_early -or $dead -or -not $c -or $gapI -gt $max -or $covered -lt 0.1) { 'FAIL' } elseif ([Math]::Round($covered, 2) -ge $planMinutes) { 'PASS' } else { 'SHORT' }
+    $ev = if (-not $begun) { 'it never began: no head poses and pictures arrived' } else { '{0:N1} min covered by motion samples, head poses and pictures, in {1:N1} min. ' -f $covered, (($to - $from) / 60) }
+    $ev += "Longest pause of the motion samples: $($gapI.ToString('F1', $inv)) s ($max allowed). Pauses over $max s of the others, not counted: $(if ($cov.Pauses.Count) { (@($cov.Pauses | Select-Object -First 20) -join '; ') + $(if ($cov.Pauses.Count -gt 20) { " and $($cov.Pauses.Count - 20) more" }) } else { 'none' }). $(if ($r.Count) { "$($r.Count) resets, restarts or stopped streams, first: $($r[0])" } else { 'No reset, restart or stopped stream.' })"
+    Add-Judged D3 "$planMinutes minutes with data and no watchdog reset" $s $st $ev
+    $st = if (-not $cov.Bottom -or -not $cov.Top) { 'FAIL' } elseif ($cov.Rate -ge $pairsNeeded -and $cov.OneSided -eq 0) { 'PASS' } else { 'LOOK' }
+    Add-Judged D3 'four cameras during the long run' $s $st "$($cov.Bottom) bottom and $($cov.Top) top pairs, usually $([int]$cov.Rate) a second ($pairsExpected expected, $pairsNeeded needed); $($cov.OneSided) of $($cov.Lines) counts with hardly any of one pair; $(Get-Line $Log 'Four cameras:' -Last)"
     $far = if ($c -and $c.SSeconds) { (0..2 | ForEach-Object { $c.High[$_] - $c.Low[$_] } | Measure-Object -Maximum).Maximum } else { 0 }
     $t = @([regex]::Matches($Log, 'Headset tracking \((\d+) s\): ([\d.]+) positions a second, longest gap \d+ ms, (\d+) not tracking, (\d+) stuck')); $all = 0.0; $off = 0
     foreach ($x in $t) { $all += [double]$x.Groups[1].Value * [double]::Parse($x.Groups[2].Value, $inv); $off += [int]$x.Groups[3].Value + [int]$x.Groups[4].Value }
-    $st = if (-not $far) { 'FAIL' } elseif ($t.Count -and $off -le 0.1 * $all -and $far -ge 0.05 -and $c.LongestGapS -le $max) { 'PASS' } else { 'LOOK' }
+    $st = if (-not $far) { 'FAIL' } elseif ($t.Count -and $off -le 0.1 * $all -and $far -ge 0.05) { 'PASS' } else { 'LOOK' }
     Add-Judged D3 'live head pose' $s $st "moved up to $([Math]::Round($far, 2)) m (0.05 needed); of $([int]$all) positions $off not tracking or stuck (at most a tenth); $(Get-Line $Log 'Headset tracking \(\d+ s\)' -Last). That the pose filter is on is shown in D1"
     Add-Row D3 'service memory and CPU' '' INFO "$($F.memory_mb) MB at the end, $($F.cpu_cores) cores on average"
 }
@@ -791,14 +825,14 @@ function Judge-D4([string] $Dir, [string] $Log, $F) {
     Add-Test D4 'the pinch thresholds are 40/55 mm' $s ($F.pinch_mm -eq '40/55') "$($F.pinch_mm) in the running service"
     $ok = $F.ort_version -and ([string]$F.ort_version).StartsWith($ortVersion) -and ([string]$F.ort_path).StartsWith([string]$F.bin_dir, 'OrdinalIgnoreCase')
     Add-Test D4 'ONNX Runtime 1.32 is the one loaded' $s ($ok -and $Log -match 'onnxruntime 1\.32\.\d+ loaded') "$($F.ort_path), $($F.ort_version); $(Get-Line $Log 'onnxruntime .* loaded')"
-    $u = @([regex]::Matches($Log, 'camera pairs in: bottom (\d+), top (\d+); ran (\d+) times, (\d+) with all four cameras.*?left hand found (\d+)%, right (\d+)%'))
+    $u = @([regex]::Matches($Log, '(?m)^\[\s*([\d.]+)\].*camera pairs in: bottom (\d+), top (\d+); ran (\d+) times, (\d+) with all four cameras.*?left hand found (\d+)%, right (\d+)%') | Where-Object { [double]::Parse($_.Groups[1].Value, $inv) -ge [double]$F.hands_from })
     $ran = 0; $four = 0; $lo = 0; $hi = 0; $both = 0; $best = @(0, 0)
     foreach ($x in $u) {
-        $g = $x.Groups; $lo += [int]$g[1].Value; $hi += [int]$g[2].Value; $ran += [int]$g[3].Value; $four += [int]$g[4].Value
-        if ([int]$g[5].Value -ge 50 -and [int]$g[6].Value -ge 50) { $both++ }; $best[0] = [Math]::Max($best[0], [int]$g[5].Value); $best[1] = [Math]::Max($best[1], [int]$g[6].Value)
+        $g = $x.Groups; $lo += [int]$g[2].Value; $hi += [int]$g[3].Value; $ran += [int]$g[4].Value; $four += [int]$g[5].Value
+        if ([int]$g[6].Value -ge 50 -and [int]$g[7].Value -ge 50) { $both++ }; $best[0] = [Math]::Max($best[0], [int]$g[6].Value); $best[1] = [Math]::Max($best[1], [int]$g[7].Value)
     }
-    $said = $Log -match 'UmeTrack started: all four cameras' -and $Log -match 'Hands are found and gestures read with the top cameras too'
-    Add-Judged D4 'all four cameras are used for the hands' $s $(if (-not $said -or -not $lo -or -not $hi) { 'FAIL' } elseif ($ran -and $four -ge $ran / 2) { 'PASS' } else { 'LOOK' }) "$(Get-Line $Log 'UmeTrack started'); $(Get-Line $Log 'top cameras too')$(Get-Line $Log 'UmeTrack didn.t start|Mercury failed to start'); $lo bottom and $hi top pairs came in; $four of $ran runs used all four (half needed)"
+    $said = $Log -match 'UmeTrack started: all four cameras'; $measured = $Log -match 'Hands are found and gestures read with the top cameras too'
+    Add-Judged D4 'all four cameras are used for the hands' $s $(if (-not $said -or -not $lo -or -not $hi) { 'FAIL' } elseif ($measured -and $ran -and $four -ge $ran / 2) { 'PASS' } else { 'LOOK' }) "$(Get-Line $Log 'UmeTrack started'); top cameras measured: $measured, $(Get-Line $Log 'Top (left|right) camera.s picture' -Last); $(Get-Line $Log 'top cameras too')$(Get-Line $Log 'UmeTrack didn.t start|Mercury failed to start'); $lo bottom and $hi top pairs came in; $four of $ran runs used all four (half needed)"
     Add-Judged D4 'both hands are tracked live' $s $(if ($both -ge 3) { 'PASS' } elseif ($best[0] + $best[1]) { 'LOOK' } else { 'FAIL' }) "in $both of $($u.Count) periods of 5 s both hands were found in at least half the pictures; best: left $($best[0]) %, right $($best[1]) %. The plan gives no number: PASS here means 3 such periods"
     $g = @(Get-ChildItem -LiteralPath $Dir -Filter 'hand-diag-*.csv' -ErrorAction SilentlyContinue); $lines = 0; foreach ($x in $g) { $lines += @(Get-Content -LiteralPath $x.FullName -TotalCount 1000 | Where-Object { $_ -match '^-?[\d.]+,(capture|frame|result|event|shown|marks|pinch|rules),' }).Count }
     Add-Test D4 'the diagnostics file is written' $s ($lines -gt 100) "$($g.Count) files $(if ($g.Count) { $g[0].Name }), $lines records in their first 1000 lines (more than 100 needed)"
@@ -933,7 +967,7 @@ D3, first part: camera pictures (about 1 minute, two short recordings).
     } { Show-Picture 'bottom-pair.png' 'Does the picture that opened show your room, twice (left and right camera)?' }
     New-Step d3a 'd3a-four'; $facts['part'] = 'four'
     # Every transfer: with a rate limit the bottom and top pairs, which take turns, can end up as only one of the two.
-    Invoke-Step @{ PSVR2_HAND_TRACKING = 'true'; PSVR2_RECORD_CAMERA = (Join-Path $dir 'cameras.pv2c'); PSVR2_RECORD_CAMERA_HZ = '0' } {
+    Invoke-Step @{ PSVR2_HAND_TRACKING = 'true'; MERCURY_LOG = 'info'; PSVR2_RECORD_CAMERA = (Join-Path $dir 'cameras.pv2c'); PSVR2_RECORD_CAMERA_HZ = '0' } {
         param($svc)
         Say 'Second recording. Look around.'; [void](Wait-Watching $svc (15 * $TimeScale)); Say 'Done. Take the headset off for a moment and look at the screen.'
     } { Show-Picture 'four-cameras.png' 'Does it show four pictures of your room (top cameras above, bottom cameras below)?' }
@@ -949,16 +983,20 @@ function Show-Picture([string] $Name, [string] $Question) {
 }
 function Step-D4 {
     Ask-Ready @'
-D4: hand tracking (about 2 minutes).
+D4: hand tracking (2 to 4 minutes).
   - Controllers OFF, headset on your head. When the voice says so, hold both hands up in front of you, open them,
     make fists, pinch, turn them.
 '@
     Assert-Ready $true 'off'; New-Step d4
-    Invoke-Step @{ PSVR2_HAND_TRACKING = 'true'; PSVR2_HT_LOG = 'info'; PSVR2_HT_DIAG = '1'; PSVR2_HT_DIAG_DIR = ($dir -replace '\\', '/'); PSVR2_HT_DIAG_ALL = '1'
+    Invoke-Step @{ PSVR2_HAND_TRACKING = 'true'; PSVR2_HT_LOG = 'info'; PSVR2_HT_DIAG = '1'; PSVR2_HT_DIAG_DIR = ($dir -replace '\\', '/'); PSVR2_HT_DIAG_ALL = '1'; MERCURY_LOG = 'info'
         PSVR2_RECORD_CAMERA = (Join-Path $dir 'cameras.pv2c'); PSVR2_RECORD_CAMERA_HZ = '0'; PSVR2_RECORD_CAMERA_SECONDS = '20' } {
         param($svc)
         Say 'Starting. Look straight ahead.'
         [void](Wait-Watching $svc (30 * $TimeScale) { (Read-Log $svc.Log) -match 'Hand tracking running' })
+        # The driver first measures which way the top cameras look, once, and saves it: until then it finds hands with the bottom ones only.
+        Say 'Look around the room slowly, at things a few metres away.'
+        [void](Wait-Watching $svc (120 * $TimeScale) { (Read-Log $svc.Log) -match 'gestures read with the top cameras too' } 'the top cameras are being measured')
+        $script:facts['hands_from'] = [HwProc]::Now
         Say 'Hold both hands up in front of you. Open them, close them, pinch.'; [void](Wait-Watching $svc (60 * $TimeScale)); Say 'Done. Hands down.'
     }
 }
@@ -1002,17 +1040,36 @@ D2: the controllers with the headset (about 5 minutes).
 function Step-D3b {
     Ask-Ready @"
 D3, second part: the long run ($LongMinutes minutes).
-  - Wear the headset the whole time; move around now and then. Taken off, it stops sending, and the time doesn't count.
+  - Wear the headset the whole time; move around now and then. Taken off, it stops sending. Such a pause isn't lost:
+    the run goes on until $LongMinutes minutes are covered, but ends after $($LongMinutes * $longLimit) minutes in any case.
   - Don't start SteamVR or the PlayStation VR2 app, don't unplug anything. Controllers on or off, as you like.
 "@
     Assert-Ready $true 'any'; New-Step d3b
     Invoke-Step @{ PSVR2_RECORD_FILE = (Join-Path $dir 'headset.csv') } {
         param($svc)
         Say 'Put the headset on.'
-        [void](Wait-Watching $svc (60 * $TimeScale) { (Read-Log $svc.Log) -match 'first head-tracking \(SLAM\) pose' }); [void](Wait-Watching $svc (10 * $TimeScale))
-        $script:facts['from_clock'] = [HwProc]::Now; $script:facts['from_ns'] = [HwProc]::DriverNs
+        $flows = { $t = Read-Log $svc.Log; $t -match 'first head-tracking \(SLAM\) pose' -and $t -match 'Four cameras:' }
+        [void](Wait-Watching $svc (180 * $TimeScale) $flows 'waiting for head poses and pictures')
+        if (-not $DryRun -and -not (& $flows)) { Say 'Nothing arrives from the cameras. Stopping.'; return }
+        $follow = $null; if (-not $DryRun) { $follow = New-Object HwFollow (Join-Path $script:dir 'headset.csv') }
+        $from = [HwProc]::Now; $script:facts['from_clock'] = $from; $script:facts['from_ns'] = [HwProc]::DriverNs
         Say 'The long run has started. Move around now and then, and keep the headset on.'
-        [void](Wait-Watching $svc ($LongMinutes * 60 + 1)); Say 'The long run is over. Thank you.'
+        if ($DryRun) { [void](Wait-Watching $svc ($LongMinutes * 60)); return }
+        $follow.Begin($script:facts['from_ns']); $limit = $LongMinutes * $longLimit * 60; $script:warned = 0; $script:pausesSaid = 0; $script:nextLook = 0; $script:ending = ''
+        try {
+            [void](Wait-Watching $svc $limit {
+                $follow.Poll(); $now = [HwProc]::DriverNs
+                while ($script:pausesSaid -lt $follow.Pauses.Count) { $x = $follow.Pauses[$script:pausesSaid++]; Write-Host ("  head poses paused for {0:N1} s; that time is added at the end" -f $x[1]) -ForegroundColor Yellow }
+                if (($now - $follow.LastS) / 1e9 -gt 5 -and $follow.LastS -ne $script:warned) { $script:warned = $follow.LastS; Say 'No head tracking. Is the headset on your head? The time stands still.' }
+                if (($now - $follow.LastI) / 1e9 -gt 5) { $script:ending = 'the motion samples stopped'; return $true }
+                if ([HwProc]::Now -lt $script:nextLook) { return $false }
+                $script:nextLook = [HwProc]::Now + 5; $log = Read-Log $svc.Log
+                if (@(Get-Resets $log).Count) { $script:ending = 'the headset was reset or a stream stopped'; return $true }
+                $done = (Get-Coverage $log $follow.Pauses $from ([HwProc]::Now)).Covered; Write-Progress -Activity 'Long run' -Status ('{0:N1} of {1} minutes covered' -f ($done / 60), $LongMinutes) -PercentComplete ([Math]::Min(100, 100 * $done / ($LongMinutes * 60)))
+                return $done -ge $LongMinutes * 60 + 1
+            })
+        } finally { $follow.Dispose(); Write-Progress -Activity 'Long run' -Completed }
+        if ($script:ending) { $script:facts['ending'] = $script:ending; Say "Stopped early: $($script:ending)." } else { Say 'The long run is over. Thank you.' }
     }
 }
 function Step-Controllers {
