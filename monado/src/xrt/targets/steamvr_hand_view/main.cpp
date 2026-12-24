@@ -29,6 +29,8 @@
 #include <cjson/cJSON.h>
 
 #ifdef _WIN32
+#include "os/os_path_windows.hpp"
+
 #include <unistd.h>
 #include <timeapi.h>
 #endif
@@ -88,7 +90,7 @@ struct Library
 		{
 			if (cJSON_IsString(r)) {
 #ifdef _WIN32
-				paths.push_back(std::string(r->valuestring) + "/bin/win64/openvr_api.dll");
+				paths.push_back(xrt::auxiliary::os::path_from_utf8(r->valuestring) + "/bin/win64/openvr_api.dll");
 #else
 				paths.push_back(std::string(r->valuestring) + "/bin/linux64/libopenvr_api.so");
 #endif
@@ -271,7 +273,11 @@ run(const std::string &config_path, const std::string &profile)
 {
 	Library lib;
 	if (!lib.load()) {
+#ifdef _WIN32
+		std::fprintf(stderr, "hand view: SteamVR's openvr_api.dll not found\n");
+#else
 		std::fprintf(stderr, "hand view: SteamVR's libopenvr_api.so not found\n");
+#endif
 		return 1;
 	}
 	share::Reader reader;

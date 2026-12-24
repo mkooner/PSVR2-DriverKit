@@ -30,7 +30,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef _WIN32
+#include "os/os_path_windows.hpp"
+
 #include <timeapi.h>
+#include <mutex>
 #endif
 
 #include <atomic>
@@ -51,6 +54,9 @@ using ec::Look;
 using Clock = std::chrono::steady_clock;
 
 std::atomic<bool> g_stop{false};
+#ifdef _WIN32
+HANDLE g_restored = nullptr; //!< an event: the calibration is where the driver reads it, whatever happens now
+#endif
 
 //! A line for DriverKit.
 #ifndef _MSC_VER
@@ -89,6 +95,11 @@ public:
 		const char *x = std::getenv("LOCALAPPDATA"), *h = nullptr; // where the driver reads it there
 #else
 		const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
+#endif
+#ifdef _WIN32
+		if (xrt::auxiliary::os::env_path_lost("LOCALAPPDATA")) {
+			say("Your user folder has letters Windows' code page doesn't have: the calibration can't be kept there");
+		}
 #endif
 		const std::string config = x != nullptr && *x != 0 ? x : std::string(h != nullptr ? h : ".") + "/.config";
 		m_dir = config + "/monado";
@@ -138,6 +149,21 @@ public:
 	}
 	psvr2_eye_calib before = psvr2_eye_calib_none();
 
+#ifdef _WIN32
+	//! Any thread, once: Windows ends the program 5 s after its console was closed, wherever it is.
+	void
+	restore()
+	{
+		std::lock_guard<std::mutex> l(m_mutex);
+		if (m_aside && XRT_RENAME(m_before.c_str(), m_path.c_str()) == 0) {
+			m_aside = false;
+		}
+		SetEvent(g_restored);
+	}
+
+private:
+	std::mutex m_mutex;
+#else
 private:
 	void
 	restore()
@@ -146,9 +172,32 @@ private:
 			(void)XRT_RENAME(m_before.c_str(), m_path.c_str());
 		}
 	}
+#endif
 	std::string m_dir, m_path, m_before;
 	bool m_had = false, m_aside = false;
 };
+
+#ifdef _WIN32
+std::atomic<File *> g_file{nullptr};
+
+/*!
+ * Asked to stop, in a thread of Windows' own: Ctrl+C (how DriverKit asks, as it does monado-service), Ctrl+Break, the
+ * console's window closed, the user logging off. After the last two the program ends when this returns, so it waits until
+ * the calibration is back, and puts it back itself if the program hangs in the runtime.
+ */
+BOOL WINAPI
+stopped(DWORD what)
+{
+	g_stop = true;
+	if (what != CTRL_C_EVENT && what != CTRL_BREAK_EVENT) {
+		File *f = g_file.load();
+		if (f != nullptr && WaitForSingleObject(g_restored, 3000) != WAIT_OBJECT_0) {
+			f->restore();
+		}
+	}
+	return TRUE;
+}
+#endif
 
 PFN_xrGetInstanceProcAddr
 runtime(const std::string &manifest)
@@ -162,6 +211,7 @@ runtime(const std::string &manifest)
 		return nullptr;
 	}
 #ifdef _WIN32
+	lib = xrt::auxiliary::os::path_from_utf8(lib);
 	if (lib[0] != '/' && lib[0] != '\\' && lib.find(':') == std::string::npos &&
 	    lib.find_first_of("/\\") != std::string::npos) {
 		lib = manifest.substr(0, manifest.find_last_of("/\\") + 1) + lib;
@@ -824,26 +874,54 @@ calibrate(App &app, File &file)
 
 } // namespace
 
+#ifdef _WIN32
+//! For the tests: the calibration aside, no headset or runtime, until asked to stop; @p hang: that isn't looked at.
+static int
+testStop(bool hang)
+{
+	File file;
+	g_file = &file;
+	file.putAside();
+	say("aside");
+	while (!g_stop || hang) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	}
+	file.restore();
+	say("stopped");
+	return 1;
+}
+#endif
+
 int
 main(int argc, char **argv)
 {
+#ifdef _WIN32
+	g_restored = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	SetConsoleCtrlHandler(nullptr, FALSE); // a program that started us may have had Ctrl+C off, which we'd inherit
+	SetConsoleCtrlHandler(stopped, TRUE);
+	if (argc == 2 && (std::strcmp(argv[1], "--test-stop") == 0 || std::strcmp(argv[1], "--test-hang") == 0)) {
+		return testStop(std::strcmp(argv[1], "--test-hang") == 0);
+	}
+#endif
 	if (argc != 3 || std::strcmp(argv[1], "--runtime") != 0) {
 		std::fprintf(stderr, "psvr2-eye-calibration --runtime <OpenXR runtime manifest>\n");
 		return 1;
 	}
 #ifdef _WIN32
 	timeBeginPeriod(1); // sleeps of a few ms (until the process ends)
-	for (int s : {SIGINT, SIGTERM, SIGBREAK}) {
 #else
 	for (int s : {SIGINT, SIGTERM, SIGHUP}) {
-#endif
 		signal(s, [](int) { g_stop = true; });
 	}
+#endif
 	const PFN_xrGetInstanceProcAddr get = runtime(argv[2]);
 	if (get == nullptr) {
 		return 1;
 	}
 	File file;
+#ifdef _WIN32
+	g_file = &file;
+#endif
 	App app;
 	if (!app.start(get)) {
 		return 1;
@@ -853,6 +931,9 @@ main(int argc, char **argv)
 	}
 	say("Look at each dot until it moves. Keep your head still");
 	const int result = calibrate(app, file);
+#ifdef _WIN32
+	file.restore(); // before leaving the runtime, which can take a while
+#endif
 	if (g_stop) {
 		say("Stopped. Nothing was changed");
 	}
