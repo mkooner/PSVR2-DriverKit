@@ -948,6 +948,10 @@ p_probe(struct xrt_prober *xp)
 	}
 #endif
 
+#if defined(XRT_OS_WINDOWS) && defined(XRT_HAVE_HIDAPI)
+	p_hidapi_windows_probe(p);
+#endif
+
 	return XRT_SUCCESS;
 }
 
@@ -1267,6 +1271,16 @@ p_open_hid_interface(struct xrt_prober *xp,
 		if (iface != hid_iface) {
 			continue;
 		}
+
+#ifdef XRT_OS_WINDOWS
+		// Here the serial is the address, which hidapi writes differently.
+		if (pdev->base.bus == XRT_BUS_TYPE_BLUETOOTH) {
+			if (!p_hidapi_windows_is_bluetooth_dev(pdev, cur)) {
+				continue;
+			}
+			have_serial = false;
+		}
+#endif
 
 		bool have_hid_serial = cur->serial_number != NULL && cur->serial_number[0] != L'\0';
 		if (have_serial && have_hid_serial && !hidapi_serial_equals(cur->serial_number, (const char *)serial)) {
