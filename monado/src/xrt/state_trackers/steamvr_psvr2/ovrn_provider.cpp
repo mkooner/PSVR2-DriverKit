@@ -22,6 +22,9 @@
 #include "ovrn_room.hpp"
 #include "math/m_api.h"
 #include "ovrn_theater_screen.hpp"
+#ifdef _WIN32
+#include "ovrn_timer_windows.hpp"
+#endif
 
 #include "util/u_git_tag.h"
 
@@ -37,8 +40,13 @@ namespace ovrn {
 
 //! SteamVR's room setup step (CVRChaperoneClient::NotifyRoomSetupStep; "VREvent_Reserved_0809" in openvr_driver.h).
 constexpr uint32_t kRoomSetupStepEvent = 809;
+#ifdef _WIN32
+// Windows: OpenVR's header leaves out its 4-byte packing of Linux, so the data (it has 64-bit members) starts at 16.
+static_assert(offsetof(vr::VREvent_t, data) == 16, "VREvent_t's data must start at byte 16, as OpenVR has it on Windows");
+#else
 // SteamVR writes the step at byte 12 of the event (vrclient 2.19); our header's VREvent_t must put its data there.
 static_assert(offsetof(vr::VREvent_t, data) == 12, "VREvent_t's data must start at byte 12, as SteamVR writes the step");
+#endif
 
 
 namespace {
@@ -62,6 +70,9 @@ public:
 		// Which build this is (git describe of the source at configure time), to compare users' logs.
 		log("ovrn: driver build %s\n", u_git_tag);
 		applyKeptSettings();
+#ifdef _WIN32
+		log("ovrn: 1 ms timers for the driver's threads: %s\n", m_timers.begin());
+#endif
 		{
 			// Before the backend starts: from here every Monado line also goes to DriverKit's logs folder.
 			std::string path;
@@ -77,6 +88,9 @@ public:
 		if (!m_backend->start(&why)) {
 			log("ovrn: backend %s didn't start: %s\n", m_backend->name(), why.c_str());
 			m_backend.reset();
+#ifdef _WIN32
+			m_timers.end();
+#endif
 			VR_CLEANUP_SERVER_DRIVER_CONTEXT();
 			return vr::VRInitError_Driver_HmdUnknown;
 		}
@@ -91,8 +105,14 @@ public:
 				log("ovrn: theater gamepad: %s: %s\n", kHideHalvesFlag, strerror(errno));
 			}
 			theater_feed_setup(theater_full_rate_wanted(), m_padWanted);
+#ifdef _WIN32
+			log("ovrn: theater gamepad: not on Windows yet%s\n", m_padWanted ? " (it's on in DriverKit)" : "");
+			m_padWanted = false;
+#endif
 		} else if (getenv("OVRN_SIM_SENSE") != nullptr) {
+#ifndef _WIN32
 			m_padWanted = theater_gamepad_wanted(); // the harness's gamepad test
+#endif
 		}
 		// After the backend: in driver direct mode there's no camera for SteamVR (ovrn_hmd.hpp setupCamera).
 		applySeeThroughSettings(m_backend->directMode() != nullptr && !Hmd::directCameraPage(m_backend.get()) &&
@@ -148,6 +168,9 @@ public:
 		restoreCompositorDefaults();
 		restoreSeeThroughSettings();
 		m_driverLog.stop(); // after the backend: its shutdown lines are in the file too
+#ifdef _WIN32
+		m_timers.end();
+#endif
 		VR_CLEANUP_SERVER_DRIVER_CONTEXT();
 	}
 
@@ -611,16 +634,22 @@ private:
 	void
 	applyCompositorDefaults()
 	{
+#ifndef _WIN32
 		const char *fixes = getenv("OVRN_LINUX_FIXES");
 		if (fixes == nullptr || strcmp(fixes, "1") != 0) {
 			setenv("DISABLE_STEAMVR_LINUX_FIXES", "1", 1);
 			log("ovrn: SteamVRLinuxFixes layer off for the compositor (OVRN_LINUX_FIXES=1 keeps it)\n");
 		}
+#endif
 		vr::IVRSettings *settings = vr::VRSettings();
 		if (settings == nullptr) {
 			return;
 		}
 		applyFacetOff(settings);
+#ifdef _WIN32
+		// kAsyncKey is SteamVR's for Linux only (its Windows programs don't know the name).
+		log("ovrn: async reprojection: SteamVR's own setting\n");
+#else
 		vr::EVRSettingsError err = vr::VRSettingsError_None;
 		const bool noted = settings->GetBool(kOwnSection, kAsyncNoteKey, &err) && err == vr::VRSettingsError_None;
 		const char *async = getenv("OVRN_ASYNC");
@@ -644,6 +673,7 @@ private:
 		settings->SetBool(kOwnSection, kAsyncNoteKey, true);
 		m_asyncSet = true;
 		log("ovrn: SteamVR async reprojection on for this session (OVRN_ASYNC=1)\n");
+#endif
 	}
 
 	static constexpr const char *kFacetKey = "useFacetRenderer";
@@ -792,9 +822,16 @@ private:
 		pthread_setname_np(pthread_self(), "OVRN poses");
 		const int64_t step = 1000000;
 		int64_t next = now_ns() + step;
+#ifdef _WIN32
+		SleepUntil sleep_until;
+#endif
 		while (m_running) {
+#ifdef _WIN32
+			sleep_until(next);
+#else
 			struct timespec ts = {(time_t)(next / 1000000000LL), (long)(next % 1000000000LL)};
 			clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+#endif
 			const int64_t now = now_ns();
 			if (m_hmd && m_hmd->active()) {
 				m_hmd->updatePose(now);
@@ -819,6 +856,9 @@ private:
 		}
 	}
 
+#ifdef _WIN32
+	TimerResolution m_timers;
+#endif
 	DriverLog m_driverLog; //!< the driver's own log file (ovrn_driver_log.hpp)
 	std::unique_ptr<Backend> m_backend;
 	/*!

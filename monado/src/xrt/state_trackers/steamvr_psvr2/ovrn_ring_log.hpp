@@ -19,6 +19,13 @@
 #include <cstring>
 #include <string>
 
+//! For std::fopen: "e" (not for programs we start) isn't known to Windows' CRT, which ends the process over it.
+#ifdef _WIN32
+#define OVRN_RING_LOG_READ "rb"
+#else
+#define OVRN_RING_LOG_READ "re"
+#endif
+
 namespace ovrn {
 
 class RingLog
@@ -48,7 +55,11 @@ public:
 	compositorPath()
 	{
 		const std::string d = vrpath("runtime");
+#ifdef _WIN32
+		return d.empty() ? d : d + "/bin/win64/vrcompositor.exe";
+#else
 		return d.empty() ? d : d + "/bin/linux64/vrcompositor";
+#endif
 	}
 
 	enum class Aborts
@@ -63,7 +74,7 @@ public:
 	aborts(const std::string &compositor)
 	{
 		static constexpr char kText[] = "transfer ring buffer overflow";
-		FILE *f = compositor.empty() ? nullptr : std::fopen(compositor.c_str(), "re");
+		FILE *f = compositor.empty() ? nullptr : std::fopen(compositor.c_str(), OVRN_RING_LOG_READ);
 		if (f == nullptr) {
 			return Aborts::Unknown;
 		}
@@ -84,10 +95,14 @@ private:
 	static std::string
 	vrpath(const char *list)
 	{
+#ifdef _WIN32
+		const char *x = std::getenv("LOCALAPPDATA"), *h = nullptr;
+#else
 		const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
+#endif
 		const std::string config = x != nullptr && *x ? x : std::string(h != nullptr ? h : "") + "/.config";
 		std::string text, out;
-		if (FILE *f = std::fopen((config + "/openvr/openvrpaths.vrpath").c_str(), "re")) {
+		if (FILE *f = std::fopen((config + "/openvr/openvrpaths.vrpath").c_str(), OVRN_RING_LOG_READ)) {
 			char b[4096];
 			for (size_t n; (n = std::fread(b, 1, sizeof(b), f)) > 0 && text.size() < 65536;) {
 				text.append(b, n);
@@ -117,7 +132,7 @@ public:
 	start()
 	{
 		close();
-		m_file = m_path.empty() ? nullptr : std::fopen(m_path.c_str(), "re");
+		m_file = m_path.empty() ? nullptr : std::fopen(m_path.c_str(), OVRN_RING_LOG_READ);
 		if (m_file != nullptr && std::fseek(m_file, 0, SEEK_END) != 0) {
 			close();
 		}

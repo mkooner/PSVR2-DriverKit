@@ -612,7 +612,11 @@ widenPinch(Config *c)
 inline std::string
 configPath()
 {
+#ifdef _WIN32
+	const char *xdg = getenv("LOCALAPPDATA"); // its counterpart there
+#else
 	const char *xdg = getenv("XDG_CONFIG_HOME");
+#endif
 	const char *home = getenv("HOME");
 	if (xdg != nullptr && xdg[0] != '\0') {
 		return std::string(xdg) + "/monado/psvr2-gestures.json";

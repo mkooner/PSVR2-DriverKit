@@ -15,11 +15,17 @@
 #include <cstring>
 #include <string>
 
+#ifdef _WIN32
+#include "ovrn_shared_memory_windows.hpp"
+
+#include <unistd.h> // clock_gettime
+#else
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 namespace ovrn::share {
 
@@ -70,7 +76,11 @@ nowNs()
 inline std::string
 defaultName()
 {
+#ifdef _WIN32
+	return "/psvr2_hands"; // (each user's session has names of its own)
+#else
 	return "/psvr2_hands_" + std::to_string(getuid());
+#endif
 }
 
 //! @p p moved by the room transform: turned by @p q (any struct with x, y, z, w, by name), then shifted by @p t.
@@ -126,6 +136,19 @@ class Writer
 public:
 	explicit Writer(std::string name = defaultName()) : m_name(std::move(name))
 	{
+#ifdef _WIN32
+		m_block = static_cast<Block *>(createMemory(m_name, sizeof(Block), &m_handle));
+		if (m_block == nullptr) {
+			return;
+		}
+		// Another writer's if there is one (Linux makes a fresh one): as new, also when that one ended in a write.
+		m_block->magic.store(0);
+		m_block->alive_ns.store(0);
+		for (Slot &s : m_block->hand) {
+			s.seq.store(0);
+			store(s, Hand{});
+		}
+#else
 		// A fresh one each time: a reader still holding an old driver's sees it go stale and opens this one.
 		shm_unlink(m_name.c_str());
 		const int fd = shm_open(m_name.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
@@ -141,6 +164,7 @@ public:
 			shm_unlink(m_name.c_str());
 			return;
 		}
+#endif
 		m_block->version.store(kVersion);
 		m_block->magic.store(kMagic, std::memory_order_release);
 	}
@@ -148,8 +172,12 @@ public:
 	{
 		if (m_block != nullptr) {
 			m_block->alive_ns.store(0);
+#ifdef _WIN32
+			closeMemory(m_block, m_handle);
+#else
 			munmap(m_block, sizeof(Block));
 			shm_unlink(m_name.c_str());
+#endif
 		}
 	}
 	Writer(const Writer &) = delete;
@@ -174,6 +202,9 @@ public:
 private:
 	std::string m_name;
 	Block *m_block = nullptr;
+#ifdef _WIN32
+	HANDLE m_handle = nullptr;
+#endif
 };
 
 //! The renderer's end, read only.
@@ -213,6 +244,9 @@ private:
 	void
 	open()
 	{
+#ifdef _WIN32
+		m_block = static_cast<const Block *>(openMemory(m_name, sizeof(Block)));
+#else
 		const int fd = shm_open(m_name.c_str(), O_RDONLY | O_CLOEXEC, 0);
 		if (fd < 0) {
 			return;
@@ -223,6 +257,7 @@ private:
 			m_block = p == MAP_FAILED ? nullptr : static_cast<const Block *>(p);
 		}
 		close(fd);
+#endif
 		if (m_block != nullptr && (m_block->magic.load(std::memory_order_acquire) != kMagic ||
 		                           m_block->version.load() != kVersion)) {
 			drop();
@@ -232,7 +267,11 @@ private:
 	drop()
 	{
 		if (m_block != nullptr) {
+#ifdef _WIN32
+			closeMemory(m_block);
+#else
 			munmap(const_cast<Block *>(m_block), sizeof(Block));
+#endif
 			m_block = nullptr;
 		}
 	}
@@ -260,7 +299,11 @@ constexpr uint32_t kBackVersion = 2;
 inline std::string
 backName()
 {
+#ifdef _WIN32
+	return "/psvr2_hands_back";
+#else
 	return "/psvr2_hands_back_" + std::to_string(getuid());
+#endif
 }
 
 //! The renderer's end.
@@ -269,6 +312,15 @@ class BackWriter
 public:
 	explicit BackWriter(std::string name = backName()) : m_name(std::move(name))
 	{
+#ifdef _WIN32
+		m_block = static_cast<BackBlock *>(createMemory(m_name, sizeof(BackBlock), &m_handle));
+		if (m_block == nullptr) {
+			return;
+		}
+		m_block->magic.store(0); // perhaps another's, as in Writer
+		m_block->alive_ns.store(0);
+		m_block->menus.store(0);
+#else
 		shm_unlink(m_name.c_str());
 		const int fd = shm_open(m_name.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0600);
 		if (fd < 0) {
@@ -283,6 +335,7 @@ public:
 			shm_unlink(m_name.c_str());
 			return;
 		}
+#endif
 		m_block->laser.store(kNoDevice);
 		m_block->version.store(kBackVersion);
 		m_block->magic.store(kMagic, std::memory_order_release);
@@ -291,8 +344,12 @@ public:
 	{
 		if (m_block != nullptr) {
 			m_block->alive_ns.store(0);
+#ifdef _WIN32
+			closeMemory(m_block, m_handle);
+#else
 			munmap(m_block, sizeof(BackBlock));
 			shm_unlink(m_name.c_str());
+#endif
 		}
 	}
 	BackWriter(const BackWriter &) = delete;
@@ -312,6 +369,9 @@ public:
 private:
 	std::string m_name;
 	BackBlock *m_block = nullptr;
+#ifdef _WIN32
+	HANDLE m_handle = nullptr;
+#endif
 };
 
 //! The driver's end, read only. Never waits; without a renderer it looks for one now and then.
@@ -370,6 +430,9 @@ private:
 	void
 	open()
 	{
+#ifdef _WIN32
+		m_block = static_cast<const BackBlock *>(openMemory(m_name, sizeof(BackBlock)));
+#else
 		const int fd = shm_open(m_name.c_str(), O_RDONLY | O_CLOEXEC, 0);
 		if (fd < 0) {
 			return;
@@ -380,6 +443,7 @@ private:
 			m_block = p == MAP_FAILED ? nullptr : static_cast<const BackBlock *>(p);
 		}
 		close(fd);
+#endif
 		if (m_block != nullptr && (m_block->magic.load(std::memory_order_acquire) != kMagic ||
 		                           m_block->version.load() != kBackVersion)) {
 			drop();
@@ -389,7 +453,11 @@ private:
 	drop()
 	{
 		if (m_block != nullptr) {
+#ifdef _WIN32
+			closeMemory(m_block);
+#else
 			munmap(const_cast<BackBlock *>(m_block), sizeof(BackBlock));
+#endif
 			m_block = nullptr;
 		}
 	}

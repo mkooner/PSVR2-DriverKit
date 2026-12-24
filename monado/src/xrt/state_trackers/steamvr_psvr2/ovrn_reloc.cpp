@@ -8,14 +8,17 @@
 
 #include "ovrn_reloc.hpp"
 #include "ovrn_room_log.hpp"
+#include "os/os_rename.h"
 
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/features2d.hpp>
 
+#ifndef _WIN32
 #include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
 
 #include <pthread.h>
 #include <algorithm>
@@ -477,7 +480,11 @@ private:
 	run()
 	{
 		pthread_setname_np(pthread_self(), "Room recog");
+#ifdef _WIN32
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL); // below the pose and frame threads
+#else
 		setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10); // below the pose and frame threads
+#endif
 		while (true) {
 			Packet p;
 			bool save_now = false, have = false;
@@ -1119,7 +1126,7 @@ private:
 			 */
 			if (new_playspace && m_map_loaded) {
 				const std::string stale = m_path + ".stale";
-				const bool moved = rename(m_path.c_str(), stale.c_str()) == 0;
+				const bool moved = XRT_RENAME(m_path.c_str(), stale.c_str()) == 0;
 				RLOG("Room recognition: the old room map %s (it doesn't belong to the new playspace) %s\n",
 				     moved ? "moved aside to" : "could NOT be moved aside to", stale.c_str());
 			}
@@ -1159,7 +1166,7 @@ private:
 		if (f != nullptr) {
 			ok = (fclose(f) == 0) && ok;
 		}
-		ok = ok && rename(tmp.c_str(), m_path.c_str()) == 0;
+		ok = ok && XRT_RENAME(tmp.c_str(), m_path.c_str()) == 0;
 		RLOG("Room recognition: room map %s (%u points%s) %s\n", ok ? "saved" : "saving FAILED", n,
 		     merge ? ", this session's added to the saved ones" : "", m_path.c_str());
 	}

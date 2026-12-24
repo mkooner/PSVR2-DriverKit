@@ -15,11 +15,13 @@
 
 #include "ovrn_log.hpp"
 
+#ifndef _WIN32
 #include <dirent.h>
 #include <fcntl.h>
 #include <linux/uinput.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
+#endif
 
 #include <cerrno>
 #include <cstdint>
@@ -145,6 +147,11 @@ static_assert(map(grips(true, false, 0.0f, 1.0f), none).lb && map(grips(true, fa
 } // namespace check
 
 } // namespace pad
+
+#ifdef _WIN32
+} // namespace ovrn
+#include "ovrn_gamepad_windows.hpp"
+#else
 
 /*!
  * Our udev rules (udev/70-xrhardware.rules) hide the two gamepads Linux makes of the Sense controllers while this file is
@@ -384,3 +391,4 @@ private:
 };
 
 } // namespace ovrn
+#endif // _WIN32

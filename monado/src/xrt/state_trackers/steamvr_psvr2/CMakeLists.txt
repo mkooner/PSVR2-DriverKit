@@ -49,6 +49,16 @@ if(XRT_HAVE_DBUS)
 	target_include_directories(st_ovrn SYSTEM PRIVATE ${DBUS_INCLUDE_DIRS})
 endif()
 
+if(WIN32)
+	target_sources(
+		st_ovrn
+		PRIVATE ovrn_direct_mode_windows.hpp ovrn_display_edid_windows.hpp ovrn_gamepad_windows.hpp
+			ovrn_mode_order_windows.hpp ovrn_shared_memory_windows.hpp ovrn_timer_windows.hpp
+		)
+	# The headset display's EDID; 1 ms timers.
+	target_link_libraries(st_ovrn PRIVATE setupapi winmm)
+endif()
+
 # Gesture rules read Mercury's joint features (hg_gesture_geometry.hpp: header only, no dependencies).
 target_include_directories(st_ovrn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/tracking/hand/mercury)
 
