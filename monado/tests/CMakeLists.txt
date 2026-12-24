@@ -83,6 +83,9 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_brightness)
 	if(WIN32)
 		list(APPEND tests tests_ovrn_windows tests_ovrn_driver_windows)
+		if(TARGET aux_onnx AND ONNXRuntime_LIBRARY)
+			list(APPEND tests tests_onnx_loader_windows)
+		endif()
 	endif()
 	if(OVRN_VULKAN_LAYER_INCLUDE)
 		list(APPEND tests tests_facet_event_query)
@@ -449,19 +452,70 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 			PRIVATE
 				OVRN_DRIVER_PATH="${PROJECT_BINARY_DIR}/steamvr-monado-psvr2/bin/win64/driver_monado_psvr2.dll"
 			)
-		target_link_libraries(ovrn_driver_harness PRIVATE xrt-interfaces setupapi)
+		target_link_libraries(ovrn_driver_harness PRIVATE xrt-interfaces aux-includes setupapi)
 		target_include_directories(
 			ovrn_driver_harness PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
 			)
 		target_include_directories(
 			tests_ovrn_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
 			)
-		target_link_libraries(tests_ovrn_windows PRIVATE xrt-external-openvr setupapi winmm)
+		target_sources(tests_ovrn_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2/ovrn_room.cpp)
+		target_link_libraries(tests_ovrn_windows PRIVATE xrt-external-openvr xrt-external-cjson aux_math setupapi winmm)
+		if(TARGET tests_onnx_loader_windows)
+			# Folders as in SteamVR: host.exe with a wrong onnxruntime.dll beside it, our DLL in another with the right one.
+			set(_ort_test "${CMAKE_CURRENT_BINARY_DIR}/onnx_loader")
+			get_filename_component(_ort_test_dll "${ONNXRuntime_LIBRARY}" DIRECTORY)
+			add_library(onnx_loader_wrong SHARED onnx_loader_windows/wrong_onnxruntime.c)
+			set_target_properties(
+				onnx_loader_wrong PROPERTIES OUTPUT_NAME onnxruntime RUNTIME_OUTPUT_DIRECTORY "${_ort_test}"
+							     ARCHIVE_OUTPUT_DIRECTORY "${_ort_test}/lib"
+				)
+			add_library(onnx_loader_probe MODULE onnx_loader_windows/probe.cpp)
+			set_target_properties(
+				onnx_loader_probe PROPERTIES OUTPUT_NAME probe LIBRARY_OUTPUT_DIRECTORY "${_ort_test}/plugin"
+				)
+			target_link_libraries(onnx_loader_probe PRIVATE aux_onnx aux_util)
+			add_executable(onnx_loader_host onnx_loader_windows/host.cpp onnx_loader_windows/probe.cpp)
+			set_target_properties(
+				onnx_loader_host PROPERTIES OUTPUT_NAME host RUNTIME_OUTPUT_DIRECTORY "${_ort_test}"
+				)
+			target_link_libraries(onnx_loader_host PRIVATE aux_onnx aux_util)
+			add_custom_command(
+				TARGET onnx_loader_probe
+				POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ort_test_dll}/onnxruntime.dll" "${_ort_test}/plugin"
+				COMMAND ${CMAKE_COMMAND} -E make_directory "${_ort_test}/bare"
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_FILE_DIR:onnx_loader_probe>" "${_ort_test}/bare"
+				COMMAND ${CMAKE_COMMAND} -E rm -f "${_ort_test}/bare/onnxruntime.dll"
+				VERBATIM
+				)
+			add_custom_command(
+				TARGET onnx_loader_host
+				POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_FILE_DIR:onnx_loader_probe>" "${_ort_test}/plugin"
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:onnx_loader_host>" "${_ort_test}/plugin"
+				VERBATIM
+				)
+			add_dependencies(onnx_loader_host onnx_loader_probe onnx_loader_wrong)
+			target_link_libraries(tests_onnx_loader_windows PRIVATE xrt-interfaces)
+			target_compile_definitions(
+				tests_onnx_loader_windows
+				PRIVATE ONNX_LOADER_FOLDER="${_ort_test}"
+					ONNX_LOADER_MODEL="${PROJECT_SOURCE_DIR}/../models/umetrack/regressor_k.onnx"
+				)
+			add_dependencies(tests_onnx_loader_windows onnx_loader_host)
+		endif()
 		target_compile_definitions(
 			tests_ovrn_driver_windows PRIVATE OVRN_HARNESS_PATH="$<TARGET_FILE:ovrn_driver_harness>"
 							  OVRN_HAND_VIEW_PATH="$<TARGET_FILE:psvr2-hand-view>"
 			)
 		add_dependencies(tests_ovrn_driver_windows ovrn_driver_harness psvr2-hand-view)
+		if(TARGET psvr2-eye-calibration)
+			target_compile_definitions(
+				tests_ovrn_driver_windows PRIVATE OVRN_EYE_CALIBRATION_PATH="$<TARGET_FILE:psvr2-eye-calibration>"
+				)
+			add_dependencies(tests_ovrn_driver_windows psvr2-eye-calibration)
+		endif()
 	else()
 	target_compile_definitions(
 		ovrn_driver_harness
