@@ -191,6 +191,8 @@ struct PoseLog
 	DriverPose_t last = {};
 	DriverPose_t prev = {}; //!< the one before, with their arrival times, to check velocities against the motion
 	int64_t last_ns = 0, prev_ns = 0;
+	DriverPose_t first_valid = {};
+	int64_t first_valid_ns = 0; //!< 0: none yet
 };
 
 std::mutex g_mutex;
@@ -236,6 +238,10 @@ struct FakeHost : IVRServerDriverHost
 		pl.prev_ns = pl.last_ns;
 		pl.last = pose;
 		pl.last_ns = pl.times.back();
+		if (pl.first_valid_ns == 0 && pose.poseIsValid) {
+			pl.first_valid = pose;
+			pl.first_valid_ns = pl.last_ns;
+		}
 	}
 	void VsyncEvent(double) override {}
 	void VendorSpecificEvent(uint32_t, EVREventType, const VREvent_Data_t &, double) override {}
@@ -1206,6 +1212,7 @@ main(int argc, char **argv)
 		for (uint32_t i = 0; i < added.size(); i++) {
 			check(added[i].driver->Activate(i) == VRInitError_None, "hands: Activate succeeds");
 		}
+		const int64_t activated_ns = now_ns();
 		int32_t role_l = 0, role_r = 0;
 		check(prop(1, Prop_ControllerRoleHint_Int32, &role_l) && role_l == TrackedControllerRole_LeftHand &&
 		          prop(2, Prop_ControllerRoleHint_Int32, &role_r) && role_r == TrackedControllerRole_RightHand,
@@ -1224,6 +1231,8 @@ main(int argc, char **argv)
 		      "hands: SteamVR's hand tracking icons, not a controller's");
 		check(sprop(1, Prop_RenderModelName_String) == "{vrlink}/rendermodels/shuttlecock",
 		      "hands: the render model SteamVR's own tracked hands use (a pointer marker, no controller drawn)");
+		// The left hand's first pose: at most 10 steps of the pose thread after it was activated, by the pose's own time, so
+		// that this thread's waits on a busy PC don't count. (It was read 3 frames of 3 ms after the activation before.)
 		DriverPose_t first = {};
 		// What the hand renderer reads: in SteamVR's raw tracking universe, so the room transform is in it.
 		ovrn::share::Reader reader;
@@ -1252,10 +1261,14 @@ main(int argc, char **argv)
 				shared = shared && h[0].pos[5][0] > h[0].pos[25][0] && h[1].pos[5][0] < h[1].pos[25][0];
 			}
 			sleep_ms(3);
-			if (i == 2) {
-				std::lock_guard<std::mutex> l(g_mutex);
-				first = g_poses[1].last;
-			}
+		}
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			const PoseLog &pl = g_poses[1];
+			first = pl.first_valid;
+			const double after = pl.first_valid_ns != 0 ? (pl.first_valid_ns - activated_ns) / 1e6 : -1.0;
+			printf("    first pose of the left hand %.2f ms after its activation\n", after);
+			check(pl.first_valid_ns != 0 && after <= 10.0, "hands: the first pose comes within 10 ms of the activation");
 		}
 		check(shared, "hands: the hand renderer gets both hands' joints where SteamVR has the hands, left as left");
 		check(right_lost, "hands: and is told when a hand is lost");
@@ -1459,13 +1472,18 @@ main(int argc, char **argv)
 		{
 			const char *off = getenv("DISABLE_STEAMVR_LINUX_FIXES");
 			std::lock_guard<std::mutex> l(g_mutex);
+#ifdef _WIN32
+			// Both are for SteamVR on Linux and left out: nothing in the environment or the user's SteamVR settings.
+			check(off == nullptr, "nothing for SteamVRLinuxFixes in the environment");
+			if (asyncAsked) {
+				check(!g_bools.count("steamvr/enableLinuxVulkanAsync"),
+				      "OVRN_ASYNC=1: SteamVR's setting for Linux isn't written");
+			} else
+#else
 			check(off != nullptr && strcmp(off, "1") == 0,
 			      "the SteamVRLinuxFixes layer is switched off for the compositor (environment it inherits)");
-#ifdef _WIN32
-			if (asyncAsked && false) { // SteamVR's setting for Linux isn't written, asked for or not
-#else
-			if (asyncAsked) {
 #endif
+			if (asyncAsked) {
 				check(g_bools.count("steamvr/enableLinuxVulkanAsync") && g_bools["steamvr/enableLinuxVulkanAsync"],
 				      "OVRN_ASYNC=1: SteamVR's async reprojection is switched on before the compositor starts");
 			} else {

@@ -135,6 +135,11 @@ public:
 		m_chaperoneVersion = m_backend->chaperoneVersion(); // the headset's activate() hands SteamVR this one
 		m_running = true;
 		m_poseThread = std::thread(&Provider::poseLoop, this);
+#ifdef _WIN32
+		// On a busy PC Windows keeps a thread of normal priority waiting for 10 ms and more (measured); this one needs
+		// very little. Set from here: by itself it could only do it after that wait, the first poses would be late.
+		SetThreadPriority((HANDLE)m_poseThread.native_handle(), THREAD_PRIORITY_HIGHEST);
+#endif
 		log("ovrn: started, backend %s, %zu controllers, %zu tracked hands\n", m_backend->name(), m_controllers.size(),
 		    m_hands.size());
 		u_startup_mark("driver: Init done (devices added)");
@@ -636,23 +641,19 @@ private:
 	void
 	applyCompositorDefaults()
 	{
+#ifndef _WIN32 // both are for SteamVR on Linux (windows/steamvr-plugin.md)
 		const char *fixes = getenv("OVRN_LINUX_FIXES");
 		if (fixes == nullptr || strcmp(fixes, "1") != 0) {
 			setenv("DISABLE_STEAMVR_LINUX_FIXES", "1", 1);
 			log("ovrn: SteamVRLinuxFixes layer off for the compositor (OVRN_LINUX_FIXES=1 keeps it)\n");
 		}
+#endif
 		vr::IVRSettings *settings = vr::VRSettings();
 		if (settings == nullptr) {
 			return;
 		}
 		applyFacetOff(settings);
-#ifdef _WIN32
-		// kAsyncKey is SteamVR's for Linux: its Windows programs don't have the name, so writing it would do nothing.
-		const char *async = getenv("OVRN_ASYNC");
-		if (async != nullptr && strcmp(async, "1") == 0) {
-			log("ovrn: async reprojection: it's on, but not available on Windows yet: SteamVR's own setting counts\n");
-		}
-#else
+#ifndef _WIN32
 		vr::EVRSettingsError err = vr::VRSettingsError_None;
 		const bool noted = settings->GetBool(kOwnSection, kAsyncNoteKey, &err) && err == vr::VRSettingsError_None;
 		const char *async = getenv("OVRN_ASYNC");
@@ -826,8 +827,6 @@ private:
 		const int64_t step = 1000000;
 		int64_t next = now_ns() + step;
 #ifdef _WIN32
-		// On a busy PC Windows keeps a thread of normal priority waiting for up to 10 ms (measured); it needs very little.
-		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 		SleepUntil sleep_until;
 #endif
 		while (m_running) {
