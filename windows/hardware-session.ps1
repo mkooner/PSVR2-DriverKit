@@ -520,7 +520,7 @@ function Add-Judged([string] $Step, [string] $Criterion, [string] $Source, [stri
 }
 
 # ---- what is connected and running (opens no device) ----
-function Get-HeadsetInterfaces { return @([HwNative]::Present('USB') | Where-Object { $_ -match "$headsetId&MI_([0-9A-F]{2})" } | ForEach-Object { [regex]::Match($_, 'MI_([0-9A-F]{2})').Groups[1].Value } | Sort-Object -Unique) }
+function Get-HeadsetInterfaces { return @([HwNative]::Present('USB') | Where-Object { $_ -match "$headsetId&MI_([0-9A-F]{2})" } | ForEach-Object { [regex]::Match($_, '(?i)MI_([0-9A-F]{2})').Groups[1].Value.ToUpperInvariant() } | Sort-Object -Unique) }
 function Test-Headset { return @([HwNative]::Present('USB') | Where-Object { $_ -match $headsetId }).Count -gt 0 }
 function Test-Sense([string] $Side) { return @([HwNative]::Present('HID') | Where-Object { $_ -match "(PID&|PID_)$($sensePid[$Side])" }).Count -gt 0 }
 function Get-Blockers { return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(vrserver|vrmonitor|vrcompositor|vrdashboard|vrstartup|vrwebhelper|vrprismhost|steamtours|steamvr_room_setup|PlayStationVR2App|psvr2_overlay|psvr2_dialog|PlayAreaSetup.*)$' } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) }
@@ -624,6 +624,10 @@ function Start-Driver([hashtable] $Extra) {
     if (-not (Test-Path -LiteralPath $to)) { New-Item -ItemType Directory -Force -Path $to | Out-Null; if (Test-Path -LiteralPath $from) { Copy-Item -Path (Join-Path $from '*.onnx') -Destination $to } }
     $base = @{ XRT_LOG = 'info'; PROBER_LOG = 'debug'; PSVR2_LOG = 'info' }
     foreach ($k in $Extra.Keys) { $base[$k] = $Extra[$k] }
+    # With a real headset the compositor accepts only the headset's own display, which it can't drive on Windows, and the
+    # service would end. So: everything but the picture (supplement, section 3, display-free validation routes).
+    # A dry run does the same, so that it proves the same path.
+    $base['XRT_COMPOSITOR_NULL'] = 'true'
     if ($DryRun) { $base['SIMULATED_ENABLE'] = 'true'; $base['SIMULATED_LEFT'] = 'wmr'; $base['SIMULATED_RIGHT'] = 'wmr' }
     $base.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" } | Set-Content -LiteralPath (Join-Path $dir 'settings.txt') -Encoding UTF8
     $s = [HwProc]::Start((Join-Path $BinDir 'monado-service.exe'), '', $BinDir, (Join-Path $dir 'service.log'), (New-ChildEnv $base), $false)
@@ -631,14 +635,22 @@ function Start-Driver([hashtable] $Extra) {
     $limit = [HwProc]::Now + 60
     while ([HwProc]::Now -lt $limit -and -not $s.P.HasExited) { if ((Read-Log $s.Log) -match 'Result: XRT_') { break }; Start-Sleep -Milliseconds 200 }
     if ($s.P.HasExited) { throw "the service ended while starting, exit code $(Format-Rc $s.P.ExitCode); see $($s.Log)" }
+    # It goes on waiting for a key when it couldn't start its system: nothing would come from the headset any more.
+    $until = [HwProc]::Now + 5
+    while ([HwProc]::Now -lt $until -and (Read-Log $s.Log) -notmatch 'startup: headset: driver created') { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 1500
+    if ((Read-Log $s.Log) -match 'xrt_instance_create_system failed') { throw "the service could not start: $(Get-Line (Read-Log $s.Log) 'ERROR'); see $($s.Log)" }
     if (-not $DryRun -and (Read-Log $s.Log) -notmatch 'startup: headset: driver created') { throw "the service did not open the headset: $(Get-Line (Read-Log $s.Log) 'Failed to|device creation failed'); see $($s.Log)" }
     return $s
 }
 # Waits, watching the service. $Until: ends early when it returns true. Returns whether the service is still there.
 function Wait-Watching($Svc, [double] $Seconds, [scriptblock] $Until = $null, [string] $What = '') {
-    $end = [HwProc]::Now + $Seconds; $nextLine = [HwProc]::Now + 15; $nextStack = 0
+    $end = [HwProc]::Now + $Seconds; $nextLine = [HwProc]::Now + 15; $nextStack = 0; $nextGone = 0
     while ([HwProc]::Now -lt $end) {
         if ($Svc.P.HasExited) { Write-Host "  The service ended by itself, exit code $(Format-Rc $Svc.P.ExitCode)" -ForegroundColor Red; return $false }
+        if ([HwProc]::Now -ge $nextGone) {
+            $nextGone = [HwProc]::Now + 2
+            if ((Read-Log $Svc.Log) -match 'xrt_instance_create_system failed') { throw "the service gave up: $(Get-Line (Read-Log $Svc.Log) 'ERROR'); see $($Svc.Log)" }
+        }
         if ($Until -and (& $Until)) { break }
         if ([HwProc]::Now -ge $nextStack) {
             $nextStack = [HwProc]::Now + 5
