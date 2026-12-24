@@ -14,7 +14,7 @@ TEST_CASE("u_deque")
 	SECTION("Test interface generated from macros")
 	{
 		struct u_deque_timepoint_ns dt = u_deque_timepoint_ns_create();
-		CHECK(dt.ptr != NULL);
+		CHECK(dt.ptr != nullptr);
 
 		constexpr timepoint_ns A = 11111111;
 		constexpr timepoint_ns B = 22222222;
@@ -54,6 +54,6 @@ TEST_CASE("u_deque")
 		CHECK(u_deque_timepoint_ns_size(dt) == 0);
 
 		u_deque_timepoint_ns_destroy(&dt);
-		CHECK(dt.ptr == NULL);
+		CHECK(dt.ptr == nullptr);
 	}
 }
