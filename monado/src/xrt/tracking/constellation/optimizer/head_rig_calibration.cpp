@@ -36,8 +36,7 @@
 #include <unistd.h>
 
 #ifdef XRT_OS_WINDOWS
-// Windows' rename() refuses to replace an existing file (as in ipc_server_app_sizes.c).
-#define XRT_RENAME(from, to) ((MoveFileExA((from), (to), MOVEFILE_REPLACE_EXISTING)) ? 0 : -1)
+#include "os/os_rename.h"
 #else
 #define XRT_RENAME(from, to) rename(from, to)
 #endif

@@ -21,6 +21,7 @@
 
 //! For std::fopen: "e" (not for programs we start) isn't known to Windows' CRT, which ends the process over it.
 #ifdef _WIN32
+#include "os/os_path_windows.hpp"
 #define OVRN_RING_LOG_READ "rb"
 #else
 #define OVRN_RING_LOG_READ "re"
@@ -112,7 +113,11 @@ private:
 		cJSON *json = cJSON_Parse(text.c_str());
 		const cJSON *dir = cJSON_GetArrayItem(cJSON_GetObjectItem(json, list), 0);
 		if (cJSON_IsString(dir)) {
+#ifdef _WIN32
+			out = xrt::auxiliary::os::path_from_utf8(dir->valuestring);
+#else
 			out = dir->valuestring;
+#endif
 		}
 		cJSON_Delete(json);
 		return out;
