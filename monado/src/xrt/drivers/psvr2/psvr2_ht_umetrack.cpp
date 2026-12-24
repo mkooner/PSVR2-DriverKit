@@ -33,6 +33,7 @@
 #include "psvr2_ht_umetrack.h"
 
 #include "psvr2_ht_ut_core.hpp"
+#include "psvr2_ht_ut_net.hpp"
 #include "psvr2_ht_ut_constants.h"
 
 #include "xrt/xrt_config_build.h"
@@ -310,6 +311,9 @@ struct psvr2_ht_ut {
 	bool failed = false; //!< a model's error is in the log
 
 	std::unique_ptr<OnnxWrapper> stage[STAGE_COUNT];
+	//! The picture network, calculated here (then stage[STAGE_BACKBONE] isn't loaded); NULL: onnxruntime does it.
+	std::unique_ptr<PictureNet> net;
+	std::unique_ptr<PictureNet::Scratch> net_scratch[2 * k_max_view]; //!< one a crop
 
 	//! The static skeleton prior's encoder output, [1,4,6,6] = 144 floats (same for both hands).
 	float skel_features[4 * 6 * 6];
@@ -424,6 +428,21 @@ psvr2_ht_ut_create(const char *models_dir, int intra_op, int log_level)
 	try {
 		for (int i = 0; i < STAGE_COUNT; i++) {
 			std::string path = dir + "/" + k_names[i];
+			if (i == STAGE_BACKBONE) {
+				std::string why;
+				ut->net = PictureNet::load(path, k_crop, 72 * 6 * 6, why);
+				for (std::unique_ptr<PictureNet::Scratch> &s : ut->net_scratch) {
+					s = ut->net ? ut->net->scratch() : nullptr;
+				}
+				if (ut->net) {
+					int channels, of;
+					ut->net->left_out(channels, of);
+					U_LOG_I("UmeTrack: the picture network is calculated by the driver, %d of %d channels do nothing and are left out",
+					        channels, of);
+					continue;
+				}
+				U_LOG_I("UmeTrack: the picture network is calculated by onnxruntime: %s", why.c_str());
+			}
 			ut->stage[i] = std::make_unique<OnnxWrapper>(ut->log_level, path, "monado_ht_ut", intra_op);
 		}
 	} catch (const std::exception &e) {
@@ -502,7 +521,7 @@ psvr2_ht_ut_reset_hand(struct psvr2_ht_ut *ut, int hand_idx)
 }
 
 /*!
- * The first @p n crops of both hands, cut out and through the picture network: nearly all of the time is here (9 ms each on one core).
+ * The first @p n crops of both hands, cut out and through the picture network: nearly all of the time is here (6 ms each on one core, 10 with onnxruntime).
  * One thread a crop: 4 crops together took 13 ms with onnxruntime's own 4 threads sharing each.
  */
 static void
@@ -513,6 +532,10 @@ run_backbone(struct psvr2_ht_ut *ut, int n)
 			const Camera &from = ut->cut[i].from;
 			warp_view_to_crop(from, ut->cut[i].img, from.width, from.height, ut->cut[i].stride, ut->cut[i].to, ut->crop_img[i], k_crop,
 			                  k_crop);
+		}
+		if (ut->net) {
+			ut->net->run(ut->crop_img[i], ut->backbone_out[i], *ut->net_scratch[i]);
+			return;
 		}
 		TensorIn ins[1] = {{"images", &ut->crop_img[i][0], {1, 1, k_crop, k_crop}, 4, (size_t)k_crop * k_crop}};
 		TensorOut outs[1] = {{"img_features", &ut->backbone_out[i][0], 72 * 6 * 6}};
