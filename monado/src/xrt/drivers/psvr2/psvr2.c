@@ -56,6 +56,9 @@
 #include <sys/stat.h>
 #include <assert.h>
 #include <inttypes.h>
+#ifdef _MSC_VER
+#include <winsock2.h> // struct timeval, which WIN32_LEAN_AND_MEAN leaves out
+#endif
 #include <libusb.h>
 
 #ifdef XRT_OS_WINDOWS
@@ -1572,6 +1575,9 @@ led_xfer_end:
 }
 
 
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+#endif
 struct gen_data_hdr
 {
 	uint16_t magic;
@@ -1581,6 +1587,9 @@ struct gen_data_hdr
 	uint8_t unk2[22];
 } PSVR2_PACKED;
 static_assert(sizeof(struct gen_data_hdr) == 0x20, "bad size");
+#ifdef _MSC_VER
+#pragma pack(pop)
+#endif
 
 enum gen_data_entry_type
 {

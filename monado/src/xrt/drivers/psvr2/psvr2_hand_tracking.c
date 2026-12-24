@@ -439,6 +439,9 @@ ht_oe_step(struct ht_oe *f, const struct xrt_pose *in, float dt, float min_cutof
 #define CROP_SIZE 48
 
 //! One gesture crop in crops.bin (PSVR2_HT_CROPS), followed by CROP_SIZE * CROP_SIZE bytes.
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+#endif
 struct crop_record
 {
 	int64_t frame_ns;  //!< the camera frame's timestamp
@@ -449,7 +452,13 @@ struct crop_record
 	int16_t x0, y0;    //!< its top left corner (upright crops: its centre)
 	uint16_t size;     //!< the crop's side (pixels)
 	float angle;       //!< upright crops: the turn applied (radians), else 0
+#ifdef _MSC_VER
+};
+#pragma pack(pop)
+static_assert(sizeof(struct crop_record) == 30, "bad size");
+#else
 } __attribute__((packed));
+#endif
 
 /*!
  * Mode 0xa: 640x640 pictures of all four cameras, two to a transfer side by side after the 256 byte header, the bottom

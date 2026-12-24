@@ -60,7 +60,11 @@
 #define IMU_FREQ 2000.0f
 #define IMU_PERIOD_NS ((time_duration_ns)(1000000000.0f / IMU_FREQ))
 
+#ifdef _MSC_VER
+#define PSVR2_PACKED // MSVC packs with the #pragma pack around each user of this
+#else
 #define PSVR2_PACKED __attribute__((packed, aligned(1)))
+#endif
 
 enum psvr2_report_id
 {
@@ -176,6 +180,9 @@ enum psvr2_camera_mode
  * left/right/top/bottommost seem to be the bounds of the LED blob.
  */
 
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+#endif
 struct ld_led
 {
 	uint8_t unk[3];
@@ -231,6 +238,10 @@ struct ld_payload
 	struct ld_camera cameras[4];
 } PSVR2_PACKED;
 static_assert(sizeof(struct ld_payload) == 36944, "bad size");
+#ifdef _MSC_VER
+static_assert(sizeof(struct ld_camera) == 9220, "bad size");
+#pragma pack(pop)
+#endif
 
 #pragma pack(push, 1)
 

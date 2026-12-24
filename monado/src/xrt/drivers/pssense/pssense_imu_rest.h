@@ -153,7 +153,11 @@ pssense_imu_rest_push(struct pssense_imu_rest *r,
 	}
 	f->gyro_bias.value = r->bias;
 	r->rest_windows++;
+#ifdef _MSC_VER
+	r->last_rest_accel = XRT_C11_COMPOUND(struct xrt_vec3){(float)ma[0], (float)ma[1], (float)ma[2]};
+#else
 	r->last_rest_accel = (struct xrt_vec3){(float)ma[0], (float)ma[1], (float)ma[2]};
+#endif
 
 	if (!r->leveled) {
 		struct xrt_vec3 mean_a = {(float)ma[0], (float)ma[1], (float)ma[2]};
@@ -194,7 +198,11 @@ struct pssense_start_level
 static inline void
 pssense_start_level_reset(struct pssense_start_level *s)
 {
+#ifdef _MSC_VER
+	*s = XRT_C11_COMPOUND(struct pssense_start_level){0};
+#else
 	*s = (struct pssense_start_level){0};
+#endif
 	s->rot.w = 1.0f;
 }
 
@@ -265,7 +273,11 @@ pssense_start_level_push(struct pssense_start_level *s,
 		s->sum[i] = s->sum[i + 1];
 		s->n[i] = s->n[i + 1];
 	}
+#ifdef _MSC_VER
+	s->sum[last] = XRT_C11_COMPOUND(struct xrt_vec3){0, 0, 0};
+#else
 	s->sum[last] = (struct xrt_vec3){0, 0, 0};
+#endif
 	s->n[last] = 0;
 	s->window_start_ns = ts_ns;
 	return false;
