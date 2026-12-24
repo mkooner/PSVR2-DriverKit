@@ -571,6 +571,11 @@ TEST_CASE("Passthrough: the sky pictures are there, 6144x3072, and the choice fa
 	}
 }
 
+#ifdef _MSC_VER
+// The header reads an int64_t with GCC's builtin; on x64 that's a single load.
+#define __ATOMIC_RELAXED 0
+#define __atomic_load_n(p, order) (*(const volatile int64_t *)(p))
+#endif
 #include "../src/xrt/state_trackers/steamvr_psvr2/ovrn_direct_room.hpp"
 
 namespace {
