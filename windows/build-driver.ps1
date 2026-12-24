@@ -359,8 +359,8 @@ if ($VcpkgRoot -ne "") {
     $cmakeArgs += @(
         "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
         # CI mechanism: app-local-deploy vcpkg runtime DLLs next to the exes
-        # (supplement §6.2; monado_build.ps1 passes the same). This is what
-        # makes LoadLibrary("onnxruntime.dll")'s plain-name fallback work.
+        # (supplement §6.2; monado_build.ps1 passes the same). Not onnxruntime.dll,
+        # which nothing links to: the install step below copies that.
         "-DX_VCPKG_APPLOCAL_DEPS_INSTALL=ON"
     )
     if ($VcpkgExported) {
@@ -412,6 +412,16 @@ if ($Install) {
     Write-Host "== Install -> $InstallDir"
     & cmake --build $BuildDir --target install
     if ($LASTEXITCODE -ne 0) { throw "install target failed (exit $LASTEXITCODE)" }
+
+    # Next to monado-service.exe (deploy-layout.md): Windows looks there first, and
+    # otherwise loads the older onnxruntime.dll it has in System32 itself.
+    if ($null -ne $ortRoot) {
+        Copy-Item -Force (Join-Path $ortRoot "lib\onnxruntime.dll") (Join-Path $InstallDir "bin")
+        Copy-Item -Force (Join-Path $ortRoot "lib\onnxruntime_providers_shared.dll") (Join-Path $InstallDir "bin")
+        Write-Host "  ONNX Runtime $ORT_VERSION copied into $InstallDir\bin"
+    } else {
+        Write-Warning "-SkipOrt: put onnxruntime.dll $ORT_VERSION into $InstallDir\bin yourself, or hand tracking may load an older one from System32."
+    }
 }
 
 # --- Models (optional) --------------------------------------------------------
