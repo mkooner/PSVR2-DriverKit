@@ -1495,6 +1495,12 @@ p_get_string_descriptor(struct xrt_prober *xp,
 	if (pdev && pdev->base.bus == XRT_BUS_TYPE_BLUETOOTH) {
 		switch (which_string) {
 		case XRT_PROBER_STRING_SERIAL_NUMBER: {
+#ifdef XRT_OS_WINDOWS
+			// No address, better no serial than the same one for every such device.
+			if (pdev->bluetooth.id == 0) {
+				break;
+			}
+#endif
 			union {
 				uint8_t arr[8];
 				uint64_t v;
