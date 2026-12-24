@@ -162,10 +162,9 @@ cemu_device_destroy(struct xrt_device *xdev)
 	struct cemu_device *dev = cemu_device(xdev);
 	struct cemu_system *system = dev->sys;
 
-	// Remove the variable tracking.
-	u_device_free(&system->out_hand[dev->hand_index]->base);
-
+	// Before the free: hand_index is in the device.
 	system->out_hand[dev->hand_index] = NULL;
+	u_device_free(&dev->base);
 
 	if ((system->out_hand[0] == NULL) && (system->out_hand[1] == NULL)) {
 		xrt_device_destroy(&system->in_hand);
