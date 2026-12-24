@@ -35,6 +35,13 @@
 #endif
 #include <unistd.h>
 
+#ifdef XRT_OS_WINDOWS
+// Windows' rename() refuses to replace an existing file (as in ipc_server_app_sizes.c).
+#define XRT_RENAME(from, to) ((MoveFileExA((from), (to), MOVEFILE_REPLACE_EXISTING)) ? 0 : -1)
+#else
+#define XRT_RENAME(from, to) rename(from, to)
+#endif
+
 namespace xrt::tracking::constellation::optimizer::head_rig {
 
 namespace {
@@ -1066,7 +1073,7 @@ HeadRigCalibration::save(const Correction &c,
 		fprintf(f, "\n");
 	}
 	fclose(f);
-	if (rename(tmp.c_str(), path.c_str()) != 0) {
+	if (XRT_RENAME(tmp.c_str(), path.c_str()) != 0) {
 		U_LOG_IFL_W(log_level, "Head camera calibration: can't replace %s", path.c_str());
 	}
 }

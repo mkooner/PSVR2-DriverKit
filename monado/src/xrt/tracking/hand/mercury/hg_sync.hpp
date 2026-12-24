@@ -550,11 +550,7 @@ release_onnx_state(onnx_state *wrap);
  * hand, tracked 0/1, Mercury's note), for offline study of the detections (e.g. stereo distance). Any thread.
  */
 inline void
-detection_log(const char *fmt, ...)
-#ifndef _MSC_VER
-    __attribute__((format(printf, 1, 2)))
-#endif
-    ;
+detection_log(const char *fmt, ...) XRT_PRINTF_FORMAT(1, 2);
 inline void
 detection_log(const char *fmt, ...)
 {
