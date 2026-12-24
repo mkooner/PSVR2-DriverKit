@@ -27,7 +27,28 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
 #include <sys/resource.h>
+#else
+// Windows seams for this harness (task-10). Windows has no sys/resource.h/getrusage():
+// the CPU accounting below (the harness's "CPU %.2f cores on average" line) uses
+// GetProcessTimes() deltas instead — the same user+system CPU seconds, in FILETIME
+// 100 ns ticks. If GetProcessTimes fails, 0.0 is left (the harness then prints
+// 0 CPU cores — a documented tooling difference, not a driver one; task-10-report.md).
+#include <windows.h>
+static void
+ht_replay_cpu_seconds(double *out_sec)
+{
+	FILETIME created, exited, kernel, user;
+	ULONGLONG u, k;
+	*out_sec = 0.0;
+	if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user))
+		return;
+	u = ((ULONGLONG)user.dwHighDateTime << 32) | user.dwLowDateTime;
+	k = ((ULONGLONG)kernel.dwHighDateTime << 32) | kernel.dwLowDateTime;
+	*out_sec = (double)(u + k) * 1e-7;
+}
+#endif
 
 static xrt_result_t
 head_pose(struct xrt_device *xdev, enum xrt_input_name name, int64_t at, struct xrt_space_relation *out)
@@ -114,8 +135,13 @@ main(int argc, char **argv)
 	int q_hands = 0, q_empty = 0, act_hands[2] = {0, 0}, act_empty[2] = {0, 0};
 	double gap_start[2] = {-1, -1}, last_active[2] = {-1, -1}, gap_time[2][5] = {{0}};
 	int gap_count[2][5] = {{0}}, held_hands[2][2] = {{0}};
+#ifdef _WIN32
+	double cpu_start = 0.0;
+	ht_replay_cpu_seconds(&cpu_start);
+#else
 	struct rusage ru0;
 	getrusage(RUSAGE_SELF, &ru0);
+#endif
 	double sx = 0, sy = 0, sz = 0;
 	// HT_REPLAY_JOINTS=<file.csv>: every hand query: t_s,hand,active, then per joint (OpenXR order 0-25)
 	// px,py,pz,qx,qy,qz,qw,radius in the head frame (the stand-in head is at identity).
@@ -142,8 +168,12 @@ main(int argc, char **argv)
 				struct xrt_hand_joint_set s;
 				int64_t t;
 				xrt_device_get_hand_tracking(ht, XRT_INPUT_HT_UNOBSTRUCTED_RIGHT, os_monotonic_get_ns(), &s, &t);
+#ifdef _WIN32
+				os_nanosleep(20 * 1000 * 1000LL); // 20 ms; no nanosleep/timespec in the MSVC CRT — Monado's portable sleep (os/os_time.h), same wait
+#else
 				struct timespec d = {0, 20 * 1000 * 1000};
 				nanosleep(&d, NULL);
+#endif
 			}
 			start = os_monotonic_get_ns();
 			next_query = start;
@@ -240,8 +270,12 @@ main(int argc, char **argv)
 			}
 			if (now >= due)
 				break;
+#ifdef _WIN32
+			os_nanosleep(500 * 1000LL); // 500 µs pacing wait; see the 20 ms site above
+#else
 			struct timespec d = {0, 500 * 1000};
 			nanosleep(&d, NULL);
+#endif
 		}
 		psvr2_hand_tracking_push_transfer(ht, buf, len, os_monotonic_get_ns());
 		pushed++;
@@ -260,10 +294,16 @@ main(int argc, char **argv)
 	if (act[1])
 		printf("; right wrist mean (head frame) %.3f %.3f %.3f m", sx / act[1], sy / act[1], sz / act[1]);
 	printf("\n");
+#ifdef _WIN32
+	double cpu_end = 0.0;
+	ht_replay_cpu_seconds(&cpu_end);
+	const double cpu = cpu_end - cpu_start;
+#else
 	struct rusage ru1;
 	getrusage(RUSAGE_SELF, &ru1);
 	const double cpu = (ru1.ru_utime.tv_sec - ru0.ru_utime.tv_sec) + (ru1.ru_utime.tv_usec - ru0.ru_utime.tv_usec) / 1e6 +
 	                   (ru1.ru_stime.tv_sec - ru0.ru_stime.tv_sec) + (ru1.ru_stime.tv_usec - ru0.ru_stime.tv_usec) / 1e6;
+#endif
 	printf("hands in view %.0f-%.0f s: left %.0f%%, right %.0f%%; no hands %.0f-%.0f s: false left %.0f%%, right %.0f%%; "
 	       "CPU %.2f cores on average\n",
 	       h_lo, h_hi, q_hands ? 100.0 * act_hands[0] / q_hands : 0, q_hands ? 100.0 * act_hands[1] / q_hands : 0, e_lo,
