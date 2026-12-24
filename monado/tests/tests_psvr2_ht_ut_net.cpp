@@ -17,6 +17,7 @@
 #include <map>
 #include <random>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -291,6 +292,74 @@ TEST_CASE("UmeTrack's picture network: every kind of layer, against the plain wa
 		INFO("side " << side);
 		CHECK(most < 2e-5);
 		CHECK(left == 0);
+	}
+}
+
+TEST_CASE("UmeTrack's picture network: several pictures at once, by any number of threads, give what each gives by itself")
+{
+	if (!can()) {
+		return;
+	}
+	for (int side : {24, 10}) { // with tiles of 4 and with tiles of 2
+		Net n;
+		const std::vector<float> in = start(n, side);
+		// Two filters after another whose weights are too many for a thread's own cache, one beside them, and small ones around.
+		const std::string a = n.relu(n.filter("in", 1, 32, 3, 1));
+		const std::string b = n.relu(n.filter(a, 32, 144, 3, 2));
+		const std::string c = n.relu(n.filter(b, 144, 144, 3, 1));
+		const std::string d = n.relu(n.add(b, n.filter(c, 144, 144, 3, 1)));
+		const std::string out = n.filter(d, 144, 6, 1, 1);
+		int left;
+		INFO("side " << side);
+		CHECK(off(n, out, side, in, left) < 2e-5);
+
+		const int half = (side + 1) / 2, k_most = 8;
+		const size_t count = (size_t)6 * half * half;
+		const File f(n.file(out));
+		std::string why;
+		const auto net = PictureNet::load(f.path, side, count, why);
+		REQUIRE(net != nullptr);
+		const auto scratch = net->scratch();
+		std::uniform_real_distribution<float> any(0, 1);
+		std::vector<std::vector<float>> pictures(k_most, std::vector<float>(in.size())), want(k_most, std::vector<float>(count));
+		for (int i = 0; i < k_most; i++) {
+			for (float &v : pictures[i]) {
+				v = any(n.rng);
+			}
+			net->run(pictures[i].data(), want[i].data(), *scratch);
+		}
+		const auto round = net->round(k_most);
+		for (int pass = 0; pass < 60; pass++) {
+			const int now = 1 + pass % k_most, threads = 1 + pass % 5; // more threads than pictures too
+			std::vector<std::vector<float>> got(now, std::vector<float>(count, NAN)), given(now, std::vector<float>(in.size(), NAN));
+			std::vector<const float *> from;
+			std::vector<float *> to;
+			std::vector<int> asked(now, 0);
+			for (int i = 0; i < now; i++) {
+				from.push_back(given[i].data());
+				to.push_back(got[i].data());
+			}
+			net->begin(*round, now, from.data(), to.data());
+			const auto first = [&](int i) { // the picture is made when it's asked for
+				asked[i]++;
+				given[i] = pictures[i];
+			};
+			std::vector<std::thread> others;
+			for (int t = 1; t < threads; t++) {
+				others.emplace_back([&] { net->work(*round, first); });
+			}
+			net->work(*round, first);
+			bool same = true;
+			for (int i = 0; i < now; i++) { // done when any of them is back
+				same = same && asked[i] == 1 && memcmp(got[i].data(), want[i].data(), count * sizeof(float)) == 0;
+			}
+			for (std::thread &t : others) {
+				t.join();
+			}
+			INFO(now << " pictures, " << threads << " threads");
+			CHECK(same);
+		}
+		CHECK_THROWS(net->begin(*round, k_most + 1, nullptr, nullptr));
 	}
 }
 
