@@ -35,7 +35,7 @@
  * every order defined below; SEQ_CST is left out, so that using it fails to compile. Not for C++, where headers of
  * other projects take __ATOMIC_* for a sign of GCC.
  */
-#ifndef _M_X64
+#if !defined(_M_X64) || defined(_ISO_VOLATILE)
 #error "These rely on x64's memory model and on /volatile:ms"
 #endif
 

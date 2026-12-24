@@ -66,7 +66,12 @@ usleep(unsigned int us)
 static __inline int
 mkstemp(char *name)
 {
-	char *x = name + strlen(name) - 6;
+	const size_t length = strlen(name);
+	if (length < 6 || strcmp(name + length - 6, "XXXXXX") != 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	char *x = name + length - 6;
 	for (unsigned int i = 0; i < 1000; i++) {
 		LARGE_INTEGER count;
 		QueryPerformanceCounter(&count);
@@ -90,7 +95,12 @@ mkstemp(char *name)
 static __inline char *
 mkdtemp(char *name)
 {
-	char *x = name + strlen(name) - 6;
+	const size_t length = strlen(name);
+	if (length < 6 || strcmp(name + length - 6, "XXXXXX") != 0) {
+		errno = EINVAL;
+		return NULL;
+	}
+	char *x = name + length - 6;
 	for (unsigned int i = 0; i < 1000; i++) {
 		LARGE_INTEGER count;
 		QueryPerformanceCounter(&count);
