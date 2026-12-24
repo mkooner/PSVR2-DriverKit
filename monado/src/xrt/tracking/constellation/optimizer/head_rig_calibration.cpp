@@ -14,6 +14,10 @@
 
 #include "os/os_time.h"
 
+#ifdef XRT_OS_WINDOWS
+#include "xrt/xrt_windows.h" // SetThreadPriority/GetCurrentThread for the worker-thread seams below.
+#endif
+
 #include <ceres/ceres.h>
 #include <ceres/rotation.h>
 
@@ -23,8 +27,12 @@
 #include <cstdio>
 #include <set>
 #include <dirent.h>
+// setpriority(PRIO_PROCESS, ...) and syscall(SYS_gettid) are POSIX-only; the worker-thread seams
+// below use SetThreadPriority on Windows instead.
+#ifndef XRT_OS_WINDOWS
 #include <sys/resource.h>
 #include <sys/syscall.h>
+#endif
 #include <unistd.h>
 
 namespace xrt::tracking::constellation::optimizer::head_rig {
@@ -550,7 +558,12 @@ void
 HeadRigCalibration::checkThread(std::vector<Frame> batch, std::vector<Frame> level_frames, Correction c)
 {
 	os_thread_name_self("CT head calib");
+#ifdef XRT_OS_WINDOWS
+	// Windows has no per-thread nice value; below-normal is the native "background worker" equivalent.
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
 	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
+#endif
 	std::vector<Rig> rigs;
 	for (const xrt_pose &p : factory) {
 		rigs.push_back(rig_of(p));
@@ -631,7 +644,12 @@ void
 HeadRigCalibration::saveThread(std::vector<Frame> data, Correction c, bool is_settled, Level level, size_t unfitted)
 {
 	os_thread_name_self("CT head calib");
+#ifdef XRT_OS_WINDOWS
+	// Windows has no per-thread nice value; below-normal is the native "background worker" equivalent.
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
 	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
+#endif
 	save(c, data, is_settled, level, unfitted);
 	fitting.store(false);
 }
@@ -677,7 +695,12 @@ HeadRigCalibration::fitThread(std::vector<Frame> data, Correction start)
 {
 	os_thread_name_self("CT head calib");
 	// Background work: below the tracking, game and compositor threads (raising nice needs no privileges).
+#ifdef XRT_OS_WINDOWS
+	// Windows has no per-thread nice value; below-normal is the native "background worker" equivalent.
+	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
 	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
+#endif
 	const int64_t start_ns = os_monotonic_get_ns();
 
 	std::vector<Rig> rigs;
