@@ -626,7 +626,8 @@ function Start-Driver([hashtable] $Extra) {
     foreach ($k in $Extra.Keys) { $base[$k] = $Extra[$k] }
     # With a real headset the compositor accepts only the headset's own display, which it can't drive on Windows, and the
     # service would end. So: everything but the picture (supplement, section 3, display-free validation routes).
-    if (-not $DryRun) { $base['XRT_COMPOSITOR_NULL'] = 'true' }
+    # A dry run does the same, so that it proves the same path.
+    $base['XRT_COMPOSITOR_NULL'] = 'true'
     if ($DryRun) { $base['SIMULATED_ENABLE'] = 'true'; $base['SIMULATED_LEFT'] = 'wmr'; $base['SIMULATED_RIGHT'] = 'wmr' }
     $base.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" } | Set-Content -LiteralPath (Join-Path $dir 'settings.txt') -Encoding UTF8
     $s = [HwProc]::Start((Join-Path $BinDir 'monado-service.exe'), '', $BinDir, (Join-Path $dir 'service.log'), (New-ChildEnv $base), $false)
@@ -643,9 +644,13 @@ function Start-Driver([hashtable] $Extra) {
 }
 # Waits, watching the service. $Until: ends early when it returns true. Returns whether the service is still there.
 function Wait-Watching($Svc, [double] $Seconds, [scriptblock] $Until = $null, [string] $What = '') {
-    $end = [HwProc]::Now + $Seconds; $nextLine = [HwProc]::Now + 15; $nextStack = 0
+    $end = [HwProc]::Now + $Seconds; $nextLine = [HwProc]::Now + 15; $nextStack = 0; $nextGone = 0
     while ([HwProc]::Now -lt $end) {
         if ($Svc.P.HasExited) { Write-Host "  The service ended by itself, exit code $(Format-Rc $Svc.P.ExitCode)" -ForegroundColor Red; return $false }
+        if ([HwProc]::Now -ge $nextGone) {
+            $nextGone = [HwProc]::Now + 2
+            if ((Read-Log $Svc.Log) -match 'xrt_instance_create_system failed') { throw "the service gave up: $(Get-Line (Read-Log $Svc.Log) 'ERROR'); see $($Svc.Log)" }
+        }
         if ($Until -and (& $Until)) { break }
         if ([HwProc]::Now -ge $nextStack) {
             $nextStack = [HwProc]::Now + 5
