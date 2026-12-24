@@ -59,4 +59,4 @@ try {
 Say "monado-service exited (code $($p.ExitCode))"
 Say ''
 & (Find-KitFile 'summarize.ps1') $log
-exit 0
+exit $LASTEXITCODE

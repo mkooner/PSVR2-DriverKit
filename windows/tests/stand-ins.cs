@@ -53,6 +53,8 @@ static class StandIn {
             bool off = set.TryGetValue("driver_" + n, out s) && ((Dictionary<string, object>)s).ContainsKey("enable") && !(bool)((Dictionary<string, object>)s)["enable"];
             said.Add(off ? "T [Info] - Not loading driver " + n + " because it is disabled in settings" : "T [Info] - Loaded server driver " + n + " (IServerTrackedDeviceProvider_004) from " + d);
         }
+        if (Does("load-sony")) said.Add("T [Info] - Loaded server driver playstation_vr2 (IServerTrackedDeviceProvider_004) from X");
+        if (Does("not-ours")) said.RemoveAll(l => l.Contains("driver monado_psvr2 "));
         File.WriteAllLines(log, said);
         // The driver's own log: the folder from its environment, else from DriverKit's kept settings.
         string dir = Environment.GetEnvironmentVariable("PSVR2_DRIVER_LOG_DIR"), kept = Environment.GetEnvironmentVariable("LOCALAPPDATA") + "\\PSVR2-DriverKit\\driver-settings.env";
@@ -60,7 +62,7 @@ static class StandIn {
         if (!string.IsNullOrEmpty(dir)) File.WriteAllText(dir + "\\driver-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log", " INFO [log] ovrn: driver build v0-standin\n INFO [psvr2] PS VR2 HMD opened\n");
         File.WriteAllText(steam + "\\logs\\vrclient_game.txt", "a game's log");
         var t = Stopwatch.StartNew(); int life = Does("crash") ? 4 : 60;
-        while (!File.Exists(root + "\\quit") && t.Elapsed.TotalSeconds < life) Thread.Sleep(100);
+        while (!File.Exists(root + "\\quit") && t.Elapsed.TotalSeconds < life) { Thread.Sleep(100); if (Does("anchored")) try { File.AppendAllText(log, "T [Info] - Room: universe 5022 (the saved room)\n"); } catch (IOException) { } }
         Thread.Sleep(500);
         // SteamVR writes its settings when it ends: numbers as floats, its own additions, what is at its default left out.
         set["LastKnown"] = new Dictionary<string, object> { { "HMDModel", "stand-in" } };
@@ -99,7 +101,8 @@ static class StandIn {
             case "vrcompositor": case "psvr2-hand-view":
                 if (name != "vrcompositor") Console.WriteLine("hands: " + string.Join(" ", a));
                 for (int i = 0; i < 20 && !Runs(server); i++) Thread.Sleep(100);
-                while (Runs(server) && !stop) Thread.Sleep(200);
+                while ((Runs(server) || (name != "vrcompositor" && Does("hands-stay"))) && !stop) Thread.Sleep(200);
+                if (stop) Console.WriteLine("ended on Ctrl+C");
                 return 0;
             case "vrmonitor":
                 var f = new Monitor(); var timer = new System.Windows.Forms.Timer { Interval = 300 }; int seen = 0;

@@ -13,7 +13,7 @@
 param ()
 $common = "$PSScriptRoot\driverkit-common.ps1"
 . $common
-$stopWait = [double] (Get-Var 'STOP_WAIT' '20'); $termWait = [double] (Get-Var 'TERM_WAIT' '5')
+$stopWait = Get-Seconds 'STOP_WAIT' 20; $termWait = Get-Seconds 'TERM_WAIT' 5
 $all = 'vrmonitor', 'vrserver', 'vrcompositor', 'vrdashboard', 'vrwebhelper'
 
 Import-DkNative

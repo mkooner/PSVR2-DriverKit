@@ -70,6 +70,14 @@ function Get-Var([string] $Name, [string] $Default = '') {
     $v = [Environment]::GetEnvironmentVariable($Name)
     if ($v) { $v } else { $Default }
 }
+# The same for a number of seconds.
+function Get-Seconds([string] $Name, [double] $Default) {
+    $v = Get-Var $Name; $n = 0.0
+    if (-not $v) { return $Default }
+    if ([double]::TryParse($v, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref] $n) -and $n -ge 0 -and $n -le 86400) { return $n }
+    Say "  [??] $Name=$v isn't a number of seconds: using $Default"
+    return $Default
+}
 function Set-Var([string] $Name, $Value) { [Environment]::SetEnvironmentVariable($Name, $(if ($null -eq $Value) { $null } else { [string] $Value })) }
 
 #
@@ -87,8 +95,11 @@ function Write-FileBytes([string] $Path, [byte[]] $Bytes) {
             try {
                 if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
                 return
-            } catch [IO.IOException] {
-                if ($try -ge 10) { throw } # someone reads it right now
+            } catch {
+                # Someone reads it right now (Windows says "in use" or "access denied"): again. Read-only: that stays so.
+                $readOnly = [IO.File]::Exists($Path) -and ([IO.File]::GetAttributes($Path) -band [IO.FileAttributes]::ReadOnly)
+                if ($readOnly) { throw "$Path is read-only: right-click it, Properties, and take the tick off Read-only" }
+                if ($try -ge 10) { throw }
                 Start-Sleep -Milliseconds 200
             }
         }
@@ -106,6 +117,16 @@ function Copy-OpenFile([string] $From, [string] $To, [switch] $Append) {
         try { $in.CopyTo($out) } finally { $out.Dispose() }
     } finally { $in.Dispose() }
 }
+# Only one program at a time gets this lock ($null: not within that time). Windows takes it back when the program ends,
+# however it ends.
+function Enter-Lock([string] $File, [double] $Seconds) {
+    $end = [DateTime]::UtcNow.AddSeconds($Seconds)
+    while ($true) {
+        try { return [IO.FileStream]::new($File, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose) }
+        catch { if ([DateTime]::UtcNow -ge $end) { return $null } }
+        Start-Sleep -Milliseconds 100
+    }
+}
 function Get-Hash([byte[]] $Bytes) {
     $h = [Security.Cryptography.SHA256]::Create()
     try { return [BitConverter]::ToString($h.ComputeHash($Bytes)).Replace('-', '') } finally { $h.Dispose() }
@@ -118,13 +139,36 @@ function ConvertFrom-JsonText([string] $Text) {
     Add-Type -AssemblyName System.Web.Extensions
     $s = New-Object Web.Script.Serialization.JavaScriptSerializer
     $s.MaxJsonLength = [int]::MaxValue
-    return $s.DeserializeObject($Text.TrimStart([char] 0xFEFF))
+    # "\/" is the same as "/", but this reader makes a date of "\/Date(1)\/".
+    $plain = [regex]::Replace($Text.TrimStart([char] 0xFEFF), '(?<!\\)((?:\\\\)*)\\/', '$1/')
+    return $s.DeserializeObject($plain)
 }
 function Read-Json([string] $Path) {
     try { $text = [IO.File]::ReadAllText($Path) } catch { throw "${Path}: $($_.Exception.GetBaseException().Message)" }
     try { $data = ConvertFrom-JsonText $text } catch { throw "$Path isn't valid JSON: SteamVR and games can't read it" }
     if ($data -isnot [Collections.IDictionary]) { throw "$Path isn't a JSON object" }
     return $data
+}
+# A file as it is now: its bytes and what is in it, or the problem: 'is gone', 'is empty', 'is damaged' (looked at again for
+# some seconds: it may be being written), 'locked' (Why says it).
+function Get-JsonNow([string] $File) {
+    for ($try = 1; ; $try++) {
+        $r = @{ Bytes = $null; Data = $null; Problem = ''; Why = '' }
+        try {
+            $r.Bytes = [IO.File]::ReadAllBytes($File)
+            if (-not $r.Bytes.Length) { $r.Problem = 'is empty' }
+            else {
+                $data = try { ConvertFrom-JsonText $DkUtf8.GetString($r.Bytes) } catch { $null }
+                if ($data -is [Collections.IDictionary]) { $r.Data = $data; return $r }
+                $r.Problem = 'is damaged'
+            }
+        } catch {
+            $e = $_.Exception.GetBaseException()
+            if ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException]) { $r.Problem = 'is gone' } else { $r.Problem = 'locked'; $r.Why = $e.Message }
+        }
+        if ($try -ge 10) { return $r }
+        Start-Sleep -Milliseconds 300
+    }
 }
 function New-Object2 { New-Object 'Collections.Generic.Dictionary[string,object]' }
 function ConvertTo-JsonText($Data) { Import-DkNative; return [DkJson]::Write($Data) + "`n" }
