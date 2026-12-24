@@ -23,6 +23,8 @@ driver binding, build orchestration, runtime activation, and deployment layout
 | `setup-openxr.md` | OpenXR runtime activation: `XR_RUNTIME_JSON` env var (recommended for testing) and the registry route | Phase 3/9, first client connection |
 | `openxr-runtime-activate.reg` | Registry-import snippet for the HKLM active-runtime key (**reversible**, see the file's comments) | Only after `setup-openxr.md`'s caveats |
 | `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
+| `package.ps1` | Makes the package for users from an install folder of `build-driver.ps1`: driver, DriverKit app, models, scripts, licences, `package.json` with SHA-256 hashes, zip. Uploads nothing | A build is to be given to someone |
+| `driverkit-app.md` | The DriverKit app on Windows: its functions and settings, what it expects from the scripts, the Driver tab and package, open decisions | Working on the app, its scripts or packaging |
 
 ## Framing: "run on Windows later"
 
