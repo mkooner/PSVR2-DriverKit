@@ -6,6 +6,7 @@
 pub mod checks;
 pub mod driver_tab;
 pub mod drops;
+pub mod files;
 pub mod hid;
 pub mod launcher;
 pub mod package;
@@ -28,7 +29,7 @@ use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
+use windows_sys::Win32::System::Threading::{OpenProcess, SetProcessShutdownParameters, QueryFullProcessImageNameW, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -42,6 +43,9 @@ pub fn start(args: &[String]) -> Option<i32> {
         return Some(code);
     }
     use_callers_console();
+    // DriverKit is told of the end of the session before programs of the usual level (0x280), so before its monado-service.
+    // SAFETY: numbers.
+    unsafe { SetProcessShutdownParameters(0x300, 0) };
     launcher::after_the_other(args);
     None
 }

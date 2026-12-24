@@ -38,6 +38,9 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::cell::RefCell;
+#[cfg(windows)]
+use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -438,6 +441,10 @@ fn old_config_path() -> PathBuf {
 }
 
 fn load_config() -> Config {
+    #[cfg(windows)]
+    if let Some(said) = win::package::keep_damaged(&config_path()) {
+        *win::package::DAMAGED.lock().unwrap() = Some(said);
+    }
     let mut cfg: Config = fs::read_to_string(config_path())
         .or_else(|_| fs::read_to_string(old_config_path()))
         .ok()
@@ -524,6 +531,9 @@ fn save_config(cfg: &Config) -> Result<(), String> {
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    #[cfg(windows)]
+    replace_file(&p, &serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
     fs::write(&p, serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     write_driver_settings(cfg)?;
     #[cfg(windows)]
@@ -569,6 +579,9 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
         return Ok(());
     }
     fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    return replace_file(&path, &text).map_err(|e| e.to_string());
+    #[cfg(unix)]
     fs::write(&path, text).map_err(|e| e.to_string())
 }
 
@@ -2026,6 +2039,9 @@ struct Launcher {
     tab: Tab,
     status: Arc<Mutex<Status>>,
     steamvr: Option<Child>,
+    #[cfg(windows)]
+    service: Option<(Child, win::launcher::Lifeline)>,
+    #[cfg(unix)]
     service: Option<(Child, ChildStdin)>,
     app: Option<Child>,
     /// WayVR started with monado-service (Settings: Start WayVR with monado-service); set once the service is up.
@@ -3578,6 +3594,10 @@ impl Window {
                     }
                 }
             }
+            #[cfg(windows)]
+            if app.close_waits(&ctx) {
+                return;
+            }
             let text = app.tray_text();
             back.set_text(text);
             // The screenshot mode ends with its window.
@@ -5116,6 +5136,8 @@ fn main() -> eframe::Result<()> {
         }
         window = match wait_without_window(&app, &back) {
             background::Msg::Show => true,
+            #[cfg(windows)]
+            background::Msg::Quit if app.borrow_mut().quit_waits() => true,
             background::Msg::Quit => return Ok(()),
         };
     }

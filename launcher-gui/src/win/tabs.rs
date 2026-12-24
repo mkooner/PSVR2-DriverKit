@@ -253,7 +253,7 @@ impl Launcher {
     fn models_for_hands(&mut self) {
         let on = self.cfg.settings.iter().any(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == Target::Monado && s.enabled);
         if on && super::package::mercury_missing() {
-            self.win.task.start("Getting the hand tracking models", super::package::get_mercury);
+            self.win.task.start("Getting the hand tracking models", false, super::package::get_mercury);
             self.message += ". Hand tracking needs two more models, which are downloaded now (Driver tab).";
         }
     }
