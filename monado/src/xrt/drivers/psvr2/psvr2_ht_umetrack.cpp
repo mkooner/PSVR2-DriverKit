@@ -84,7 +84,9 @@ constexpr int k_part_vis = 10;
 constexpr int k_scale_samples = 90;
 //! Distances from the pictures for one correction of the size. One is 2-3 % off, the middle of so many about half a percent.
 constexpr int k_distance_samples = 24;
-//! A hand's distance is looked at this often at most (it takes 2 ms), and not before the network has settled on a new size.
+//! How much a correction of the size counts at least, however many there were: other hands are learned within a minute.
+constexpr float k_scale_least = 0.1f;
+//! For the size a hand's distance counts this often at most, and not before the network has settled on a new size.
 constexpr int64_t k_distance_every_ns = 100 * 1000 * 1000, k_scale_settles_ns = 500 * 1000 * 1000;
 //! Cameras a hand is read from: the fusion takes exactly two. Which two of all four, see psvr2_ht_ut_process.
 constexpr int k_max_view = 2;
@@ -352,6 +354,8 @@ struct psvr2_ht_ut {
 	std::vector<float> scale_samples;
 	std::vector<float> distances; //!< true over tracked, from the pictures (fit_scale)
 	int64_t distance_ns[2] = {0, 0}, scale_ns = 0;
+	int scale_turns = 0; //!< corrections of the size so far
+	DistanceFix distance[2]; //!< of the hand being followed
 };
 
 //! The skeleton at ut->scale: its encoding for the regressor.
@@ -477,6 +481,7 @@ psvr2_ht_ut_which(struct psvr2_ht_ut *ut,
                   struct psvr2_ht_ut_hand_out out[2])
 {
 	const HandState left = ut->hand[0], right = ut->hand[1];
+	const DistanceFix left_by = ut->distance[0], right_by = ut->distance[1];
 	struct psvr2_ht_ut_hand_in in[2];
 	for (int h = 0; h < 2; h++) {
 		psvr2_ht_ut_reset_hand(ut, h);
@@ -487,6 +492,8 @@ psvr2_ht_ut_which(struct psvr2_ht_ut *ut,
 	psvr2_ht_ut_process(ut, views, n_views, in, 2, out);
 	ut->hand[0] = left;
 	ut->hand[1] = right;
+	ut->distance[0] = left_by;
+	ut->distance[1] = right_by;
 }
 
 void
@@ -686,22 +693,16 @@ run_hand_chain(struct psvr2_ht_ut *ut, int h, bool is_right, int first, int n_el
 /*!
  * The hands' size, made to fit how far away the pictures say they are, for as long as hands are followed: whoever wears the
  * headset next has other hands. The network's distance goes with the size it's given, by about half as much, so it takes a few turns.
+ * After those each counts less: what the network is off by goes with the pose too, and the size went after every pose of the hand
+ * (0.90 to 1.03 within a minute, 2026-12-23). The distance itself is put right at once, by fix_distance().
  */
 static void
-fit_scale(struct psvr2_ht_ut *ut, const struct psvr2_ht_ut_view *views, int hand, const struct psvr2_ht_ut_hand_out &o)
+fit_scale(struct psvr2_ht_ut *ut, int hand, float d, int64_t now)
 {
-	const int64_t now = os_monotonic_get_ns();
-	if (!ut->scale_learned || !o.tracked || o.views[0] < 0 || o.views[1] < 0 || now - ut->distance_ns[hand] < k_distance_every_ns ||
-	    now - ut->scale_ns < k_scale_settles_ns) {
+	if (!ut->scale_learned || d == 0.0f || now - ut->distance_ns[hand] < k_distance_every_ns || now - ut->scale_ns < k_scale_settles_ns) {
 		return;
 	}
 	ut->distance_ns[hand] = now;
-	const psvr2_ht_ut_view &a = views[o.views[0]], &b = views[o.views[1]];
-	const Camera ca = view_camera(a), cb = view_camera(b);
-	const float d = picture_distance(ca, a.img, a.stride > 0 ? a.stride : ca.width, cb, b.img, b.stride > 0 ? b.stride : cb.width, o.landmarks);
-	if (d == 0.0f) {
-		return;
-	}
 	ut->distances.push_back(d);
 	if ((int)ut->distances.size() < k_distance_samples) {
 		return;
@@ -709,10 +710,33 @@ fit_scale(struct psvr2_ht_ut *ut, const struct psvr2_ht_ut_view *views, int hand
 	std::nth_element(ut->distances.begin(), ut->distances.begin() + k_distance_samples / 2, ut->distances.end());
 	const float by = ut->distances[k_distance_samples / 2];
 	ut->distances.clear();
-	ut->scale = std::max(0.7f, std::min(1.4f, ut->scale * by));
+	const float part = std::max(k_scale_least, std::min(1.0f, 3.0f / (float)++ut->scale_turns));
+	ut->scale = std::max(0.7f, std::min(1.4f, ut->scale * (1.0f + part * (by - 1.0f))));
 	ut->scale_ns = now;
 	encode_skeleton(ut);
 	U_LOG_I("UmeTrack: the hands are at %.3f of the tracked distance in the pictures, their size is now %.3f", by, ut->scale);
+}
+
+//! Puts the hand where the pictures have it: along the line of sight, its shape as it is.
+static void
+fix_distance(struct psvr2_ht_ut *ut,
+             int hand,
+             float reading,
+             int64_t now,
+             Vec3 from,
+             struct psvr2_ht_ut_hand_out &o)
+{
+	Vec3 middle = {0, 0, 0};
+	for (const float *p : o.landmarks) {
+		middle = {middle.x + p[0] / 21, middle.y + p[1] / 21, middle.z + p[2] / 21};
+	}
+	o.by = ut->distance[hand].next(now, middle, reading);
+	o.read = reading > 0.0f;
+	for (float *p : o.landmarks) {
+		p[0] += (middle.x - from.x) * (o.by - 1.0f);
+		p[1] += (middle.y - from.y) * (o.by - 1.0f);
+		p[2] += (middle.z - from.z) * (o.by - 1.0f);
+	}
 }
 
 static void
@@ -734,6 +758,7 @@ process(struct psvr2_ht_ut *ut,
 	for (int h = 0; h < n_hands; h++) {
 		struct psvr2_ht_ut_hand_out *o = &out[h];
 		memset(o, 0, sizeof(*o));
+		o->by = 1.0f;
 		std::fill_n(o->views, 4, -1);
 		HandState &st = ut->hand[h];
 
@@ -833,10 +858,37 @@ process(struct psvr2_ht_ut *ut,
 	if (n_crops > 0) {
 		run_backbone(ut, n_crops);
 	}
+	bool followed[2] = {false, false};
 	for (int h = 0; h < n_hands; h++) {
 		if (count[h] > 0) {
+			followed[h] = ut->hand[h].had_result;
 			run_hand_chain(ut, h, hands[h].is_right, first[h], count[h], &out[h]);
-			fit_scale(ut, views, h, out[h]);
+		}
+	}
+	/*
+	 * How far the hands are in the pictures, both at once: .5 ms each. Always from the first two cameras, the bottom ones, whichever
+	 * two the network has the hand from: between a bottom and a top camera a reading is wrong three times as often, and going from one
+	 * pair to another moved the hand (2026-12-23).
+	 */
+	if (n_views < 2) {
+		return;
+	}
+	const psvr2_ht_ut_view &a = views[0], &b = views[1];
+	const Camera ca = view_camera(a), cb = view_camera(b);
+	float reading[2] = {0, 0};
+	if (n_hands > 0) {
+		ut->crew.run(n_hands, [&](int h) {
+			if (out[h].tracked) {
+				reading[h] = picture_distance(ca, a.img, a.stride > 0 ? a.stride : ca.width, cb, b.img, b.stride > 0 ? b.stride : cb.width,
+				                              out[h].landmarks);
+			}
+		});
+	}
+	const int64_t now = os_monotonic_get_ns();
+	for (int h = 0; h < n_hands; h++) {
+		if (out[h].tracked) {
+			fit_scale(ut, h, followed[h] ? reading[h] : 0.0f, now); // not from a first look, that may be no hand; before the hand is moved: it's the network's distance that goes with the size
+			fix_distance(ut, h, reading[h], now, distance_from(ca, cb), out[h]);
 		}
 	}
 }

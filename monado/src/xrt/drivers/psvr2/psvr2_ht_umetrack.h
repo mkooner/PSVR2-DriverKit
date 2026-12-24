@@ -77,6 +77,8 @@ struct psvr2_ht_ut_hand_out {
 	bool tracked;          //!< the chain ran and produced landmarks
 	float landmarks[21][3]; //!< UmeTrack landmark order, world/head mm (valid when tracked)
 	float unc[21];          //!< regressor_k per-landmark uncertainty sigma (valid when tracked)
+	float by;               //!< what the network's distance was corrected by, from the first two views' pictures (1: not)
+	bool read;              //!< and whether this picture told the distance
 	int views[4];           //!< the views its cut-outs came from, two at most (-1: no more)
 	int points[4];          //!< how many of the seed's 21 points each view has in its picture
 	float crop[4][3];       //!< the cut-out from each of @p views: its middle and half its width in that picture, pixels
