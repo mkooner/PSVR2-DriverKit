@@ -542,7 +542,11 @@ hotplug_run(void *ptr)
 	os_thread_helper_lock(&hp.oth);
 	while (os_thread_helper_is_running_locked(&hp.oth)) {
 		struct timespec until;
+#ifdef _MSC_VER
+		timespec_get(&until, TIME_UTC); // the same clock
+#else
 		clock_gettime(CLOCK_REALTIME, &until);
+#endif
 		until.tv_sec += 2;
 		pthread_cond_timedwait(&hp.oth.cond, &hp.oth.mutex, &until);
 		if (!os_thread_helper_is_running_locked(&hp.oth)) {

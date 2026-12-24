@@ -28,6 +28,9 @@
 
 #ifdef _WIN32
 	#include <cerrno>
+	#ifdef _MSC_VER
+	#include <unistd.h> // mkdtemp, which MinGW has in <stdlib.h>
+	#endif
 	// The Windows CRT has no POSIX setenv. ConfigDir() below points XDG_CONFIG_HOME
 	// at a fresh temp dir so ipc_app_sizes reads the test's file and never a real
 	// config; provide a file-local shim with the same signature and semantics — the

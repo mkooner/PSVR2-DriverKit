@@ -81,6 +81,18 @@ extern "C" {
 		errno = ENOMEM;
 		return -1;
 	}
+
+	#ifdef _MSC_VER
+	#include <filesystem>
+	// MinGW has it in <unistd.h>.
+	static int
+	truncate(const char *path, long size)
+	{
+		std::error_code e;
+		std::filesystem::resize_file(path, size, e);
+		return e ? -1 : 0;
+	}
+	#endif
 #endif
 
 namespace {
