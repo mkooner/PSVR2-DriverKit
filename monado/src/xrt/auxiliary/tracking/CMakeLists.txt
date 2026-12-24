@@ -62,14 +62,29 @@ endif()
 
 target_link_libraries(aux_tracking PRIVATE aux_util_sink)
 
+if(WIN32)
+	# Static link-order fix (Windows only; see task-4 report Fix 7). aux_tracking,
+	# aux_util_sink and constellation form a link cycle (aux_tracking -> aux_util_sink ->
+	# constellation -> aux_tracking) that CMake breaks by listing the libraries twice, but
+	# aux_util_sink comes before aux_tracking in both passes. t_euroc_recorder.o (inside
+	# aux_tracking, pulled in late via constellation's EuRoC-recorder references) needs
+	# u_sink_queue.o (inside aux_util_sink) after it was already scanned, so executables
+	# fail with "undefined reference to u_sink_queue_create". Forcing the symbol undefined
+	# at link start makes u_sink_queue.o load with the first aux_util_sink pass. Linux is
+	# untouched (it links because SLAM/GUI/WMR pull the recorder in early by coincidence).
+	target_link_options(aux_tracking PUBLIC "-Wl,-u,u_sink_queue_create")
+endif()
+
 if(ANDROID)
 	target_compile_options(aux_tracking PRIVATE -Wno-gnu-offsetof-extensions)
 endif()
 
-# t_euroc_recorder needs a Windows implementation of os_realtime_get_ns.
-if(NOT WIN32)
-	target_sources(aux_tracking PRIVATE t_euroc_recorder.cpp t_euroc_recorder.h)
-endif()
+# The euroc recorder belongs to aux_tracking on every platform: t_constellation_tracker.cpp
+# references euroc_recorder_create/add_ui unconditionally, so excluding it on Windows left those
+# symbols undefined at link time. Its only OS-level need, os_realtime_get_ns, is implemented for
+# Windows in os_time.cpp (std::chrono), so the old Windows exclusion is stale and removed; the
+# file compiles clean with the cross toolchain (task-4).
+target_sources(aux_tracking PRIVATE t_euroc_recorder.cpp t_euroc_recorder.h)
 
 if(XRT_FEATURE_SLAM)
 	target_sources(aux_tracking PRIVATE t_vit_loader.c t_tracker_slam.cpp)
