@@ -92,7 +92,11 @@ static inline bool
 psvr2_camera_views_load(uint64_t key, struct psvr2_camera_views *out)
 {
 	const struct xrt_quat none = {0.0f, 0.0f, 0.0f, 1.0f};
+#ifdef _MSC_VER
+	*out = XRT_C11_COMPOUND(struct psvr2_camera_views){.bottom = {none, none}, .top = {none, none}};
+#else
 	*out = (struct psvr2_camera_views){.bottom = {none, none}, .top = {none, none}};
+#endif
 	char name[64];
 	psvr2_camera_views_name(key, name, sizeof(name));
 	FILE *f = u_file_open_file_in_config_dir(name, "r");
