@@ -3,6 +3,8 @@
 The app is `launcher-gui/`. On Linux nothing about it changes; everything here is behind `cfg(windows)`, in
 `launcher-gui/src/win/`, or in `windows/`.
 
+Checked on 2026-12-24 on Windows 11 with Rust 1.99, without a headset: Monado's simulated one, and Khronos' hello_xr.
+
 Status words: **works** (done, tested without a headset), **SteamVR** (done or prepared in the app, works once our SteamVR
 plugin runs on Windows), **driver** (the app does its part, the driver's part is Linux only so far), **none** (nothing like it
 on Windows; the user decides).
@@ -79,3 +81,220 @@ All in `%LOCALAPPDATA%\PSVR2-DriverKit\` unless a path is given. Text, UTF-8 wit
 
 `MONADO_SOURCE` isn't written: there is no source in a package. Values have single backslashes: they aren't escaped, so a
 script must not hand the file to something that reads backslashes as escapes.
+
+## 2. The app's functions
+
+"Linux" is what the app uses there; "Windows" what it uses instead (`launcher-gui/src/win/`).
+
+| Function | Linux | Windows | Status |
+|---|---|---|---|
+| Headset present | `/sys/bus/usb/devices` | list of connected USB devices (cfgmgr32), nothing is opened | works |
+| Controllers paired, connected | `bluetoothctl`, `/sys/class/bluetooth` | Windows' list of paired Bluetooth devices | works |
+| Controllers' battery | hidraw, `/sys/class/hidraw` | HID; the same reports and checks | written; reading a real controller not tried yet |
+| SteamVR, monado-service running | `pgrep` | list of processes | works |
+| Settings, their folder | `~/.config/PSVR2-DriverKit` | `%LOCALAPPDATA%\PSVR2-DriverKit` | works |
+| Start, stop monado-service | process, `SIGINT`; ends with DriverKit when its stdin closes | process with a hidden console; ends with a key press in it, also when DriverKit quits | works |
+| Launch, stop an OpenXR app | `XR_RUNTIME_JSON`, `SIGTERM` | the same variable; its window is closed, or Ctrl+Break if it has none | works |
+| An app's arguments | split as a shell does | handed over as typed | works |
+| Monado as the active OpenXR runtime while it runs | `~/.config/openxr/1/active_runtime.json` | for all users, in the registry, administrators only: shown, not changed | decision A |
+| Render size while Monado runs | `monado-ctl` | not built for Windows (`targets/CMakeLists.txt`): the app says "restart Monado" | driver |
+| App Settings: render size of one app | `app_render_sizes.json`, by the file the process runs (`/proc`) | the file is written; the service only looks at the path on Linux (`ipc_server_app_sizes.c`); the pop-up says so | driver |
+| App Settings: arguments; dropped files; paste | Wayland code of our own, X11 | the window library does it | works |
+| One DriverKit at a time | Unix socket | named pipe, this user only | works |
+| Tray icon | StatusNotifierItem | notification area | works |
+| Detect Steam | known folders | registry (read), then the same library list | works |
+| Compile Driver tab | `build-driver.sh`, `install-deps.sh`, `install-recolor.sh` | **Driver** tab, section 4 | works |
+| Start, stop SteamVR; Room Setup (legacy) | `launch-steamvr.sh`, `stop-steamvr.sh`, `vrlaunch` | the same with `.ps1` (section 1) | SteamVR |
+| Set Default, Set Custom Play Area | `chaperone_info.vrchap` | the same file | SteamVR |
+| Register, Unregister | `openvrpaths.vrpath` | the same file in `%LOCALAPPDATA%\openvr` | SteamVR |
+| PS VR2 features, Undo | `steamvr.vrsettings` | the same file | SteamVR |
+| Headset modes into SteamVR's settings | `steamvr.vrsettings` | the same; not touched before our plugin is there, as Sony's driver uses that file now | SteamVR |
+| Eye calibration | `psvr2-eye-calibration` | the same program; it is built with the SteamVR part (`steamvr_hand_view`) and uses Linux functions | SteamVR |
+| `--status`, `--check`, `--screenshot`, `--background` | | the same; the tab is `driver` | works |
+| Xrizer | `bin/linux64/vrclient.so`, OpenVR's runtime list | shown as not available yet | decision B |
+
+Left out on Windows, decided by the user on 2026-12-24: everything about compiling, Set XR Hardware Rules (udev), the GPU
+queue (`CAP_SYS_NICE`), `LINUX_FIXES`, `ASYNC`, starting WayVR with its bindings and wrist display, Controller Models, the
+Proton VR setup.
+
+## 3. Every setting
+
+On Linux they reach the driver as environment variables of what the app starts, and for the SteamVR plugin also through
+`settings.conf` and `driver-settings.env`, so that a start from Steam has them. On Windows it's the same, in
+`%LOCALAPPDATA%\PSVR2-DriverKit`.
+
+### SteamVR (all wait for the plugin)
+
+| Setting | Variable from the app | What carries it on | Windows |
+|---|---|---|---|
+| Refresh rate | `PSVR2_REFRESH_HZ` | `driver-settings.env`; SteamVR's `preferredRefreshRate` | same |
+| Render size per eye | `XRT_COMPOSITOR_SCALE_PERCENTAGE` | `driver-settings.env` | same |
+| Async reprojection | `ASYNC` | script: `OVRN_ASYNC`, `enableLinuxVulkanAsync` | left out |
+| SteamVRLinuxFixes layer | `LINUX_FIXES` | script: `OVRN_LINUX_FIXES` | left out |
+| Default play area | `PLAY_AREA` | script: `OVRD_PLAY_AREA_SIZE` | same, needs `launch-steamvr.ps1` to pass it on |
+| Legacy games' controllers | `OVRN_LEGACY_CONTROLLER` | plugin; `LEGACY_CONTROLLER` in `settings.conf` | same |
+| Gamepad for flat games | `OVRN_THEATER_GAMEPAD` | plugin; `THEATER_GAMEPAD`; also `/dev/shm/psvr2-sense-gamepad` for the udev rule | shown as not available yet; decision C |
+| Lighter camera picture | `OVRN_CAMERA_HALF` | plugin; `CAMERA_HALF` | same |
+| Headset cameras in SteamVR | `OVRN_CAMERA_MODE` | plugin; `CAMERA` | same |
+| Start WayVR | `WAYVR` | script | left out |
+| Direct mode | `OVRN_DIRECT_MODE` | plugin; `DIRECT_MODE` | shown as not available yet; decision C |
+| Record controller dataset | `RECORD_DATASET` | script: recording variables, into `kit\logs` | same, needs the script |
+| Record headset SLAM | `RECORD_SLAM` | script: `PSVR2_RECORD_SLAM_RAW` | same, needs the script |
+| Record camera images | `RECORD_CAMERA` | script: `PSVR2_RECORD_CAMERA`, `PSVR2_RECORD_CAMERA_HZ` | same, needs the script |
+| Hand tracking | `PSVR2_HAND_TRACKING` | plugin; `HAND_TRACKING` | same |
+| Recolor camera | `RECOLOR_CAMERA` | plugin; `RECOLOR`; the `psvr2-recolor` program | shown as not available yet; decision C |
+| Recalibrate cameras | `T_CONSTELLATION_HEAD_CALIB_RECALIBRATE` | plugin; `CAMERA_RECALIBRATE` | same |
+
+### OpenXR (monado-service)
+
+"Reaches it" means monado-service gets the variable and the code that reads it is in the Windows build. What it does in the
+headset is for the hardware session.
+
+| Setting | Variable | Read by | Windows |
+|---|---|---|---|
+| Refresh rate | `PSVR2_REFRESH_HZ` | `psvr2.c` | reaches it |
+| Render size per eye | `XRT_COMPOSITOR_SCALE_PERCENTAGE` | `comp_settings.c` | reaches it, from the next start |
+| Start WayVR | `WAYVR` | the app | left out |
+| Camera passthrough | `PSVR2_PASSTHROUGH` | `target_builder_psvr2.c` | reaches it |
+| Passthrough sky | `PSVR2_SKYBOX` | `comp_passthrough.c` | reaches it |
+| Controller Models | `PSVR2_CONTROLLER_MODELS` | `models_program.c`, Linux only | left out |
+| Hand tracking | `PSVR2_HAND_TRACKING` | `psvr2.c` | reaches it; Mercury's models are downloaded when it's first used |
+| Recolor camera | `RECOLOR_CAMERA` | `comp_recolor.c`, only in a recolor build | shown as not available yet; decision C |
+| Recalibrate cameras | `T_CONSTELLATION_HEAD_CALIB_RECALIBRATE` | constellation tracker | reaches it |
+| Log lines | `XRT_LOG`, `PSVR2_LOG`, `CONSTELLATION_TRACKER_LOG` = `info` | | reaches it |
+
+### The app's own (`settings.json`)
+
+| Setting | Windows |
+|---|---|
+| Keep running when the window is closed | works |
+| Launch scripts and logs; Driver; Steam; SteamVR (folders) | works; the first two follow an install |
+| Install location | works; `%LOCALAPPDATA%\Programs\PSVR2-DriverKit` by default |
+| Hand tracking, recolor and version to compile | not used: nothing is compiled |
+| Use Xrizer | decision B |
+| Per app: render size | driver (section 2) |
+| Per app: arguments | works |
+
+## 4. The Driver tab and the package
+
+`windows\package.ps1` makes the package from an install folder of `build-driver.ps1`, the app, the models and the kit. Its
+`package.json` has the version, the commit and every file's SHA-256; `windows-release.json` beside the zip says which version
+is the latest. The app is built with the C++ runtime inside, so that it starts, and can say what's missing, on any PC.
+
+| In the tab | What it does |
+|---|---|
+| Install, Install this version | checks the package the app came in, copies it to the install location, checks each copy, removes files only the old version had, puts the models in place, writes `driver.env` |
+| Use it where it is | the same without copying |
+| Repair, Check files | the same again: only missing or changed files are written. An app running from the install folder has no second copy, so it only checks; its zip repairs |
+| Install from a zip | a downloaded package |
+| Uninstall | says how many files and from where, asks, then removes what `package.json` lists, our models and `driver.env`; settings, logs and other files stay. Refused while our driver is registered with SteamVR |
+| Check for Updates, Update | `windows-release.json`, then the zip, both from GitHub's latest release over https, checked by size and SHA-256 before anything is replaced |
+| What Windows needs | below |
+| Hand tracking models | downloads Mercury's two (no licence stated, so not in the package) from the addresses and with the hashes in `build-driver.sh` |
+
+Nothing in it needs an administrator or writes to the registry. It refuses to install into a folder with other files. While
+monado-service or SteamVR runs, it changes nothing. The log is `install.log` beside the settings.
+
+| Check | How, without opening anything | What to do |
+|---|---|---|
+| Headset driver | the driver Windows has on the seven interfaces we open is WinUSB; also with the headset unplugged | PlayStation VR2 App from Steam (2580190) |
+| Visual C++ libraries | beside the driver, else in Windows | Repair, or Microsoft's installer |
+| Graphics driver | Windows' own Vulkan loader lists a graphics card | new graphics driver |
+| Controllers | Bluetooth is on, both are paired | Windows' Bluetooth settings |
+
+### Against `build-driver.sh`
+
+| It does on Linux | On Windows |
+|---|---|
+| downloads the source, or a release (`--ref`) | the package is a release; no nightly, as nothing builds it |
+| `driver.env`, `settings.conf` for a first compile | the app writes both |
+| kit, OpenVR tools (`vr*.cpp`) | `package.ps1`; the tools aren't built for Windows yet |
+| a new DriverKit app, then asks to reload | in the package; the app asks to reload |
+| OpenXR layer (`tools/xr_layer`: passthrough for games on SteamVR, frame log) | missing. A layer is found through the registry (`HKCU` is enough) or `XR_API_LAYER_PATH` |
+| Sony's render models and icons from the PlayStation VR2 App | belongs to the SteamVR part |
+| loads the driver once as a test | missing |
+| menu entry | decision D |
+
+`build-driver.ps1` writes none of `driver.env`, kit or app, always builds hand tracking, and never recolor. It stays for
+developers.
+
+### What's in the package, for the notices
+
+`package.ps1` writes `licenses\NOTICES.txt` and the texts, and stops at a DLL it knows no licence for.
+
+| Part | Licence |
+|---|---|
+| PSVR2-DriverKit, Monado | BSL-1.0; Monado's `src/external` also MIT, Zlib, Apache-2.0, BSD and others (`monado/LICENSES`) |
+| ONNX Runtime 1.32.0 | MIT, with its third-party notices |
+| Visual C++ runtime | Microsoft's terms for Visual Studio 2022, Distributable Code |
+| vcpkg DLLs | abseil, ceres' dependencies, opencv, metis, pthreads, vulkan-loader: Apache-2.0; ceres, gflags, glog, protobuf, libwebp, hidapi: BSD; libjpeg-turbo: IJG and BSD; cjson: MIT; libpng, tiff, liblzma, zlib, SDL2: their own free ones; **libusb: LGPL-2.1**, fine as a DLL of its own with its source named |
+| UmeTrack models | **CC BY-NC 4.0: the package may not be sold or used commercially** |
+| MediaPipe models | Apache-2.0 |
+| Rust crates in the app | MIT, Apache-2.0, BSD, Zlib, ISC, Unicode, font licences: listed one by one in `rust-crates.txt` |
+
+This is a list, not legal advice.
+
+## 5. Open, for the user
+
+**A. Monado as the PC's active OpenXR runtime.** On Linux the app does it for as long as Monado runs. On Windows it is one
+value for all users (`HKLM\SOFTWARE\Khronos\OpenXR\1`, now SteamVR's), which needs an administrator each time.
+1. As now: only shown. Apps started from DriverKit reach Monado, others need `XR_RUNTIME_JSON`.
+2. A button "Use Monado for all OpenXR apps" and one to put the old one back, each with Windows' question for an administrator.
+3. Automatic at start and stop, with that question twice a session.
+Recommended: 2. Steam's OpenXR games need it, and it happens only when asked for.
+
+**B. Xrizer**, OpenVR (SteamVR) games on Monado. 1. Leave it out. 2. OpenComposite in its place, which does this on Windows.
+3. Wait for Xrizer. Recommended: decide after the SteamVR plugin works, as those games then run on SteamVR; if still wanted, 2.
+
+**C. Gamepad, Direct mode, Recolor:** shown as not available yet. Each needs work in the driver first: a virtual gamepad on
+Windows needs a driver of its own; Direct mode the plugin; Recolor a port of `psvr2-recolor` (plan R6). Recommended: decide
+once the plugin runs.
+
+**D. Installer.** 1. The zip with this app, as made now. 2. An installer (Inno Setup or MSI) around it, with a Start menu entry
+and an entry under Installed apps. 3. MSIX. Recommended: 1 for testers, 2 for a public release. MSIX keeps programs in a
+closed-off folder, which doesn't suit a driver other programs load.
+
+**E. Signing.** Unsigned, SmartScreen warns at the first start of every new version. 1. Unsigned, with a line in the README.
+2. Microsoft's Trusted Signing, about 10 dollars a month, for eligible people and companies; check that you are. 3. A
+certificate from a dealer, some hundred dollars a year, on a key stick or in a cloud. Recommended: 1 for testers, 2 before a
+public release. Signing also says who made an update; the hash alone only says it arrived whole.
+
+**F. Where updates come from.** 1. GitHub releases, as prepared; the release has to be marked latest and have the zip and
+`windows-release.json`. Linux and Windows then share a release, or a Linux-only one has to carry the Windows files along.
+2. A separate `windows-latest` release. 3. winget, later. Recommended: 1.
+
+**G. A monado-service that doesn't end.** Linux's app kills it after 12 seconds. Here the app says so after 30 and offers "End
+it by force", as the headset's display and the controllers can stay on after that. Alternatives: kill after a time as on
+Linux, or give the service a proper way to be told. Recommended: as now.
+
+**H. The driver's part** of three things the app already does its part of: `monado-ctl` for Windows, per-app render sizes by
+path, the eye calibration program. Recommended: do all three, the first two as one small task.
+
+**I. Also Linux-shaped, found on the way; nothing was removed:** installing the OpenXR layer (section 4). It gives games on
+SteamVR the passthrough. 1. Port `xr_layer.c` and let the installer register it for the user (`HKCU`). 2. Leave it out.
+Recommended: 1, with the SteamVR part.
+
+## 6. Tests
+
+`cargo test` in `launcher-gui`, with `LOCALAPPDATA`, `APPDATA`, `TEMP` and `USERPROFILE` pointed at an empty folder. Two run
+only when asked for: `DRIVERKIT_TEST_BUILD=<package>` (and `DRIVERKIT_TEST_APP`, `DRIVERKIT_TEST_ARGS`) with
+`a_real_service_and_app -- --ignored`: starts and ends monado-service with Monado's simulated headset; and
+`DRIVERKIT_TEST_PACKAGES=<folder with windows-release.json>` with `a_real_package -- --ignored`.
+
+`DRIVERKIT_UPDATES` makes Check for Updates look in a folder or at a server on this PC.
+
+Linux: the app is only marked with `cfg(unix)` and `cfg(windows)`. To check that it stays the same there, on any PC:
+`rustup target add x86_64-unknown-linux-gnu`, then compare `cargo rustc --target x86_64-unknown-linux-gnu --profile check --
+-Zunpretty=expanded` (with `RUSTC_BOOTSTRAP=1`) of `main` and the branch: only line numbers and blank lines may differ. On
+Windows the build scripts of `psm` and `x11-dl` ask for a Linux C compiler and `pkg-config`; stand-ins that make empty files
+are enough, as nothing is linked.
+
+## 7. The plan's table of scripts, corrected
+
+| In the plan | Really |
+|---|---|
+| the app uses `tools/openvr_paths.py` | only `launch-steamvr.sh` and `build-driver.sh` run it; the app has the same rules in Rust |
+| `run-test.sh`, `launch-openxr.sh` "through those" | nothing runs them; they are for a terminal |
+| `hands/record_session.py`, `analysis/sync_check.py`, `analysis/jitter/logjitter.py` | only named in comments of `launch-steamvr.sh`, not run by it |
+| not listed | `tools/vrlaunch.cpp` (the app runs it) and the other OpenVR tools; `tools/xr_layer/`; `mount-calib.py` and the rest aren't used by the app |
+| `bundle_libs.py`: Linux only | right; also its search for Steam's runtime in `build-driver.sh` |
