@@ -62,7 +62,7 @@ endif()
 
 target_link_libraries(aux_tracking PRIVATE aux_util_sink)
 
-if(WIN32)
+if(WIN32 AND NOT MSVC) # link.exe searches the libraries again by itself
 	# Static link-order fix (Windows only; see task-4 report Fix 7). aux_tracking,
 	# aux_util_sink and constellation form a link cycle (aux_tracking -> aux_util_sink ->
 	# constellation -> aux_tracking) that CMake breaks by listing the libraries twice, but
