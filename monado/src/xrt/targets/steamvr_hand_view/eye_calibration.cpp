@@ -182,8 +182,9 @@ std::atomic<File *> g_file{nullptr};
 
 /*!
  * Asked to stop, in a thread of Windows' own: Ctrl+C (how DriverKit asks, as it does monado-service), Ctrl+Break, the
- * console's window closed, the user logging off. After the last two the program ends when this returns, so it waits until
- * the calibration is back, and puts it back itself if the program hangs in the runtime.
+ * console's window closed. After the last the program ends when this returns, so it waits until the calibration is back,
+ * and puts it back itself if the program hangs in the runtime. Of the user logging off Windows tells no program that has
+ * gdi32 or user32 loaded, as this one: the next start restores the calibration then.
  */
 BOOL WINAPI
 stopped(DWORD what)
