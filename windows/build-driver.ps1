@@ -18,8 +18,9 @@
 #       (headers-only at build time; the DLL is loaded at runtime — see
 #       deploy-layout.md).
 #    3. Configures the vendored Monado fork (monado/) with the tracking-first
-#       flag set: PSVR2 + PSSENSE (+ hand tracking, see the TODO below) ON,
-#       SteamVR plugin + SLAM OFF.
+#       flag set: PSVR2 + PSSENSE (+ hand tracking — confirmed ON, T14 evidence;
+#       see the HAND TRACKING note in the configure block below) ON, SteamVR
+#       plugin + SLAM OFF.
 #    4. Builds (and optionally tests / installs).
 #    5. Deploys the hand-tracking models: Mercury's two SHA-pinned downloads
 #       (PowerShell port of build-driver.sh:442-473) + the repo's
@@ -34,10 +35,24 @@
 #  Dependency resolution — pick ONE (or both) of:
 #    -VcpkgRoot C:\vcpkg        full vcpkg clone -> manifest mode via its
 #                               scripts/buildsystems/vcpkg.cmake (winbuild.html;
-#                               monado_build.ps1 pattern)
+#                               monado_build.ps1 pattern). PREREQUISITE (whole-branch
+#                               review IMPORTANT-1, 2026-12-24): monado/vcpkg.json's
+#                               default features (usb+gui) request NEITHER ceres NOR
+#                               opencv — run `vcpkg install ceres opencv4` first or
+#                               configure hard-fails (PSSENSE->constellation->BIGCERES
+#                               chain; and explicit -DXRT_BUILD_DRIVER_HANDTRACKING=ON
+#                               with unmet OpenCV is FATAL_ERROR — see the note in the
+#                               configure block below).
 #    -PrefixPath <dir>          build_tools-style prefix (include/, lib/) for
 #                               pre-provisioned deps (Ceres, ORT headers, ...)
-#                               — the cross-build layout's native counterpart
+#                               — the cross-build layout's native counterpart. ABI
+#                               caveat: MINGW-built static libs pair with a native
+#                               mingw-w64 toolchain ONLY (MSVC cannot link them —
+#                               mangling/CRT/ABI); with a MINGW prefix, delete/ignore
+#                               the cross-env case shims (include/Windows.h,
+#                               include/Unknwn.h) — native toolchains ship the real
+#                               headers. A staged MINGW prefix ships in handoff/
+#                               prefix/ (runbook §B).
 #  If both are given, both are passed (vcpkg toolchain + prefix path).
 #
 #  Examples:
