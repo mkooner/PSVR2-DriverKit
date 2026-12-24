@@ -937,7 +937,8 @@ public:
 #ifdef _WIN32
 		/*
 		 * Windows: taken to be QueryPerformanceCounter's, the only system tick there, which our clock is made of too. Not
-		 * checked in SteamVR yet: 0 (no time) unless its unpublished parts are asked for.
+		 * compared with SteamVR's own yet (a wrong one would make the picture swim when the head turns).
+		 * OVRN_STEAMVR_INTERNAL=0: no time.
 		 */
 		static const bool on = steamvr_internal_wanted();
 		return on ? mono_ns / os_ns_per_qpc_tick_get() : 0;
