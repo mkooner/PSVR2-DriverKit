@@ -41,7 +41,7 @@ $settingsText = '{"steam.app.1":{"a":1,"A":2},"driver_other":{"enable":true,"por
 function Reset-World {
     foreach ($f in 'quit', 'behave.txt', 'steam-calls.txt', 'stop-steam', 'session.vrpath', 'session.vrsettings', 'vrlaunch.txt', 'vrserver-env.txt', 'steam-env.txt', 'service-env.txt') { Remove-Item -LiteralPath "$root\$f" -ErrorAction SilentlyContinue }
     foreach ($d in $logs, "$env:LOCALAPPDATA\PSVR2-DriverKit") { if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }
-    Remove-Item -LiteralPath $state -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath (Split-Path $vrpath), (Split-Path $settings) -File -ErrorAction SilentlyContinue | ForEach-Object { $_.IsReadOnly = $false; Remove-Item -LiteralPath $_.FullName }
     Put $vrpath $pathsText; Put $settings $settingsText; Put "$steam\logs\vrserver.txt" ''
     Put "$root\devices.txt" ("1|PS VR2|USB\VID_054C&PID_0CDE\1`n1|Microsoft Bluetooth Enumerator|BTH\MS_BTHBRB\1`n" +
         "1|Bluetooth HID Device|BTHENUM\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0E45\9&1&0&AABBCCDDEEFF_C00000000`n1|HID|HID\{00001124-0000-1000-8000-00805F9B34FB}_VID&0002054C_PID&0E45\A&1`n" +
@@ -110,7 +110,6 @@ $tests['openvr_paths'] = {
     # Broken files: nothing changed, nothing lost.
     Reset-World; Put $settings '{"a":'; $say = Invoke-Script $o $start
     Test-That ($code -eq 2 -and $say -match "isn't valid JSON" -and (Text $vrpath) -ceq $pathsText -and -not (Test-Path -LiteralPath $state)) 'start: broken settings: refused, nothing changed'
-    Reset-World; Put $state 'x'; $say = Invoke-Script $o $end; Test-That ($code -eq 0 -and (Text $vrpath) -ceq $pathsText) 'end: a broken record changes nothing'
     # Killed between the record and the changes.
     Reset-World; $null = Invoke-Script $o $start; Put $vrpath $pathsText; Put $settings $settingsText; $null = Invoke-Script $o $end
     Test-That ($code -eq 0 -and (Text $vrpath) -match 'other driver' -and (Setting (Read-Json $settings) 'driver_playstation_vr2' 'enable') -eq '(none)') 'end: killed before the change: fine'
@@ -120,6 +119,137 @@ $tests['openvr_paths'] = {
     Put "$root\active_runtime.txt" "$root\m.json"; Put "$root\m.json" '{"runtime":{"name":"Monado"}}'
     $say = Invoke-Script $o @('check', '-SteamVR', $vr) @{ VR_OVERRIDE = 'C:\v' }; Test-That ($say -match 'OpenXR games get Monado, not SteamVR' -and $say -match 'this shell has VR_OVERRIDE=C:\\v') 'check: another OpenXR runtime and variables are named'
     Remove-Item -LiteralPath "$root\active_runtime.txt"
+}
+$tests['damage and locks'] = {
+    $o = "$dev\windows\openvr_paths.ps1"
+    $start = @('start', '-Plugin', $plugin, '-SteamVR', $vr, '-State', $state, '-RefreshHz', '89.91', '-Session', 'a', '-Stamp', 't1'); $end = @('end', '-State', $state)
+    $null = Invoke-Script $o $start
+    Test-That ((Text "$dev\logs\steamvr.vrsettings.backup-t1") -ceq $settingsText -and (Text "$dev\logs\openvrpaths.vrpath.backup-t1") -ceq $pathsText) 'copies of both files in logs, byte for byte'
+    # What SteamVR would make anew: valid, but nothing of the player's in it.
+    $new = @{ $settings = '{"steamvr":{"installID":"1"},"LastKnown":{}}'; $vrpath = "{`"config`":[`"$(J "$steam\config")`"],`"external_drivers`":null,`"log`":[],`"runtime`":[`"$(J $vr)`"],`"version`":1}" }
+    foreach ($f in $settings, $vrpath) {
+        foreach ($how in 'empty', 'cut', 'zeros', 'gone', 'made anew') {
+            Reset-World; $null = Invoke-Script $o $start; $good = Text $f
+            switch ($how) {
+                'empty' { Put $f '' }
+                'cut' { Put $f $good.Substring(0, [int] ($good.Length / 2)) }
+                'zeros' { [IO.File]::WriteAllBytes($f, (New-Object byte[] 500)) }
+                'gone' { Remove-Item -LiteralPath $f }
+                'made anew' { Put $f $new[$f] }
+            }
+            $say = Invoke-Script $o $end
+            $aside = @(Get-ChildItem "$f.psvr2-replaced-*").Count
+            Test-That ($code -eq 0 -and (Text $settings) -ceq $settingsText -and (Text $vrpath) -ceq $pathsText -and -not (Test-Path -LiteralPath $state) -and $say -match 'put back whole' -and $aside -eq $(if ($how -in 'gone', 'empty') { 0 } else { 1 })) "$(Split-Path -Leaf $f) ${how}: both files as before, byte for byte"
+        }
+    }
+    # A start does the same first, instead of refusing.
+    Reset-World; $null = Invoke-Script $o $start; Put $settings ''; $null = Invoke-Script $o $start; Test-That ($code -eq 0) 'the next start repairs it and goes on'
+    $null = Invoke-Script $o $end; Test-That ((Text $settings) -ceq $settingsText) 'and that session ends as before too'
+
+    # The record.
+    Reset-World; $null = Invoke-Script $o $start; Put $state ''; $null = Invoke-Script $o $end
+    Test-That ($code -eq 0 -and (Text $settings) -ceq $settingsText -and (Text $vrpath) -ceq $pathsText -and @(Get-ChildItem "$state*").Count -eq 0) 'a damaged record: its copy is used'
+    Reset-World; $null = Invoke-Script $o $start; $h = [IO.File]::Open($state, 'Open', 'ReadWrite', 'None')
+    $say = Invoke-Script $o $end; $h.Dispose(); Test-That ($code -eq 2 -and $say -match 'kept for another try' -and (Test-Path -LiteralPath $state)) 'a record that is in use: 2, kept'
+    $null = Invoke-Script $o $end; Test-That ($code -eq 0 -and (Text $settings) -ceq $settingsText) 'and used the next time'
+    Reset-World; $null = Invoke-Script $o $start; Put $state 'x'; Put "$state.copy" 'x'; $ours = Text $settings; $say = Invoke-Script $o $end
+    Test-That ($code -eq 2 -and $say -match 'switch playstation_vr2 on' -and @(Get-ChildItem "$state.unreadable-*").Count -eq 1 -and (Text $settings) -ceq $ours) 'record and copy damaged: 2, set aside, and what to do by hand'
+
+    # A file in use: kept for another try.
+    Reset-World; $null = Invoke-Script $o $start; $h = [IO.File]::Open($settings, 'Open', 'ReadWrite', 'None')
+    $null = Invoke-Script $o $end; $h.Dispose(); Test-That ($code -eq 2 -and (Test-Path -LiteralPath $state)) 'settings in use: 2, kept'
+    $null = Invoke-Script $o $end; Test-That ($code -eq 0 -and (Text $settings) -ceq $settingsText -and (Text $vrpath) -ceq $pathsText) 'and both back the next time'
+
+    # Only its own session's.
+    Reset-World; $null = Invoke-Script $o $start; $ours = Text $settings
+    $null = Invoke-Script $o ($end + '-Session', 'b'); Test-That ($code -eq 0 -and (Text $settings) -ceq $ours -and (Test-Path -LiteralPath $state)) "another session's end changes nothing"
+    $null = Invoke-Script $o ($end + '-Session', 'a'); Test-That ((Text $settings) -ceq $settingsText) 'its own does'
+    $h = Enter-Lock "$state.lock" 1; $p = Start-Script $o $start; Start-Sleep 4
+    Test-That (-not $p.HasExited -and (Text $settings) -ceq $settingsText) 'a start waits while another script changes the files'
+    $h.Dispose(); Test-That ($p.WaitForExit(30000) -and $p.ExitCode -eq 0) 'and goes on then'; $null = Invoke-Script $o $end
+
+    # Our driver registered before, and switched off by the player.
+    foreach ($was in $false, $true, $null) {
+        Reset-World; $p = Read-Json $vrpath; $p['external_drivers'] = @($p['external_drivers'][0], $plugin); Write-FileText $vrpath (ConvertTo-JsonText $p)
+        $d = Read-Json $settings; $d['driver_monado_psvr2'] = New-Object2; $d['driver_monado_psvr2']['x'] = 1; if ($null -ne $was) { $d['driver_monado_psvr2']['enable'] = $was }; Write-FileText $settings (ConvertTo-JsonText $d)
+        $null = Invoke-Script $o $start; $on = (Read-Json $settings)['driver_monado_psvr2']['enable']
+        $d = Read-Json $settings; $d['LastKnown'] = 1; Write-FileText $settings (ConvertTo-JsonText $d) # SteamVR has written it
+        $null = Invoke-Script $o $end; $back = Setting (Read-Json $settings) 'driver_monado_psvr2' 'enable'
+        Test-That ($on -eq $true -and "$back" -eq $(if ($null -eq $was) { '(none)' } else { "$was" }) -and (Setting (Read-Json $settings) 'driver_playstation_vr2' 'enable') -eq '(none)') "our own switch, before: $(if ($null -eq $was) { 'not set' } else { $was }); the same afterwards"
+    }
+    Reset-World; $d = Read-Json $settings; $d['driver_playstation_vr2'] = New-Object2; $d['driver_playstation_vr2']['enable'] = $false; Write-FileText $settings (ConvertTo-JsonText $d)
+    $say = Invoke-Script $o $start; Test-That ($say -match 'already off in SteamVR, and stays off afterwards: playstation_vr2') "Sony's off before: said"
+
+    # Read-only settings: fine when they are already right, a clear word when not.
+    Reset-World; $null = Invoke-Script $o $start; $right = Text $settings; $null = Invoke-Script $o $end
+    Put $settings $right; (Get-Item -LiteralPath $settings).IsReadOnly = $true
+    $null = Invoke-Script $o $start; $c1 = $code; $null = Invoke-Script $o $end; Test-That ($c1 -eq 0 -and $code -eq 0 -and (Text $settings) -ceq $right -and (Text $vrpath) -ceq $pathsText) 'read-only settings with nothing to change: fine'
+    Reset-World; (Get-Item -LiteralPath $settings).IsReadOnly = $true; $say = Invoke-Script $o $start; $c1 = $code; $null = Invoke-Script $o $end
+    Test-That ($c1 -eq 2 -and $say -match 'is read-only: right-click' -and $code -eq 0 -and (Text $settings) -ceq $settingsText -and (Text $vrpath) -ceq $pathsText) 'read-only settings that would have to change: said, and all is as before'
+    # A text that looks like a date, and slashes with and without a backslash.
+    Reset-World; $odd = $settingsText.Insert(1, '"odd":{"a":"\/Date(1234567890000)\/","b":"C:\\\\x\/y\\","c":"\\\\/"},'); Put $settings $odd
+    $null = Invoke-Script $o $start; $d = Read-Json $settings
+    Test-That ($code -eq 0 -and $d['odd']['a'] -ceq '/Date(1234567890000)/' -and $d['odd']['b'] -ceq 'C:\\x/y\' -and $d['odd']['c'] -ceq '\\/') 'texts like \/Date(1)\/ survive'
+    $null = Invoke-Script $o $end; Test-That ((Text $settings) -ceq $odd) 'and go back as they were'
+}
+$tests['two starts at once'] = {
+    $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build }; $o = $script:out
+    Test-That (Wait-For { (Text $o) -match '== Settings' }) 'the first starts'
+    $say = Invoke-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build }
+    Test-That ($code -eq 1 -and $say.TrimEnd() -match "\[!!\] DriverKit's SteamVR start is already running[^\n]*$") 'the second: refused in its last line, 1'
+    $null = Invoke-Script "$kit\launch-steamvr.ps1" '-Restore'; Test-That ($code -eq 3) '-Restore meanwhile: 3'
+    Test-That (Wait-For { (Text $o) -match 'SteamVR loaded our driver' }) 'the first is undisturbed'
+    $null = Invoke-Script "$kit\tools\stop-steamvr.ps1"; Test-That ($p.WaitForExit(60000) -and $p.ExitCode -eq 0) 'and ends as always'
+    Test-Back 'after two starts'
+}
+$tests['the watcher keeps trying'] = {
+    $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build }; $o = $script:out
+    Test-That (Wait-For { (Text $o) -match 'vrserver running' }) 'running'
+    Start-Sleep 2; $p.Kill(); $null = $p.WaitForExit(5000)
+    $h = [IO.File]::Open($state, 'Open', 'ReadWrite', 'None') # its first looks at the record fail
+    $null = Invoke-Script "$kit\tools\stop-steamvr.ps1"; Start-Sleep 12
+    $h2 = [IO.File]::Open($vrpath, 'Open', 'ReadWrite', 'None'); $h.Dispose(); Start-Sleep 12
+    Test-That (Test-Path -LiteralPath $state) 'not done while the files are in use'
+    $h2.Dispose()
+    Test-That (Wait-For { -not (Test-Path -LiteralPath $state) } 60) 'done once they are free'
+    Start-Sleep 1; Test-Back 'after that'
+    $log = Text (Get-Item "$logs\restore-*.log").FullName
+    Test-That ($log -match "can't be read now" -and $log -match 'driver list not restored' -and $log -match "Restored SteamVR's settings" -and $log -match 'Done\.') 'its log says all of it'
+}
+$tests['the way out in app-scripts.md'] = {
+    # The command as written there, with DriverKit where the app installs it.
+    $line = @([IO.File]::ReadAllLines("$windows\app-scripts.md") | Where-Object { $_ -match '^\s*powershell -NoProfile .* -Restore$' })
+    Test-That ($line.Count -eq 1) "the command: $($line[0].Trim())"
+    $there = "$env:LOCALAPPDATA\Programs\PSVR2-DriverKit"; New-Item -ItemType Directory -Force $there | Out-Null; Copy-Item $kit $there -Recurse -Force
+    $null = Invoke-Script "$there\kit\tools\openvr_paths.ps1" @('start', '-Plugin', $plugin, '-SteamVR', $vr, '-State', $state, '-Stamp', '20261224-120000'); $changed = (Text $settings) -cne $settingsText
+    # By hand: the copies are where the text says, and are the files as they were.
+    Test-That ((Text "$there\kit\logs\steamvr.vrsettings.backup-20261224-120000") -ceq $settingsText -and (Text "$there\kit\logs\openvrpaths.vrpath.backup-20261224-120000") -ceq $pathsText) 'the copies for doing it by hand'
+    $say = & powershell -NoProfile -Command $line[0].Trim() | Out-String
+    Test-That ($changed -and [regex]::Matches($say, 'Restored').Count -eq 2 -and (Text $settings) -ceq $settingsText -and (Text $vrpath) -ceq $pathsText) 'it says Restored twice and puts both files back'
+    $say = & powershell -NoProfile -Command $line[0].Trim() | Out-String; Test-That ($say.Trim() -eq '') 'nothing to put back: no answer'
+}
+$tests['SteamVR never starts'] = {
+    Put "$root\behave.txt" 'never-starts'
+    $say = Invoke-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build }
+    Test-That ($code -eq 1 -and $say.TrimEnd() -match "\[!!\] SteamVR didn't start within 15 s[^\n]*$") 'its last line says so, exit 1'
+    Test-That ((Text $vrpath) -ceq $pathsText -and (Text $settings) -ceq $settingsText) 'both files as before'
+    Reset-World; (Get-Item -LiteralPath $settings).IsReadOnly = $true
+    $say = Invoke-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build }
+    Test-That ($code -eq 1 -and $say.TrimEnd() -match "\[!!\] SteamVR's setup couldn't be changed[^\n]*$" -and -not (Test-Path "$root\steam-calls.txt") -and (Text $vrpath) -ceq $pathsText) "a setup that can't be changed: the same, SteamVR isn't started"
+}
+$tests['3D hands'] = {
+    $hands = { param($With, $Behave)
+        Reset-World; if ($Behave) { Put "$root\behave.txt" $Behave }
+        if ($With.Conf) { Put "$env:LOCALAPPDATA\PSVR2-DriverKit\settings.conf" $With.Conf; $With.Remove('Conf') }
+        $With.MONADO_BUILD = $build; $p = Start-Script "$kit\launch-steamvr.ps1" @() $With; $o = $script:out
+        $null = Wait-For { (Text $o) -match 'SteamVR loaded' }; $null = Invoke-Script "$kit\tools\stop-steamvr.ps1"; $null = $p.WaitForExit(60000)
+        Text (@(Get-Item "$logs\hand-view-*.log" -ErrorAction SilentlyContinue) + @{ FullName = '' })[0].FullName; Text $o }
+    $r = & $hands @{ Conf = "HAND_TRACKING=1`nTHEATER_GAMEPAD=0`n" } 'hands-stay load-sony'
+    Test-That ($r[0] -match 'hands: --profile veil' -and $r[0] -match 'ended on Ctrl\+C') 'hand tracking on in the settings file: veil; still there after SteamVR: ended with Ctrl+C'
+    Test-That ([regex]::Matches($r[1], "loaded Sony's driver although").Count -eq 1) "the warning about Sony's driver: once"
+    $r = & $hands @{ HAND_VIEW = 'ink'; PSVR2_HAND_TRACKING = '0' } ''; Test-That ($r[0] -match 'hands: --profile ink') 'HAND_VIEW=ink: that profile'
+    $r = & $hands @{ HAND_VIEW = '0'; PSVR2_HAND_TRACKING = '1' } ''; Test-That ($r[0] -eq '' -and $r[1] -notmatch '3D hands') 'HAND_VIEW=0: none'
+    $r = & $hands @{ PSVR2_HAND_TRACKING = '0'; Conf = "HAND_TRACKING=1`n" } ''; Test-That ($r[0] -eq '') 'hand tracking off for this start: none'
 }
 $tests['launch through Steam'] = {
     $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; REFRESH = '120'; PSVR2_HAND_TRACKING = '1'; OVRN_THEATER_GAMEPAD = '1'; ASYNC = '1'; WAYVR = '1'; XRT_COMPOSITOR_SCALE_PERCENTAGE = '100'; PSVR2_ACCEL_FUSION = '1' }
@@ -159,7 +289,12 @@ $tests['recordings start SteamVR directly'] = {
     Test-That ((Text (Get-Item "$logs\steamvr-*-game.txt").FullName) -match 'app: ') 'the game ran'
     Test-That ($say -match 'Basalt referee .*not available on Windows yet' -and $say -match 'not in this kit, so not recorded: .*run-with-frame-log.ps1') 'what is missing is said'
     Test-That ($say -match '== Jitter check') 'jitter check printed'
+    Test-That ($say.IndexOf('SteamVR loaded our driver') -gt 0 -and $say.IndexOf('SteamVR loaded our driver') -lt $say.IndexOf('my app.exe')) 'the driver is looked at before the game starts, not after'
+    Test-That ($say -match "the room isn't anchored yet") "Room Setup without an anchored room: how to anchor it"
     Test-Back 'after recordings'
+    Reset-World; Put "$root\behave.txt" 'anchored'; $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; ROOM_SETUP = '1' }; $o = $script:out
+    $null = Wait-For { Test-Path -LiteralPath "$root\vrlaunch.txt" } 60; Start-Sleep 3; $null = Invoke-Script "$kit\tools\stop-steamvr.ps1"; $null = $p.WaitForExit(60000)
+    Test-That ((Text $o) -match 'opening Room Setup' -and (Text $o) -notmatch 'anchored yet') 'with one: no hint'
 }
 $tests['Ctrl+C'] = {
     $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build }; $o = $script:out
@@ -194,8 +329,8 @@ $tests['stop-steamvr'] = {
     $stop = "$dev\windows\stop-steamvr.ps1"
     $null = Invoke-Script $stop; Test-That ($code -eq 0) 'nothing runs: 0'
     $on = { Put "$root\behave.txt" $args[0]; $script:started += [DkNative]::Start("$vr\bin\win64\vrstartup.exe", 'x', $root, $null, $null); $null = Wait-For { Test-Running 'vrserver' }; Start-Sleep 2 }
-    & $on 'ignore-close'; $say = Invoke-Script $stop @() @{ STOP_WAIT = '2'; TERM_WAIT = '1' }
-    Test-That ($code -eq 0 -and $say -match 'ended by force' -and -not (Test-Running 'vrserver', 'vrmonitor', 'vrcompositor')) "a SteamVR that won't close is ended by force"
+    & $on 'ignore-close'; $say = Invoke-Script $stop @() @{ STOP_WAIT = '2'; TERM_WAIT = 'abc' }
+    Test-That ($code -eq 0 -and $say -match 'ended by force' -and -not (Test-Running 'vrserver', 'vrmonitor', 'vrcompositor')) "a SteamVR that won't close is ended by force (and TERM_WAIT=abc is only mentioned: $($say -match "TERM_WAIT=abc isn't a number"))"
     & $on 'no-monitor'; $say = Invoke-Script $stop @() @{ TERM_WAIT = '1' }
     Test-That ($code -eq 0 -and $say -match "isn't running, so nothing can close SteamVR properly" -and -not (Test-Running 'vrserver')) "without SteamVR's window too"
 }

@@ -6,6 +6,34 @@ are unchanged; these are separate files. What the app expects of them: `driverki
 **Nothing here has run with the real SteamVR, Steam or headset yet.** The tests (`tests\test-app-scripts.ps1`) use stand-ins
 for all three. What only the real ones can show is listed under "To check with SteamVR".
 
+## If SteamVR or Sony's driver isn't as before
+
+While DriverKit runs SteamVR, it switches Sony's PS VR2 driver off and puts everything back when SteamVR closes. If the PC lost
+power or was logged off in between, that may not have happened yet: the headset then doesn't work with Sony's app, or
+SteamVR's settings look different. Nothing is lost. Try these in order, with **SteamVR closed**:
+
+1. **Let DriverKit do it.** Press the Windows key, type `powershell`, press Enter. Copy this line into the window and press Enter:
+
+   ```
+   powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\PSVR2-DriverKit\kit\launch-steamvr.ps1" -Restore
+   ```
+
+   (If DriverKit is installed in another folder, put that one in.) "Restored" twice means all is back. No answer means there was
+   nothing to put back.
+2. **Switch Sony's driver on in SteamVR.** Start SteamVR, open Settings (with Advanced Settings shown), Startup / Shutdown,
+   Manage Add-Ons. Switch `playstation_vr2` on and `monado_psvr2` off, then restart SteamVR.
+3. **Put the files back yourself.** At every start DriverKit copies SteamVR's two files into `kit\logs`:
+
+   | Copy in `kit\logs` | Belongs in | Its name there |
+   |---|---|---|
+   | `steamvr.vrsettings.backup-<date>-<time>` | Steam's folder, `config` (usually `C:\Program Files (x86)\Steam\config`) | `steamvr.vrsettings` |
+   | `openvrpaths.vrpath.backup-<date>-<time>` | `%LOCALAPPDATA%\openvr` (type that into Explorer's address bar) | `openvrpaths.vrpath` |
+
+   Close SteamVR, rename the file that is there (for example to `old-steamvr.vrsettings`), copy the backup in, and give it the
+   name in the last column. Take the newest copy from before the trouble began. Then delete
+   `openvrpaths.vrpath.psvr2-driverkit-session` and the same with `.copy` at the end from `%LOCALAPPDATA%\openvr`, or DriverKit
+   takes its changes out once more.
+
 ## The scripts
 
 | Linux | Windows | In the kit | State |
@@ -28,8 +56,23 @@ for all three. What only the real ones can show is listed under "To check with S
 Needed next to them, also in the kit's `tools\`: `driverkit-common.ps1`, `send-console.ps1`.
 `build-driver.sh`, `install-deps.sh` and the AppImage have no version here: Windows users get ready-made binaries.
 
-Exit codes are Linux's. Two are new: `launch-steamvr.ps1 -Restore` gives 3 while SteamVR runs (Linux: 0), and
-`openvr_paths.ps1 end` the same. `launch-steamvr.ps1` gives 1 if SteamVR's configuration couldn't be put back.
+**For the app's `package.ps1`**, everything the kit needs:
+
+| In the kit | From |
+|---|---|
+| `launch-steamvr.ps1`, `launch-openxr.ps1`, `run-test.ps1`, `summarize.ps1` | `windows\` |
+| `tools\driverkit-common.ps1`, `tools\send-console.ps1`, `tools\openvr_paths.ps1`, `tools\stop-steamvr.ps1` | `windows\`; without these four `launch-steamvr.ps1` stops with an error |
+| `tools\cpusample.ps1`, `tools\gesture_prompts_windows.py` | `windows\` |
+| `tools\gesture_prompts.py` | `tools\` |
+| `analysis\steamvr_timeline.py`, `steamvr_frame_shift.py`, `steamvr_probe.py` | `analysis\` |
+| `tools\vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp`; one that isn't there is named in the log |
+| `tools\run-with-frame-log.ps1` and what it needs | branch `windows-port/compare-tools`, for `FRAME_LOG` and `TRACKING` with a game |
+
+`tools\openvr_paths.py` and `tools\cpusample.py` aren't used on Windows.
+
+Exit codes are Linux's, with these additions. `launch-steamvr.ps1` gives 1 when SteamVR never started or its setup couldn't be
+changed or put back; the last line, `[!!]`, says which. `-Restore` gives 3 while SteamVR or another start runs, and 2 if
+something couldn't be put back yet (Linux: always 0).
 
 ## Our driver and Sony's
 
@@ -40,17 +83,26 @@ because it is disabled in settings").
 
 What `launch-steamvr.ps1` does, through `openvr_paths.ps1`:
 
-1. Refuses while SteamVR runs: SteamVR writes its settings when it closes.
-2. Writes `openvrpaths.vrpath.psvr2-driverkit-session` first: both files as they were, and each value it will change.
+1. Refuses while SteamVR runs (SteamVR writes its settings when it closes), and while another start of it isn't finished.
+2. Copies both files to `logs\`. Then writes `openvrpaths.vrpath.psvr2-driverkit-session`, twice: both files as they were, and
+   each value it will change.
 3. Puts our driver first on SteamVR's list. The others stay registered but are switched off, as Linux takes them off the
    list. Refresh rate and resolution are set for our driver.
 4. When SteamVR has ended: a file nobody else touched goes back byte for byte. Otherwise only our values are taken back; what
    the player, SteamVR or another program changed stays. A "blocked by safe mode" that SteamVR put on Sony's driver after a
-   crash in our session is taken back too, as Sony's driver wasn't running.
+   crash in our session is taken back too, as Sony's driver wasn't running. Our own driver's switch also goes back to what
+   the player had.
+5. If a file is empty, damaged, gone, or was made anew by SteamVR (without the player's settings), the whole old file is put
+   back. What was there is kept beside it as `*.psvr2-replaced-<time>`.
 
-If the script is killed, a hidden PowerShell that waits for that does step 4 once SteamVR has ended. If the PC goes off, the
-next start does it, or `launch-steamvr.ps1 -Restore`. **Until then Sony's driver is off**, and can be switched on in SteamVR
-under Manage Add-Ons.
+A file or record that is in use or can't be read is tried again, never thrown away. Who does step 4 when the script can't:
+
+| What happened | Who puts it back |
+|---|---|
+| The script crashed, its window was closed, Task Manager | a hidden PowerShell that waits for that, once SteamVR has closed; it tries until it is done (`logs\restore-*.log`) |
+| `taskkill /T` (the script with everything it started), log-off, power cut | the next start, or `-Restore`: that PowerShell is gone too |
+
+**Until then Sony's driver is off.** The app could run `-Restore` when it starts and finds the record.
 
 Other ways, not used:
 
@@ -60,8 +112,6 @@ Other ways, not used:
 | Both registered for good, the player switches in Manage Add-Ons | nothing to put back | easy to have both on, and then neither works reliably |
 | SteamVR's `forcedDriver` | one setting | Sony's driver would still be loaded and could open the headset |
 | SteamVR's `vrpathreg.exe adddriver` | SteamVR's own tool | can't put a list back exactly, and it has a link in it that tells SteamVR about new drivers, which may start it. The scripts only use its `finddriver`, to check that it finds our driver |
-
-On Linux SteamVR's refresh rate and resolution stay as DriverKit set them. Here they go back, so Sony's driver has the player's own.
 
 ## Settings
 
@@ -73,7 +123,7 @@ On Linux SteamVR's refresh rate and resolution stay as DriverKit set them. Here 
 | `REFRESH`, `PSVR2_REFRESH_HZ`, `SCALE`, `XRT_COMPOSITOR_SCALE_PERCENTAGE` | passed on; SteamVR's own setting follows | now; plugin for SteamVR |
 | `PLAY_AREA`, `ROOM_SETUP`, `ROOM_FORGET`, `OVRD_ROOM` | done; the room is `%LOCALAPPDATA%\monado\ovrd_room.json` | plugin |
 | `HAND_TRACKING`, `PSVR2_HAND_TRACKING`, `MEDIAPIPE_HANDS`, `GESTURE_DEBUG` | passed on | now; plugin for SteamVR |
-| `HAND_VIEW` | starts `psvr2-hand-view.exe` | plugin |
+| `HAND_VIEW` | starts `bin\psvr2-hand-view.exe` once SteamVR runs, with Linux's conditions; it ends with SteamVR, else with Ctrl+C, else by force after 10 s | plugin |
 | `OVRN_LEGACY_CONTROLLER`, `OVRN_CAMERA_MODE`, `OVRN_CAMERA_HALF`, `SONY_PROPS`, `COLOR_CORRECTION` | passed on | plugin |
 | `T_CONSTELLATION_HEAD_CALIB_RECALIBRATE`, other `T_*`, `PSVR2_*`, `PSSENSE_*` | passed on | now; plugin for SteamVR |
 | `POSE_FILTER`, `SMOOTH_CORRECTION` | done | now; plugin for SteamVR |
@@ -92,8 +142,21 @@ With SteamVR started through Steam, the driver finds these in `driver-settings.e
 own log file (`PSVR2_DRIVER_LOG_DIR`), also when SteamVR is started directly: Windows gives a script none of SteamVR's output.
 
 **Left out on Windows, decided by the user (2026-12-24):** compiling and installing dependencies, udev rules, the GPU queue
-(setcap), `LINUX_FIXES`, `ASYNC`, `WAYVR`, Controller Models in WayVR, the Proton VR setup, and Steam's Linux container
-(`IN_CONTAINER`, `HOST_STEAMVR`, `STEAMVR_BUILD`). The scripts don't take these.
+(setcap), `LINUX_FIXES`, `ASYNC`, `WAYVR`, Controller Models in WayVR, the Proton VR setup, Steam's Linux container
+(`IN_CONTAINER`, `HOST_STEAMVR`, `STEAMVR_BUILD`), the count of bluetoothd's errors in the summary, the workarounds for
+SteamVR's window on Linux (OpenSSL 1.0, `QT_QPA_PLATFORM`), Steam's `-pipewire` and menu options, and stopping
+`ignition_server`. The scripts don't take or do these.
+
+## Other differences from Linux
+
+| | Linux | Windows |
+|---|---|---|
+| Refresh rate and resolution in SteamVR | stay as DriverKit set them | go back after the session |
+| `check`: variables that keep games from SteamVR | those the running Steam was started with | those saved for the user and the PC, which Steam gets when it starts; one set only for a running Steam isn't seen |
+| `run-test` | `MONADO_BUILD`, else `../trial/build` | also `driver.env`, as the other scripts: users have no `trial\build` |
+| Ending `monado-service` | by force after 12 s (`run-test`: 10 s) | after 30 s, as the app: ended by force it leaves the headset and controllers on |
+| SteamVR's output in a direct start | the script's log | Windows gives none; the driver writes its own log file |
+| A driver whose test load says a library is missing or its start-up fails | the first stops the start, the second is only reported | both stop it: SteamVR would fail the same way |
 
 ## Decisions for the user
 
@@ -103,10 +166,6 @@ Also only on Linux, but not decided yet:
 |---|---|---|
 | Sets SteamVR as the user's OpenXR runtime for the session | Windows has one runtime for the whole PC, which only an administrator can change | (a) as now: check and say how to set it in SteamVR; (b) a button in the app that asks for administrator rights |
 | `cpusample.py` measures how long threads waited for a CPU | Windows only gives that to an administrator's trace | (a) as now: CPU use, and how often a thread was found waiting; (b) a trace with administrator rights |
-| `summarize.sh` counts bluetoothd's write errors | Linux's Bluetooth service | leave out; the driver's own count of failed sends is in the summary |
-| Works around SteamVR's Qt: OpenSSL 1.0, `QT_QPA_PLATFORM` | faults of SteamVR for Linux | leave out |
-| Starts Steam with its menu entry's options and `-pipewire` | Linux's desktop capture | leave out |
-| Offers to stop `ignition_server.exe` | Sony's driver under Wine | leave out; here Sony's app being open is mentioned |
 | `BASALT` | the Basalt library isn't built for Windows | (a) keep "not available yet"; (b) leave out; (c) port it |
 
 ## To check with SteamVR
@@ -122,7 +181,7 @@ With the plugin, in the hardware session. Each can fail in a way the stand-ins c
 
 ## Tests
 
-`tests\test-app-scripts.ps1` (about 6 minutes; `-Only <name>` for one): no SteamVR, Steam, headset or driver needed. It copies
+`tests\test-app-scripts.ps1` (about 12 minutes; `-Only <name>` for one): no SteamVR, Steam, headset or driver needed. It copies
 the scripts to a folder with spaces in its name, in the kit's and in the repository's layout, and starts them as the app does.
 `LOCALAPPDATA` and Steam's folders are redirected, and it checks that this PC's own two files weren't touched. With Git Bash it
 compares `summarize.ps1` with `summarize.sh`; with Python and numpy it runs the analyses on made-up recordings.

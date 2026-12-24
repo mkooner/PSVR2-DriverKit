@@ -9,13 +9,15 @@
 # What it does:
 #   1. Registers our plugin with SteamVR and switches the other external drivers (Sony's PlayStation VR2 App) off for the
 #      session, as only one program can use the headset (openvr_paths.ps1). What it changed is taken back afterwards, also
-#      when this script is killed: a second, hidden PowerShell waits for that.
+#      when this script is killed: a second, hidden PowerShell waits for that (logs\restore-*.log). After a power cut or a
+#      log-off the next start does it, or -Restore. Copies of both files as they were: logs\*.backup-<time>.
 #   2. Starts SteamVR through Steam; with recordings or debug logs directly, so they get this script's settings.
 #   3. When SteamVR has ended, however that happened (its own window, stop-steamvr.ps1, Ctrl+C here), takes the
 #      registration back and copies and summarizes the logs.
 #
 # Settings are environment variables, the same as on Linux: windows\app-scripts.md lists each and what it does here.
-# The driver runs inside SteamVR's vrserver, so don't run monado-service at the same time.
+# Exit code: 0 fine, 1 something went wrong (the last line, "[!!]", says what), 3 only for -Restore: SteamVR still runs, or
+# another start of this script does. The driver runs inside SteamVR's vrserver, so don't run monado-service at the same time.
 
 #Requires -Version 5.1
 param ([switch] $Restore)
@@ -34,11 +36,13 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $t0 = Get-Date
 $log = Join-Path $DkLogs "steamvr-$stamp.log"
 
-function Restore-Config {
-    & $openvr end -State $state
-    return
+# One DriverKit start at a time, from here until SteamVR's setup is back: two would undo each other's changes.
+$lock = $null
+if (Test-Path -LiteralPath (Split-Path $vrpath)) {
+    $lock = Enter-Lock "$state.running" 3
+    if (-not $lock) { Say "  [!!] DriverKit's SteamVR start is already running, or putting SteamVR's setup back: wait until it has ended"; exit $(if ($Restore) { 3 } else { 1 }) }
 }
-if ($Restore) { Restore-Config; exit $LASTEXITCODE }
+if ($Restore) { & $openvr end -State $state; exit $LASTEXITCODE }
 
 # When SteamVR is closed, disconnect the Sense controllers over Bluetooth so they don't stay on, as Sony's driver does when
 # the host drops them. CONTROLLERS_OFF=0 leaves them connected.
@@ -93,8 +97,8 @@ Say "  [ok] driver: $plugin"
 Say "  [ok] SteamVR: $steamvr"
 if (Test-Path -LiteralPath $state) {
     Say '  [!!] a previous run was killed before it took its changes back; doing that first'
-    Restore-Config
-    if ($LASTEXITCODE -ne 0) { exit 1 }
+    & $openvr end -State $state
+    if ($LASTEXITCODE -ne 0) { Fail "the last session's changes to SteamVR's setup couldn't be taken back (see above; help: app-scripts.md, If SteamVR or Sony's driver isn't as before)" }
 }
 & $openvr check -SteamVR $steamvr
 if ($LASTEXITCODE -ne 0) { Fail "SteamVR's registration can't be used (see above)" }
@@ -256,6 +260,24 @@ function Start-Clean([string] $Exe, [string[]] $Arguments) {
 
 # Waits, a little at a time so Ctrl+C is seen: the first one stops SteamVR, and the waits then end by themselves.
 $script:stopping = $false
+$script:watch = $null; $script:sonySaid = $false
+# Did SteamVR do what the registration asks: our driver in, Sony's out? Its log says, once it is up. Looked at while waiting.
+function Test-Loaded {
+    $w = $script:watch
+    if (-not $w -or [DateTime]::UtcNow -lt $w.Next) { return }
+    $w.Next = [DateTime]::UtcNow.AddSeconds(2)
+    if ([DateTime]::UtcNow -gt $w.End) { $script:watch = $null; return }
+    $file = "$steamLogs\vrserver.txt"
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    try { $all = (New-Object DkLog $file).Lines } catch { return }
+    $ids = @(Get-Running 'vrserver' | ForEach-Object { $_.Id }); $first = -1
+    for ($i = 0; $i -lt $all.Count; $i++) { if ($all[$i] -match 'vrserver \S+ startup with PID=(\d+)' -and [int] $Matches[1] -in $ids) { $first = $i } }
+    if ($first -lt 0) { return }
+    $lines = $all[$first..($all.Count - 1)]
+    if (-not $script:sonySaid -and @($lines -match 'Loaded server driver playstation_vr2 ').Count) { $script:sonySaid = $true; Say '  [!!] SteamVR loaded Sony''s driver although it is switched off: it and ours can''t both use the headset' }
+    if (@($lines -match 'Loaded server driver monado_psvr2 ').Count) { Say '  [ok] SteamVR loaded our driver'; $script:watch = $null; return }
+    foreach ($l in @($lines -match '(Not loading|Unable to load) driver monado_psvr2 ')) { Say "  [!!] SteamVR: $($l -replace '^.*? - ')"; $script:watch = $null }
+}
 function Wait-A([double] $Seconds) {
     $end = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
@@ -264,6 +286,7 @@ function Wait-A([double] $Seconds) {
             Say ''; Say 'Interrupted, stopping SteamVR...'
             & $stopper
         }
+        Test-Loaded
         $left = ($end - [DateTime]::UtcNow).TotalMilliseconds
         if ($left -gt 0) { Start-Sleep -Milliseconds ([int] [Math]::Min(250, $left)) }
     } while ([DateTime]::UtcNow -lt $end -and -not $script:stopping)
@@ -292,137 +315,139 @@ Say '== Registering our driver (the other headset drivers are off for this sessi
 [DkNative]::CatchCtrlC()
 $session = "$PID-$stamp"
 $gameLog = "$DkLogs\steamvr-$stamp-game.txt"; $game = $null
+$problem = ''; $restored = 0 # said as the last line, with exit code 1
 try {
-    & $openvr start -Plugin $plugin -SteamVR $steamvr -State $state -RefreshHz $env:PSVR2_REFRESH_HZ -Session $session
-    if ($LASTEXITCODE -ne 0) { exit 1 }
-    # If this script is killed (its window closed, Task Manager), this puts SteamVR's configuration back once SteamVR ends.
-    Start-Process -FilePath $DkPowerShell -WindowStyle Hidden -ArgumentList (Join-Arguments @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $openvr, 'guard', '-State', $state, '-Id', $PID, '-Session', $session))
-
-    Say ''
-    Say '== Starting SteamVR (close SteamVR or press Ctrl+C here when done)'
-    Say '   Hold both Sense controllers in front of the headset after it shows up.'
-    $wait = 60
-    $url = 'steam://rungameid/250820'
-    if (-not $direct.Count -and (Test-Path -LiteralPath $steamExe)) {
-        if (Test-Running 'steam') { Start-Clean $steamExe @($url); Say '  SteamVR started through Steam (as SteamVR''s own button does)' }
-        else { Start-Clean $steamExe @('-silent', $url); $wait = 180; Say '  SteamVR started through Steam (up to 3 minutes while Steam starts)' }
-    } else {
-        if ($direct.Count) { Say "  SteamVR started directly (not through Steam) for this session's recordings/debug logs: $($direct -join ' ')" }
-        else { Say "  [??] Steam not found at ${steamExe}: SteamVR started directly" }
-        Start-Process -FilePath "$steamvr\bin\win64\vrstartup.exe" -WorkingDirectory "$steamvr\bin\win64"
-    }
-    for ($i = 0; $i -lt $wait -and -not (Test-Running 'vrserver') -and -not $script:stopping; $i++) { Wait-A 1 }
-    if (-not (Test-Running 'vrserver')) { if (-not $script:stopping) { Say "  vrserver never started; see $steamLogs\vrstartup.txt" } }
+    & $openvr start -Plugin $plugin -SteamVR $steamvr -State $state -RefreshHz $env:PSVR2_REFRESH_HZ -Session $session -Stamp $stamp
+    if ($LASTEXITCODE -ne 0) { $problem = "SteamVR's setup couldn't be changed (see above), so SteamVR wasn't started" }
     else {
-        Say "  vrserver running (pid $(@(Get-Running 'vrserver')[0].Id))"
-        # 3D hands in SteamVR's dashboard, whenever hand tracking or the gamepad for flat games is on. It waits for the
-        # driver's hands and ends with SteamVR. Settings: hand-view.conf in DriverKit's config.
-        $view = Get-Var 'HAND_VIEW' $(if ((Test-Setting 'PSVR2_HAND_TRACKING' 'HAND_TRACKING') -or (Test-Setting 'OVRN_THEATER_GAMEPAD' 'THEATER_GAMEPAD')) { '1' } else { '0' })
-        $profile_ = if ($view -eq '1') { 'veil' } elseif ($view -cin 'veil', 'shadow', 'glass', 'skin', 'natural', 'clay', 'shell', 'ink') { $view } else { '' }
-        if (-not $profile_ -and $view -ne '0') { Say "  [??] HAND_VIEW=${view}: not 1, veil, shadow, glass, skin, natural, clay, shell or ink; no 3D hands" }
-        if ($profile_) {
-            $exe = Find-In $build 'bin\psvr2-hand-view.exe', 'src\xrt\targets\steamvr_hand_view\psvr2-hand-view.exe'
-            if ($exe) {
-                $helpers += @{ Process = (Start-Quiet $exe @('--profile', $profile_) "$DkLogs\hand-view-$stamp.log"); Name = 'psvr2-hand-view' }
-                Say "  3D hands, profile $profile_ (log: $DkLogs\hand-view-$stamp.log)"
-            } else { Say "  [??] no 3D hands: psvr2-hand-view.exe isn't in $build" }
+        # If this script is killed (its window closed, Task Manager), this puts SteamVR's configuration back once SteamVR ends.
+        Start-Process -FilePath $DkPowerShell -WindowStyle Hidden -ArgumentList (Join-Arguments @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $openvr, 'guard', '-State', $state, '-Id', $PID, '-Session', $session))
+
+        Say ''
+        Say '== Starting SteamVR (close SteamVR or press Ctrl+C here when done)'
+        Say '   Hold both Sense controllers in front of the headset after it shows up.'
+        $wait = 60
+        $url = 'steam://rungameid/250820'
+        if (-not $direct.Count -and (Test-Path -LiteralPath $steamExe)) {
+            if (Test-Running 'steam') { Start-Clean $steamExe @($url); Say '  SteamVR started through Steam (as SteamVR''s own button does)' }
+            else { Start-Clean $steamExe @('-silent', $url); $wait = 180; Say '  SteamVR started through Steam (up to 3 minutes while Steam starts)' }
+        } else {
+            if ($direct.Count) { Say "  SteamVR started directly (not through Steam) for this session's recordings/debug logs: $($direct -join ' ')" }
+            else { Say "  [??] Steam not found at ${steamExe}: SteamVR started directly" }
+            Start-Process -FilePath "$steamvr\bin\win64\vrstartup.exe" -WorkingDirectory "$steamvr\bin\win64"
         }
-        if ($wantFrames) { Say "  tracking: frame timing to $framesCsv"; Start-VrTool 'vrframetiming' @('36000', $framesCsv, $posesCsv) "$DkLogs\steamvr-frames-$stamp-summary.txt" }
-        if (Test-On 'POSELOG') {
-            # It only connects to a running SteamVR, and ends with 1 while there is none.
-            Say "  POSELOG=1: SteamVR's head pose per refresh to $DkLogs\vrposelog-$stamp.csv"
-            for ($i = 0; $i -lt 120 -and -not $script:stopping -and (Test-Running 'vrserver'); $i++) {
-                Start-VrTool 'vrposelog' @('36000', "$DkLogs\vrposelog-$stamp.csv") "$DkLogs\vrposelog-$stamp.txt"
-                if ('vrposelog' -in $vrToolMissing) { break }
-                Wait-A 0.75
-                if (-not $helpers[-1].Process.HasExited -or $helpers[-1].Process.ExitCode -ne 1) { break }
+        if ($DkTest) { $wait = 15 }
+        for ($i = 0; $i -lt $wait -and -not (Test-Running 'vrserver') -and -not $script:stopping; $i++) { Wait-A 1 }
+        if (-not (Test-Running 'vrserver')) { if (-not $script:stopping) { $problem = "SteamVR didn't start within $wait s: start it once from Steam to see why (its own log: $steamLogs\vrstartup.txt)" } }
+        else {
+            Say "  vrserver running (pid $(@(Get-Running 'vrserver')[0].Id))"
+            $script:watch = @{ Next = [DateTime]::UtcNow.AddSeconds(3); End = [DateTime]::UtcNow.AddSeconds(120) }
+            # 3D hands in SteamVR's dashboard, whenever hand tracking or the gamepad for flat games is on. It waits for the
+            # driver's hands and ends with SteamVR. Settings: hand-view.conf in DriverKit's config.
+            $view = Get-Var 'HAND_VIEW' $(if ((Test-Setting 'PSVR2_HAND_TRACKING' 'HAND_TRACKING') -or (Test-Setting 'OVRN_THEATER_GAMEPAD' 'THEATER_GAMEPAD')) { '1' } else { '0' })
+            $profile_ = if ($view -eq '1') { 'veil' } elseif ($view -cin 'veil', 'shadow', 'glass', 'skin', 'natural', 'clay', 'shell', 'ink') { $view } else { '' }
+            if (-not $profile_ -and $view -ne '0') { Say "  [??] HAND_VIEW=${view}: not 1, veil, shadow, glass, skin, natural, clay, shell or ink; no 3D hands" }
+            if ($profile_) {
+                $exe = Find-In $build 'bin\psvr2-hand-view.exe', 'src\xrt\targets\steamvr_hand_view\psvr2-hand-view.exe'
+                if ($exe) {
+                    $helpers += @{ Process = (Start-Quiet $exe @('--profile', $profile_) "$DkLogs\hand-view-$stamp.log"); Name = 'psvr2-hand-view' }
+                    Say "  3D hands, profile $profile_ (log: $DkLogs\hand-view-$stamp.log)"
+                } else { Say "  [??] no 3D hands: psvr2-hand-view.exe isn't in $build" }
             }
-        }
-        $laterAt = [DateTime]::UtcNow
-        $later = [Collections.ArrayList] @()
-        if (Test-On 'GESTURE_PROMPTS') { $null = $later.Add(@(20, 'prompts')); Say "  GESTURE_PROMPTS=1: spoken prompts start 20 s after SteamVR; labels to $DkLogs\gesture-labels-$stamp.csv" }
-        if (Test-On 'HANDLOG') { $null = $later.Add(@(10, 'vrhandlog')); Say "  HANDLOG=1: headset and hand poses per refresh to $DkLogs\vrhandlog-$stamp.csv" }
-        if (Test-On 'JITTER_CHECK') {
-            Start-VrTool 'vrposeprobe' @('36000', "$DkLogs\steamvr-probe-$stamp.csv") $null
-            $cpu = Find-KitFile 'cpusample.ps1'
-            if ($cpu) { Start-Later 'cpusample' $cpu @("$DkLogs\steamvr-cpu-$stamp.csv", (Get-Var 'GAME_PROCESS' 'wwhd'), 'vrserver', 'vrcompositor') "$DkLogs\steamvr-cpu-$stamp-summary.txt" } else { $vrToolMissing += 'cpusample.ps1' }
-        }
-        if ($env:GAME) {
-            $null = Wait-Compositor 60; Wait-A 5
-            if (-not $script:stopping) {
-                $frame = Find-KitFile 'run-with-frame-log.ps1'
-                if (((Test-On 'TRACKING') -or (Test-On 'FRAME_LOG')) -and $frame) {
-                    Say "  starting $env:GAME with the frame-timing layer (log: $gameLog)"
-                    $game = Start-QuietScript $frame @($env:GAME, '-LogDir', $DkLogs) $gameLog
-                } else {
-                    if ((Test-On 'TRACKING') -or (Test-On 'FRAME_LOG')) { $vrToolMissing += 'run-with-frame-log.ps1' }
-                    Say "  starting $env:GAME (log: $gameLog)"
-                    $game = Start-Quiet $env:GAME @() $gameLog
+            if ($wantFrames) { Say "  tracking: frame timing to $framesCsv"; Start-VrTool 'vrframetiming' @('36000', $framesCsv, $posesCsv) "$DkLogs\steamvr-frames-$stamp-summary.txt" }
+            if (Test-On 'POSELOG') {
+                # It only connects to a running SteamVR, and ends with 1 while there is none.
+                Say "  POSELOG=1: SteamVR's head pose per refresh to $DkLogs\vrposelog-$stamp.csv"
+                for ($i = 0; $i -lt 120 -and -not $script:stopping -and (Test-Running 'vrserver'); $i++) {
+                    Start-VrTool 'vrposelog' @('36000', "$DkLogs\vrposelog-$stamp.csv") "$DkLogs\vrposelog-$stamp.txt"
+                    if ('vrposelog' -in $vrToolMissing) { break }
+                    Wait-A 0.75
+                    if (-not $helpers[-1].Process.HasExited -or $helpers[-1].Process.ExitCode -ne 1) { break }
                 }
             }
-        }
-        if (Test-On 'ROOM_SETUP') {
-            $tool = Find-KitFile 'vrlaunch.exe'
-            if (-not $tool) { Say '  ROOM_SETUP=1: vrlaunch.exe isn''t in this kit; open Room Setup from SteamVR' }
-            elseif (Wait-Compositor 60) {
-                Wait-A 5
-                if (-not $script:stopping -and (Test-Running 'vrserver')) {
-                    Say '  ROOM_SETUP=1: opening Room Setup'
-                    $env:STEAMVR_DIR = $steamvr
-                    $p = Start-Quiet $tool @('openvr.tool.steamvr_room_setup') "$DkLogs\vrlaunch-$stamp.txt" "$DkLogs\vrlaunch-$stamp.txt" $DkKit
-                    for ($i = 0; $i -lt 60 -and -not $p.HasExited; $i++) { Wait-A 0.5 }
-                    foreach ($l in (New-Object DkLog "$DkLogs\vrlaunch-$stamp.txt").Lines) { if ($l -notmatch 'breakpad') { Say "  $l" } }
-                    Say '  ROOM_SETUP=1: if the room isn''t anchored yet: before accepting, put the left controller on its'
-                    Say '               floor mark, crouch next to it and hold Create until the short buzz'
+            $laterAt = [DateTime]::UtcNow
+            $later = [Collections.ArrayList] @()
+            if (Test-On 'GESTURE_PROMPTS') { $null = $later.Add(@(20, 'prompts')); Say "  GESTURE_PROMPTS=1: spoken prompts start 20 s after SteamVR; labels to $DkLogs\gesture-labels-$stamp.csv" }
+            if (Test-On 'HANDLOG') { $null = $later.Add(@(10, 'vrhandlog')); Say "  HANDLOG=1: headset and hand poses per refresh to $DkLogs\vrhandlog-$stamp.csv" }
+            if (Test-On 'JITTER_CHECK') {
+                Start-VrTool 'vrposeprobe' @('36000', "$DkLogs\steamvr-probe-$stamp.csv") $null
+                $cpu = Find-KitFile 'cpusample.ps1'
+                if ($cpu) { Start-Later 'cpusample' $cpu @("$DkLogs\steamvr-cpu-$stamp.csv", (Get-Var 'GAME_PROCESS' 'wwhd'), 'vrserver', 'vrcompositor') "$DkLogs\steamvr-cpu-$stamp-summary.txt" } else { $vrToolMissing += 'cpusample.ps1' }
+            }
+            if ($env:GAME) {
+                $null = Wait-Compositor 60; Wait-A 5
+                if (-not $script:stopping) {
+                    $frame = Find-KitFile 'run-with-frame-log.ps1'
+                    if (((Test-On 'TRACKING') -or (Test-On 'FRAME_LOG')) -and $frame) {
+                        Say "  starting $env:GAME with the frame-timing layer (log: $gameLog)"
+                        $game = Start-QuietScript $frame @($env:GAME, '-LogDir', $DkLogs) $gameLog
+                    } else {
+                        if ((Test-On 'TRACKING') -or (Test-On 'FRAME_LOG')) { $vrToolMissing += 'run-with-frame-log.ps1' }
+                        Say "  starting $env:GAME (log: $gameLog)"
+                        $game = Start-Quiet $env:GAME @() $gameLog
+                    }
                 }
             }
-        }
-        if ($vrToolMissing.Count) { Say "  [??] not in this kit, so not recorded: $(@($vrToolMissing | Select-Object -Unique) -join ', ')" }
-        # Did SteamVR do what the registration asks: our driver in, Sony's out? Its log says, once it is up.
-        $checked = $false; $checkFrom = [DateTime]::UtcNow
-        while ($true) {
-            # vrmonitor too: it can start vrserver again (safe mode, its Restart button), and writes SteamVR's settings last.
-            if (-not (Test-Running $DkSteamVR)) { Wait-A 1; if (-not (Test-Running $DkSteamVR)) { break } }
-            foreach ($l in @($later)) {
-                if (([DateTime]::UtcNow - $laterAt).TotalSeconds -lt $l[0]) { continue }
-                $later.Remove($l)
-                if ($l[1] -eq 'vrhandlog') { Start-VrTool 'vrhandlog' @('36000', "$DkLogs\vrhandlog-$stamp.csv") "$DkLogs\vrhandlog-$stamp.txt"; if ('vrhandlog' -in $vrToolMissing) { Say '  [??] vrhandlog.exe isn''t in this kit: no hand poses' } }
-                else {
-                    $py = Find-Python; $s = Find-KitFile 'gesture_prompts_windows.py'
-                    if ($py -and $s) { $helpers += @{ Process = (Start-Quiet $py @('-I', $s, "$DkLogs\gesture-labels-$stamp.csv") "$DkLogs\gesture-prompts-$stamp.txt" "$DkLogs\gesture-prompts-$stamp.txt" $DkKit); Name = 'gesture prompts' } }
-                    else { Say "  [??] no spoken prompts: $(if ($s) { 'they need Python (python.org)' } else { 'gesture_prompts_windows.py isn''t in this kit' })" }
+            if (Test-On 'ROOM_SETUP') {
+                $tool = Find-KitFile 'vrlaunch.exe'
+                if (-not $tool) { Say '  ROOM_SETUP=1: vrlaunch.exe isn''t in this kit; open Room Setup from SteamVR' }
+                elseif (Wait-Compositor 60) {
+                    $from = try { (New-Object DkLog "$steamLogs\vrserver.txt").Lines.Count } catch { 0 }
+                    Wait-A 5
+                    if (-not $script:stopping -and (Test-Running 'vrserver')) {
+                        Say '  ROOM_SETUP=1: opening Room Setup'
+                        $env:STEAMVR_DIR = $steamvr
+                        $p = Start-Quiet $tool @('openvr.tool.steamvr_room_setup') "$DkLogs\vrlaunch-$stamp.txt" "$DkLogs\vrlaunch-$stamp.txt" $DkKit
+                        for ($i = 0; $i -lt 60 -and -not $p.HasExited; $i++) { Wait-A 0.5 }
+                        foreach ($l in (New-Object DkLog "$DkLogs\vrlaunch-$stamp.txt").Lines) { if ($l -notmatch 'breakpad') { Say "  $l" } }
+                        $all = try { (New-Object DkLog "$steamLogs\vrserver.txt").Lines } catch { @() }
+                        if (-not @($all | Select-Object -Skip $(if ($all.Count -ge $from) { $from } else { 0 }) | Where-Object { $_ -match '\(the saved room\)' }).Count) {
+                            Say '  ROOM_SETUP=1: the room isn''t anchored yet: before accepting, put the left controller on its'
+                            Say '               floor mark, crouch next to it and hold Create until the short buzz'
+                        }
+                    }
                 }
             }
-            if (-not $checked -and ([DateTime]::UtcNow - $checkFrom).TotalSeconds -gt 5 -and (Test-Path -LiteralPath "$steamLogs\vrserver.txt")) {
-                try { $said = New-Object DkLog "$steamLogs\vrserver.txt" } catch { $said = $null }
-                $first = -1; $ids = @(Get-Running 'vrserver' | ForEach-Object { $_.Id })
-                if ($said) { for ($i = 0; $i -lt $said.Lines.Count; $i++) { if ($said.Lines[$i] -match 'vrserver \S+ startup with PID=(\d+)' -and [int] $Matches[1] -in $ids) { $first = $i } } }
-                if ($first -ge 0) {
-                    $lines = $said.Lines[$first..($said.Lines.Count - 1)]
-                    if (@($lines -match 'Loaded server driver playstation_vr2 ').Count) { Say '  [!!] SteamVR loaded Sony''s driver although it is switched off: it and ours can''t both use the headset' }
-                    if (@($lines -match 'Loaded server driver monado_psvr2 ').Count) { Say '  [ok] SteamVR loaded our driver'; $checked = $true }
-                    else { foreach ($l in @($lines -match '(Not loading|Unable to load) driver monado_psvr2 ')) { Say "  [!!] SteamVR: $($l -replace '^.*? - ')"; $checked = $true } }
+            if ($vrToolMissing.Count) { Say "  [??] not in this kit, so not recorded: $(@($vrToolMissing | Select-Object -Unique) -join ', ')" }
+            while ($true) {
+                # vrmonitor too: it can start vrserver again (safe mode, its Restart button), and writes SteamVR's settings last.
+                if (-not (Test-Running $DkSteamVR)) { Wait-A 1; if (-not (Test-Running $DkSteamVR)) { break } }
+                foreach ($l in @($later)) {
+                    if (([DateTime]::UtcNow - $laterAt).TotalSeconds -lt $l[0]) { continue }
+                    $later.Remove($l)
+                    if ($l[1] -eq 'vrhandlog') { Start-VrTool 'vrhandlog' @('36000', "$DkLogs\vrhandlog-$stamp.csv") "$DkLogs\vrhandlog-$stamp.txt"; if ('vrhandlog' -in $vrToolMissing) { Say '  [??] vrhandlog.exe isn''t in this kit: no hand poses' } }
+                    else {
+                        $py = Find-Python; $s = Find-KitFile 'gesture_prompts_windows.py'
+                        if ($py -and $s) { $helpers += @{ Process = (Start-Quiet $py @('-I', $s, "$DkLogs\gesture-labels-$stamp.csv") "$DkLogs\gesture-prompts-$stamp.txt" "$DkLogs\gesture-prompts-$stamp.txt" $DkKit); Name = 'gesture prompts' } }
+                        else { Say "  [??] no spoken prompts: $(if ($s) { 'they need Python (python.org)' } else { 'gesture_prompts_windows.py isn''t in this kit' })" }
+                    }
                 }
-                if (([DateTime]::UtcNow - $checkFrom).TotalSeconds -gt 90) { $checked = $true }
+                Wait-A 1
             }
-            Wait-A 1
-        }
-        Say '  SteamVR exited.'
-        if ($game) {
-            $null = $game.WaitForExit(30000)
-            Say ''; Say '== The game''s OpenXR frame timing on SteamVR'
-            $on = $false
-            foreach ($l in (New-Object DkLog $gameLog).Lines) { if ($l -match '^\d+ frames over') { $on = $true }; if ($on) { Say $l } }
+            Say '  SteamVR exited.'
+            if ($game) {
+                $null = $game.WaitForExit(30000)
+                Say ''; Say '== The game''s OpenXR frame timing on SteamVR'
+                $on = $false
+                foreach ($l in (New-Object DkLog $gameLog).Lines) { if ($l -match '^\d+ frames over') { $on = $true }; if ($on) { Say $l } }
+            }
         }
     }
+} catch {
+    $problem = $_.Exception.GetBaseException().Message
+    Say "  [!!] $problem"
+    while (Test-Running $DkSteamVR) { Wait-A 1 } # the session goes on, and its setup is put back at its end
 } finally {
-    foreach ($h in $helpers) { if (-not (Stop-Quiet $h.Process 'CtrlC' 10)) { Say "  $($h.Name) was ended by force" } }
+    # SteamVR's setup first: whatever goes wrong with the rest, that is back.
     Say ''
-    Restore-Config
+    & $openvr end -State $state -Session $session
     $restored = $LASTEXITCODE
-    Disconnect-Controllers
+    if ($lock) { $lock.Dispose() }
+    foreach ($h in $helpers) { if (-not (Stop-Quiet $h.Process 'CtrlC' 10)) { Say "  $($h.Name) was ended by force" } }
+    if ($restored -ne 3) { Disconnect-Controllers }
     [DkNative]::ReleaseCtrlC()
 }
+if ($problem -match "^SteamVR's setup") { Fail $problem }
 
 #
 # Afterwards.
@@ -473,5 +498,7 @@ if ((Test-On 'JITTER_CHECK') -and (Test-Path -LiteralPath $posesCsv) -and (Test-
     $jitter | ForEach-Object { Say $_ }
     Write-FileText "$DkLogs\steamvr-jitter-$stamp.txt" (($jitter -join "`n") + "`n")
 }
-if ($restored -ne 0) { Say '  [!!] SteamVR''s configuration isn''t back yet (see above)'; exit 1 }
+if ($restored -eq 3) { $problem = "$problem$(if ($problem) { '. ' })SteamVR is still open: its setup is put back when it closes" }
+elseif ($restored -ne 0) { $problem = "$problem$(if ($problem) { '. ' })SteamVR's setup isn't back yet (see above): run launch-steamvr.ps1 -Restore" }
+if ($problem) { Fail $problem }
 exit 0
