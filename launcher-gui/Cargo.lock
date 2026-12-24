@@ -2625,6 +2625,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wayland-client",
+ "windows-sys 0.61.2",
  "winit",
 ]
 

@@ -45,8 +45,22 @@ pub fn window_rect(ctx: &egui::Context) -> egui::Rect {
     return ctx.screen_rect();
 }
 
+/// Windows' own fonts, where Linux has the first of these families.
+#[cfg(windows)]
+fn font_file(families: &[&str]) -> Option<Vec<u8>> {
+    let first = families.first()?;
+    crate::win::font_file(if first.contains("Mono") {
+        "consola.ttf"
+    } else if first.contains("bold") {
+        "segoeuib.ttf"
+    } else {
+        "segoeui.ttf"
+    })
+}
+
 /// The first font file fontconfig resolves for one of these families (it falls back to any font, so the resolved
 /// family has to match).
+#[cfg(unix)]
 fn font_file(families: &[&str]) -> Option<Vec<u8>> {
     for fam in families {
         let out = std::process::Command::new("fc-match").args(["-f", "%{family}|%{file}", fam]).output().ok()?;

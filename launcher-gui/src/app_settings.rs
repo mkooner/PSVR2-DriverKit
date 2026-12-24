@@ -27,6 +27,13 @@ impl AppSettings {
         p.file_stem().or(p.file_name()).map_or_else(|| self.path.clone(), |n| n.to_string_lossy().into())
     }
 
+    /// Not one DriverKit can't start: that's for Linux.
+    #[cfg(windows)]
+    fn windows(&self) -> bool {
+        false
+    }
+
+    #[cfg(unix)]
     fn windows(&self) -> bool {
         is_windows(Path::new(&self.path))
     }
@@ -43,6 +50,24 @@ pub fn find<'a>(apps: &'a [AppSettings], path: &str) -> Option<&'a AppSettings> 
     apps.iter().find(|a| a.path == path || (real.is_some() && fs::canonicalize(&a.path).ok() == real))
 }
 
+/// Can it be an app: a program or a script?
+#[cfg(windows)]
+pub fn check_app(p: &Path) -> Result<(), String> {
+    let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let Ok(m) = fs::metadata(p) else {
+        return Err(format!("{} isn't there.", p.display()));
+    };
+    if m.is_dir() {
+        return Err(format!("{name} is a folder. Add the app's program in it."));
+    }
+    match p.extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str() {
+        "exe" | "bat" | "cmd" | "com" => Ok(()),
+        "lnk" | "url" => Err(format!("{name} is a shortcut. Add the program it starts.")),
+        _ => Err(format!("{name} isn't a program.")),
+    }
+}
+
+#[cfg(unix)]
 /// Can it be an app: a program, a script, an AppImage or a Windows program?
 pub fn check_app(p: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -69,6 +94,7 @@ pub fn check_app(p: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 /// Arguments as a shell splits them: at spaces, but not inside quotes or after a backslash.
 pub fn split_args(text: &str) -> Vec<String> {
     let (mut out, mut word, mut quote, mut in_word) = (Vec::new(), String::new(), None, false);
@@ -105,6 +131,13 @@ pub fn split_args(text: &str) -> Vec<String> {
     out
 }
 
+/// monado-service's file of sizes.
+#[cfg(windows)]
+pub fn sizes_file() -> PathBuf {
+    crate::win::local_app_data().join("monado").join("app_render_sizes.json")
+}
+
+#[cfg(unix)]
 /// monado-service's file of sizes.
 pub fn sizes_file() -> PathBuf {
     let home = || PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config");
@@ -226,6 +259,8 @@ impl Dialog {
                 let top = ui.cursor().top();
                 ui.label(egui::RichText::new("App Settings").font(theme::bold(17.0)).color(theme::GRAPHITE));
                 theme::note(ui, "Give an app its own render size on Monado, instead of the Render size slider's, and the arguments Launch app starts it with.");
+                #[cfg(windows)]
+                theme::note(ui, "On Windows the driver doesn't use the sizes yet: they're saved, and every app gets the slider's.");
                 ui.add_space(4.0);
                 if self.drop_area(ui, over, picking) {
                     action = Action::Browse;
@@ -394,6 +429,7 @@ fn trash_button(ui: &mut egui::Ui) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn folder(name: &str) -> PathBuf {
@@ -403,12 +439,20 @@ mod tests {
         d
     }
 
+    #[cfg(windows)]
+    fn program(p: &Path) -> PathBuf {
+        fs::write(p, "").unwrap();
+        p.to_path_buf()
+    }
+
+    #[cfg(unix)]
     fn program(p: &Path) -> PathBuf {
         fs::write(p, "#!/bin/sh\n").unwrap();
         fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
         p.to_path_buf()
     }
 
+    #[cfg(unix)]
     #[test]
     fn arguments_as_a_shell_splits_them() {
         let s = |t: &str| split_args(t);
@@ -420,6 +464,34 @@ mod tests {
         assert!(s("   ").is_empty());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_programs_are_added_and_once() {
+        let d = folder("add");
+        let game = program(&d.join("My Game.exe"));
+        let mut t = Dialog::new(&[]);
+        t.add(&[game.clone()], 70);
+        assert_eq!(t.apps, [AppSettings { path: game.display().to_string(), args: String::new(), percent: 70 }]);
+        assert!(t.apps[0].name() == "My Game" && !t.apps[0].windows(), "its arguments can be set");
+        // Again, and written differently: not twice.
+        for p in [game.clone(), PathBuf::from(game.display().to_string().to_uppercase()), d.join(".").join("My Game.exe")] {
+            t.add(&[p], 100);
+            assert!(t.apps.len() == 1 && t.note.take().unwrap().0.contains("already"));
+        }
+        t.add(&[program(&d.join("start.BAT"))], 100);
+        assert_eq!(t.apps.len(), 2);
+        for n in ["readme.txt", "game.lnk", "no extension", "lib.dll"] {
+            program(&d.join(n));
+        }
+        for n in ["readme.txt", "game.lnk", "no extension", "lib.dll", ".", "gone.exe"] {
+            t.add(&[d.join(n)], 100);
+            assert!(t.note.take().unwrap().1, "{n}");
+        }
+        assert_eq!(t.apps.len(), 2);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
     #[test]
     fn only_apps_are_added_and_once() {
         let d = folder("add");
