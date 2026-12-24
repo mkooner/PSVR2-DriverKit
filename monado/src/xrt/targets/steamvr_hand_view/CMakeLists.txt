@@ -15,7 +15,7 @@ target_link_libraries(
 	)
 if(WIN32)
 	target_sources(psvr2-hand-view PRIVATE hv_processes_windows.hpp)
-	target_link_libraries(psvr2-hand-view PRIVATE xrt-interfaces winmm)
+	target_link_libraries(psvr2-hand-view PRIVATE xrt-interfaces aux-includes winmm)
 else()
 	target_link_libraries(psvr2-hand-view PRIVATE rt) # shm_open
 endif()
@@ -54,6 +54,14 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		target_sources(
 			psvr2-eye-calibration PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c
 			)
+	endif()
+endif()
+
+if(WIN32)
+	# launch-steamvr.ps1 and the DriverKit app look for them in bin, as in the build folder.
+	install(TARGETS psvr2-hand-view RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+	if(TARGET psvr2-eye-calibration)
+		install(TARGETS psvr2-eye-calibration RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 	endif()
 endif()
 
