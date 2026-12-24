@@ -21,6 +21,7 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Pipes::*;
+use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -262,6 +263,21 @@ unsafe extern "system" fn proc(window: HWND, message: u32, w: WPARAM, l: LPARAM)
             DestroyWindow(window);
         },
         WM_DESTROY => unsafe { PostQuitMessage(0) },
+        // The user logs off or turns the PC off: the headset and the controllers are turned off first, and Windows waits.
+        WM_QUERYENDSESSION => {
+            if super::launcher::service_runs() {
+                // SAFETY: our own window, a valid text.
+                unsafe { ShutdownBlockReasonCreate(window, wide("Turning the headset and the controllers off").as_ptr()) };
+            }
+            return 1;
+        }
+        WM_ENDSESSION => {
+            if w != 0 {
+                super::launcher::end_with_windows();
+            }
+            // SAFETY: our own window.
+            unsafe { ShutdownBlockReasonDestroy(window) };
+        }
         _ => {
             with(&|t| {
                 if message == t.taskbar_created {
@@ -371,8 +387,18 @@ pub fn start() -> Background {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// What Windows sends at the end of a session.
+    pub fn end_the_session(b: &Background) {
+        let w = b.tray.as_ref().unwrap().0 as HWND;
+        // SAFETY: no pointers.
+        unsafe {
+            assert_eq!(SendMessageW(w, WM_QUERYENDSESSION, 0, 0), 1);
+            SendMessageW(w, WM_ENDSESSION, 1, 0);
+        }
+    }
 
     #[test]
     fn one_at_a_time() {

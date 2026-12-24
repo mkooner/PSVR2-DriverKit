@@ -48,7 +48,7 @@ impl Launcher {
     fn work(&mut self, what: &'static str, f: impl FnOnce(&Task) -> Result<String, String> + Send + 'static) {
         let _ = save_config(&self.cfg);
         self.message = format!("{what}...");
-        self.win.task.start(what, move |t| match package::in_use() {
+        self.win.task.start(what, true, move |t| match package::in_use() {
             Some(why) => Err(why.into()),
             None => f(t),
         });
@@ -57,7 +57,7 @@ impl Launcher {
     /// A package the user picked (a zip).
     pub fn install_package(&mut self, zip: &Path) {
         let (zip, to) = (zip.to_path_buf(), PathBuf::from(self.cfg.install_dir.trim()));
-        self.work("Installing the driver", move |t| package::install_zip(&zip, &to, t));
+        self.work("Installing the driver", move |t| package::install_zip(&zip, &to, None, t));
     }
 
     fn driver_section(&mut self, ui: &mut egui::Ui, used: Option<&'static str>) {
@@ -139,6 +139,7 @@ impl Launcher {
                         if ui.button("Yes, uninstall").clicked() {
                             self.win.uninstall_asked = false;
                             let dir = to.clone();
+                            self.win.removed = Some(to.clone());
                             self.work("Uninstalling", move |t| package::uninstall(&dir, t));
                         }
                         if ui.button("No").clicked() {
@@ -227,7 +228,7 @@ impl Launcher {
                 ui.label(if missing { strong("Mercury's models aren't there yet", theme::SLATE) } else { strong("Mercury's models are there", theme::LIT) });
                 let size: u64 = package::MERCURY.iter().map(|(_, s, _)| s).sum();
                 if missing && ui.add_enabled(!busy, egui::Button::new(format!("Download ({:.0} MB)", size as f64 / 1e6))).clicked() {
-                    self.win.task.start("Getting the hand tracking models", package::get_mercury);
+                    self.win.task.start("Getting the hand tracking models", false, package::get_mercury);
                 }
             });
             ui.add_enabled(false, egui::Checkbox::new(&mut false, "Camera Recolor (experimental)"));

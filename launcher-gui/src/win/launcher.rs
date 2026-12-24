@@ -4,24 +4,69 @@
 //! at its stdin, it ends properly on a key in its console; the active OpenXR runtime is the whole PC's and only an
 //! administrator can change it, so DriverKit only shows it and gives its own apps XR_RUNTIME_JSON.
 
-use super::{active_openxr_runtime, checks, first_file, package, press_key, processes_of, quiet, service_listens, stamp, texts};
+use super::{active_openxr_runtime, checks, files, first_file, package, press_key, processes_of, quiet, service_listens, stamp, texts};
 use crate::{background, controllers_warning, copy_row, theme, Config, Launcher, Target};
 use eframe::egui;
 use std::fs;
 use std::io::Write;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
-use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE};
 
 /// How long monado-service may take to end: closing the headset, then each controller's own time.
 const ENDS_WITHIN: Duration = Duration::from_secs(30);
 /// How long it may take to listen, once started.
 const LISTENS_WITHIN: Duration = Duration::from_secs(60);
+
+/// monado-service's stdin, which ends it when it's closed: by us, or by Windows when DriverKit is gone, however that
+/// happened. So it never goes on alone with the headset in use.
+pub struct Lifeline(Arc<Mutex<Option<ChildStdin>>>);
+
+/// The service that runs, for the end of the session (end_with_windows): its lifeline, and itself to wait for.
+static RUNS: Mutex<Option<(Arc<Mutex<Option<ChildStdin>>>, OwnedHandle)>> = Mutex::new(None);
+
+impl Lifeline {
+    fn of(c: &mut Child) -> Lifeline {
+        let line = Arc::new(Mutex::new(c.stdin.take()));
+        *RUNS.lock().unwrap() = c.as_handle().try_clone_to_owned().ok().map(|p| (line.clone(), p));
+        Lifeline(line)
+    }
+
+    fn cut(&self) {
+        self.0.lock().unwrap().take();
+    }
+}
+
+impl Drop for Lifeline {
+    fn drop(&mut self) {
+        self.cut();
+    }
+}
+
+fn wait_for_end(process: &OwnedHandle, time: Duration) -> bool {
+    // SAFETY: an open handle.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), time.as_millis() as u32) == WAIT_OBJECT_0 }
+}
+
+/// Whether a service of ours runs, for Windows' question whether the session may end.
+pub fn service_runs() -> bool {
+    RUNS.lock().unwrap().as_ref().is_some_and(|(_, p)| !wait_for_end(p, Duration::ZERO))
+}
+
+/// The user logs off, or the PC is turned off: ends the service properly, and waits for it.
+pub fn end_with_windows() {
+    let runs = RUNS.lock().unwrap().take();
+    if let Some((line, process)) = runs {
+        line.lock().unwrap().take();
+        wait_for_end(&process, ENDS_WITHIN);
+    }
+}
 
 /// The Driver tab's work (installing, updating, ...): on its own thread, seen from the window. Its log is install.log beside
 /// the settings.
@@ -37,6 +82,8 @@ pub struct Work {
     pub total: usize,
     pub lines: Vec<String>,
     pub result: Option<Result<String, String>>,
+    /// It changes the driver's files: nothing is started meanwhile, and DriverKit doesn't quit.
+    files: bool,
     /// It may have changed which driver is in use, or this program: the window looks once.
     changed: bool,
     log: Option<fs::File>,
@@ -64,8 +111,13 @@ impl Task {
         (w.done, w.total) = (done, total);
     }
 
-    /// Runs @p work, unless something still does.
-    pub fn start(&self, what: &'static str, work: impl FnOnce(&Task) -> Result<String, String> + Send + 'static) {
+    /// Whether the driver's files are being changed now.
+    pub fn changes_files(&self) -> bool {
+        self.see(|w| w.running && w.files)
+    }
+
+    /// Runs @p work, unless something still does. @p files: it changes the driver's.
+    pub fn start(&self, what: &'static str, files: bool, work: impl FnOnce(&Task) -> Result<String, String> + Send + 'static) {
         {
             let mut w = self.0.lock().unwrap();
             if w.running {
@@ -73,7 +125,7 @@ impl Task {
             }
             let file = crate::config_dir().join("install.log");
             let _ = fs::create_dir_all(crate::config_dir());
-            *w = Work { running: true, what, log: fs::File::create(file).ok(), ..Default::default() };
+            *w = Work { running: true, what, files, log: fs::File::create(file).ok(), ..Default::default() };
         }
         let me = self.clone();
         thread::spawn(move || {
@@ -105,6 +157,8 @@ pub struct State {
     pub checks: Arc<Mutex<(bool, Option<Vec<checks::Check>>)>>,
     /// Uninstall was pressed: asked once more.
     pub uninstall_asked: bool,
+    /// The install folder of the last uninstall: this app goes from it when it ends.
+    pub removed: Option<PathBuf>,
     /// This program as it was at the start, to know when it was replaced.
     app_hash: Option<String>,
     looked_after: bool,
@@ -132,8 +186,14 @@ impl Launcher {
     pub fn look_after(&mut self) {
         self.app_launched();
         if !std::mem::replace(&mut self.win.looked_after, true) {
-            if let Some(dir) = package::own() {
-                package::clean(&dir);
+            // What a crash left half done, before anything of it is used.
+            for dir in package::own().into_iter().chain([PathBuf::from(self.cfg.install_dir.trim())]) {
+                if let Some(said) = files::recover(&dir) {
+                    self.message = said;
+                }
+            }
+            if let Some(said) = package::DAMAGED.lock().unwrap().take() {
+                self.message = said;
             }
             self.win.app_hash = std::env::current_exe().ok().and_then(|e| package::hash_of(&e).ok());
         }
@@ -143,12 +203,33 @@ impl Launcher {
             self.reg_cache = None;
             self.win.checks.lock().unwrap().1 = None;
             // This program has a newer one in its place: asked about, as after a compile on Linux.
-            let me = std::env::current_exe().ok().filter(|e| e.file_name().is_some_and(|n| n.eq_ignore_ascii_case(package::APP)));
+            // Only if all went well: else it's the old one still, or not to be trusted.
+            let result = self.win.task.see(|w| w.result.clone());
+            let me = std::env::current_exe().ok().filter(|e| e.file_name().is_some_and(|n| n.eq_ignore_ascii_case(package::APP)) && matches!(result, Some(Ok(_))));
             self.reload_ask = me.filter(|e| package::hash_of(e).is_ok_and(|h| Some(h) != self.win.app_hash));
-            if let Some(r) = self.win.task.see(|w| w.result.clone()) {
+            if let Some(r) = result {
                 self.message = r.unwrap_or_else(|e| e);
             }
         }
+    }
+
+    /// Quitting has to wait: the driver's files are being changed. Said in the window.
+    pub fn quit_waits(&mut self) -> bool {
+        let waits = self.win.task.changes_files();
+        if waits {
+            self.quit = false;
+            self.message = format!("{}: DriverKit can be closed when that's done.", self.win.task.see(|w| w.what));
+        }
+        waits
+    }
+
+    /// The window was asked to close, and DriverKit would end with it: not now.
+    pub fn close_waits(&mut self, ctx: &egui::Context) -> bool {
+        let waits = ctx.input(|i| i.viewport().close_requested()) && (self.quit || !self.cfg.keep_running) && self.quit_waits();
+        if waits {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        waits
     }
 
     pub fn tray_text(&self) -> &'static str {
@@ -190,6 +271,10 @@ impl Launcher {
         }
         if self.status.lock().unwrap().service {
             self.message = "Stop Monado OpenXR first: it holds the headset.".into();
+            return;
+        }
+        if self.quit_waits() {
+            self.message = "The driver is being installed: start SteamVR when that's done.".into();
             return;
         }
         let script = self.script("launch-steamvr.ps1");
@@ -252,6 +337,10 @@ impl Launcher {
         if self.service.is_some() || status.service {
             return true;
         }
+        if self.win.task.changes_files() {
+            self.message = "The driver is being installed: start Monado OpenXR when that's done.".into();
+            return false;
+        }
         let bin = self.cfg.service_program();
         if !bin.is_file() {
             self.message = format!("No monado-service in {}: install the driver first (Driver tab), or set the Driver folder in Settings.", self.cfg.monado_build);
@@ -275,18 +364,18 @@ impl Launcher {
         if let Some(dir) = bin.parent() {
             cmd.current_dir(dir);
         }
-        // A console that isn't shown, for the key that ends it.
+        // A console that isn't shown, for the key that ends a driver from before 2026-12-25, which doesn't look at stdin.
         match quiet(&mut cmd).spawn() {
             Ok(mut c) => {
-                let stdin = c.stdin.take().expect("piped stdin");
-                self.service = Some((c, stdin));
+                let line = Lifeline::of(&mut c);
+                self.service = Some((c, line));
                 self.message = format!("monado-service starting (log {})", log.display());
                 let hands = self.cfg.settings.iter().any(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == Target::Monado && s.enabled);
                 if let Some(w) = controllers_warning(status.left, status.right).filter(|_| !hands) {
                     self.message = format!("{w} {}", self.message);
                 }
                 if hands && package::mercury_missing() {
-                    self.win.task.start("Getting the hand tracking models", package::get_mercury);
+                    self.win.task.start("Getting the hand tracking models", false, package::get_mercury);
                     self.message = "Hand tracking needs two more models, which are downloaded now (Driver tab): it works from the next start of Monado OpenXR.".into();
                 }
                 true
@@ -302,7 +391,7 @@ impl Launcher {
     /// the user's choice (stuck_service). Only the one started here, or one of this same driver that a DriverKit before this
     /// one left; another's is left alone.
     pub fn stop_service(&mut self) {
-        let mut ours = self.service.take().map(|(c, _)| c);
+        let (mut ours, line) = self.service.take().map_or((None, None), |(c, l)| (Some(c), Some(l)));
         let program = self.cfg.service_program();
         let pids = ours.as_ref().map_or_else(|| processes_of(&program), |c| vec![c.id()]);
         if pids.is_empty() {
@@ -312,10 +401,8 @@ impl Launcher {
         let stuck = self.win.stuck.clone();
         stuck.lock().unwrap().clear();
         thread::spawn(move || {
-            for pid in &pids {
-                press_key(*pid);
-            }
-            let end = Instant::now() + ENDS_WITHIN;
+            drop(line);
+            let (end, mut key) = (Instant::now() + ENDS_WITHIN, false);
             loop {
                 let left = match &mut ours {
                     Some(c) => if let Ok(None) = c.try_wait() { vec![c.id()] } else { vec![] },
@@ -323,6 +410,13 @@ impl Launcher {
                 };
                 if left.is_empty() {
                     return;
+                }
+                // One that isn't ours, or an older driver's, waits for a key.
+                if !key && (ours.is_none() || end - Instant::now() < ENDS_WITHIN - Duration::from_secs(2)) {
+                    key = true;
+                    left.iter().for_each(|pid| {
+                        press_key(*pid);
+                    });
                 }
                 if Instant::now() >= end {
                     *stuck.lock().unwrap() = left;
@@ -447,13 +541,27 @@ pub fn send_render_scale(ctl: &Path, percent: u32, tries: u32) -> Result<(), Str
     Err(format!("{restart}."))
 }
 
-/// DriverKit ends: its monado-service with it, as on Linux, where that sees its stdin close.
+/// DriverKit ends: its monado-service with it (its lifeline goes with the field), and what it had to leave in the install
+/// folder because it runs from there. Not in the middle of changing files.
 impl Drop for Launcher {
     fn drop(&mut self) {
-        if let Some((c, _)) = &mut self.service {
-            if let Ok(None) = c.try_wait() {
-                press_key(c.id());
+        let end = Instant::now() + Duration::from_secs(120);
+        while self.win.task.changes_files() && Instant::now() < end {
+            thread::sleep(Duration::from_millis(100));
+        }
+        let service = self.service.take();
+        if let Some((mut c, line)) = service {
+            line.cut();
+            let t0 = Instant::now();
+            while matches!(c.try_wait(), Ok(None)) && t0.elapsed() < Duration::from_secs(2) {
+                thread::sleep(Duration::from_millis(50));
             }
+            if let Ok(None) = c.try_wait() {
+                press_key(c.id()); // an older driver's
+            }
+        }
+        for dir in self.win.removed.take().into_iter().chain(package::own()) {
+            package::clean_after_us(&dir);
         }
     }
 }
@@ -638,6 +746,62 @@ mod tests {
         assert_eq!(start_after(Path::new(r"C:\not there\x.exe")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
+    /// DriverKit gone without a word (a copy of this test that starts the service and aborts), and the end of the session:
+    /// the service ends properly each time. As a_real_service_and_app.
+    #[test]
+    #[ignore = "needs a compiled driver"]
+    fn the_service_never_stays_alone() {
+        let build = std::env::var("DRIVERKIT_TEST_BUILD").unwrap();
+        std::env::set_var("SIMULATED_ENABLE", "true");
+        let start = |d: &Path| {
+            let mut l = Launcher::new(crate::background::Wake::default());
+            (l.cfg.monado_build, l.cfg.test_kit) = (build.clone(), d.display().to_string());
+            assert!(l.start_service(), "{}", l.message);
+            let t0 = Instant::now();
+            while !service_listens() {
+                assert!(t0.elapsed() < Duration::from_secs(60));
+                thread::sleep(Duration::from_millis(100));
+            }
+            thread::sleep(Duration::from_secs(1));
+            l
+        };
+        if let Ok(d) = std::env::var("DRIVERKIT_TEST_CRASH") {
+            let l = start(Path::new(&d));
+            fs::write(Path::new(&d).join("pid"), l.service.as_ref().unwrap().0.id().to_string()).unwrap();
+            std::process::abort();
+        }
+        assert!(!crate::usb_present("054c", "0cde") && crate::win::hid::find("0E45").is_none() && crate::win::hid::find("0E46").is_none());
+        assert!(!service_listens(), "someone's service runs");
+        let program = first_file(Path::new(&build), &[r"bin\monado-service.exe"]);
+        let log = |d: &Path| String::from_utf8_lossy(&fs::read(fs::read_dir(d.join("logs")).unwrap().flatten().next().unwrap().path()).unwrap()).to_string();
+        let ended = |pid: u32, d: &Path| {
+            let t0 = Instant::now();
+            while !running(&program, &[pid]).is_empty() {
+                assert!(t0.elapsed() < Duration::from_secs(30), "{}", log(d));
+                thread::sleep(Duration::from_millis(50));
+            }
+            assert!(log(d).contains("stdin closed! exiting") && log(d).contains("Server exiting: '0'"), "{}", log(d));
+            println!("ended properly after {:.1} s", t0.elapsed().as_secs_f32());
+        };
+        let d = folder("crash");
+        let me = std::env::current_exe().unwrap();
+        let out = Command::new(me).args(["--exact", "win::launcher::tests::the_service_never_stays_alone", "--ignored"]).env("DRIVERKIT_TEST_CRASH", &d).stdin(Stdio::null()).output().unwrap();
+        assert!(!out.status.success());
+        ended(fs::read_to_string(d.join("pid")).unwrap().parse().unwrap(), &d);
+        // The end of the session, as Windows says it to the icon's window.
+        let d2 = folder("session");
+        let back = background::start();
+        let l = start(&d2);
+        let pid = l.service.as_ref().unwrap().0.id();
+        assert!(service_runs());
+        crate::win::tray::tests::end_the_session(&back);
+        assert!(!service_runs());
+        ended(pid, &d2);
+        drop(l);
+        let _ = fs::remove_dir_all(&d);
+        let _ = fs::remove_dir_all(&d2);
+    }
+
     /// The real thing, on a driver build (DRIVERKIT_TEST_BUILD) with Monado's simulated headset, and an OpenXR app
     /// (DRIVERKIT_TEST_APP, DRIVERKIT_TEST_ARGS). Not with a headset or controllers connected: it would open them.
     #[test]
@@ -682,7 +846,7 @@ mod tests {
         l.stop_service();
         until(&mut l, "service ended", &|_| running(&program, &[pid]).is_empty());
         let text = log(&l);
-        assert!(text.contains("console input! exiting") && text.contains("Server exiting: '0'"), "{text}");
+        assert!(text.contains("stdin closed! exiting") && text.contains("Server exiting: '0'"), "{text}");
         assert!(l.win.stuck.lock().unwrap().is_empty());
         // DriverKit ending ends it too.
         thread::sleep(Duration::from_millis(1100)); // another log file, and the status is looked at again
