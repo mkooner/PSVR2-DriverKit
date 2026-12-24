@@ -26,6 +26,31 @@
 #include <unistd.h>
 #endif
 
+#ifdef _WIN32
+	#include <cerrno>
+	// The Windows CRT has no POSIX setenv. ConfigDir() below points XDG_CONFIG_HOME
+	// at a fresh temp dir so ipc_app_sizes reads the test's file and never a real
+	// config; provide a file-local shim with the same signature and semantics — the
+	// pattern of psvr2_hand_tracking.c's driver shim. The write MUST go through
+	// _putenv_s: it updates BOTH the Win32 process environment block and the CRT's
+	// own environment copy that getenv reads — SetEnvironmentVariableA updates only
+	// the former and would be invisible to the CRT-based reader here (T4b
+	// CRITICAL-1, probe-verified under Wine). overwrite=0 checks getenv first
+	// (POSIX no-clobber); failure sets errno=ENOMEM and returns -1.
+	static int
+	setenv(const char *name, const char *value, int overwrite)
+	{
+		if (overwrite == 0 && getenv(name) != NULL) {
+			return 0;
+		}
+		if (_putenv_s(name, value) == 0) {
+			return 0;
+		}
+		errno = ENOMEM;
+		return -1;
+	}
+#endif
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -38,7 +63,17 @@ struct ConfigDir
 	{
 		std::string t = (fs::temp_directory_path() / "app-sizes-XXXXXX").string();
 		base = mkdtemp(t.data());
+#ifdef _WIN32
+		// Windows' fs::path is wide (value_type = wchar_t) while the CRT environment
+		// and u_file_get_config_dir's readers (u_file.c:110-113, platform-agnostic)
+		// are narrow char*. path::string() is the native narrow (ANSI) form — exactly
+		// what the CRT readers consume; the temp dir here is ASCII, so the bytes are
+		// unambiguous. The shim below copies via _putenv_s. The #else branch is the
+		// original line, byte-identical on Linux.
+		setenv("XDG_CONFIG_HOME", base.string().c_str(), 1);
+#else
 		setenv("XDG_CONFIG_HOME", base.c_str(), 1);
+#endif
 	}
 	~ConfigDir()
 	{
