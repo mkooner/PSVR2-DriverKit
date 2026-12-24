@@ -324,8 +324,8 @@ $cmakeArgs = @(
     # this flag to configure. NOTE: if OpenCV discovery FAILS, this explicit
     # =ON hard-fails the configure (OptionWithDeps.cmake:127-132: an explicitly
     # requested option whose deps are unmet is FATAL_ERROR, not a silent
-    # degrade) — install OpenCV first, or set this flag to OFF to build
-    # without hand tracking.
+    # degrade). -VcpkgRoot brings OpenCV (psvr2-windows feature, below); an
+    # exported tree or a prefix has to contain it.
     # ---------------------------------------------------------------------
     "-DXRT_BUILD_DRIVER_HANDTRACKING=ON",            # confirmed vs task-14-report.md (T14)
     "-DXRT_FEATURE_SERVICE=ON",                      # out-of-process monado-service.exe (winbuild.html)

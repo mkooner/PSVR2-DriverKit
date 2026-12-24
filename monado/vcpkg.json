@@ -66,15 +66,6 @@
                 },
                 {
                     "name": "opencv",
-                    "default-features": false,
-                    "features": [
-                        "calib3d",
-                        "fs",
-                        "intrinsics",
-                        "jpeg",
-                        "png",
-                        "thread"
-                    ],
                     "platform": "windows"
                 }
             ]
