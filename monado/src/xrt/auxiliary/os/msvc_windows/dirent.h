@@ -8,6 +8,7 @@
 
 #include "xrt/xrt_windows.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -30,6 +31,7 @@ opendir(const char *path)
 	char pattern[MAX_PATH];
 	const int n = snprintf(pattern, sizeof(pattern), "%s/*", path);
 	if (n < 0 || n >= (int)sizeof(pattern)) {
+		errno = ENAMETOOLONG;
 		return NULL;
 	}
 	DIR *d = (DIR *)calloc(1, sizeof(*d));
@@ -39,6 +41,7 @@ opendir(const char *path)
 	d->find = FindFirstFileA(pattern, &d->data);
 	if (d->find == INVALID_HANDLE_VALUE) {
 		free(d);
+		errno = ENOENT;
 		return NULL;
 	}
 	d->have = TRUE;
