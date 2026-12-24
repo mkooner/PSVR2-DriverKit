@@ -68,9 +68,11 @@ placing `.onnx` files next to the exe would not be found.
    [Khronos loader spec](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/specification/loader/runtime.adoc#runtime-manifest-file-format).)
 3. **vcpkg app-local deployment:** with `-DX_VCPKG_APPLOCAL_DEPS_INSTALL=ON` (what
    `build-driver.ps1` passes in vcpkg mode, and what upstream CI uses — supplement
-   §6.2), vcpkg's runtime DLLs are deployed next to the exes at install time — the
-   mechanism the `LoadLibrary("onnxruntime.dll")` branch is designed to ride on
-   (plan §K).
+   §6.2), vcpkg's runtime DLLs are deployed next to the exes. **Not
+   `onnxruntime.dll`:** it is loaded at run time and nothing links to it, so
+   `build-driver.ps1 -Install` copies it into `bin\`. Programs started from the build
+   tree need their own copy beside them: Windows 11 has an older `onnxruntime.dll`
+   (1.17 on the PC this was found on) in System32, which loads without an error.
 4. **`vulkan-1.dll`:** the Vulkan loader is found via the system DLL search (its own
    folder or `%PATH%`); putting a copy next to the exe works (app-dir-first again) but
    see the stale-loader caveat above. The service's Vulkan usage is
@@ -88,8 +90,8 @@ placing `.onnx` files next to the exe would not be found.
 ## Packaging checklist (future work — plan §I Phase 9/10 territory)
 
 - [ ] `cmake --install` into a clean prefix, verify the five files above land in `bin\`.
-- [ ] Copy `onnxruntime.dll` (+ `_providers_shared.dll`) from the ORT zip's `lib\` if
-      app-local deployment didn't already (vcpkg mode does; prefix mode may not).
+- [ ] Check `onnxruntime.dll` (+ `_providers_shared.dll`) is in `bin\`:
+      `build-driver.ps1 -Install` copies it, except with `-SkipOrt`.
 - [ ] Decide the `vulkan-1.dll` policy per target machine (driver-provided vs shipped).
 - [ ] Run the model deployment (`build-driver.ps1 -SkipOrt` suffices for models alone).
 - [ ] Smoke-test per plan §I Phase 3, then Phase 7's replay harnesses
