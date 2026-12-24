@@ -59,24 +59,41 @@ namespace {
 struct ConfigDir
 {
 	fs::path base;
+#ifdef _WIN32
+	std::string saved_localappdata; //!< LOCALAPPDATA before the ctor set it; empty = wasn't set
+#endif
 	ConfigDir()
 	{
 		std::string t = (fs::temp_directory_path() / "app-sizes-XXXXXX").string();
 		base = mkdtemp(t.data());
 #ifdef _WIN32
 		// Windows' fs::path is wide (value_type = wchar_t) while the CRT environment
-		// and u_file_get_config_dir's readers (u_file.c:110-113, platform-agnostic)
-		// are narrow char*. path::string() is the native narrow (ANSI) form — exactly
-		// what the CRT readers consume; the temp dir here is ASCII, so the bytes are
-		// unambiguous. The shim below copies via _putenv_s. The #else branch is the
-		// original line, byte-identical on Linux.
+		// and u_file's readers are narrow char*. path::string() is the native narrow
+		// (ANSI) form — exactly what the CRT readers consume; the temp dir here is
+		// ASCII, so the bytes are unambiguous. The shim below copies via _putenv_s.
+		// The #else branch is the original line, byte-identical on Linux.
+		// XDG_CONFIG_HOME is inert here: Windows' resolver is u_file.cpp's
+		// get_config_path() (:59-69), which reads %LOCALAPPDATA% only and never XDG
+		// (T12 §3.1-A) — so the isolation needs LOCALAPPDATA pointed at the temp dir
+		// too (kept below), the old value saved and restored by the dtor; an empty
+		// saved value means it wasn't set, and _putenv_s with "" removes it (T6
+		// probe-verified). All writes go through the setenv shim above (_putenv_s,
+		// T4b CRITICAL-1).
 		setenv("XDG_CONFIG_HOME", base.string().c_str(), 1);
+		const char *prev_localappdata = getenv("LOCALAPPDATA");
+		saved_localappdata = prev_localappdata != nullptr ? prev_localappdata : "";
+		setenv("LOCALAPPDATA", base.string().c_str(), 1);
 #else
 		setenv("XDG_CONFIG_HOME", base.c_str(), 1);
 #endif
 	}
 	~ConfigDir()
 	{
+#ifdef _WIN32
+		// Put the real LOCALAPPDATA back before the temp dir goes away (the empty
+		// "wasn't set" value removes it — _putenv_s with "").
+		setenv("LOCALAPPDATA", saved_localappdata.c_str(), 1);
+#endif
 		fs::remove_all(base);
 	}
 	fs::path
