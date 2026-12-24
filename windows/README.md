@@ -20,6 +20,7 @@ driver binding, build orchestration, runtime activation, and deployment layout
 | `winusb-binding.md` | How to get the PSVR2 headset (`054c:0cde`) onto WinUSB: Sony's package (Route A, recommended) or Zadig/draft INF (Route B) | Phase 4/5 hardware experiment, before first headset open |
 | `psvr2-winusb.inf` | **DRAFT** WinUSB INF for the 7 interfaces the driver claims | Only if Route B is chosen; read `winusb-binding.md` first |
 | `build-driver.ps1` | Windows build orchestration (VS2022 dev shell + vcpkg-or-prefix + the supplement §6.3 flags + ORT/models deployment) | Any Windows build of the driver (Phases 1–3) |
+| `app-scripts.md`, `launch-steamvr.ps1`, `launch-openxr.ps1` and the others it lists | Windows versions of the scripts the DriverKit app uses, and what each setting does on Windows; `tests/test-app-scripts.ps1` tests them | Started by the app, or from PowerShell |
 | `setup-openxr.md` | OpenXR runtime activation: `XR_RUNTIME_JSON` env var (recommended for testing) and the registry route | Phase 3/9, first client connection |
 | `openxr-runtime-activate.reg` | Registry-import snippet for the HKLM active-runtime key (**reversible**, see the file's comments) | Only after `setup-openxr.md`'s caveats |
 | `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
