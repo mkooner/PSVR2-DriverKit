@@ -394,7 +394,7 @@ TEST_CASE("input_transform")
 
 	oxr_log_slog(&log, &slog);
 	oxr_input_transform_destroy(&transforms);
-	CHECK(NULL == transforms);
+	CHECK(nullptr == transforms);
 }
 
 
@@ -627,5 +627,5 @@ TEST_CASE("input_transform_dpad")
 
 	oxr_log_slog(&log, &slog);
 	oxr_input_transform_destroy(&transforms);
-	CHECK(NULL == transforms);
+	CHECK(nullptr == transforms);
 }

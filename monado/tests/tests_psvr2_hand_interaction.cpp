@@ -32,6 +32,46 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+	#include <cerrno>
+	// The Windows CRT has no POSIX setenv/unsetenv. Rig() below configures the
+	// environment exactly as psvr2_hand_tracking.c does on Linux (built-in gesture
+	// rules via XDG_CONFIG_HOME, the CEMU pinch thresholds, clearing
+	// OVRN_GESTURE_RULES), so provide file-local shims with the same signature and
+	// semantics — the same pattern as the driver's own shim. The write MUST go
+	// through _putenv_s: it updates BOTH the Win32 process environment block and
+	// the CRT's own environment copy that getenv reads — SetEnvironmentVariableA
+	// updates only the former and would be invisible to every reader here
+	// (ovrn_gesture_rules.hpp's OVRN_GESTURE_RULES, ht_ctrl_emu's CEMU_*), which
+	// are all CRT-based (T4b CRITICAL-1, probe-verified under Wine). overwrite=0
+	// checks getenv first (the no-clobber case, POSIX-faithful). unsetenv is
+	// _putenv_s(name, ""), which deletes the variable (probe-verified under Wine:
+	// getenv returns NULL afterwards). Failures set errno=ENOMEM and return -1,
+	// mirroring the driver's shim; the call sites ignore the return codes.
+	static int
+	setenv(const char *name, const char *value, int overwrite)
+	{
+		if (overwrite == 0 && getenv(name) != NULL) {
+			return 0;
+		}
+		if (_putenv_s(name, value) == 0) {
+			return 0;
+		}
+		errno = ENOMEM;
+		return -1;
+	}
+
+	static int
+	unsetenv(const char *name)
+	{
+		if (_putenv_s(name, "") == 0) {
+			return 0;
+		}
+		errno = ENOMEM;
+		return -1;
+	}
+#endif
+
 namespace geo = xrt::tracking::hand::mercury::gesture;
 
 namespace {
