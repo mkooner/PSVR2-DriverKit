@@ -53,6 +53,22 @@
             "dependencies": [
                 "opencv"
             ]
+        },
+        "psvr2-windows": {
+            "description": "PS VR2 headset, Sense controllers and hand tracking on Windows",
+            "dependencies": [
+                {
+                    "name": "ceres",
+                    "features": [
+                        "eigensparse"
+                    ],
+                    "platform": "windows"
+                },
+                {
+                    "name": "opencv",
+                    "platform": "windows"
+                }
+            ]
         }
     },
     "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489"

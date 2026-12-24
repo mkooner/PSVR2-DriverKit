@@ -66,6 +66,21 @@ set_source_files_properties(
 if(XRT_HAVE_JPEG)
 	target_link_libraries(comp_main PRIVATE ${JPEG_LIBRARIES})
 	target_include_directories(comp_main SYSTEM PRIVATE ${JPEG_INCLUDE_DIRS})
+	if(MSVC)
+		foreach(SKY lake ridgeline clouds giant)
+			set(SKY_OBJ "${CMAKE_CURRENT_BINARY_DIR}/comp_sky_${SKY}.obj")
+			add_custom_command(
+				OUTPUT "${SKY_OBJ}"
+				COMMAND
+					${PYTHON_EXECUTABLE} "${COMP_SKY_DIR}/embed_coff_windows.py"
+					"${COMP_SKY_DIR}/${SKY}.jpg" comp_sky_${SKY} "${SKY_OBJ}"
+				DEPENDS "${COMP_SKY_DIR}/embed_coff_windows.py" "${COMP_SKY_DIR}/${SKY}.jpg"
+				VERBATIM
+				)
+			target_sources(comp_main PRIVATE "${SKY_OBJ}")
+			set_source_files_properties("${SKY_OBJ}" PROPERTIES EXTERNAL_OBJECT ON GENERATED ON)
+		endforeach()
+	endif()
 endif()
 
 if(XRT_HAVE_XCB)

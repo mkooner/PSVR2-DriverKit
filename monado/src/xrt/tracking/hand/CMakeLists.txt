@@ -6,7 +6,11 @@
 #
 add_library(hand_diag STATIC t_hand_diag.c)
 target_include_directories(hand_diag PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(hand_diag PRIVATE m pthread)
+if(MSVC)
+	target_link_libraries(hand_diag PRIVATE xrt-interfaces xrt-pthreads)
+else()
+	target_link_libraries(hand_diag PRIVATE m pthread)
+endif()
 
 add_subdirectory(mercury)
 
