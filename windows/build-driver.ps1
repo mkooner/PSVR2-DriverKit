@@ -311,8 +311,11 @@ $cmakeArgs = @(
     # scratch configure: XRT_HAVE_OPENCV -> XRT_MODULE_MERCURY_HANDTRACKING
     # -> XRT_BUILD_DRIVER_HANDTRACKING all resolved ON; CMakeLists.txt:293,374).
     # On Windows, OpenCV discovery via vcpkg (or -PrefixPath) must succeed for
-    # this flag to configure; if OpenCV is absent the chain degrades to OFF
-    # with a FATAL_ERROR only when explicitly forced — see T14 report.
+    # this flag to configure. NOTE: if OpenCV discovery FAILS, this explicit
+    # =ON hard-fails the configure (OptionWithDeps.cmake:127-132: an explicitly
+    # requested option whose deps are unmet is FATAL_ERROR, not a silent
+    # degrade) — install OpenCV first, or set this flag to OFF to build
+    # without hand tracking.
     # ---------------------------------------------------------------------
     "-DXRT_BUILD_DRIVER_HANDTRACKING=ON",            # confirmed vs task-14-report.md (T14)
     "-DXRT_FEATURE_SERVICE=ON",                      # out-of-process monado-service.exe (winbuild.html)
