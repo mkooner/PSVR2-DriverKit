@@ -425,6 +425,7 @@ struct Mercury
 	xrt_quat from_small[2] = {XRT_QUAT_IDENTITY, XRT_QUAT_IDENTITY}; //!< its axes to the first view's, per camera
 	std::mutex lock;
 	std::vector<uint8_t> left;
+	void (*make)(xrt_frame *) = nullptr; //!< frames come without their view
 	bool follows = false;
 	t_hand_follow follow[2] = {};
 	xrt_hand_joint_set found[2] = {};
@@ -439,9 +440,10 @@ std::atomic<unsigned> g_too_far{0}; //!< hands (bits) the detector puts at 2.2 t
 std::atomic<unsigned> g_beside{0}; //!< MediaPipe sees a hand 5 cm beside the one followed, where it sees none on it
 
 void
-mercury_look(Mercury *m, const xrt_frame *right)
+mercury_look(Mercury *m, xrt_frame *right)
 {
 	std::lock_guard<std::mutex> l(m->lock);
+	m->make(right);
 	const int side = (int)right->width;
 	std::vector<Spot> s[2];
 	s[0] = spots(m->left.data(), side, side);
@@ -706,6 +708,7 @@ t_hand_tracking_async_default_create(xrt_frame_context *, t_hand_tracking_sync *
 	m->async.left.push_frame = [](xrt_frame_sink *s, xrt_frame *f) {
 		Mercury *q = container_of(s, Mercury, async.left);
 		std::lock_guard<std::mutex> l(q->lock);
+		q->make(f);
 		q->left.resize((size_t)f->width * f->width);
 		for (uint32_t y = 0; y < f->width; y++) {
 			memcpy(&q->left[(size_t)y * f->width], f->data + (size_t)y * f->stride, f->width);
@@ -737,6 +740,13 @@ bool
 t_hand_tracking_sync_mercury_take_loss_stats(t_hand_tracking_sync *, int, t_hand_loss_stats *)
 {
 	return false;
+}
+
+void
+t_hand_tracking_sync_mercury_set_view_maker(t_hand_tracking_sync *sync, void (*make)(xrt_frame *))
+{
+	Mercury *m = container_of(sync, Mercury, sync);
+	m->make = make;
 }
 
 void

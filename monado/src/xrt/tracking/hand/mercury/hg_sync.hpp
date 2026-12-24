@@ -213,7 +213,24 @@ struct ht_view
 	t_camera_model_params hgdist;
 
 
+	/*!
+	 * The view's picture. Read it with picture(): the frame may have come without it (set_view_maker).
+	 */
 	cv::Mat run_model_on_this;
+	struct xrt_frame *frame = nullptr; //!< this frame's, while it's processed
+	void (*make)(struct xrt_frame *) = nullptr;
+	std::unique_ptr<std::once_flag> made;
+
+	//! From any thread: the jobs of both hands can want it at once.
+	cv::Mat &
+	picture()
+	{
+		if (make != nullptr) {
+			std::call_once(*made, [this] { make(frame); });
+		}
+		return run_model_on_this;
+	}
+
 	cv::Mat debug_out_to_this;
 
 	struct hand_region_of_interest regions_of_interest_this_frame[2]; // left, right
