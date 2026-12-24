@@ -11,15 +11,23 @@ criterion of the plan.
 | D3 first part, camera pictures | about 4 min | yes |
 | D4 hand tracking | about 3 min | yes |
 | D2 controllers | about 8 min | yes |
-| D3 second part, long run | 31 min | first few minutes; see below |
-| **Together** | **about 55 min** | **about 25 min** |
+| D3 second part, long run | 32 min | yes, wearing the headset |
+| **Together** | **about 55 min** | |
 
 These are estimates: none of it has run with the real devices yet. The order differs from the numbers so that you
 switch the controllers on only once, and the 30 minutes come last.
 
 ## Before you start
 
-1. The driver is built: `build-driver.ps1 -Install`.
+1. The driver is built and installed in `build_tools\out\win-main-install`, the folder the script uses. `<root>` is the
+   folder that has `build_tools` in it:
+
+   ```powershell
+   .\build-driver.ps1 -VcpkgRoot C:\vcpkg -BuildDir <root>\build_tools\out\win-main -InstallDir <root>\build_tools\out\win-main-install -OrtCacheDir <root>\build_tools\out\ort-win -Install
+   ```
+
+   For a build somewhere else, add `-BinDir <its install folder>\bin` to every command below. The script refuses a build
+   that is older than the session's own driver changes.
 2. SteamVR and the PlayStation VR2 app are closed, also in the tray: only one program can use the headset. If Steam starts
    SteamVR when the headset comes on, close Steam too.
 3. Both controllers are paired and charged ([controller-pairing.md](controller-pairing.md)).
@@ -56,15 +64,18 @@ step (D7). A window may open on the monitor in D2.
 | **D3, first part** | Controllers off. Look around, twice for about 15 s. After each a picture opens on the screen: say whether it shows your room. The second has four views, the top cameras above. |
 | **D4** | Controllers off. When told, hold both hands up for a minute: open, fist, pinch. |
 | **D2** | Controllers on, one in each hand. Move them for 100 s; squeeze the left grip, then the right (they should buzz); switch the right one off and on when told, then the left; move both once more. Then say whether you felt the buzzing. |
-| **D3, second part** | Wear the headset and move for a few minutes. The headset sends pictures only while it thinks it is worn. So for the full 30 minutes either keep it on, or put it down with the small sensor between the lenses covered by a soft cloth (whether that is enough is not tried yet; the script reports for how many minutes data came). Keep the lenses out of the sun. |
+| **D3, second part** | Keep the headset on for the whole 30 minutes and move around now and then. Taken off, it stops sending pictures and poses, and the result is SHORT with the minutes that count. |
+
+If D1 fails, the script stops there and says what to do: the other steps build on it.
 
 One step on its own: `-Stage d1`, `d2`, `d3a`, `d3b`, `d4`.
 
 ## Stopping
 
 - **At a question:** type `q`.
-- **In the middle:** press **Ctrl+C** once and wait about 10 seconds. The script tells the driver to stop, and the driver
-  switches the cameras off and lets go of the headset.
+- **In the middle:** press **Ctrl+C** once and wait about 10 seconds. The script tells the driver to stop, the driver
+  switches the cameras off and lets go of the headset, and the script says whether that went cleanly. In the short check
+  with the controllers it can take up to 90 seconds: it finishes the measurement first.
 - **Don't close the window with the X, and don't end `monado-service.exe` in Task Manager.** If the window did get closed:
   `powershell -NoProfile -ExecutionPolicy Bypass -File .\hardware-session.ps1 -StopService`
 - **If the script says the service did not end cleanly,** or the headset sends nothing in the next step: switch the headset
@@ -73,8 +84,8 @@ One step on its own: `-Stage d1`, `d2`, `d3a`, `d3b`, `d4`.
 
 ## Reading the result
 
-`PASS` and `FAIL` as they say. `LOOK`: the plan gives no number, or something is worth a look. `SHORT`: it ran for less
-than the plan's 30 minutes. `INFO`: a measurement. Where the plan gives no number, the line says what the script took.
+`PASS` only when the evidence is there; `FAIL` when it shows a fault or is missing. `LOOK`: something came, but too little
+or unclear, or the plan gives no number. `SHORT`: less than 30 minutes with data throughout. `INFO`: a measurement. Where the plan gives no number, the line says what the script took.
 
 Everything is in `build_tools\out\hardware-session-<date>`: a folder for each step with the log, the recordings and the
 settings used, and the results as CSV. The recordings show your room and your hands. They stay on this PC; delete the
@@ -83,7 +94,11 @@ folder when it's no longer needed (several GB). `-Analyze <step folder>` judges 
 What it can't show:
 
 - **D1:** the format of the recording is checked against the driver's source, not against a file from Linux.
-- **D3:** the relocalizer and gaze streams send nothing unless asked to. It shows that they are open and stay open.
+- **D3:** the relocalizer and gaze streams send nothing unless asked to. It shows that they are open and stay open, so
+  that line is always `LOOK`.
+- **D3, the 30 minutes:** the driver's own watchdog only looks at the first seconds, so "no reset" proves little. The script
+  therefore allows no pause over 2 seconds in motion samples, head poses or pictures (2 seconds is when the driver itself
+  calls the headset silent). Pictures are counted in blocks of about 20 seconds, so a pause there is an estimate.
 - **D4:** the replay comparison of Phase 7 needs no headset and is not part of this.
 
 ## What is written to the devices
