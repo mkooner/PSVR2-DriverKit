@@ -752,6 +752,40 @@ mod tests {
         assert_eq!(fs::read_dir(&models).unwrap().count(), 1);
     }
 
+    /// The real thing: package.ps1's zip (DRIVERKIT_TEST_PACKAGES: its folder) over http into a new folder, damaged, repaired
+    /// and removed.
+    #[test]
+    #[ignore = "needs a package"]
+    fn a_real_package() {
+        let from = PathBuf::from(std::env::var("DRIVERKIT_TEST_PACKAGES").unwrap());
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("real");
+        let (to, task) = (h.1.join("Programs/PSVR2-DriverKit"), Task::default());
+        std::env::set_var("DRIVERKIT_UPDATES", format!("http://127.0.0.1:{}", serve(from)));
+        let r = latest().unwrap();
+        let t0 = std::time::Instant::now();
+        println!("{} in {:.1} s", update(&r, &to, &task).unwrap(), t0.elapsed().as_secs_f32());
+        let p = Package::read(&to).unwrap();
+        assert!(p.problems(&to, &|_, _| {}).is_empty() && p.version == r.version);
+        assert!(matches!(check_build(&to), CheckResult::UpToDate(_)));
+        println!("{} files; models: {:?}", p.files.len(), fs::read_dir(models_folder()).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
+        assert!(mercury_missing());
+        for c in super::super::checks::all(&to) {
+            println!("{}: {:?} {}", c.name, c.ok, c.says);
+        }
+        // The installed app starts by itself, without a Visual C++ runtime of its own, and knows the driver beside it.
+        let out = Command::new(to.join(APP)).arg("--status").output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(said.contains(&format!("XR_RUNTIME_JSON={}", to.join("openxr_monado.json").display())), "{said}");
+        fs::write(to.join("bin/ceres.dll"), "x").unwrap();
+        fs::remove_file(to.join("bin/onnxruntime.dll")).unwrap();
+        assert_eq!(p.problems(&to, &|_, _| {}).len(), 2);
+        update(&r, &to, &task).unwrap();
+        assert!(p.problems(&to, &|_, _| {}).is_empty());
+        println!("{}", uninstall(&to, &task).unwrap());
+        assert!(!to.exists() && !models_folder().exists());
+    }
+
     fn serve(dir: PathBuf) -> u16 {
         use std::io::{BufRead, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

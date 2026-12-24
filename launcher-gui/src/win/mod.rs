@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Console::*;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
-use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -210,8 +210,12 @@ fn ctrl_break(pid: u32) -> u32 {
     unsafe { if GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, pid) != 0 { 0 } else { GetLastError().max(1) } }
 }
 
-/// Asks program @p pid to end, as SIGTERM does: closes its windows, or Ctrl+Break in the console of one that has none (only
-/// for a program started in a group of its own).
+/// How long a program may take to end after its window was closed.
+const CLOSES_WITHIN: u32 = 5000;
+
+/// Asks program @p pid to end, as SIGTERM does: closes its windows; if it has none, or goes on without them (hello_xr does),
+/// Ctrl+Break in its console. (That only for a program started in a group of its own.) Waits in between: not for the
+/// window's thread.
 pub fn ask_to_end(pid: u32) {
     struct Search {
         pid: u32,
@@ -230,10 +234,17 @@ pub fn ask_to_end(pid: u32) {
         1
     }
     let mut s = Search { pid, closed: false };
-    // SAFETY: @p s outlives the call.
-    unsafe { EnumWindows(Some(each), &mut s as *mut Search as LPARAM) };
-    if !s.closed {
-        run_helper(BREAK, pid);
+    // SAFETY: @p s outlives the call. While the handle is open, no other program gets this number.
+    unsafe {
+        let program = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if program.is_null() {
+            return;
+        }
+        EnumWindows(Some(each), &mut s as *mut Search as LPARAM);
+        if WaitForSingleObject(program, if s.closed { CLOSES_WITHIN } else { 0 }) != WAIT_OBJECT_0 {
+            run_helper(BREAK, pid);
+        }
+        CloseHandle(program);
     }
 }
 
