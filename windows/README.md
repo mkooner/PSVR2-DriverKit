@@ -4,7 +4,9 @@
 installed, or referenced by any CMake target on any platform — the Linux build and the
 Windows build are untouched until a human runs these scripts/docs on purpose.**
 (Plan §H: new top-level `windows/` tooling is referenced by no CMake target on any
-platform; verified by grepping every `CMakeLists.txt` for `windows/` — no matches.)
+platform; the only `windows/` hits in CMakeLists.txt files are comment-only doc
+pointers to `windows/deploy-layout.md`, added by the steamvr_psvr2 win64 branch —
+no build logic reads this directory.)
 
 It exists because `build-driver.sh` / `install-deps.sh` / `udev/` are Linux-bound
 (bash + package managers + udev), and the Windows side needs its own provisioning:
@@ -37,5 +39,7 @@ driver binding, build orchestration, runtime activation, and deployment layout
 ## Linux-neutrality proof
 
 This directory contains no binaries, no CMake, and nothing any build system reads.
-`grep -rn "windows/" --include=CMakeLists.txt` over the repository returns no
-matches before or after these files exist (recorded in `task-9-report.md`).
+`grep -rn "windows/" --include=CMakeLists.txt` over the repository matches only
+comment-only doc pointers (to `windows/deploy-layout.md`) added by the steamvr_psvr2
+win64 branch — no CMake target, include, or import reads anything under `windows/`
+(the original "no matches" claim in `task-9-report.md` predates those comments).
