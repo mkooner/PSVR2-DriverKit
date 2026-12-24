@@ -838,6 +838,15 @@ struct Session
 			const char *prev_localappdata = getenv("LOCALAPPDATA");
 			g_saved_localappdata = prev_localappdata != nullptr ? prev_localappdata : "";
 			setenv("LOCALAPPDATA", g_dir.c_str(), 1);
+			// 1 ms sleeps, as monado-service has them (ipc_server_process.c): at the default 15.6 ms
+			// the pictures come at 21 a second instead of 60.
+			timeBeginPeriod(1);
+			PROCESS_POWER_THROTTLING_STATE throttling = {
+			    .Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+			    .ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+			    .StateMask = 0,
+			};
+			(void)SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
 #endif
 			setenv("PSVR2_HT_LOG", "warn", 0);
 			unsetenv("PSVR2_UMETRACK");
