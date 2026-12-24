@@ -16,6 +16,7 @@
  */
 #include "ec_fit.hpp"
 #include "hv_gpu.hpp"
+#include "os/os_rename.h"
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #include <openxr/openxr.h>
@@ -28,6 +29,9 @@
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <timeapi.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -49,7 +53,10 @@ using Clock = std::chrono::steady_clock;
 std::atomic<bool> g_stop{false};
 
 //! A line for DriverKit.
-__attribute__((format(printf, 1, 2))) void
+#ifndef _MSC_VER
+__attribute__((format(printf, 1, 2)))
+#endif
+void
 say(const char *format, ...)
 {
 	va_list a;
@@ -78,7 +85,11 @@ class File
 public:
 	File()
 	{
+#ifdef _WIN32
+		const char *x = std::getenv("LOCALAPPDATA"), *h = nullptr; // where the driver reads it there
+#else
 		const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
+#endif
 		const std::string config = x != nullptr && *x != 0 ? x : std::string(h != nullptr ? h : ".") + "/.config";
 		m_dir = config + "/monado";
 		m_path = m_dir + "/" PSVR2_EYE_CALIB_FILE;
@@ -86,7 +97,7 @@ public:
 		mkdir(config.c_str(), 0755);
 		mkdir(m_dir.c_str(), 0755);
 		if (access(m_before.c_str(), F_OK) == 0) {
-			std::rename(m_before.c_str(), m_path.c_str()); // left by one that was killed
+			(void)XRT_RENAME(m_before.c_str(), m_path.c_str()); // left by one that was killed
 		}
 		if (FILE *f = std::fopen(m_path.c_str(), "r")) {
 			m_had = psvr2_eye_calib_read(f, &before);
@@ -101,7 +112,7 @@ public:
 	bool
 	putAside()
 	{
-		m_aside = std::rename(m_path.c_str(), m_before.c_str()) == 0;
+		m_aside = XRT_RENAME(m_path.c_str(), m_before.c_str()) == 0;
 		return m_aside;
 	}
 	bool
@@ -111,7 +122,7 @@ public:
 		FILE *f = std::fopen(fresh.c_str(), "w");
 		bool done = f != nullptr && psvr2_eye_calib_write(f, &c);
 		done = f != nullptr && std::fclose(f) == 0 && done;
-		if (!done || std::rename(fresh.c_str(), m_path.c_str()) != 0) {
+		if (!done || XRT_RENAME(fresh.c_str(), m_path.c_str()) != 0) {
 			say("Couldn't write %s", m_path.c_str());
 			std::remove(fresh.c_str());
 			return false;
@@ -132,7 +143,7 @@ private:
 	restore()
 	{
 		if (m_aside) {
-			std::rename(m_before.c_str(), m_path.c_str());
+			(void)XRT_RENAME(m_before.c_str(), m_path.c_str());
 		}
 	}
 	std::string m_dir, m_path, m_before;
@@ -150,9 +161,16 @@ runtime(const std::string &manifest)
 		say("No OpenXR runtime in %s", manifest.c_str());
 		return nullptr;
 	}
+#ifdef _WIN32
+	if (lib[0] != '/' && lib[0] != '\\' && lib.find(':') == std::string::npos &&
+	    lib.find_first_of("/\\") != std::string::npos) {
+		lib = manifest.substr(0, manifest.find_last_of("/\\") + 1) + lib;
+	}
+#else
 	if (lib[0] != '/' && lib.find('/') != std::string::npos) {
 		lib = manifest.substr(0, manifest.find_last_of('/') + 1) + lib;
 	}
+#endif
 	void *so = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
 	auto negotiate =
 	    so != nullptr ? (PFN_xrNegotiateLoaderRuntimeInterface)dlsym(so, "xrNegotiateLoaderRuntimeInterface") : nullptr;
@@ -813,7 +831,12 @@ main(int argc, char **argv)
 		std::fprintf(stderr, "psvr2-eye-calibration --runtime <OpenXR runtime manifest>\n");
 		return 1;
 	}
+#ifdef _WIN32
+	timeBeginPeriod(1); // sleeps of a few ms (until the process ends)
+	for (int s : {SIGINT, SIGTERM, SIGBREAK}) {
+#else
 	for (int s : {SIGINT, SIGTERM, SIGHUP}) {
+#endif
 		signal(s, [](int) { g_stop = true; });
 	}
 	const PFN_xrGetInstanceProcAddr get = runtime(argv[2]);

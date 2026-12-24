@@ -13,10 +13,12 @@
 #include <cstdint>
 #include <string>
 
+#ifndef _WIN32
 #include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
+#endif
 
 namespace hv {
 
@@ -41,6 +43,11 @@ public:
 private:
 	int64_t m_since = -1;
 };
+
+#ifdef _WIN32
+} // namespace hv
+#include "hv_processes_windows.hpp"
+#else
 
 //! Whether a process by this name runs (as pgrep -x). @p proc for the tests.
 inline bool
@@ -74,3 +81,4 @@ processRuns(const char *name, const char *proc = "/proc")
 }
 
 } // namespace hv
+#endif // _WIN32
