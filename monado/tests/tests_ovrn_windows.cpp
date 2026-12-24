@@ -234,10 +234,13 @@ TEST_CASE("settings: direct mode stays off and says so, SteamVR's unpublished pa
 	std::string source;
 	unsetenv("OVRN_DIRECT_MODE");
 	CHECK_FALSE(direct_mode_wanted(&source));
-	CHECK(source == "not in the Windows driver yet");
+	CHECK(source == "DriverKit's setting");
 	setenv("OVRN_DIRECT_MODE", "1", 1);
 	CHECK_FALSE(direct_mode_wanted(&source));
-	CHECK(source.find("asked for") == 0);
+	CHECK(source == "it's on, but not available on Windows yet");
+	setenv("OVRN_DIRECT_MODE", "0", 1);
+	CHECK_FALSE(direct_mode_wanted(&source));
+	CHECK(source == "OVRN_DIRECT_MODE");
 	unsetenv("OVRN_DIRECT_MODE");
 
 	unsetenv("OVRN_STEAMVR_INTERNAL");

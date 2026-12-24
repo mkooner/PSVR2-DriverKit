@@ -57,7 +57,7 @@ bluetooth_disconnect(const std::string &address, std::string *why)
 	}
 #ifndef XRT_HAVE_DBUS
 #ifdef _WIN32
-	*why = "not on Windows yet, it stays connected";
+	*why = "not available on Windows yet, it stays connected";
 #else
 	*why = "built without D-Bus support";
 #endif
@@ -207,7 +207,7 @@ bluetooth_disconnect_and_wait(const std::string &address, std::string *why)
 	}
 #ifndef XRT_HAVE_DBUS
 #ifdef _WIN32
-	*why = "not on Windows yet, it stays connected";
+	*why = "not available on Windows yet, it stays connected";
 #else
 	*why = "built without D-Bus support";
 #endif

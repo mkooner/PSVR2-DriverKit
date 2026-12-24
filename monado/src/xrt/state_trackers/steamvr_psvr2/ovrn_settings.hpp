@@ -227,8 +227,9 @@ direct_mode_wanted(std::string *out_source)
 #ifdef _WIN32
 	// ovrn_direct_mode_windows.hpp
 	const char *asked = getenv("OVRN_DIRECT_MODE");
-	const bool on = asked != nullptr && asked[0] != '\0' ? strcmp(asked, "1") == 0 : driverkit_setting("DIRECT_MODE") == "1";
-	*out_source = on ? "asked for, but the Windows driver doesn't have it yet" : "not in the Windows driver yet";
+	const bool by_env = asked != nullptr && asked[0] != '\0';
+	const bool on = by_env ? strcmp(asked, "1") == 0 : driverkit_setting("DIRECT_MODE") == "1";
+	*out_source = on ? "it's on, but not available on Windows yet" : by_env ? "OVRN_DIRECT_MODE" : "DriverKit's setting";
 	return false;
 #else
 	const char *env = getenv("OVRN_DIRECT_MODE");

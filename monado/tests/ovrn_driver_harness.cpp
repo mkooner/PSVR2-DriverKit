@@ -1459,13 +1459,11 @@ main(int argc, char **argv)
 		{
 			const char *off = getenv("DISABLE_STEAMVR_LINUX_FIXES");
 			std::lock_guard<std::mutex> l(g_mutex);
-#ifdef _WIN32
-			// Neither is there on Windows: nothing in the environment, nothing in the user's SteamVR settings.
-			check(off == nullptr, "nothing of SteamVRLinuxFixes in the environment");
-			if (asyncAsked && false) { // SteamVR's setting for Linux isn't written, asked for or not
-#else
 			check(off != nullptr && strcmp(off, "1") == 0,
 			      "the SteamVRLinuxFixes layer is switched off for the compositor (environment it inherits)");
+#ifdef _WIN32
+			if (asyncAsked && false) { // SteamVR's setting for Linux isn't written, asked for or not
+#else
 			if (asyncAsked) {
 #endif
 				check(g_bools.count("steamvr/enableLinuxVulkanAsync") && g_bools["steamvr/enableLinuxVulkanAsync"],
