@@ -520,7 +520,7 @@ function Add-Judged([string] $Step, [string] $Criterion, [string] $Source, [stri
 }
 
 # ---- what is connected and running (opens no device) ----
-function Get-HeadsetInterfaces { return @([HwNative]::Present('USB') | Where-Object { $_ -match "$headsetId&MI_([0-9A-F]{2})" } | ForEach-Object { [regex]::Match($_, 'MI_([0-9A-F]{2})').Groups[1].Value } | Sort-Object -Unique) }
+function Get-HeadsetInterfaces { return @([HwNative]::Present('USB') | Where-Object { $_ -match "$headsetId&MI_([0-9A-F]{2})" } | ForEach-Object { [regex]::Match($_, '(?i)MI_([0-9A-F]{2})').Groups[1].Value.ToUpperInvariant() } | Sort-Object -Unique) }
 function Test-Headset { return @([HwNative]::Present('USB') | Where-Object { $_ -match $headsetId }).Count -gt 0 }
 function Test-Sense([string] $Side) { return @([HwNative]::Present('HID') | Where-Object { $_ -match "(PID&|PID_)$($sensePid[$Side])" }).Count -gt 0 }
 function Get-Blockers { return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(vrserver|vrmonitor|vrcompositor|vrdashboard|vrstartup|vrwebhelper|vrprismhost|steamtours|steamvr_room_setup|PlayStationVR2App|psvr2_overlay|psvr2_dialog|PlayAreaSetup.*)$' } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) }
