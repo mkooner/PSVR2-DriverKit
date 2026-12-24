@@ -57,7 +57,7 @@ setting is on.
 | **Driver direct mode** (`ovrn_direct_mode.hpp`; off by default on Linux too) | SteamVR's compositor always shows the picture. No Monado compositor in SteamVR, so no recolored cameras in mixed reality games and no passthrough behind OpenXR games | An implementation of the same OpenVR interface with D3D11 shared textures, plus a way for Monado's compositor to own the headset's display, which is an open problem on Windows |
 | **Theater gamepad** (`ovrn_gamepad.hpp`; off by default) | The Sense controllers don't act as an Xbox gamepad for flat games on the theater screen | Windows can't make a virtual gamepad without another driver installed (ViGEmBus is the usual one, no longer developed). It also needs another way to know that a flat game is showing: on Linux the theater feed tells |
 | **Disconnecting the controllers when SteamVR closes** (`ovrn_bluetooth.cpp`; no setting, always on) | The Sense controllers stay connected; one line for each at the end | A small Windows implementation with the Bluetooth API. Also missing in `monado-service.exe`, which shares the file |
-| **SteamVR's unpublished interfaces and camera clock** (`ovrn_steamvr_internal.hpp`) | See below. Its line is always there, as it's off unless asked for | A check in SteamVR with the headset |
+| **SteamVR's unpublished interfaces and camera clock** (`ovrn_steamvr_internal.hpp`) | Used, after a check in each session: see below | The camera clock compared in the headset |
 
 ## Looks like Linux only, not decided
 
@@ -73,30 +73,25 @@ Found during the port. None of it was left out without a decision; this is what 
 ## SteamVR's unpublished interfaces
 
 `IVRBlockQueue_005` and `IVRPaths_001` are how the plugin gives SteamVR the camera pictures it draws Room View from, and
-how it reads the playspace after you draw it. Their use was worked out with SteamVR on Linux, so they are off here until
-they have been checked. While they are off:
+how it reads the playspace after you draw it. Valve doesn't document them; their use was worked out with SteamVR on Linux.
+They are used on Windows too, but if a layout differed in some SteamVR, a camera picture could be written over vrserver's
+own memory. So the plugin checks them once per session, before the first use (`ovrn_steamvr_check_windows.hpp`). Each step
+only runs if the one before was right:
 
-- Room View may stay without a picture (the published camera interface is still offered, without a capture time);
-- **a playspace drawn in SteamVR isn't saved by the plugin**, so it is not put back in the next session;
-- each session starts with the plugin's default 2 x 2 m square, not with a room drawn earlier for another headset driver
-  (as on Linux until the room is recognised, which needs a saved playspace).
+1. **Look, call nothing.** The object SteamVR gives, its function table and the functions we use must lie in one loaded
+   module, readable, and for the functions executable (`VirtualQuery`).
+2. **A queue of our own**, under a name that nobody reads. The same path name must give the same number twice and another
+   name another one; a value set on the queue must come back with its type and size, also when the buffer is too small for
+   it. Everything SteamVR writes to is surrounded by a pattern that must stay as it was.
+3. **Two of its blocks.** Before one byte is written, Windows is asked whether a whole picture is writable there.
 
-`STEAMVR_INTERNAL=1` in `%LOCALAPPDATA%\PSVR2-DriverKit\settings.conf`, or `OVRN_STEAMVR_INTERNAL=1`, turns them on.
-Both names are in the Windows `vrserver.exe`, and the layouts used here came from PSVR2Toolkit, a Windows program. That
-is a good sign, not a check: if a layout differed, a camera picture could be written over vrserver's own memory.
+The log says `ovrn: check of SteamVR's unpublished interfaces: all right, ...` or `NOT used:` with the reason. Not used:
 
-A way to check them before the first real use (**not written yet**), in SteamVR with the simulated headset
-(`OVRN_BACKEND=sim`), so without the user's devices. Each step only runs if the one before was right, and says so:
+- Room View may stay without a picture (the published camera interface is still offered);
+- a playspace drawn in SteamVR isn't saved by the plugin, so it is not put back in the next session.
 
-1. **Look, call nothing.** The object SteamVR gives, its function table and the functions we use must lie in readable, and
-   for the functions executable, memory of SteamVR's own modules (`VirtualQuery`).
-2. **Read only** (`IVRPaths_001`). The same name must give the same handle twice and another name another one. Then read
-   `/chaperone/standing/transform` into the middle of a block filled with a known pattern: the pattern around it must be
-   untouched, the type tag that of a 3x4 matrix, the size 48 bytes, the numbers a rotation and a finite position.
-3. **Write to nothing of SteamVR's** (`IVRBlockQueue_005`). Make a queue under a name of our own that nobody reads, take a
-   block, and before writing one byte ask Windows whether the whole picture's size is writable there. Then fill it, give it
-   back, take the queue down.
-4. Only then the camera's real queue, for one session with the user.
+`STEAMVR_INTERNAL=0` in `%LOCALAPPDATA%\PSVR2-DriverKit\settings.conf`, or `OVRN_STEAMVR_INTERNAL=0`, turns them off.
+With `OVRN_BACKEND=sim` the check runs without the headset. Passed in the real SteamVR on 2026-12-24.
 
 ## Finding the headset's display
 

@@ -13,6 +13,9 @@
 #include "ovrn_backend.hpp"
 #include "ovrn_brightness.hpp"
 #include "ovrn_settings.hpp"
+#ifdef _WIN32
+#include "ovrn_steamvr_check_windows.hpp"
+#endif
 #include "ovrn_bluetooth.hpp"
 
 // The room calibration (ovrn_room*, from the previous plugin, removed 2026-11-18): the saved room and its files stay valid.
@@ -293,9 +296,9 @@ public:
 		logLibusb();
 		ovrd_log("ovrn: SteamVR's unpublished interfaces: %s\n",
 		         steamvr_internal_wanted()
-		             ? "used (STEAMVR_INTERNAL in DriverKit's settings or OVRN_STEAMVR_INTERNAL)"
-		             : "not used, they are unchecked on Windows: Room View may stay without a picture, and a playspace "
-		               "drawn in SteamVR isn't saved (OVRN_STEAMVR_INTERNAL=1 uses them)");
+		             ? "used if this SteamVR's are as known (checked once per session, see the check's line)"
+		             : "off (STEAMVR_INTERNAL=0 in DriverKit's settings or OVRN_STEAMVR_INTERNAL=0): Room View may stay "
+		               "without a picture, and a playspace drawn in SteamVR isn't saved");
 #endif
 		/*
 		 * The room, before any device is added: playspace mode (see OvrdRoom::init), the playspace handed to SteamVR as
@@ -1535,9 +1538,9 @@ public:
 			return;
 		}
 #ifdef _WIN32
-		if (!steamvr_internal_wanted()) {
+		if (!steamvr_internal_usable()) {
 			ovrd_log("Room: %s: can't read the playspace without SteamVR's unpublished interfaces "
-			         "(OVRN_STEAMVR_INTERNAL=1 uses them): not saved, SteamVR keeps its own\n",
+			         "(off, or not as known: see the check's line): not saved, SteamVR keeps its own\n",
 			         why);
 			return;
 		}
