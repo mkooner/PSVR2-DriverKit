@@ -12,7 +12,11 @@
 
 #include "onnx_wrapper.hpp"
 
+#ifdef _WIN32
+#include "xrt/xrt_windows.h" // xrt_config_os.h (XRT_OS_WINDOWS) + Windows.h: LoadLibraryW, GetProcAddress
+#else
 #include <dlfcn.h>
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +38,7 @@ namespace xrt::auxiliary::onnx {
  *
  * Looked for: libonnxruntime.so.1 (the name every 1.x release has) the normal way (the program's RPATH, the system's
  * library folders), then in the folder the build found it in (XRT_ONNXRUNTIME_LIBDIR), then libonnxruntime.so.
+ * On Windows the same search with DLL names: onnxruntime.dll, then the build's folder (XRT_ONNXRUNTIME_LIBDIR).
  */
 namespace {
 
@@ -54,6 +59,40 @@ api_version_of(const char *version)
 	return minor;
 }
 
+#ifdef XRT_OS_WINDOWS
+// LoadLibraryW wants a wide string; the names tried are ASCII (a DLL name and a build-system path).
+static std::wstring
+ascii_to_wide(const std::string &s)
+{
+	int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+	if (n <= 0) {
+		return std::wstring();
+	}
+	std::vector<WCHAR> buf((size_t)n);
+	MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, buf.data(), n);
+	return std::wstring(buf.data());
+}
+
+// Why the load failed, for the same "why" list the Linux path builds from dlerror().
+static std::string
+load_error_string()
+{
+	DWORD err = GetLastError();
+	char *msg = nullptr;
+	if (FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+	                   nullptr, err, 0, (LPSTR)&msg, 0, nullptr) == 0 ||
+	    msg == nullptr) {
+		return "error " + std::to_string(err);
+	}
+	std::string out(msg);
+	LocalFree(msg);
+	while (!out.empty() && (out.back() == '\r' || out.back() == '\n')) {
+		out.pop_back();
+	}
+	return out;
+}
+#endif
+
 Loaded
 load_onnxruntime(enum u_logging_level log_level)
 {
@@ -62,6 +101,25 @@ load_onnxruntime(enum u_logging_level log_level)
 	void *lib = nullptr;
 	std::string from;
 
+#ifdef XRT_OS_WINDOWS
+	// Windows: the same fallback structure as Linux with DLL names — the plain name (the program's folder, PATH,
+	// where a deployed onnxruntime.dll sits), then the folder the build found it in (XRT_ONNXRUNTIME_LIBDIR).
+	// HMODULE is void*, so lib holds the module handle.
+	std::vector<std::string> names = {"onnxruntime.dll"};
+#ifdef XRT_ONNXRUNTIME_LIBDIR
+	names.push_back(std::string(XRT_ONNXRUNTIME_LIBDIR) + "/onnxruntime.dll");
+#endif
+
+	for (const std::string &name : names) {
+		const std::wstring wname = ascii_to_wide(name);
+		lib = LoadLibraryW(wname.c_str());
+		if (lib != nullptr) {
+			from = name;
+			break;
+		}
+		tried += "\n\t" + name + ": " + load_error_string();
+	}
+#else
 	std::vector<std::string> names = {"libonnxruntime.so.1"};
 #ifdef XRT_ONNXRUNTIME_LIBDIR
 	names.push_back(std::string(XRT_ONNXRUNTIME_LIBDIR) + "/libonnxruntime.so.1");
@@ -77,13 +135,19 @@ load_onnxruntime(enum u_logging_level log_level)
 		const char *why = dlerror();
 		tried += "\n\t" + name + ": " + (why != nullptr ? why : "not loadable");
 	}
+#endif
 	if (lib == nullptr) {
 		out.error = "onnxruntime couldn't be loaded, hand tracking is off:" + tried;
 		return out;
 	}
 
 	using GetApiBaseFn = const OrtApiBase *(*)();
+#ifdef XRT_OS_WINDOWS
+	// lib holds the HMODULE LoadLibraryW returned (it is declared void* so the Linux path is untouched).
+	auto get_base = reinterpret_cast<GetApiBaseFn>(GetProcAddress((HMODULE)lib, "OrtGetApiBase"));
+#else
 	auto get_base = reinterpret_cast<GetApiBaseFn>(dlsym(lib, "OrtGetApiBase"));
+#endif
 	const OrtApiBase *base = get_base != nullptr ? get_base() : nullptr;
 	if (base == nullptr) {
 		out.error = "onnxruntime at " + from + " has no OrtGetApiBase, hand tracking is off";

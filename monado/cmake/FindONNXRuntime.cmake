@@ -43,21 +43,38 @@ set(ONNXRuntime_ROOT_DIR
     "${ONNXRuntime_ROOT_DIR}"
     CACHE PATH "Root to search for ONNXRuntime")
 
-find_package(PkgConfig)
-pkg_check_modules(PC_ONNXRuntime QUIET libonnxruntime)
+if(WIN32)
+    # Windows: there is no pkg-config module for onnxruntime, and in a cross build pkg-config would leak the
+    # host's Linux installation (see build_tools/MANIFEST.md: host leakage guard). The headers (and, if present,
+    # the import library the loader's XRT_ONNXRUNTIME_LIBDIR hint uses) come from CMAKE_PREFIX_PATH -- e.g.
+    # build_tools/prefix/include/onnxruntime.
+    find_library(
+        ONNXRuntime_LIBRARY
+        NAMES onnxruntime
+        PATHS ${ONNXRuntime_ROOT_DIR}
+        PATH_SUFFIXES bin lib)
+    find_path(
+        ONNXRuntime_INCLUDE_DIR onnxruntime_cxx_api.h
+        PATHS ${ONNXRuntime_ROOT_DIR}
+        PATH_SUFFIXES onnxruntime include include/onnxruntime onnxruntime/core/session
+                      include/onnxruntime/core/session)
+else()
+    find_package(PkgConfig)
+    pkg_check_modules(PC_ONNXRuntime QUIET libonnxruntime)
 
-find_library(
-    ONNXRuntime_LIBRARY
-    NAMES onnxruntime
-    PATHS ${ONNXRuntime_ROOT_DIR}
-    PATH_SUFFIXES lib
-    HINTS ${PC_ONNXRuntime_LIBRARY_DIRS})
-find_path(
-    ONNXRuntime_INCLUDE_DIR onnxruntime_cxx_api.h
-    PATHS ${ONNXRuntime_ROOT_DIR}
-    PATH_SUFFIXES onnxruntime include include/onnxruntime onnxruntime/core/session
-                  include/onnxruntime/core/session
-    HINTS ${PC_ONNXRuntime_INCLUDE_DIRS})
+    find_library(
+        ONNXRuntime_LIBRARY
+        NAMES onnxruntime
+        PATHS ${ONNXRuntime_ROOT_DIR}
+        PATH_SUFFIXES lib
+        HINTS ${PC_ONNXRuntime_LIBRARY_DIRS})
+    find_path(
+        ONNXRuntime_INCLUDE_DIR onnxruntime_cxx_api.h
+        PATHS ${ONNXRuntime_ROOT_DIR}
+        PATH_SUFFIXES onnxruntime include include/onnxruntime onnxruntime/core/session
+                      include/onnxruntime/core/session
+        HINTS ${PC_ONNXRuntime_INCLUDE_DIRS})
+endif()
 
 include(FindPackageHandleStandardArgs)
 # Only the headers are needed to build: the library is loaded when hand tracking starts (aux_onnx's onnx_wrapper.cpp,

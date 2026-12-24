@@ -231,6 +231,41 @@ u_file_get_hand_tracking_models_dir(char *out_path, size_t out_path_size)
 
 #endif /* XRT_OS_LINUX */
 
+#ifdef XRT_OS_WINDOWS
+static bool
+is_dir(const char *path)
+{
+	// GetFileAttributes rather than stat()+S_ISDIR: S_ISDIR is not guaranteed by every Windows
+	// <sys/stat.h> (MSVC), and Windows.h (via xrt_windows.h) is already included here.
+	DWORD attr = GetFileAttributesA(path);
+	return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+int
+u_file_get_hand_tracking_models_dir(char *out_path, size_t out_path_size)
+{
+	const char *suffix = "/monado/hand-tracking-models";
+	const char *local_appdata = getenv("LOCALAPPDATA");
+	int ret = 0;
+
+	if (local_appdata != NULL) {
+		ret = snprintf(out_path, out_path_size, "%s%s", local_appdata, suffix);
+		if (ret > 0 && is_dir(out_path)) {
+			return ret;
+		}
+	}
+
+	// No system-wide fallback like Linux has (/usr/local/share, /usr/share): without %LOCALAPPDATA% (or without
+	// the folder) there is nowhere the models could be, so report "not found" the way the Linux path does (empty
+	// path, non-negative return).
+	if (out_path_size > 0) {
+		out_path[0] = '\0';
+	}
+
+	return ret;
+}
+#endif /* XRT_OS_WINDOWS */
+
 int
 u_file_get_runtime_dir(char *out_path, size_t out_path_size)
 {
