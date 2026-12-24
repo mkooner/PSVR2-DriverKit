@@ -814,6 +814,7 @@ struct psvr2_hand_tracking
 	bool ut_live;                     //!< UmeTrack runs and its hands are the ones shown
 	struct ut_result ut_result[2];
 	int64_t ut_ran_ns;                //!< the last pictures UmeTrack finished (their time)
+	int64_t ut_offered_ns;            //!< the last pictures it was handed (their time)
 	struct ut_work ut_work;
 	//! Mercury for the top pair: finds hands and reads gestures there (NULL: not running). top_sync under pose_lock.
 	struct t_hand_tracking_async *top_async;
@@ -2706,6 +2707,9 @@ ut_offer(struct psvr2_hand_tracking *h, int pair, const uint8_t *first, const ui
 	h->ut_got[pair]++;
 	os_thread_helper_signal_locked(&h->ut_thread);
 	os_thread_helper_unlock(&h->ut_thread);
+	os_mutex_lock(&h->ut_lock);
+	h->ut_offered_ns = ts;
+	os_mutex_unlock(&h->ut_lock);
 }
 
 //! Rotations between psvr2_top_turn's form (row major, OpenCV camera axes) and ours (OpenXR's).
@@ -3110,6 +3114,24 @@ four_start(struct psvr2_hand_tracking *h)
 }
 
 /*!
+ * UmeTrack gets pictures and hasn't finished one for so long: it doesn't work any more. Until then it's only late, and the hands stay
+ * its. Mercury's own 3D hand stood in after 0.25 s, up to 60 cm off, and following the hands itself took more of the processor just
+ * when there was too little (2026-12-23: with the PC's cores taken by something else UmeTrack was up to 0.8 s late).
+ */
+#define UT_STOPPED_NS (1000 * (int64_t)U_TIME_1MS_IN_NS)
+
+//! The hands are UmeTrack's at @p at_ns, also when it's late (ut_lock held).
+static bool
+ut_is_source(const struct psvr2_hand_tracking *h, int64_t at_ns)
+{
+	if (!h->ut_live || h->ut_ran_ns == 0) {
+		return false;
+	}
+	return psvr2_ht_result_fresh(at_ns, h->ut_ran_ns) ||
+	       (psvr2_ht_result_fresh(at_ns, h->ut_offered_ns) && at_ns - h->ut_ran_ns < UT_STOPPED_NS);
+}
+
+/*!
  * A hand from UmeTrack, in the room. False: UmeTrack isn't the source (off, only computing, or no pictures reach it);
  * true with out_value inactive: it is, and doesn't have this hand. @p out_lm: its 21 points (mm).
  */
@@ -3118,11 +3140,10 @@ ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_ha
 {
 	os_mutex_lock(&h->ut_lock);
 	struct ut_result r = h->ut_result[hand];
-	const int64_t ran = h->ut_ran_ns;
 	const bool confirmed = h->ut_confirmed_ns[hand] >= r.start_ns;
-	const bool live = h->ut_live;
+	const bool source = ut_is_source(h, at_ns);
 	os_mutex_unlock(&h->ut_lock);
-	if (!live || !psvr2_ht_result_fresh(at_ns, ran)) {
+	if (!source) {
 		return false;
 	}
 	if (!r.tracked || !confirmed || !psvr2_ht_result_fresh(at_ns, r.ns)) {
@@ -3325,12 +3346,11 @@ ut_plan(struct psvr2_hand_tracking *h, int pair, bool all_four, int64_t ts)
 	os_mutex_lock(&h->ut_lock);
 	const struct ut_result r[2] = {h->ut_result[0], h->ut_result[1]};
 	const int64_t ran = h->ut_ran_ns;
-	const bool live = h->ut_live;
+	const bool running = ut_is_source(h, ts);
 	struct ut_wrong wrong[UT_WRONGS];
 	memcpy(wrong, h->ut_wrong, sizeof(wrong));
 	os_mutex_unlock(&h->ut_lock);
 	struct xrt_pose head;
-	const bool running = live && ran != 0 && ts - ran < 200 * U_TIME_1MS_IN_NS;
 	if (!running || !ut_head_at(h, ts, &head)) {
 		return mercury_plan(h, pair, all_four, ts); // its own hands are the ones shown
 	}

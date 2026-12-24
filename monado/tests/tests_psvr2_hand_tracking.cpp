@@ -308,6 +308,7 @@ struct Cup
 	V pos = {0, 0, 0};
 };
 Cup g_cup;
+std::atomic<int> g_ut_stall_ms = 0; //!< UmeTrack takes so long for its next pictures
 std::atomic<bool> g_lure{false}; //!< the detector takes the cup for the left hand, before the hand itself, unless it's painted over
 
 std::atomic<bool> g_ut_there{true}, g_ut_starts{true};
@@ -596,6 +597,7 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, 
                     psvr2_ht_ut_hand_out *out)
 {
 	g_ut_views = std::max<int>(g_ut_views, n);
+	os_nanosleep(g_ut_stall_ms.exchange(0) * (int64_t)U_TIME_1MS_IN_NS);
 	for (int i = 0; i < n; i++) {
 		g_ut_angle[i] = views[i].angle;
 	}
@@ -1854,4 +1856,35 @@ TEST_CASE("hand tracking: at the pictures' edge, where MediaPipe reads nothing, 
 		CHECK(left.shown() < 0.05f);
 	}
 	CHECK(right.shown() == 1.0f);
+}
+
+TEST_CASE("hand tracking: while UmeTrack is late the detector's hand doesn't stand in for its hand")
+{
+	// 2026-12-23: with the PC's cores taken by something else a hand jumped up to 60 cm, to where Mercury's own 3D hand was.
+	Session s(true);
+	double stalled = -1;
+	int asked = 0, wrong = 0, back = 0;
+	s.run(
+	    4.0,
+	    [&](double t) {
+		    both(kLeft, kRight);
+		    if (t > 2.0 && stalled < 0) {
+			    stalled = t;
+			    g_cup.pos = {kLeft.x - 0.05f, kLeft.y - 0.05f, kLeft.z - 0.35f};
+			    g_lure = true;
+			    g_ut_stall_ms = 600;
+		    }
+	    },
+	    [&](double t, Session::Shown l, Session::Shown) {
+		    if (t > 2.0) {
+			    asked++;
+			    wrong += l.there && l.off_mm > 100.0f;
+			    back += t > 3.2 && l.there && l.off_mm < 30.0f;
+		    }
+	    });
+	g_lure = false;
+	std::printf("UmeTrack 0.6 s late: %d of %d times a hand somewhere else\n", wrong, asked);
+	CHECK(asked > 50);
+	CHECK(wrong == 0);
+	CHECK(back > 0);
 }
