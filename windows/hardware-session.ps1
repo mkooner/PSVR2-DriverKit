@@ -624,6 +624,9 @@ function Start-Driver([hashtable] $Extra) {
     if (-not (Test-Path -LiteralPath $to)) { New-Item -ItemType Directory -Force -Path $to | Out-Null; if (Test-Path -LiteralPath $from) { Copy-Item -Path (Join-Path $from '*.onnx') -Destination $to } }
     $base = @{ XRT_LOG = 'info'; PROBER_LOG = 'debug'; PSVR2_LOG = 'info' }
     foreach ($k in $Extra.Keys) { $base[$k] = $Extra[$k] }
+    # With a real headset the compositor accepts only the headset's own display, which it can't drive on Windows, and the
+    # service would end. So: everything but the picture (supplement, section 3, display-free validation routes).
+    if (-not $DryRun) { $base['XRT_COMPOSITOR_NULL'] = 'true' }
     if ($DryRun) { $base['SIMULATED_ENABLE'] = 'true'; $base['SIMULATED_LEFT'] = 'wmr'; $base['SIMULATED_RIGHT'] = 'wmr' }
     $base.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" } | Set-Content -LiteralPath (Join-Path $dir 'settings.txt') -Encoding UTF8
     $s = [HwProc]::Start((Join-Path $BinDir 'monado-service.exe'), '', $BinDir, (Join-Path $dir 'service.log'), (New-ChildEnv $base), $false)
@@ -631,6 +634,10 @@ function Start-Driver([hashtable] $Extra) {
     $limit = [HwProc]::Now + 60
     while ([HwProc]::Now -lt $limit -and -not $s.P.HasExited) { if ((Read-Log $s.Log) -match 'Result: XRT_') { break }; Start-Sleep -Milliseconds 200 }
     if ($s.P.HasExited) { throw "the service ended while starting, exit code $(Format-Rc $s.P.ExitCode); see $($s.Log)" }
+    # It goes on waiting for a key when it couldn't start its system: nothing would come from the headset any more.
+    $until = [HwProc]::Now + 5
+    while ([HwProc]::Now -lt $until -and (Read-Log $s.Log) -notmatch 'startup: headset: driver created') { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 1500
+    if ((Read-Log $s.Log) -match 'xrt_instance_create_system failed') { throw "the service could not start: $(Get-Line (Read-Log $s.Log) 'ERROR'); see $($s.Log)" }
     if (-not $DryRun -and (Read-Log $s.Log) -notmatch 'startup: headset: driver created') { throw "the service did not open the headset: $(Get-Line (Read-Log $s.Log) 'Failed to|device creation failed'); see $($s.Log)" }
     return $s
 }
