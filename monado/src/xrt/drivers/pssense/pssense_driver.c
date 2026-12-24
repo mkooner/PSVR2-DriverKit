@@ -524,6 +524,11 @@ struct pssense_device
 		{
 			uint32_t sent, failed, held, led_sample, marking, keepalive, haptics, led_changed;
 			timepoint_ns last_log_ns;
+#ifdef XRT_OS_WINDOWS
+			//! How long the writes took: hidapi waits for each, up to 1 s, with this device's lock held.
+			time_duration_ns write_sum_ns, write_max_ns;
+			uint32_t writes_over_10ms;
+#endif
 		} stats;
 
 		bool send_vibration;
@@ -1563,6 +1568,12 @@ pssense_run_thread(void *ptr)
 #ifdef XRT_OS_LINUX
 	u_linux_try_to_set_realtime_priority_on_thread(pssense->log_level, "PS Sense");
 #endif
+#ifdef XRT_OS_WINDOWS
+	// Also the most this process may have: 15 of 31 in monado-service's "high" class, 31 in the "realtime" one (run as admin).
+	if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) {
+		PSSENSE_WARN(pssense, "Could not raise priority for thread 'PS Sense': error %lu", GetLastError());
+	}
+#endif
 
 	os_thread_helper_lock(&pssense->controller_thread);
 
@@ -1590,6 +1601,9 @@ pssense_run_thread(void *ptr)
 		os_thread_helper_unlock(&pssense->controller_thread);
 
 		if ((polling_rate_pending || !pssense->has_calibration) && os_monotonic_get_ns() >= next_setup_ns) {
+#ifdef XRT_OS_WINDOWS
+			const timepoint_ns feature_start_ns = os_monotonic_get_ns();
+#endif
 			if (polling_rate_pending) {
 				if (!pssense_set_pc_polling_rate(pssense)) {
 					PSSENSE_WARN(pssense, "Setting the PC polling rate failed, the controller keeps its own");
@@ -1616,6 +1630,13 @@ pssense_run_thread(void *ptr)
 					calib_warned = true;
 				}
 			}
+#ifdef XRT_OS_WINDOWS
+			// hidapi has no time limit for these on Windows.
+			PSSENSE_DEBUG(pssense, "[%s] Feature reports took %.1f ms, calibration %s",
+			              pssense->hand == XRT_HAND_LEFT ? "left" : "right",
+			              (os_monotonic_get_ns() - feature_start_ns) / 1e6,
+			              pssense->has_calibration ? "read" : "not read");
+#endif
 			next_setup_ns = os_monotonic_get_ns() + U_TIME_1MS_IN_NS * 200;
 		}
 
@@ -1704,7 +1725,16 @@ pssense_run_thread(void *ptr)
 
 				int send_result = 0;
 				if (needed) {
+#ifdef XRT_OS_WINDOWS
+					const timepoint_ns write_start_ns = os_monotonic_get_ns();
+#endif
 					send_result = pssense_send_output_report_locked(pssense);
+#ifdef XRT_OS_WINDOWS
+					const time_duration_ns write_ns = os_monotonic_get_ns() - write_start_ns;
+					pssense->output.stats.write_sum_ns += write_ns;
+					pssense->output.stats.write_max_ns = MAX(pssense->output.stats.write_max_ns, write_ns);
+					pssense->output.stats.writes_over_10ms += write_ns > 10 * U_TIME_1MS_IN_NS ? 1 : 0;
+#endif
 					if (send_result >= 0) {
 						pssense->output.stats.sent++;
 						pssense->output.last_send_ns = now;
@@ -1748,6 +1778,14 @@ pssense_run_thread(void *ptr)
 						              pssense->output.stats.led_sample, pssense->output.stats.marking,
 						              pssense->output.stats.keepalive, pssense->output.stats.haptics,
 						              pssense->output.stats.led_changed);
+#ifdef XRT_OS_WINDOWS
+						const uint32_t writes = pssense->output.stats.sent + pssense->output.stats.failed;
+						PSSENSE_DEBUG(pssense, "[%s] Write time: mean %.2f ms, longest %.2f ms, %u of %u over 10 ms",
+						              pssense->hand == XRT_HAND_LEFT ? "left" : "right",
+						              writes > 0 ? pssense->output.stats.write_sum_ns / 1e6 / writes : 0.0,
+						              pssense->output.stats.write_max_ns / 1e6,
+						              pssense->output.stats.writes_over_10ms, writes);
+#endif
 					}
 					memset(&pssense->output.stats, 0, sizeof(pssense->output.stats));
 					pssense->output.stats.last_log_ns = now;
