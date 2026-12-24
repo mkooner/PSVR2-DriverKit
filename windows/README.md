@@ -22,6 +22,9 @@ driver binding, build orchestration, runtime activation, and deployment layout
 | `build-driver.ps1` | Windows build orchestration (VS2022 dev shell + vcpkg-or-prefix + the supplement §6.3 flags + ORT/models deployment) | Any Windows build of the driver (Phases 1–3) |
 | `setup-openxr.md` | OpenXR runtime activation: `XR_RUNTIME_JSON` env var (recommended for testing) and the registry route | Phase 3/9, first client connection |
 | `openxr-runtime-activate.reg` | Registry-import snippet for the HKLM active-runtime key (**reversible**, see the file's comments) | Only after `setup-openxr.md`'s caveats |
+| `controller-pairing.md` | Pairing the Sense controllers in Windows Settings, connected versus only paired, troubleshooting | Phase 6, before the controllers are used |
+| `hardware-session.md` | The hardware session D1-D4 in plain words: what you do, how long it takes, what is written to the devices, how to stop | Before the session |
+| `hardware-session.ps1` | Runs that session, one stage per step, and judges each plan criterion from the logs and recordings | Phases 4-7, with the devices |
 | `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
 
 ## Framing: "run on Windows later"
