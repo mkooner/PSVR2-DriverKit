@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSL-1.0
 
 # The native PS VR2 SteamVR driver: build/steamvr-monado-psvr2/bin/linux64/driver_monado_psvr2.so
+# (Windows: build/steamvr-monado-psvr2/bin/win64/driver_monado_psvr2.dll — see the if(WIN32) branches below)
 set(OVRN_DIR "${PROJECT_BINARY_DIR}/steamvr-monado-psvr2")
 
 add_library(driver_monado_psvr2 MODULE main.c)
@@ -33,6 +34,12 @@ endif()
 
 # The Vulkan layer for SteamVR's compositor that keeps the headset's refresh rate (119.88 Hz was paced at 90, issue #10):
 # next to the driver, which registers it (ovrn_mode_order.hpp). Plain C, only libc and the Vulkan headers.
+if(WIN32)
+	# Windows: the display-mode-order VkLayer and its theater/X11/PipeWire feed are Linux-display-stack
+	# specific (plan §I Phase 10, §C item 4): they drop out — SteamVR's own compositor shows the frames.
+	# The plugin's Windows runtime needs are side-by-side DLLs (windows/deploy-layout.md), not a VkLayer sidecar.
+	message(STATUS "WIN32: the SteamVR display mode order layer is not built (Linux-display-specific)")
+else()
 find_path(OVRN_VULKAN_LAYER_INCLUDE vulkan/vk_layer.h)
 find_path(OVRN_XCB_INCLUDE xcb/randr.h)
 if(OVRN_VULKAN_LAYER_INCLUDE)
@@ -83,6 +90,7 @@ if(OVRN_VULKAN_LAYER_INCLUDE)
 else()
 	message(STATUS "vulkan/vk_layer.h not found: the SteamVR display mode order layer is not built")
 endif()
+endif() # WIN32: the display-mode-order layer block above is Linux-only
 
 file(COPY driver.vrdrivermanifest DESTINATION ${OVRN_DIR})
 
@@ -105,6 +113,17 @@ foreach(OVRN_FILE ${OVRN_RESOURCE_TEXT})
 	file(WRITE "${OVRN_FILE}" "${OVRN_TEXT}")
 endforeach()
 
+if(WIN32)
+	# Windows: the plugin DLL goes to bin/win64 next to SteamVR's other driver DLLs (SteamVR's own
+	# convention), no lib prefix — driver_monado_psvr2.dll. No RPATH properties: PE/COFF has no
+	# ELF-style runtime library search path; side-by-side DLLs are the deployment story
+	# (windows/deploy-layout.md).
+	set_target_properties(
+		driver_monado_psvr2
+		PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${OVRN_DIR}/bin/win64"
+			   PREFIX ""
+		)
+else()
 set_target_properties(
 	driver_monado_psvr2
 	PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${OVRN_DIR}/bin/linux64"
@@ -112,10 +131,17 @@ set_target_properties(
 		   BUILD_RPATH "$ORIGIN"
 		   INSTALL_RPATH "$ORIGIN"
 	)
+endif()
 
+if(WIN32)
+	# Windows: no RPATH/DT_RUNPATH machinery — the GNU-ld-only flag below does not apply to PE/COFF
+	# linking; DLL resolution follows the standard Windows search order (side-by-side first;
+	# windows/deploy-layout.md).
+else()
 # DT_RPATH (not RUNPATH): the loader also applies it to the bundled libraries' own dependencies (Ceres -> SuiteSparse),
 # so a set bundled next to the plugin resolves as a whole inside Steam's runtime container.
 target_link_options(driver_monado_psvr2 PRIVATE "-Wl,--disable-new-dtags")
+endif()
 
 # OVRN_BUNDLE_LIBS: copy the libraries Steam's runtime doesn't provide next to the plugin after each build
 # (bundle_libs.py), so SteamVR can load it inside its Steam Linux Runtime container (sniper) and Steam games, which run
@@ -124,6 +150,11 @@ target_link_options(driver_monado_psvr2 PRIVATE "-Wl,--disable-new-dtags")
 option(OVRN_BUNDLE_LIBS "Bundle the SteamVR plugin's non-runtime libraries next to it" OFF)
 set(OVRN_STEAM_RUNTIME "auto" CACHE STRING "Steam runtime files dir for OVRN_BUNDLE_LIBS (auto: newest sniper)")
 if(OVRN_BUNDLE_LIBS)
+	if(WIN32)
+		# Windows: bundle_libs.py ldd-scans ELF libraries for Steam's Linux runtime container (sniper) —
+		# not applicable. Windows deployment is side-by-side DLLs: windows/deploy-layout.md (T13's kit).
+		message(WARNING "OVRN_BUNDLE_LIBS bundles Linux Steam-runtime libraries; ignored on Windows (side-by-side DLLs instead)")
+	else()
 	find_package(Python3 REQUIRED COMPONENTS Interpreter)
 	# Hand tracking opens onnxruntime at run time (aux_onnx), so ldd doesn't list it: named here to be bundled too.
 	set(_ovrn_dlopen)
@@ -139,6 +170,7 @@ if(OVRN_BUNDLE_LIBS)
 		COMMENT "Bundling the SteamVR plugin's libraries for Steam's runtime"
 		VERBATIM
 		)
+	endif() # WIN32: bundle_libs.py bundling is Linux-only
 endif()
 
 install(DIRECTORY "${OVRN_DIR}" DESTINATION "${CMAKE_INSTALL_PREFIX}/share")
