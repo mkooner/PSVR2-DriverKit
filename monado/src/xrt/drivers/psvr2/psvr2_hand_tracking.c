@@ -699,6 +699,8 @@ struct ut_stats
 	uint32_t wrongs, cleared;  //!< such places noted; forgotten as the hand came there
 	uint32_t nobody[2];        //!< dropped later: MediaPipe saw none there any more
 	uint32_t twice;            //!< both on one hand: one dropped
+	float by_sum[2];                  //!< what the distances were corrected by
+	uint32_t by_n[2], by_read[2];     //!< in so many results, and read from the pictures in so many of them
 };
 
 //! Which camera MediaPipe reads a followed hand's gestures in (worker thread).
@@ -1995,11 +1997,13 @@ ut_report(struct psvr2_hand_tracking *h, int64_t now)
 	        "(max %.1f); left hand found %.0f%%, right %.0f%%; both on one hand %u times; the detector's places: %u refused, %u had the "
 	        "hands mixed up; places without a hand: %u noted, %u finds there passed over, %u had the hand later; "
 	        "%u refused again and again and looked past; the detector's other places: %u looks for the left hand, there in %u, %u for the "
-	        "right, there in %u; hand size %.3f",
+	        "right, there in %u; hand size %.3f; distance corrected by left %.3f (read %.0f%%), right %.3f (%.0f%%)",
 	        (now - s->since_ns) / 1e9, h->ut_shadow ? ", not shown" : "", bottom, top, s->runs, s->four,
 	        s->runs > 0 ? s->busy_ns / 1e6 / s->runs : 0.0, s->busy_max_ns / 1e6, s->tracked[0] * k, s->tracked[1] * k,
 	        s->twice, s->refused, s->renamed, s->wrongs, s->skipped_wrong, s->cleared, s->looked_past, s->others[0],
-	        s->other_found[0], s->others[1], s->other_found[1], psvr2_ht_ut_scale(h->ut));
+	        s->other_found[0], s->others[1], s->other_found[1], psvr2_ht_ut_scale(h->ut),
+	        s->by_n[0] > 0 ? s->by_sum[0] / s->by_n[0] : 1.0, s->by_n[0] > 0 ? 100.0 * s->by_read[0] / s->by_n[0] : 0.0,
+	        s->by_n[1] > 0 ? s->by_sum[1] / s->by_n[1] : 1.0, s->by_n[1] > 0 ? 100.0 * s->by_read[1] / s->by_n[1] : 0.0);
 	for (int hd = 0; hd < 2; hd++) {
 		HT_INFO(h,
 		        "UmeTrack %s: picked up %u times, unsure in %u pictures, between the cameras in %u, never confirmed by MediaPipe %u, shown on its own word %u, dropped with no hand seen there %u, moved to the detector's place %u, further than an arm reaches %u (found nearer on that line %u), kept through a slow picture %u, back "
@@ -2683,6 +2687,9 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 		u->ns = h->ut_result[hd].ns = ts;
 		u->head = h->ut_result[hd].head = head_now;
 		s->tracked[hd]++;
+		s->by_sum[hd] += out[hd].by;
+		s->by_n[hd]++;
+		s->by_read[hd] += out[hd].read;
 		int n = 0;
 		for (int i = 0; i < 4; i++) {
 			if (out[hd].views[i] >= 0) {

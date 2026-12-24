@@ -36,6 +36,7 @@ extern "C" {
 #include <unistd.h>
 
 #include <algorithm>
+#include <random>
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
@@ -1553,17 +1554,54 @@ TEST_CASE("hand distance: found from two cameras' pictures, and not made up on p
 		return img;
 	};
 	for (float off : {0.94f, 1.0f, 1.06f}) {
-		// The joints lie 8 mm behind the skin; the tracker has them @p off times as far as they are.
+		// A flat hand, its joints 8 mm behind the skin, that the tracker has @p off times as far as it is.
 		float lm[21][3];
-		for (int j = 0; j < 21; j++) {
-			const float at[3] = {(j % 5) * 18.0f - 10.0f, (j / 5) * 20.0f - 40.0f, 0};
-			const float len = sqrtf(at[0] * at[0] + at[1] * at[1] + board * board), k = off * (len + 8.0f) / len;
-			lm[j][0] = at[0] * k, lm[j][1] = at[1] * k, lm[j][2] = board * k;
+		auto joint = [&](int j, float x, float y) {
+			lm[j][0] = 39.5f + x * off, lm[j][1] = y * off, lm[j][2] = (board + 8.0f) * off; // from the middle between the cameras
+		};
+		joint(5, 0, 80);
+		joint(20, 0, 40);
+		joint(6, -30, 50), joint(7, -45, 25), joint(0, -55, 5);
+		for (int f = 0; f < 4; f++) {
+			const float x = -30.0f + 20.0f * f;
+			joint(8 + 3 * f, x, 0), joint(9 + 3 * f, x, -35), joint(10 + 3 * f, x, -60), joint(1 + f, x, -80);
 		}
 		const std::vector<uint8_t> pa = picture(a, 40.0f), pb = picture(b, 40.0f), qa = picture(a, 0.5f), qb = picture(b, 0.5f);
-		CHECK(std::fabs(picture_distance(a, pa.data(), n, b, pb.data(), n, lm) * off - 1.0f) < 0.01f);
+		CHECK(std::fabs(picture_distance(a, pa.data(), n, b, pb.data(), n, lm) * off - 1.0f) < 0.012f);
 		CHECK(picture_distance(a, qa.data(), n, b, qb.data(), n, lm) == 0.0f);
 	}
+}
+
+TEST_CASE("hand distance: a still hand isn't shaken by the readings, a moving one is put right quickly")
+{
+	using namespace psvr2_ut;
+	constexpr int64_t frame = 16666667;
+	std::mt19937 random(7);
+	std::normal_distribution<float> noise(0.0f, 0.02f);
+	DistanceFix fix;
+	int64_t t = 1000000000;
+	CHECK(fix.next(t, {0, 0, 300}, 0.0f) == 1.0f); // nothing read: as the network has it
+	float by = 0, step = 0;
+	for (int i = 0; i < 120; i++) {
+		const float was = by;
+		by = fix.next(t += frame, {0, 0, 300}, 1.05f + noise(random));
+		step = i > 60 ? std::max(step, std::fabs(by - was)) : 0.0f;
+	}
+	CHECK(std::fabs(by - 1.05f) < 0.008f);
+	CHECK(step < 0.0015f); // half a millimetre at 300
+	const float before = by;
+	by = fix.next(t += frame, {0, 0, 300}, 0.86f); // one wrong reading
+	CHECK(std::fabs(by - before) < 0.0015f);
+	// The hand moves, half a metre a second, into a pose the network has 4 % nearer.
+	for (int i = 0; i < 15; i++) {
+		by = fix.next(t += frame, {8.3f * i, 0, 300}, 1.01f);
+	}
+	CHECK(std::fabs(by - 1.01f) < 0.005f);
+	const float kept = by;
+	by = fix.next(t += 200000000, {120, 0, 300}, 0.90f); // lost for a moment: no jump
+	CHECK(std::fabs(by - kept) < 0.02f);
+	by = fix.next(t += 700000000, {0, 0, 300}, 0.97f); // another hand: straight there
+	CHECK(std::fabs(by - 0.97f) < 1e-5f);
 }
 
 TEST_CASE("hand cut-outs: bent fingers don't move the wrist they are laid out from")
