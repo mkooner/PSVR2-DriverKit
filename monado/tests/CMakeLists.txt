@@ -81,6 +81,9 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_hand_aim)
 	list(APPEND tests tests_hand_view tests_ovrn_battery tests_ovrn_settings tests_ovrn_driver_log tests_xr_models)
 	list(APPEND tests tests_ovrn_brightness)
+	if(WIN32)
+		list(APPEND tests tests_ovrn_windows tests_ovrn_driver_windows)
+	endif()
 	if(OVRN_VULKAN_LAYER_INCLUDE)
 		list(APPEND tests tests_facet_event_query)
 		if(OVRN_XCB_INCLUDE)
@@ -365,7 +368,11 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 		tests_hand_view PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_hand_view
 				${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
 		)
-	target_link_libraries(tests_hand_view PRIVATE xrt-external-openvr rt Threads::Threads)
+	if(WIN32)
+		target_link_libraries(tests_hand_view PRIVATE xrt-external-openvr Threads::Threads)
+	else()
+		target_link_libraries(tests_hand_view PRIVATE xrt-external-openvr rt Threads::Threads)
+	endif()
 	target_include_directories(tests_xr_models PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_hand_view)
 	target_link_libraries(tests_xr_models PRIVATE xrt-external-cjson aux_util)
 	target_include_directories(tests_ovrn_battery PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
@@ -436,11 +443,32 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	target_link_libraries(ovrn_driver_harness PRIVATE xrt-external-openvr ${CMAKE_DL_LIBS})
 	set_target_properties(ovrn_driver_harness PROPERTIES ENABLE_EXPORTS TRUE) # its /dev/uinput (--gamepad)
 	add_dependencies(ovrn_driver_harness driver_monado_psvr2)
+	if(WIN32)
+		target_compile_definitions(
+			ovrn_driver_harness
+			PRIVATE
+				OVRN_DRIVER_PATH="${PROJECT_BINARY_DIR}/steamvr-monado-psvr2/bin/win64/driver_monado_psvr2.dll"
+			)
+		target_link_libraries(ovrn_driver_harness PRIVATE xrt-interfaces setupapi)
+		target_include_directories(
+			ovrn_driver_harness PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+			)
+		target_include_directories(
+			tests_ovrn_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+			)
+		target_link_libraries(tests_ovrn_windows PRIVATE xrt-external-openvr setupapi winmm)
+		target_compile_definitions(
+			tests_ovrn_driver_windows PRIVATE OVRN_HARNESS_PATH="$<TARGET_FILE:ovrn_driver_harness>"
+							  OVRN_HAND_VIEW_PATH="$<TARGET_FILE:psvr2-hand-view>"
+			)
+		add_dependencies(tests_ovrn_driver_windows ovrn_driver_harness psvr2-hand-view)
+	else()
 	target_compile_definitions(
 		ovrn_driver_harness
 		PRIVATE
 			OVRN_DRIVER_PATH="${PROJECT_BINARY_DIR}/steamvr-monado-psvr2/bin/linux64/driver_monado_psvr2.so"
 		)
+	endif()
 	if(XRT_BUILD_DRIVER_HANDTRACKING)
 		# The driver was built with hand tracking: its log line says "on", not "built without".
 		target_compile_definitions(ovrn_driver_harness PRIVATE OVRN_HARNESS_HAND_TRACKING)

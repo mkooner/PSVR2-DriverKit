@@ -9,6 +9,9 @@
 #include "catch_amalgamated.hpp"
 
 #include <unistd.h>
+#ifdef _WIN32
+#include "ovrn_test_windows.hpp"
+#endif
 
 using namespace ovrn;
 
@@ -66,14 +69,19 @@ TEST_CASE("kept settings: no file changes nothing")
 
 TEST_CASE("kept settings: next to settings.conf in DriverKit's config folder")
 {
-	const char *old = getenv("XDG_CONFIG_HOME");
+#ifdef _WIN32
+	const char *const config = "LOCALAPPDATA"; // its counterpart there
+#else
+	const char *const config = "XDG_CONFIG_HOME";
+#endif
+	const char *old = getenv(config);
 	const std::string saved = old != nullptr ? old : "";
-	setenv("XDG_CONFIG_HOME", "/cfg", 1);
+	setenv(config, "/cfg", 1);
 	CHECK(driverkit_kept_settings_path() == "/cfg/PSVR2-DriverKit/driver-settings.env");
 	CHECK(driverkit_settings_path() == "/cfg/PSVR2-DriverKit/settings.conf");
 	if (old != nullptr) {
-		setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
+		setenv(config, saved.c_str(), 1);
 	} else {
-		unsetenv("XDG_CONFIG_HOME");
+		unsetenv(config);
 	}
 }
