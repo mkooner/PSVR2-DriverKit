@@ -679,12 +679,134 @@ landmarks_to_xrt26(const float lm[21][3], float out[26][3])
 	}
 }
 
+//! A point on the hand's skin and the part of the hand it's on.
+struct SkinPoint
+{
+	Vec3 at;
+	int part;
+};
+constexpr int k_skin_parts = 19, k_skin_max = 15 * 9 * 7 + 8 * 10;
+
+static Vec3
+operator+(Vec3 a, Vec3 b)
+{
+	return {a.x + b.x, a.y + b.y, a.z + b.z};
+}
+
+static Vec3
+operator-(Vec3 a, Vec3 b)
+{
+	return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+
+static Vec3
+operator*(Vec3 a, float k)
+{
+	return {a.x * k, a.y * k, a.z * k};
+}
+
+static float
+dot(Vec3 a, Vec3 b)
+{
+	return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+static Vec3
+cross(Vec3 a, Vec3 b)
+{
+	return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+
+/*!
+ * Points all over the side of the hand that's towards @p from: the fingers as round rods, the palm as a sheet, without what is
+ * behind another part of the hand.
+ */
+static int
+skin_points(const Vec3 lm[21], Vec3 middle, Vec3 from, SkinPoint out[k_skin_max])
+{
+	static const int bones[15][2] = {{5, 6},   {6, 7},   {7, 0},   {8, 9},   {9, 10},  {10, 1},  {11, 12}, {12, 13},
+	                                 {13, 2},  {14, 15}, {15, 16}, {16, 3},  {17, 18}, {18, 19}, {19, 4}};
+	static const int knuckles[4] = {8, 11, 14, 17};
+	constexpr float finger = 8.0f, palm = 12.0f; // from the middle of a joint to the skin, mm
+	int n = 0;
+	for (int b = 0; b < 15; b++) {
+		const Vec3 a = lm[bones[b][0]], along = lm[bones[b][1]] - a;
+		const float length = sqrtf(dot(along, along));
+		if (length < 4.0f) {
+			continue;
+		}
+		const Vec3 axis = along * (1.0f / length);
+		for (int i = 0; i < 9; i++) {
+			const Vec3 mid = a + along * (0.05f + 0.1125f * i), ray = vec_normalize(from - mid);
+			const Vec3 flat = ray - axis * dot(ray, axis);
+			const float open = sqrtf(dot(flat, flat));
+			if (open < 0.35f) { // seen nearly end on
+				continue;
+			}
+			const Vec3 up = flat * (1.0f / open), side = cross(axis, up);
+			for (int k = 0; k < 7; k++) {
+				const float x = -0.75f + 0.25f * k; // not to the edge, where the skin turns away
+				out[n++] = {mid + side * (finger * x) + up * (finger * sqrtf(1.0f - x * x)), b};
+			}
+		}
+	}
+	for (int i = 0; i < 8; i++) {
+		for (int j = 0; j < 10; j++) {
+			const float s = 0.25f + 0.1f * i, t = j / 3.0f;
+			const int k = std::min((int)t, 2);
+			const Vec3 knuckle = lm[knuckles[k]] * (1.0f - t + k) + lm[knuckles[k + 1]] * (t - k);
+			const Vec3 p = lm[5] + (knuckle - lm[5]) * s;
+			out[n++] = {p + vec_normalize(from - p) * palm, 15 + (i > 3 ? 2 : 0) + (j > 4 ? 1 : 0)};
+		}
+	}
+	// What is behind something else: a coarse picture of how near the hand is in each direction.
+	constexpr int side = 64;
+	constexpr float cell = 0.012f, behind_mm = 9.0f;
+	const Vec3 ahead = vec_normalize(middle - from), right = vec_normalize(cross(ahead, {0.0f, 1.0f, 0.1f})), down = cross(ahead, right);
+	float nearest[side * side], far[k_skin_max];
+	int in[k_skin_max];
+	std::fill_n(nearest, side * side, 1e9f);
+	for (int i = 0; i < n; i++) {
+		const Vec3 to = out[i].at - from;
+		far[i] = sqrtf(dot(to, to));
+		const int x = (int)floorf(dot(to, right) / far[i] / cell + 0.5f) + side / 2, y = (int)floorf(dot(to, down) / far[i] / cell + 0.5f) + side / 2;
+		in[i] = x >= 0 && y >= 0 && x < side && y < side ? y * side + x : -1;
+		if (in[i] >= 0) {
+			nearest[in[i]] = std::min(nearest[in[i]], far[i]);
+		}
+	}
+	int kept = 0;
+	for (int i = 0; i < n; i++) {
+		if (in[i] < 0 || far[i] < nearest[in[i]] + behind_mm) {
+			out[kept++] = out[i];
+		}
+	}
+	return kept;
+}
+
+Vec3
+distance_from(const Camera &a, const Camera &b)
+{
+	return {(a.c2w.m[3] + b.c2w.m[3]) / 2, (a.c2w.m[7] + b.c2w.m[7]) / 2, (a.c2w.m[11] + b.c2w.m[11]) / 2};
+}
+
 float
 picture_distance(const Camera &ca, const uint8_t *img_a, int stride_a, const Camera &cb, const uint8_t *img_b, int stride_b, const float lm[21][3])
 {
-	constexpr int steps = 33, half = 6, side = 2 * half + 1; // 0.84 .. 1.16 of the distance; 13 x 13 points over 4.4 degrees
-	constexpr float grid = 2.0f / 349.0f, skin_mm = 8.0f;    // the skin's distance from the middle of a finger's joint
-	auto pixel = [](const Camera &c, const uint8_t *img, int stride, const Vec3 &eye, float &out) {
+	constexpr int steps = 33, least = 150; // 0.84 .. 1.16 of the distance; so many points on the skin at least
+	const Camera *cams[2] = {&ca, &cb};
+	const uint8_t *imgs[2] = {img_a, img_b};
+	const int strides[2] = {stride_a, stride_b};
+	Vec3 hand[21], middle = {0, 0, 0};
+	for (int i = 0; i < 21; i++) {
+		hand[i] = {lm[i][0], lm[i][1], lm[i][2]};
+		middle = middle + hand[i] * (1.0f / 21);
+	}
+	const Vec3 from = distance_from(ca, cb), away = middle - from;
+	SkinPoint skin[k_skin_max];
+	const int all = skin_points(hand, middle, from, skin);
+
+	auto pixel = [](const Camera &c, const uint8_t *img, int stride, Vec3 eye, float &out) {
 		float u, w;
 		if (eye.z < 50.0f || !cam_eye_to_window(c, eye, u, w) || !(u >= 0.0f && w >= 0.0f && u < c.width - 1 && w < c.height - 1)) {
 			return false;
@@ -695,57 +817,81 @@ picture_distance(const Camera &ca, const uint8_t *img_a, int stride_a, const Cam
 		out = (p[0] * (1 - fx) + p[1] * fx) * (1 - fy) + (p[stride] * (1 - fx) + p[stride + 1] * fx) * fy;
 		return true;
 	};
-	float like[steps] = {0};
-	int used = 0;
-	for (int j = 6; j < 20; j++) { // the fingers' joints, without their tips
-		const Vec3 mid = cam_world_to_eye(ca, {lm[j][0], lm[j][1], lm[j][2]});
-		if (mid.z < 100.0f) {
-			continue;
-		}
-		const float far = sqrtf(mid.x * mid.x + mid.y * mid.y + mid.z * mid.z);
-		float a[side * side], mean = 0, size_a = 0, one[steps];
+	// The same points of the skin in both pictures, with the hand at each distance.
+	static thread_local float tone[2][steps][k_skin_max];
+	const Vec3 zero[2] = {cam_world_to_eye(ca, {0, 0, 0}), cam_world_to_eye(cb, {0, 0, 0})};
+	const Vec3 step[2] = {(cam_world_to_eye(ca, away) - zero[0]) * 0.01f, (cam_world_to_eye(cb, away) - zero[1]) * 0.01f};
+	int part[k_skin_max], count[k_skin_parts] = {0}, n = 0;
+	for (int i = 0; i < all; i++) {
 		bool in = true;
-		for (int k = 0; k < side * side && in; k++) {
-			in = pixel(ca, img_a, stride_a, {mid.x + (k % side - half) * grid * mid.z, mid.y + (k / side - half) * grid * mid.z, mid.z}, a[k]);
-			mean += in ? a[k] / (side * side) : 0;
-		}
-		for (int k = 0; k < side * side && in; k++) {
-			a[k] -= mean;
-			size_a += a[k] * a[k];
-		}
-		if (!in || size_a < 16.0f * side * side) { // plain skin or none of it
-			continue;
-		}
-		for (int i = 0; i < steps && in; i++) {
-			const float by = 0.84f + 0.01f * i - skin_mm / far;
-			float sum = 0, sq = 0, ab = 0, b;
-			for (int k = 0; k < side * side && in; k++) {
-				const Vec3 eye = {(mid.x + (k % side - half) * grid * mid.z) * by, (mid.y + (k / side - half) * grid * mid.z) * by, mid.z * by};
-				in = pixel(cb, img_b, stride_b, cam_world_to_eye(cb, cam_eye_to_world(ca, eye)), b);
-				sum += b;
-				sq += b * b;
-				ab += a[k] * b;
+		for (int c = 0; c < 2 && in; c++) {
+			const Vec3 eye = cam_world_to_eye(*cams[c], skin[i].at);
+			for (int s = 0; s < steps && in; s++) {
+				in = pixel(*cams[c], imgs[c], strides[c], eye + step[c] * (float)(s - 16), tone[c][s][n]);
 			}
-			const float size_b = sq - sum * sum / (side * side);
-			one[i] = size_b > side * side ? ab / sqrtf(size_a * size_b) : 0.0f;
 		}
 		if (in) {
-			used++;
-			for (int i = 0; i < steps; i++) {
-				like[i] += one[i];
-			}
+			count[skin[i].part]++;
+			part[n++] = skin[i].part;
 		}
 	}
-	if (used < 6) {
+	if (n < least) {
 		return 0.0f;
 	}
+	// How alike they are, each part of the hand against its own mean: the light isn't the same all over it.
+	float like[steps];
+	for (int s = 0; s < steps; s++) {
+		float mean[2][k_skin_parts] = {{0}}, aa = 0, bb = 0, ab = 0;
+		for (int i = 0; i < n; i++) {
+			mean[0][part[i]] += tone[0][s][i];
+			mean[1][part[i]] += tone[1][s][i];
+		}
+		for (int i = 0; i < n; i++) {
+			const float a = tone[0][s][i] - mean[0][part[i]] / count[part[i]], b = tone[1][s][i] - mean[1][part[i]] / count[part[i]];
+			aa += a * a;
+			bb += b * b;
+			ab += a * b;
+		}
+		like[s] = aa > n && bb > n ? ab / sqrtf(aa * bb) : 0.0f; // plain skin or none of it: noise
+	}
 	const int best = (int)(std::max_element(like, like + steps) - like);
-	const int near_best = (int)std::count_if(like, like + steps, [&](float l) { return l > like[best] - 0.1f * used; });
-	if (best == 0 || best == steps - 1 || like[best] < 0.6f * used || near_best > 8) {
+	const int near_best = (int)std::count_if(like, like + steps, [&](float l) { return l > like[best] - 0.05f; });
+	if (best == 0 || best == steps - 1 || like[best] < 0.4f || near_best > 14) {
 		return 0.0f;
 	}
 	const float l = like[best - 1], r = like[best + 1];
 	return 0.84f + 0.01f * (best + 0.5f * (l - r) / (l - 2 * like[best] + r));
+}
+
+float
+DistanceFix::next(int64_t now, Vec3 middle, float reading)
+{
+	if (now - m_ns > 500 * 1000 * 1000) { // gone for long: another hand, or another pose
+		*this = DistanceFix();
+	}
+	const float dt = m_ns != 0 ? std::min((float)(now - m_ns) / 1e9f, 0.05f) : 0.0f;
+	m_ns = now;
+	// How fast the hand moves against the cameras, over the last few results.
+	m_at[m_n % k_places] = middle;
+	m_at_ns[m_n % k_places] = now;
+	m_n++;
+	int first = std::max(0, m_n - k_places);
+	while (first < m_n - 1 && now - m_at_ns[first % k_places] > 120 * 1000 * 1000) {
+		first++;
+	}
+	const Vec3 moved = middle - m_at[first % k_places];
+	const float s = (float)(now - m_at_ns[first % k_places]) / 1e9f, speed = s > 0.0f ? sqrtf(dot(moved, moved)) / s : 0.0f;
+	const float moving = std::max(0.0f, std::min(1.0f, (speed - 52.0f) / (260.0f - 52.0f)));
+	if (reading > 0.0f) {
+		m_read++;
+		if (m_read <= 8) { // the mean of the first few
+			m_by += (reading - m_by) / m_read;
+		} else {
+			const float off = std::max(-0.03f, std::min(0.03f, reading - m_by)); // one wrong reading doesn't throw the hand
+			m_by += (1.0f - expf(-dt * ((1.0f - moving) / 0.5f + moving / 0.05f))) * off;
+		}
+	}
+	return std::max(0.88f, std::min(1.12f, m_by));
 }
 
 } // namespace psvr2_ut

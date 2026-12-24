@@ -1363,8 +1363,7 @@ mediapipe_run(keypoint_estimation_run_info &info, const projection_instructions 
 	const FineImage &fine = info.view->fine;
 	const t_camera_model_params &fine_dist = info.view->fine_is_small ? info.view->fine_small_dist : info.view->fine_dist;
 	if (fine.data == nullptr) {
-		stereographic_project_image_sized(info.view->hgdist, instr, hgt->views[view_idx].run_model_on_this, MP_SIZE,
-		                                  crop);
+		stereographic_project_image_sized(info.view->hgdist, instr, hgt->views[view_idx].picture(), MP_SIZE, crop);
 	} else if (info.view->fine_choice[info.hand_idx].use(fine_dist.fx * 4.0f * instr.stereographic_radius / (float)MP_SIZE)) {
 		// The camera's own picture; the view was made with its tones, so the crop gets them too.
 		const cv::Mat own(fine.height, fine.width, CV_8U, const_cast<uint8_t *>(fine.data));
@@ -1379,8 +1378,7 @@ mediapipe_run(keypoint_estimation_run_info &info, const projection_instructions 
 		}
 	} else {
 		// The view's pixels are at whole numbers (the driver makes it so), as the camera's are: both crops in one place.
-		stereographic_project_image_sized(info.view->hgdist, instr, hgt->views[view_idx].run_model_on_this, MP_SIZE,
-		                                  crop, 0.0f);
+		stereographic_project_image_sized(info.view->hgdist, instr, hgt->views[view_idx].picture(), MP_SIZE, crop, 0.0f);
 	}
 
 	// Contrast stretch (1st to 99th percentile over the crop); the same gray in all three channels. (Measured over the
@@ -1861,7 +1859,7 @@ run_keypoint_estimation_unsafe(keypoint_estimation_run_info &info)
 		}
 	}
 
-	stereographic_project_image(dist, instr, hgt->views[view_idx].run_model_on_this,
+	stereographic_project_image(dist, instr, hgt->views[view_idx].picture(),
 	                            &hgt->views[view_idx].debug_out_to_this, info.hand_idx ? RED : YELLOW,
 	                            data_128x128_uint8);
 
