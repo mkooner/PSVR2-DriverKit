@@ -29,6 +29,28 @@
 #define byte win_byte_override
 #include <windows.h>
 #undef byte
+// Windows.h macro hygiene, next to the byte workaround (this header is the first <windows.h>
+// include of most translation units): winerror.h's ERROR (0L) breaks Ceres miniglog's
+// `const int ERROR` (glog compatibility); minwindef.h's near/far (empty 16-bit relics) and
+// its C-only min/max function-like macros break identifiers this tree uses (`int near`,
+// `float max`, ...). Monado uses none of these macros — C min/max are spelled MIN/MAX
+// (m_api.h) — and winerror.h/minwindef.h's include guards mean a later <windows.h> would not
+// restore them once dropped.
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
 #endif
 
 #ifdef __cplusplus

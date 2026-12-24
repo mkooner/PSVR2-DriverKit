@@ -212,7 +212,15 @@ OnnxWrapper::OnnxWrapper(enum u_logging_level log_level, std::string path, std::
 
 	ORT_SAFE(*this, CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &this->meminfo));
 
+#ifdef XRT_OS_WINDOWS
+	// ORT's C API takes the model path as ORTCHAR_T, which is wchar_t on Windows
+	// (onnxruntime_c_api.h; every other string parameter here — the env id, the config key/value — is plain
+	// char in that header). ORT copies the path while creating the session, so a wide local is enough.
+	const std::wstring wpath = ascii_to_wide(path);
+	ORT_SAFE(*this, CreateSession(this->env, wpath.c_str(), opts, &this->session));
+#else
 	ORT_SAFE(*this, CreateSession(this->env, path.c_str(), opts, &this->session));
+#endif
 
 	if (this->session == nullptr) {
 		throw std::runtime_error("Failed to create ONNX Runtime session");

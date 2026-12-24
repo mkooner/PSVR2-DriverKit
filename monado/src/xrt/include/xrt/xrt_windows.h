@@ -42,4 +42,28 @@
 
 #include <Windows.h>
 
+// Windows.h macro hygiene: winerror.h's ERROR (0L) breaks Ceres miniglog's `const int ERROR`
+// (glog compatibility); minwindef.h's near/far (empty 16-bit relics) and its C-only min/max
+// function-like macros break identifiers this tree uses (`int near`, `float max`, ...). Monado
+// uses none of these macros — C min/max are spelled MIN/MAX (m_api.h) — and winerror.h/
+// minwindef.h's include guards mean a later <windows.h> would not restore them once dropped.
+// This is the tree's Windows.h wrapper, so the macros go here for every translation unit that
+// reaches Windows.h through it; u_time.h and os_time.h carry the same block around their
+// direct <windows.h> includes (MinGW).
+#ifdef ERROR
+#undef ERROR
+#endif
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+
 #endif // XRT_OS_WINDOWS

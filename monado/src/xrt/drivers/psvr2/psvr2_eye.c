@@ -223,7 +223,14 @@ eye_calib_check_file(struct psvr2_hmd *hmd)
 		return;
 	}
 	if (stat(path, &st) == 0) {
+#ifdef XRT_OS_WINDOWS
+		// Windows' struct stat has only st_mtime (whole seconds), no st_mtim; this fingerprint is polled
+		// about once a second ("in use a second later"), so seconds suffice — the only thing missed is a
+		// same-second, same-size rewrite (task-4 report §6).
+		mtime_ns = (int64_t)st.st_mtime * U_TIME_1S_IN_NS;
+#else
 		mtime_ns = (int64_t)st.st_mtim.tv_sec * U_TIME_1S_IN_NS + st.st_mtim.tv_nsec;
+#endif
 		size = (int64_t)st.st_size;
 	}
 	if (mtime_ns == hmd->et_data.calib_mtime_ns && size == hmd->et_data.calib_size) {
