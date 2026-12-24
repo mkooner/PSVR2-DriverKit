@@ -1,0 +1,41 @@
+# windows/ — Windows provisioning & packaging kit
+
+**This folder is tooling for the user's future Windows machine. Nothing here is built,
+installed, or referenced by any CMake target on any platform — the Linux build and the
+Windows build are untouched until a human runs these scripts/docs on purpose.**
+(Plan §H: new top-level `windows/` tooling is referenced by no CMake target on any
+platform; verified by grepping every `CMakeLists.txt` for `windows/` — no matches.)
+
+It exists because `build-driver.sh` / `install-deps.sh` / `udev/` are Linux-bound
+(bash + package managers + udev), and the Windows side needs its own provisioning:
+driver binding, build orchestration, runtime activation, and deployment layout
+(plan §C Class C items 1–3; supplement §6.3).
+
+## Contents
+
+| File | What it is | Run/import it when |
+|---|---|---|
+| `winusb-binding.md` | How to get the PSVR2 headset (`054c:0cde`) onto WinUSB: Sony's package (Route A, recommended) or Zadig/draft INF (Route B) | Phase 4/5 hardware experiment, before first headset open |
+| `psvr2-winusb.inf` | **DRAFT** WinUSB INF for the 7 interfaces the driver claims | Only if Route B is chosen; read `winusb-binding.md` first |
+| `build-driver.ps1` | Windows build orchestration (VS2022 dev shell + vcpkg-or-prefix + the supplement §6.3 flags + ORT/models deployment) | Any Windows build of the driver (Phases 1–3) |
+| `setup-openxr.md` | OpenXR runtime activation: `XR_RUNTIME_JSON` env var (recommended for testing) and the registry route | Phase 3/9, first client connection |
+| `openxr-runtime-activate.reg` | Registry-import snippet for the HKLM active-runtime key (**reversible**, see the file's comments) | Only after `setup-openxr.md`'s caveats |
+| `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
+
+## Framing: "run on Windows later"
+
+- None of these files have been executed: there is no Windows machine in this
+  workspace. Verification here is file review + source citation only (plan §C:
+  "No live testing available").
+- Every factual claim about Windows behavior cites a source (URL or repo
+  `file:line`); anything unverified is marked **EXPERIMENT** — the same labeling
+  discipline as the plan's open questions and the supplement's evidence ledger.
+- The hardware-experiment checklists these files feed are plan §I **Phase 4/5**
+  (WinUSB bind + headset streams) and **Phase 6** (Sense controllers over HOGP):
+  `reports/PSVR2 DriverKit Windows Port.md` §I.
+
+## Linux-neutrality proof
+
+This directory contains no binaries, no CMake, and nothing any build system reads.
+`grep -rn "windows/" --include=CMakeLists.txt` over the repository returns no
+matches before or after these files exist (recorded in `task-9-report.md`).
