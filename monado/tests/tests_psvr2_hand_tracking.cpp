@@ -48,10 +48,11 @@ extern "C" {
 	#include <cerrno>
 	#include <direct.h> // _mkdir: MinGW's sys/stat.h mkdir is 1-arg, no mode
 	// The Windows CRT has no POSIX setenv/unsetenv, and its mkdir takes no mode.
-	// The Session fixture below points XDG_CONFIG_HOME/XDG_DATA_HOME at a fresh temp
-	// dir, damps PSVR2_HT_LOG, clears PSVR2_UMETRACK, and makes the two model
-	// subdirs; provide file-local shims with the same signatures and semantics — the
-	// pattern of psvr2_hand_tracking.c's driver shim. The writes MUST go through
+	// The Session fixture below points XDG_CONFIG_HOME/XDG_DATA_HOME (and, on
+	// Windows, LOCALAPPDATA — u_file.cpp's resolver reads that one there, not XDG)
+	// at a fresh temp dir, damps PSVR2_HT_LOG, clears PSVR2_UMETRACK, and makes the
+	// two model subdirs; provide file-local shims with the same signatures and
+	// semantics — the pattern of psvr2_hand_tracking.c's driver shim. The writes MUST go through
 	// _putenv_s: it updates BOTH the Win32 process environment block and the CRT's
 	// own environment copy that getenv reads — SetEnvironmentVariableA updates only
 	// the former and would be invisible to the CRT-based readers here (T4b
@@ -798,6 +799,9 @@ t_hand_tracking_sync_mercury_set_follow(t_hand_tracking_sync *sync, const t_hand
 namespace {
 
 std::string g_dir;
+#ifdef _WIN32
+std::string g_saved_localappdata; //!< LOCALAPPDATA before the fixture set it; empty = wasn't set
+#endif
 
 struct Session
 {
@@ -813,6 +817,16 @@ struct Session
 			g_dir = mkdtemp(dir);
 			setenv("XDG_CONFIG_HOME", g_dir.c_str(), 1);
 			setenv("XDG_DATA_HOME", g_dir.c_str(), 1);
+#ifdef _WIN32
+			// Windows' resolver is u_file.cpp's get_config_path() (:59-69), which
+			// reads %LOCALAPPDATA% only and never XDG (T12 §3.1-A) — so the isolation
+			// needs LOCALAPPDATA pointed at the fixture dir too; the real value is
+			// saved and put back at exit below (an empty saved value means it wasn't
+			// set; _putenv_s with "" removes it, T6 probe-verified).
+			const char *prev_localappdata = getenv("LOCALAPPDATA");
+			g_saved_localappdata = prev_localappdata != nullptr ? prev_localappdata : "";
+			setenv("LOCALAPPDATA", g_dir.c_str(), 1);
+#endif
 			setenv("PSVR2_HT_LOG", "warn", 0);
 			unsetenv("PSVR2_UMETRACK");
 			for (const char *d : {"/monado", "/monado/hand-tracking-models"}) {
@@ -823,7 +837,16 @@ struct Session
 				mkdir((g_dir + d).c_str(), 0700);
 #endif
 			}
+#ifdef _WIN32
+			std::atexit([] {
+				// Put the real LOCALAPPDATA back at exit (the empty "wasn't set"
+				// value removes it), through the same shim as every other env write.
+				(void)!setenv("LOCALAPPDATA", g_saved_localappdata.c_str(), 1);
+				(void)!system(("rm -rf '" + g_dir + "'").c_str());
+			});
+#else
 			std::atexit([] { (void)!system(("rm -rf '" + g_dir + "'").c_str()); });
+#endif
 			return true;
 		}();
 		(void)made;

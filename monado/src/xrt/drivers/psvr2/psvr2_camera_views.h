@@ -19,6 +19,22 @@
 #include <stdint.h>
 #include <stdio.h>
 
+// The header must be self-contained, so the platform check is the compiler-predefined
+// _WIN32 (what xrt_config_os.h itself keys XRT_OS_WINDOWS off); the include stays inside
+// the guard so the other OSes preprocess this file to exactly what it was before.
+#if defined(_WIN32)
+#include "xrt/xrt_windows.h" // Windows.h (MoveFileExA) + XRT_OS_WINDOWS; the tree's wrapper
+// Windows' rename() refuses to replace an existing destination (MS's rename() doc:
+// EACCES when the new name exists; CERT FIO10-C), but writing to a .new file and
+// renaming it into place needs replace. MoveFileEx with MOVEFILE_REPLACE_EXISTING
+// replaces; the ternary maps its nonzero-for-success BOOL onto rename()'s
+// zero-for-success, so the save below reads the same on both platforms.
+#define XRT_RENAME(from, to) ((MoveFileExA((from), (to), MOVEFILE_REPLACE_EXISTING)) ? 0 : -1)
+#else
+// POSIX rename() replaces the destination atomically.
+#define XRT_RENAME(from, to) rename(from, to)
+#endif
+
 //! Each from its own axes to the straight ones (OpenXR camera axes).
 struct psvr2_camera_views
 {
@@ -130,5 +146,5 @@ psvr2_camera_views_save(uint64_t key, const struct psvr2_camera_views *v)
 	fprintf(f, "end\n");
 	const bool written = ferror(f) == 0;
 	return fclose(f) == 0 && written && u_file_get_path_in_config_dir(tmp, from, sizeof(from)) > 0 &&
-	       u_file_get_path_in_config_dir(name, to, sizeof(to)) > 0 && rename(from, to) == 0;
+	       u_file_get_path_in_config_dir(name, to, sizeof(to)) > 0 && XRT_RENAME(from, to) == 0;
 }
