@@ -53,7 +53,8 @@ if(WIN32)
 	target_sources(
 		st_ovrn
 		PRIVATE ovrn_direct_mode_windows.hpp ovrn_display_edid_windows.hpp ovrn_gamepad_windows.hpp
-			ovrn_mode_order_windows.hpp ovrn_shared_memory_windows.hpp ovrn_timer_windows.hpp
+			ovrn_mode_order_windows.hpp ovrn_shared_memory_windows.hpp ovrn_steamvr_check_windows.hpp
+			ovrn_timer_windows.hpp
 		)
 	# The headset display's EDID; 1 ms timers.
 	target_link_libraries(st_ovrn PRIVATE setupapi winmm)

@@ -36,6 +36,7 @@
 #include "openvr_driver.h"
 #ifdef _WIN32
 #include "ovrn_settings.hpp"
+#include "ovrn_steamvr_check_windows.hpp"
 #include "os/os_time.h"
 #endif
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
@@ -292,7 +293,7 @@ public:
 		m_paths = static_cast<steamvr::Paths *>(
 		    vr::VRDriverContext()->GetGenericInterface(steamvr::kPathsVersion, &e));
 #ifdef _WIN32
-		if (!steamvr_internal_wanted()) {
+		if (!steamvr_internal_usable()) {
 			m_queue = nullptr; // SteamVR gets the cameras by the published IVRCameraComponent only
 			m_paths = nullptr;
 		}

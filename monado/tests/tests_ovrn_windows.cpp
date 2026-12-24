@@ -12,6 +12,7 @@
 #include "ovrn_display_edid_windows.hpp"
 #include "ovrn_ring_log.hpp"
 #include "ovrn_room.hpp"
+#include "ovrn_steamvr_check_windows.hpp"
 #include "ovrn_timer_windows.hpp"
 #include "util/u_file.h"
 
@@ -19,9 +20,11 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -307,10 +310,178 @@ TEST_CASE("settings: direct mode stays off and says so, SteamVR's unpublished pa
 	unsetenv("OVRN_DIRECT_MODE");
 
 	unsetenv("OVRN_STEAMVR_INTERNAL");
-	CHECK_FALSE(steamvr_internal_wanted());
+	CHECK(steamvr_internal_wanted()); // on, as on Linux; checked before use
 	setenv("OVRN_STEAMVR_INTERNAL", "1", 1);
 	CHECK(steamvr_internal_wanted());
 	setenv("OVRN_STEAMVR_INTERNAL", "0", 1);
 	CHECK_FALSE(steamvr_internal_wanted());
 	unsetenv("OVRN_STEAMVR_INTERNAL");
+}
+
+namespace {
+
+//! SteamVR's two unpublished interfaces in memory, right or wrong in one way.
+struct FakeInternal : ovrn::steamvr::FrameQueue, ovrn::steamvr::Paths
+{
+	enum class Wrong
+	{
+		Nothing,
+		SmallBlock,    //!< a block with less room than asked for
+		SameNumbers,   //!< one number for every name
+		OtherValue,    //!< another value than the one set
+		BesideQueue,   //!< writes more than the queue's number
+		HasReader,     //!< our own queue is read
+		IgnoresRoom,   //!< writes a whole value into a smaller buffer
+	} wrong = Wrong::Nothing;
+	std::map<std::string, uint64_t> names;
+	std::map<uint64_t, int32_t> values;
+	uint8_t *blocks[2] = {};
+	uint32_t bytes = 0;
+	int acquired = 0, released = 0, created = 0, destroyed = 0;
+
+	~FakeInternal()
+	{
+		for (uint8_t *b : blocks) {
+			if (b != nullptr) {
+				VirtualFree(b, 0, MEM_RELEASE);
+			}
+		}
+	}
+	using Result = ovrn::steamvr::QueueResult;
+	Result
+	Create(vr::PropertyContainerHandle_t *out, const char *, uint32_t data, uint32_t, uint32_t, uint32_t) override
+	{
+		created++;
+		bytes = data;
+		for (uint8_t *&b : blocks) {
+			// Whole pages, and nothing usable after them.
+			b = static_cast<uint8_t *>(VirtualAlloc(nullptr, data + 0x10000, MEM_RESERVE, PAGE_NOACCESS));
+			VirtualAlloc(b, wrong == Wrong::SmallBlock ? data / 2 : data, MEM_COMMIT, PAGE_READWRITE);
+		}
+		out[0] = 0x7000;
+		if (wrong == Wrong::BesideQueue) {
+			out[1] = 1;
+		}
+		return Result::Ok;
+	}
+	void
+	unused_connect() override
+	{}
+	Result
+	Destroy(vr::PropertyContainerHandle_t) override
+	{
+		destroyed++;
+		return Result::Ok;
+	}
+	Result
+	AcquireWriteOnlyBlock(vr::PropertyContainerHandle_t, vr::PropertyContainerHandle_t *out, void **buf) override
+	{
+		*buf = blocks[acquired % 2];
+		*out = 0x8000 + acquired++ % 2;
+		return Result::Ok;
+	}
+	Result
+	ReleaseWriteOnlyBlock(vr::PropertyContainerHandle_t, vr::PropertyContainerHandle_t) override
+	{
+		released++;
+		return Result::Ok;
+	}
+	void
+	unused_wait_and_acquire_read() override
+	{}
+	void
+	unused_acquire_read() override
+	{}
+	void
+	unused_release_read() override
+	{}
+	Result
+	QueueHasReader(vr::PropertyContainerHandle_t, bool *out) override
+	{
+		*out = wrong == Wrong::HasReader;
+		return Result::Ok;
+	}
+	vr::ETrackedPropertyError
+	ReadPathBatch(vr::PropertyContainerHandle_t, ovrn::steamvr::PathRead *r, uint32_t) override
+	{
+		const int32_t v = values[r->path] + (wrong == Wrong::OtherValue ? 1 : 0);
+		memcpy(r->buffer, &v,
+		       wrong == Wrong::IgnoresRoom ? sizeof(v) : std::min<size_t>(sizeof(v), r->buffer_bytes));
+		r->tag = vr::k_unInt32PropertyTag;
+		r->required_bytes = sizeof(v);
+		return vr::TrackedProp_Success;
+	}
+	vr::ETrackedPropertyError
+	WritePathBatch(vr::PropertyContainerHandle_t, ovrn::steamvr::PathWrite *w, uint32_t) override
+	{
+		memcpy(&values[w->path], w->buffer, sizeof(int32_t));
+		return vr::TrackedProp_Success;
+	}
+	vr::ETrackedPropertyError
+	StringToHandle(ovrn::steamvr::PathHandle *out, const char *path) override
+	{
+		if (!names.count(path)) {
+			names[path] = names.size() + 1;
+		}
+		*out = wrong == Wrong::SameNumbers ? 1 : names[path];
+		return vr::TrackedProp_Success;
+	}
+	void
+	unused_handle_to_string() override
+	{}
+};
+
+constexpr uint32_t kPicture = 2 * 1016 * 1016 * 3 / 2;
+
+bool
+internal_ok(FakeInternal &f, std::string *why)
+{
+	return steamvr::check::all_ok(&f, &f, kPicture, why);
+}
+
+} // namespace
+
+TEST_CASE("ovrn windows: SteamVR's unpublished interfaces are used only when they are as known")
+{
+	std::string why;
+	{
+		FakeInternal f;
+		CHECK(internal_ok(f, &why));
+		CHECK(why.empty());
+		CHECK(f.acquired == 2);
+		CHECK(f.released == 2);
+		CHECK(f.created == 1);
+		CHECK(f.destroyed == 1);
+		CHECK_FALSE(steamvr::check::all_ok(nullptr, &f, kPicture, &why));
+		CHECK_FALSE(steamvr::check::all_ok(&f, nullptr, kPicture, &why));
+	}
+	using Wrong = FakeInternal::Wrong;
+	for (Wrong w : {Wrong::SmallBlock, Wrong::SameNumbers, Wrong::OtherValue, Wrong::BesideQueue, Wrong::HasReader,
+	                Wrong::IgnoresRoom}) {
+		FakeInternal f;
+		f.wrong = w;
+		why.clear();
+		CAPTURE((int)w);
+		CHECK_FALSE(internal_ok(f, &why));
+		CHECK_FALSE(why.empty());
+		CHECK(f.created == f.destroyed); // nothing left behind
+	}
+}
+
+TEST_CASE("ovrn windows: an object that isn't one of SteamVR's is found without calling it")
+{
+	const int used[] = {0, 1, 2};
+	std::string why;
+	CHECK_FALSE(steamvr::check::object_ok(nullptr, used, &why));
+	void *zero[4] = {};
+	CHECK_FALSE(steamvr::check::object_ok(zero, used, &why));
+	// A function table outside every module.
+	void *table[4] = {zero, zero, zero, zero};
+	void *object[1] = {table};
+	CHECK_FALSE(steamvr::check::object_ok(object, used, &why));
+	// In a module, but no functions.
+	static void *data_table[4] = {&data_table[0], &data_table[1], &data_table[2], &data_table[3]};
+	void *object2[1] = {data_table};
+	CHECK_FALSE(steamvr::check::object_ok(object2, used, &why));
+	CHECK(why.find("function 0") != std::string::npos);
 }
