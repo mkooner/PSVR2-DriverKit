@@ -948,6 +948,10 @@ p_probe(struct xrt_prober *xp)
 	}
 #endif
 
+#if defined(XRT_OS_WINDOWS) && defined(XRT_HAVE_HIDAPI)
+	p_hidapi_windows_probe(p);
+#endif
+
 	return XRT_SUCCESS;
 }
 
@@ -1268,6 +1272,16 @@ p_open_hid_interface(struct xrt_prober *xp,
 			continue;
 		}
 
+#ifdef XRT_OS_WINDOWS
+		// Here the serial is the address, which hidapi writes differently.
+		if (pdev->base.bus == XRT_BUS_TYPE_BLUETOOTH) {
+			if (!p_hidapi_windows_is_bluetooth_dev(pdev, cur)) {
+				continue;
+			}
+			have_serial = false;
+		}
+#endif
+
 		bool have_hid_serial = cur->serial_number != NULL && cur->serial_number[0] != L'\0';
 		if (have_serial && have_hid_serial && !hidapi_serial_equals(cur->serial_number, (const char *)serial)) {
 			continue;
@@ -1481,6 +1495,12 @@ p_get_string_descriptor(struct xrt_prober *xp,
 	if (pdev && pdev->base.bus == XRT_BUS_TYPE_BLUETOOTH) {
 		switch (which_string) {
 		case XRT_PROBER_STRING_SERIAL_NUMBER: {
+#ifdef XRT_OS_WINDOWS
+			// No address, better no serial than the same one for every such device.
+			if (pdev->bluetooth.id == 0) {
+				break;
+			}
+#endif
 			union {
 				uint8_t arr[8];
 				uint64_t v;
