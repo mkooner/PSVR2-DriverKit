@@ -35,14 +35,9 @@
 #  Dependency resolution — pick ONE (or both) of:
 #    -VcpkgRoot C:\vcpkg        full vcpkg clone -> manifest mode via its
 #                               scripts/buildsystems/vcpkg.cmake (winbuild.html;
-#                               monado_build.ps1 pattern). PREREQUISITE (whole-branch
-#                               review IMPORTANT-1, 2026-12-24): monado/vcpkg.json's
-#                               default features (usb+gui) request NEITHER ceres NOR
-#                               opencv — run `vcpkg install ceres opencv4` first or
-#                               configure hard-fails (PSSENSE->constellation->BIGCERES
-#                               chain; and explicit -DXRT_BUILD_DRIVER_HANDTRACKING=ON
-#                               with unmet OpenCV is FATAL_ERROR — see the note in the
-#                               configure block below).
+#                               monado_build.ps1 pattern). The manifest's
+#                               psvr2-windows feature (plan §K) brings ceres and
+#                               opencv, so nothing has to be installed first.
 #    -PrefixPath <dir>          build_tools-style prefix (include/, lib/) for
 #                               pre-provisioned deps (Ceres, ORT headers, ...)
 #                               — the cross-build layout's native counterpart. ABI
@@ -370,6 +365,9 @@ if ($VcpkgRoot -ne "") {
         # Exported vcpkg trees have no vcpkg tool/port files -> manifest mode
         # must be off (winbuild.html: "exported" dependencies section).
         $cmakeArgs += "-DVCPKG_MANIFEST_MODE=OFF"
+    } else {
+        # ceres and opencv, on top of the manifest's default features.
+        $cmakeArgs += "-DVCPKG_MANIFEST_FEATURES=psvr2-windows"
     }
 }
 

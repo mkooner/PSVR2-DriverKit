@@ -10,6 +10,14 @@ add_library(xrt-optimized-math INTERFACE)
 
 if(MSVC)
 	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /experimental:c11atomics")
+	# An undeclared function is an error, as it is below for the other compilers.
+	set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} /we4013")
+	# <unistd.h>, <dirent.h> and the GCC spellings the shared sources use.
+	set(XRT_MSVC_COMPAT_DIR "${CMAKE_CURRENT_LIST_DIR}/src/xrt/auxiliary/os/msvc_windows")
+	include_directories("${XRT_MSVC_COMPAT_DIR}")
+	add_compile_options(
+		"$<$<COMPILE_LANGUAGE:C,CXX>:/FI${XRT_MSVC_COMPAT_DIR}/xrt_msvc_compat_windows.h>"
+		)
 	target_compile_options(xrt-optimized-math INTERFACE $<IF:$<CONFIG:Debug>,/O2 /Ob2,/O2 /Ob3>)
 else()
 	set(CMAKE_C_FLAGS

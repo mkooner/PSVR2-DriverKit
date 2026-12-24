@@ -59,6 +59,13 @@
 #ifdef far
 #undef far
 #endif
+#ifdef _MSC_VER
+// The Windows SDK defines NEAR/FAR as near/far, and headers included after this one still use them.
+#undef NEAR
+#define NEAR
+#undef FAR
+#define FAR
+#endif
 #ifdef min
 #undef min
 #endif
