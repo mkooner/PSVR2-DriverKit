@@ -12,6 +12,7 @@
  */
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -42,6 +43,27 @@ public:
 	//! One picture, on the calling thread. @p out as onnxruntime gives it: channel by channel.
 	virtual void
 	run(const float *in, float *out, Scratch &scratch) const = 0;
+
+	//! Several pictures at once: what their calculation needs, for as many as it was made for.
+	class Round
+	{
+	public:
+		virtual ~Round() = default;
+	};
+
+	virtual std::unique_ptr<Round>
+	round(int most) const = 0;
+
+	/*!
+	 * @p n pictures @p in with their results @p out, each as for run() and with the same result. begin() from one thread, then work()
+	 * from as many as there are to help, one or more: all of them come back when everything is done. The weights are read once for
+	 * all pictures, most of the time of a picture by itself is reading them. @p first: called with each picture's number before it's
+	 * read, by one of the threads. Not to throw.
+	 */
+	virtual void
+	begin(Round &round, int n, const float *const *in, float *const *out) const = 0;
+	virtual void
+	work(Round &round, const std::function<void(int)> &first) const = 0;
 
 	//! How many channels were left out, of how many: for the log.
 	virtual void

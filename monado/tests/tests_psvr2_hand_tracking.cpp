@@ -314,6 +314,10 @@ std::atomic<int> g_ut_stall_ms = 0; //!< UmeTrack takes so long for its next pic
 std::atomic<bool> g_lure{false}; //!< the detector takes the cup for the left hand, before the hand itself, unless it's painted over
 
 std::atomic<bool> g_ut_there{true}, g_ut_starts{true};
+std::atomic<int> g_ut_late_hand{0};     // looks for a missing hand while the right one was still to be worked out
+std::atomic<int> g_ut_looks{0};         // looks for a missing hand
+std::atomic<int> g_ut_look_ms{0};       // how long one takes
+const uint8_t *g_ut_done[2];            // the pictures each hand was worked out from last (UmeTrack's thread)
 std::atomic<int> g_ut_views{0};          // most pictures UmeTrack ever got at once
 std::atomic<int> g_ut_points{0};         // most of the left hand's points in one picture, the last time
 std::atomic<float> g_ut_angle[4];    // the turn of each view's cut-outs it was asked for
@@ -607,8 +611,12 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, 
 		g_ut_angle[i] = views[i].angle;
 	}
 	for (int i = 0; i < hands; i++) {
+		if (in[i].other_time) {
+			continue;
+		}
 		out[i] = {};
 		std::fill_n(out[i].views, 4, -1);
+		g_ut_done[i] = in[i].has_seed ? views[0].img : nullptr;
 		if (in[i].has_seed) {
 			out[i].tracked = true;
 			const bool ok = from_pictures(views, n, in[i].seed, in[i].is_right, out[i].landmarks, out[i].views);
@@ -632,6 +640,9 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, 
 void
 psvr2_ht_ut_which(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, const float seed[21][3], psvr2_ht_ut_hand_out out[2])
 {
+	g_ut_looks++;
+	g_ut_late_hand += g_ut_done[1] != nullptr && g_ut_done[1] != views[0].img;
+	os_nanosleep(g_ut_look_ms * (int64_t)U_TIME_1MS_IN_NS);
 	for (int h = 0; h < 2; h++) {
 		out[h] = {};
 		out[h].tracked = true;
@@ -1968,6 +1979,32 @@ TEST_CASE("hand tracking: while UmeTrack is late the detector's hand doesn't sta
 	CHECK(asked > 50);
 	CHECK(wrong == 0);
 	CHECK(back > 0);
+}
+
+TEST_CASE("hand tracking: a followed hand doesn't wait while the other one is looked for")
+{
+	Session s(true);
+	s.run(1.2, [](double) { both(kLeft, kRight); });
+	// The left one is gone, and looking for it takes long: the right one is always done first.
+	g_lure = true;
+	g_ut_look_ms = 12;
+	g_ut_late_hand = g_ut_looks = 0;
+	Off other;
+	s.run(
+	    2.0,
+	    [&](double) {
+		    both(kLeft, kRight);
+		    g_hand[0].there = false;
+		    g_cup.there = true;
+		    g_cup.pos = {-0.02f, 1.30f, -0.60f};
+	    },
+	    [&](double, Session::Shown, Session::Shown r) { other(r); });
+	g_lure = false;
+	g_ut_look_ms = 0;
+	std::printf("%d looks for a missing hand, %d of them before the one that was there was done\n", (int)g_ut_looks, (int)g_ut_late_hand);
+	CHECK(g_ut_looks > 5);
+	CHECK(g_ut_late_hand == 0);
+	CHECK(other.shown() == 1.0f);
 }
 
 TEST_CASE("hand tracking: every picture is looked at, or 30 a second when asked, and moving hands are followed")

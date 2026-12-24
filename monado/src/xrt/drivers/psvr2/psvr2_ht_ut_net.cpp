@@ -7,6 +7,10 @@
  * Pictures between the layers are rows x columns x channels, the channels padded to a multiple of 16. All multiplying is one
  * matrix product (multiply()): for a plain layer of each output pixel's neighbourhood with the weights, for a Winograd layer of
  * each of the 16 or 36 transformed parts of all tiles.
+ *
+ * The weights are 34 MB, most of them in layers that use each only 9 times a picture: calculated one picture a thread, they came
+ * from the main memory four times for a moment's four pictures, and that was more than half of the time. Those layers are done for
+ * all pictures at once (Round), each thread some of the parts.
  * @ingroup drv_psvr2
  */
 
@@ -16,7 +20,10 @@
 #include <immintrin.h>
 #include <sys/mman.h>
 
+#include <sched.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -278,6 +285,7 @@ constexpr int k_wide = 16;   //!< columns done at once
 constexpr int k_deep = 256;  //!< and how much of a row at once: that much of the weights stays in the nearest cache
 constexpr int k_tiles = 48;  //!< Winograd tiles, or pixels of a plain layer, at once
 constexpr int k_most = 256;  //!< channels at most
+constexpr size_t k_shared = 1 << 20; //!< bytes of weights from which on a Winograd layer is done for all pictures at once
 
 //! c (R rows of 16) = a (R rows of @p n) x b, added to what is there when @p more.
 template <int R>
@@ -380,12 +388,13 @@ change(const float (&m)[I][J], const float *in, size_t in_step, float *out, size
 struct Picture
 {
 	int rows = 0, cols = 0, channels = 0; //!< the channels that are kept
+	bool single = false;                  //!< the one that comes in: one channel, and only plain filters read it
 	int buffer = -1;                      //!< which of the scratch's: one is used again when its picture isn't needed any more
 
 	int
 	wide() const
 	{
-		return (channels + k_wide - 1) & ~(k_wide - 1);
+		return single ? 1 : (channels + k_wide - 1) & ~(k_wide - 1);
 	}
 };
 
@@ -401,6 +410,7 @@ struct Layer
 	int in = 0, in2 = 0, out = 0; //!< pictures
 	int size = 1, step = 1, edge = 0;
 	int tile = 0;      //!< Winograd's result tile, 0: a plain layer
+	bool shared = false; //!< its weights are too many for a thread's own cache: done for all pictures at once
 	bool relu = false; //!< the Relu that follows is done with it
 	size_t weights = 0, bias = 0; //!< where in the net's weights
 };
@@ -410,6 +420,22 @@ class ScratchImpl : public PictureNet::Scratch
 public:
 	std::vector<Floats> buffers;
 	Floats edged, before, after;
+};
+
+//! A moment's pictures on their way through the net, worked on by several threads.
+class RoundImpl : public PictureNet::Round
+{
+public:
+	int most = 0, n = 0;
+	const float *const *in = nullptr;
+	float *const *out = nullptr;
+	std::vector<std::unique_ptr<PictureNet::Scratch>> scratch; //!< one a picture
+	Floats before, after;                                      //!< the shared layers' parts, of all pictures
+	struct Step
+	{
+		std::atomic<int> next{0}, done{0};
+	};
+	std::unique_ptr<Step[]> steps;
 };
 
 //! d = d + bias, or zero where that's less (@p relu).
@@ -444,46 +470,65 @@ with_edge(const Picture &p, const float *in, int edge, int rows, int cols, float
 	}
 }
 
+//! Winograd's first step: @p n tiles of @p in (with its edge: @p cols wide) from tile @p first on, as rows @p at .. of every part, @p all rows each.
 template <int M, int P>
 UT_FAST void
+to_parts(const float (&to)[P][P], const float *edged, int cols, int ci, int across, int first, int n, float *before, int at, int all)
+{
+	alignas(32) float half[P * P * k_most];
+	for (int t = 0; t < n; t++) {
+		const int y = (first + t) / across * M, x = (first + t) % across * M;
+		const float *from = edged + ((size_t)y * cols + x) * ci;
+		for (int r = 0; r < P; r++) {
+			change(to, from + (size_t)r * cols * ci, ci, half + r * P * ci, ci, ci);
+		}
+		for (int q = 0; q < P; q++) {
+			change(to, half + q * ci, P * ci, before + ((size_t)q * all + at + t) * ci, (size_t)P * all * ci, ci);
+		}
+	}
+}
+
+//! And its last one: the picture's tiles from those rows of every part.
+template <int M, int P>
+UT_FAST void
+from_parts(const float (&back)[M][P], const float *after, int at, int all, const Picture &po, int across, int first, int n, float *out,
+           const float *bias, bool relu)
+{
+	const int co = po.wide();
+	const __m256 least = least_of(relu);
+	alignas(32) float half[M * P * k_most], done[M * M * k_most];
+	for (int t = 0; t < n; t++) {
+		const int y = (first + t) / across * M, x = (first + t) % across * M;
+		for (int q = 0; q < P; q++) {
+			change(back, after + ((size_t)q * all + at + t) * co, (size_t)P * all * co, half + q * co, P * co, co);
+		}
+		for (int r = 0; r < M; r++) {
+			change(back, half + r * P * co, co, done + r * M * co, co, co);
+		}
+		for (int r = 0; r < M && y + r < po.rows; r++) {
+			for (int q = 0; q < M && x + q < po.cols; q++) {
+				finish(out + ((size_t)(y + r) * po.cols + x + q) * co, done + (r * M + q) * co, bias, co, least);
+			}
+		}
+	}
+}
+
+template <int M, int P>
+void
 winograd(const Picture &pi, const Picture &po, const float *in, float *out, const float *weights, const float *bias, bool relu,
          const float (&to)[P][P], const float (&back)[M][P], ScratchImpl &s)
 {
 	const int ci = pi.wide(), co = po.wide(), down = (po.rows + M - 1) / M, across = (po.cols + M - 1) / M, all = down * across;
 	const int cols = across * M + 2;
-	float *edged = s.edged.get(), *before = s.before.get(), *after = s.after.get();
-	with_edge(pi, in, 1, down * M + 2, cols, edged);
-	const __m256 least = least_of(relu);
-	alignas(32) float half[P * P * k_most], done[M * M * k_most];
+	float *before = s.before.get(), *after = s.after.get();
+	with_edge(pi, in, 1, down * M + 2, cols, s.edged.get());
 	for (int first = 0; first < all; first += k_tiles) {
 		const int n = std::min(k_tiles, all - first);
-		for (int t = 0; t < n; t++) {
-			const int y = (first + t) / across * M, x = (first + t) % across * M;
-			const float *from = edged + ((size_t)y * cols + x) * ci;
-			for (int r = 0; r < P; r++) {
-				change(to, from + (size_t)r * cols * ci, ci, half + r * P * ci, ci, ci);
-			}
-			for (int q = 0; q < P; q++) {
-				change(to, half + q * ci, P * ci, before + ((size_t)q * n + t) * ci, (size_t)P * n * ci, ci);
-			}
-		}
+		to_parts<M, P>(to, s.edged.get(), cols, ci, across, first, n, before, 0, n);
 		for (int p = 0; p < P * P; p++) {
 			multiply(before + (size_t)p * n * ci, ci, weights + (size_t)p * ci * co, after + (size_t)p * n * co, co, n, ci, co);
 		}
-		for (int t = 0; t < n; t++) {
-			const int y = (first + t) / across * M, x = (first + t) % across * M;
-			for (int q = 0; q < P; q++) {
-				change(back, after + ((size_t)q * n + t) * co, (size_t)P * n * co, half + q * co, P * co, co);
-			}
-			for (int r = 0; r < M; r++) {
-				change(back, half + r * P * co, co, done + r * M * co, co, co);
-			}
-			for (int r = 0; r < M && y + r < po.rows; r++) {
-				for (int q = 0; q < M && x + q < po.cols; q++) {
-					finish(out + ((size_t)(y + r) * po.cols + x + q) * co, done + (r * M + q) * co, bias, co, least);
-				}
-			}
-		}
+		from_parts<M, P>(back, after, 0, n, po, across, first, n, out, bias, relu);
 	}
 }
 
@@ -571,6 +616,26 @@ public:
 	void
 	run(const float *in, float *out, Scratch &scratch) const override;
 
+	std::unique_ptr<Round>
+	round(int most) const override
+	{
+		std::unique_ptr<RoundImpl> r(new RoundImpl());
+		r->most = most;
+		for (int i = 0; i < most; i++) {
+			r->scratch.push_back(scratch());
+		}
+		r->before = Floats(m_shared_before * (size_t)most);
+		r->after = Floats(m_shared_after * (size_t)most);
+		r->steps.reset(new RoundImpl::Step[m_layers.size() * 2 + 1]);
+		return r;
+	}
+
+	void
+	begin(Round &round, int n, const float *const *in, float *const *out) const override;
+
+	void
+	work(Round &round, const std::function<void(int)> &first) const override;
+
 	void
 	left_out(int &channels, int &of) const override
 	{
@@ -579,6 +644,29 @@ public:
 	}
 
 private:
+	static float *
+	buffer(ScratchImpl &s, const Picture &p)
+	{
+		return s.buffers[p.buffer].get();
+	}
+
+	int
+	tiles(const Layer &l) const
+	{
+		const Picture &po = m_pictures[l.out];
+		return ((po.rows + l.tile - 1) / l.tile) * ((po.cols + l.tile - 1) / l.tile);
+	}
+
+	void
+	put_in(const float *in, ScratchImpl &s) const;
+	void
+	take_out(float *out, ScratchImpl &s) const;
+	void
+	layer(const Layer &l, ScratchImpl &s) const;
+	void
+	own_part(const Layer &l, RoundImpl &r, int picture, bool last) const;
+
+	size_t m_shared_before = 0, m_shared_after = 0; //!< of one picture
 	std::vector<Picture> m_pictures; //!< the first is the one that comes in
 	std::vector<Layer> m_layers;
 	std::vector<size_t> m_buffers;
@@ -651,7 +739,7 @@ NetImpl::NetImpl(const std::string &path, int side, size_t out_count)
 		}
 	}
 	readers[g.outputs[0]]++;
-	m_pictures.push_back({side, side, 1, -1});
+	m_pictures.push_back({side, side, 1, false, -1});
 	std::vector<Filter> filters; // by layer; empty for the others
 	for (const Node &n : g.nodes) {
 		if (n.in.empty() || n.out.size() != 1 || picture.count(n.in[0]) == 0) {
@@ -808,6 +896,12 @@ NetImpl::NetImpl(const std::string &path, int side, size_t out_count)
 		}
 	}
 
+	// The picture that comes in has one channel. With 15 empty ones beside it the first filter was a fifth of all multiplying.
+	m_pictures[0].single = m_pictures[0].channels == 1 && m_result != 0;
+	for (const Layer &l : m_layers) {
+		m_pictures[0].single = m_pictures[0].single && (l.in != 0 || l.kind == Layer::FILTER) && (l.kind != Layer::ADD || l.in2 != 0);
+	}
+
 	// The weights, in the order and form they are multiplied in.
 	size_t total = 0;
 	for (Layer &l : m_layers) {
@@ -819,6 +913,7 @@ NetImpl::NetImpl(const std::string &path, int side, size_t out_count)
 		// Tiles of 4 for the bigger pictures; a 6 x 6 one has too few of them for so many weights.
 		l.tile = l.size != 3 || l.step != 1 || l.edge != 1 || pi.channels < 16 ? 0 : po.rows >= 8 && po.cols >= 8 ? 4 : 2;
 		const size_t parts = l.tile == 0 ? (size_t)l.size * l.size : (size_t)(l.tile + 2) * (l.tile + 2);
+		l.shared = l.tile != 0 && parts * ci * co * sizeof(float) >= k_shared;
 		l.weights = total;
 		total += parts * ci * co;
 		l.bias = total;
@@ -827,6 +922,10 @@ NetImpl::NetImpl(const std::string &path, int side, size_t out_count)
 		m_edged = std::max(m_edged, (size_t)((pi.rows + t - 1) / t * t + e) * ((pi.cols + t - 1) / t * t + e) * ci);
 		m_before = std::max(m_before, parts * k_tiles * ci);
 		m_after = std::max(m_after, parts * k_tiles * co);
+		if (l.shared) {
+			m_shared_before = std::max(m_shared_before, parts * tiles(l) * ci);
+			m_shared_after = std::max(m_shared_after, parts * tiles(l) * co);
+		}
 	}
 	m_weights = Floats(total);
 	for (size_t i = 0; i < m_layers.size(); i++) {
@@ -895,42 +994,167 @@ NetImpl::NetImpl(const std::string &path, int side, size_t out_count)
 }
 
 void
-NetImpl::run(const float *in, float *out, Scratch &scratch) const
+NetImpl::put_in(const float *in, ScratchImpl &s) const
 {
-	ScratchImpl &s = static_cast<ScratchImpl &>(scratch);
-	const auto at = [&](int p) { return s.buffers[m_pictures[p].buffer].get(); };
-	const Picture &first = m_pictures[0], &r = m_pictures[m_result];
-	const int wide = first.wide();
-	for (int i = 0; i < first.rows * first.cols; i++) {
-		float *d = at(0) + (size_t)i * wide;
+	const Picture &p = m_pictures[0];
+	const int wide = p.wide();
+	float *to = buffer(s, p);
+	if (wide == 1) {
+		memcpy(to, in, (size_t)p.rows * p.cols * sizeof(float));
+		return;
+	}
+	for (int i = 0; i < p.rows * p.cols; i++) {
+		float *d = to + (size_t)i * wide;
 		memset(d, 0, (size_t)wide * sizeof(float));
 		d[0] = in[i];
 	}
-	for (const Layer &l : m_layers) {
-		const Picture &pi = m_pictures[l.in], &po = m_pictures[l.out];
-		const float *from = at(l.in), *w = m_weights.get() + l.weights, *bias = m_weights.get() + l.bias;
-		float *to = at(l.out);
-		const size_t n = (size_t)po.rows * po.cols * po.wide();
-		switch (l.kind) {
-		case Layer::FILTER:
-			if (l.tile == 4) {
-				winograd<4, 6>(pi, po, from, to, w, bias, l.relu, k_in4, k_out4, s);
-			} else if (l.tile == 2) {
-				winograd<2, 4>(pi, po, from, to, w, bias, l.relu, k_in2, k_out2, s);
-			} else {
-				plain(l, pi, po, from, to, w, bias, s);
-			}
-			break;
-		case Layer::RELU: relu_of(from, to, n); break;
-		case Layer::ADD: add(from, at(l.in2), to, n, l.relu); break;
-		case Layer::MOST: most(l, pi, po, from, to); break;
-		}
-	}
-	const float *res = at(m_result);
+}
+
+void
+NetImpl::take_out(float *out, ScratchImpl &s) const
+{
+	const Picture &r = m_pictures[m_result];
+	const float *res = buffer(s, r);
 	for (int c = 0; c < r.channels; c++) {
 		for (int i = 0; i < r.rows * r.cols; i++) {
 			*out++ = res[(size_t)i * r.wide() + c];
 		}
+	}
+}
+
+void
+NetImpl::layer(const Layer &l, ScratchImpl &s) const
+{
+	const Picture &pi = m_pictures[l.in], &po = m_pictures[l.out];
+	const float *from = buffer(s, pi), *w = m_weights.get() + l.weights, *bias = m_weights.get() + l.bias;
+	float *to = buffer(s, po);
+	const size_t n = (size_t)po.rows * po.cols * po.wide();
+	switch (l.kind) {
+	case Layer::FILTER:
+		if (l.tile == 4) {
+			winograd<4, 6>(pi, po, from, to, w, bias, l.relu, k_in4, k_out4, s);
+		} else if (l.tile == 2) {
+			winograd<2, 4>(pi, po, from, to, w, bias, l.relu, k_in2, k_out2, s);
+		} else {
+			plain(l, pi, po, from, to, w, bias, s);
+		}
+		break;
+	case Layer::RELU: relu_of(from, to, n); break;
+	case Layer::ADD: add(from, buffer(s, m_pictures[l.in2]), to, n, l.relu); break;
+	case Layer::MOST: most(l, pi, po, from, to); break;
+	}
+}
+
+void
+NetImpl::run(const float *in, float *out, Scratch &scratch) const
+{
+	ScratchImpl &s = static_cast<ScratchImpl &>(scratch);
+	put_in(in, s);
+	for (const Layer &l : m_layers) {
+		layer(l, s);
+	}
+	take_out(out, s);
+}
+
+//! Of a shared layer what each picture has for itself: its parts, or (@p last) its result out of them.
+void
+NetImpl::own_part(const Layer &l, RoundImpl &r, int picture, bool last) const
+{
+	ScratchImpl &s = static_cast<ScratchImpl &>(*r.scratch[picture]);
+	const Picture &pi = m_pictures[l.in], &po = m_pictures[l.out];
+	const int n = tiles(l), at = picture * n, all = r.n * n, across = (po.cols + l.tile - 1) / l.tile, cols = across * l.tile + 2;
+	if (last) {
+		const float *bias = m_weights.get() + l.bias;
+		float *out = buffer(s, po);
+		if (l.tile == 4) {
+			from_parts<4, 6>(k_out4, r.after.get(), at, all, po, across, 0, n, out, bias, l.relu);
+		} else {
+			from_parts<2, 4>(k_out2, r.after.get(), at, all, po, across, 0, n, out, bias, l.relu);
+		}
+		return;
+	}
+	with_edge(pi, buffer(s, pi), 1, n / across * l.tile + 2, cols, s.edged.get());
+	if (l.tile == 4) {
+		to_parts<4, 6>(k_in4, s.edged.get(), cols, pi.wide(), across, 0, n, r.before.get(), at, all);
+	} else {
+		to_parts<2, 4>(k_in2, s.edged.get(), cols, pi.wide(), across, 0, n, r.before.get(), at, all);
+	}
+}
+
+void
+NetImpl::begin(Round &round, int n, const float *const *in, float *const *out) const
+{
+	RoundImpl &r = static_cast<RoundImpl &>(round);
+	if (n < 1 || n > r.most) {
+		throw std::runtime_error("too many pictures at once");
+	}
+	r.n = n;
+	r.in = in;
+	r.out = out;
+	for (size_t i = 0; i < m_layers.size() * 2 + 1; i++) {
+		r.steps[i].next = 0;
+		r.steps[i].done = 0;
+	}
+}
+
+/*!
+ * Every thread goes through the same steps and takes what is still to do of each: by turns whole pictures (up to the next shared
+ * layer) and parts of a shared layer. A step begins when the one before is finished, so nobody waits for a thread that is late to
+ * come, only for what one has begun.
+ */
+void
+NetImpl::work(Round &round, const std::function<void(int)> &first) const
+{
+	RoundImpl &r = static_cast<RoundImpl &>(round);
+	int step = 0;
+	const auto share = [&](int count, const auto &job) {
+		RoundImpl::Step &s = r.steps[step++];
+		for (int i; (i = s.next.fetch_add(1, std::memory_order_relaxed)) < count;) {
+			job(i);
+			s.done.fetch_add(1, std::memory_order_release);
+		}
+		for (int spins = 0; s.done.load(std::memory_order_acquire) < count; spins++) {
+			if (spins < 2000) {
+				_mm_pause();
+			} else {
+				sched_yield(); // the one it waits for may not have a processor
+			}
+		}
+	};
+	const Layer *shared = nullptr; // the shared layer just multiplied: its results are still in parts
+	for (size_t i = 0; i <= m_layers.size();) {
+		size_t to = i;
+		while (to < m_layers.size() && !m_layers[to].shared) {
+			to++;
+		}
+		share(r.n, [&](int picture) {
+			ScratchImpl &s = static_cast<ScratchImpl &>(*r.scratch[picture]);
+			if (i == 0) {
+				first(picture);
+				put_in(r.in[picture], s);
+			}
+			if (shared != nullptr) {
+				own_part(*shared, r, picture, true);
+			}
+			for (size_t k = i; k < to; k++) {
+				layer(m_layers[k], s);
+			}
+			if (to < m_layers.size()) {
+				own_part(m_layers[to], r, picture, false);
+			} else {
+				take_out(r.out[picture], s);
+			}
+		});
+		if (to == m_layers.size()) {
+			return;
+		}
+		shared = &m_layers[to];
+		const int ci = m_pictures[shared->in].wide(), co = m_pictures[shared->out].wide(), all = r.n * tiles(*shared);
+		const float *w = m_weights.get() + shared->weights;
+		share((shared->tile + 2) * (shared->tile + 2), [&](int p) {
+			multiply(r.before.get() + (size_t)p * all * ci, ci, w + (size_t)p * ci * co, r.after.get() + (size_t)p * all * co, co, all, ci, co);
+		});
+		i = to + 1;
 	}
 }
 

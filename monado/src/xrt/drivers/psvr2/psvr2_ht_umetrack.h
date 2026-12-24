@@ -69,6 +69,7 @@ struct psvr2_ht_ut_view {
 struct psvr2_ht_ut_hand_in {
 	bool is_right;      //!< right hand: its crops are mirrored (the model predicts left only)
 	bool has_seed;      //!< false -> the hand is skipped (tracked = false), no temporal update
+	bool other_time;    //!< not in this call: what's remembered of the hand stays as it is, and its result isn't written
 	float seed[21][3];  //!< world mm; drives view visibility, crop generation, and seeding
 };
 
