@@ -16,11 +16,15 @@
 
 #include "psvr2_ht_ut_net.hpp"
 
-#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#if (defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))) || (defined(_WIN32) && defined(_M_X64))
 #include <immintrin.h>
+#ifdef _WIN32
+#include "psvr2_ht_ut_net_windows.hpp"
+#else
 #include <sys/mman.h>
 
 #include <sched.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -34,8 +38,10 @@
 #include <stdexcept>
 #include <vector>
 
+#ifndef UT_FAST // MSVC: psvr2_ht_ut_net_windows.hpp
 #define UT_FAST __attribute__((target("avx2,fma")))
 #define UT_FAST_INLINE __attribute__((target("avx2,fma"), always_inline)) inline
+#endif
 
 namespace psvr2_ut {
 namespace {
@@ -273,7 +279,11 @@ private:
 		void
 		operator()(float *p) const
 		{
+#ifdef _WIN32
+			_aligned_free(p);
+#else
 			free(p);
+#endif
 		}
 	};
 	std::unique_ptr<float, Free> m;
