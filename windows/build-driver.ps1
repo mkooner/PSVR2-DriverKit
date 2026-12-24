@@ -1,4 +1,4 @@
-# =============================================================================
+﻿# =============================================================================
 #  build-driver.ps1 — Windows build orchestration for the PSVR2-DriverKit fork
 # =============================================================================
 #
@@ -279,7 +279,7 @@ function Install-HandTrackingModels {
     $umetrack = Join-Path $RepoDir "models\umetrack"
     if (Test-Path $umetrack) {
         Copy-Item -Force (Join-Path $umetrack "*.onnx") $modelsDir
-        Write-Host "  UmeTrack hand models copied into $modelsDir: hand tracking uses UmeTrack"
+        Write-Host "  UmeTrack hand models copied into ${modelsDir}: hand tracking uses UmeTrack"
     } else {
         Write-Warning "models/umetrack not found under $RepoDir — hand tracking works without UmeTrack, less precisely."
     }
