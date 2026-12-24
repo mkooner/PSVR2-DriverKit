@@ -53,7 +53,16 @@ extern "C" {
 #include <string>
 #include <tuple>
 #include <vector>
+#ifndef _WIN32
 #include <unistd.h>
+#else
+// Windows seams for this harness (task-10): MSVC has no <unistd.h> and no POSIX sleep();
+// <process.h> provides _exit() on MSVC and MinGW alike. MinGW's own unistd.h compatibility
+// header also declares sleep(), but the Sleep() branch below keeps this call site
+// toolchain-independent (the Windows build driver is MSVC — windows/build-driver.ps1).
+#include <windows.h> // Sleep(): the CT_REPLAY_LINGER_S wait at the end of main.
+#include <process.h> // _exit(): the hard exit at the end of main.
+#endif
 
 using namespace xrt::tracking::constellation;
 
@@ -393,8 +402,15 @@ main(int argc, char **argv)
 		g_imu_lag_ns = imu_lag_ns;
 	// The tracker's head camera calibration writes a per-headset file into Monado's config directory: a replay
 	// never touches it, only a test directory given with T_CONSTELLATION_HEAD_CALIB_DIR.
+#ifdef _WIN32
+	// Windows seam (task-10): no setenv() in the MSVC/MinGW CRT; _putenv() has the same
+	// overwrite semantics (name=value replaces any existing value) and exists on both.
+	if (getenv("T_CONSTELLATION_HEAD_CALIB_DIR") == nullptr)
+		_putenv("T_CONSTELLATION_HEAD_CALIB=0");
+#else
 	if (getenv("T_CONSTELLATION_HEAD_CALIB_DIR") == nullptr)
 		setenv("T_CONSTELLATION_HEAD_CALIB", "0", 1);
+#endif
 	DatasetReader reader(argv[1]);
 	std::vector<ImuRow> imu[2] = {load_imu(argv[2]), load_imu(argv[3])};
 	if (reader.mosaics.size() != 1 || reader.samples.empty()) {
@@ -1410,7 +1426,11 @@ main(int argc, char **argv)
 	if (getenv("CT_REPLAY_LINGER_S")) {
 		// Let the tracker's background work (head camera calibration fit/save) finish before the hard exit.
 		fflush(stdout);
+#ifdef _WIN32
+		Sleep(1000 * (DWORD)atoi(getenv("CT_REPLAY_LINGER_S"))); // POSIX sleep() -> Win32 Sleep(); same whole-second wait.
+#else
 		sleep((unsigned)atoi(getenv("CT_REPLAY_LINGER_S")));
+#endif
 		fflush(stdout);
 		fflush(stderr);
 	}
