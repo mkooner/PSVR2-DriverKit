@@ -308,6 +308,7 @@ struct Cup
 	V pos = {0, 0, 0};
 };
 Cup g_cup;
+std::atomic<int> g_ut_runs = 0; //!< pictures UmeTrack looked at
 std::atomic<int> g_ut_stall_ms = 0; //!< UmeTrack takes so long for its next pictures
 std::atomic<bool> g_lure{false}; //!< the detector takes the cup for the left hand, before the hand itself, unless it's painted over
 
@@ -599,6 +600,7 @@ psvr2_ht_ut_process(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, 
                     psvr2_ht_ut_hand_out *out)
 {
 	g_ut_views = std::max<int>(g_ut_views, n);
+	g_ut_runs++;
 	os_nanosleep(g_ut_stall_ms.exchange(0) * (int64_t)U_TIME_1MS_IN_NS);
 	for (int i = 0; i < n; i++) {
 		g_ut_angle[i] = views[i].angle;
@@ -1395,6 +1397,37 @@ TEST_CASE("hand tracking: goes on with the bottom pair while the room is shown, 
 	CHECK(Session::always_four()); // hand tracking's own wish never changes: the headset driver decides who comes first
 }
 
+TEST_CASE("hand tracking: with 2 cameras picked the bottom pair is asked for, and hands are followed in it")
+{
+	const bool umetrack = GENERATE(true, false);
+	const char *picked = GENERATE("2", "4", "3");
+	CAPTURE(umetrack, picked);
+	const bool two = picked[0] == '2';
+	g_wants.clear();
+	setenv("PSVR2_HAND_CAMERAS", picked, 1);
+	Session s(umetrack);
+	unsetenv("PSVR2_HAND_CAMERAS");
+	REQUIRE(!g_wants.empty());
+	CHECK(std::all_of(g_wants.begin(), g_wants.end(),
+	                  [&](enum psvr2_camera_want w) { return w == (two ? PSVR2_CAMERA_WANT_BOTTOM : PSVR2_CAMERA_WANT_ALL); }));
+	s.room_shown = two; // what the headset sends then
+	Off off[2];
+	s.run(
+	    2.0, [](double) { both(kLeft, kRight); },
+	    [&](double t, Session::Shown l, Session::Shown r) {
+		    if (t > 1.0) {
+			    off[0](l), off[1](r);
+		    }
+	    });
+	for (int h = 0; h < 2; h++) {
+		CHECK(off[h].shown() > 0.97f);
+		CHECK(off[h].part(0.95) < 12.0f);
+	}
+	if (umetrack) {
+		CHECK(g_ut_views == (two ? 2 : 4)); // the cameras UmeTrack is given
+	}
+}
+
 TEST_CASE("camera views: saved and read back, and nothing from a broken file")
 {
 	Session s(true); // makes the folder
@@ -1897,4 +1930,37 @@ TEST_CASE("hand tracking: while UmeTrack is late the detector's hand doesn't sta
 	CHECK(asked > 50);
 	CHECK(wrong == 0);
 	CHECK(back > 0);
+}
+
+TEST_CASE("hand tracking: every picture is looked at, or 30 a second when asked, and moving hands are followed")
+{
+	const bool half = GENERATE(false, true);
+	if (half) {
+		setenv("PSVR2_HAND_RATE", "30", 1);
+	}
+	Session s(true);
+	unsetenv("PSVR2_HAND_RATE");
+	s.run(1.0, [](double) { both(kLeft, kRight); });
+	const int before = g_ut_runs;
+	Off left, right;
+	s.run(
+	    3.0,
+	    [&](double t) {
+		    const float x = 0.06f * sinf((float)t * 3.0f); // up to 18 cm/s
+		    both({kLeft.x + x, kLeft.y, kLeft.z}, {kRight.x + x, kRight.y, kRight.z});
+	    },
+	    [&](double t, Session::Shown l, Session::Shown r) {
+		    if (t > 0.5) {
+			    left(l);
+			    right(r);
+		    }
+	    });
+	const float rate = (float)(g_ut_runs - before) / 3.0f;
+	std::printf("UmeTrack: %.0f pictures a second; moving hands %.1f / %.1f mm off\n", rate, left.part(0.95), right.part(0.95));
+	CHECK(rate > (half ? 20.0f : 40.0f));
+	CHECK(rate < (half ? 36.0f : 66.0f));
+	CHECK(left.shown() == 1.0f);
+	CHECK(right.shown() == 1.0f);
+	CHECK(left.part(0.95) < 15.0f);
+	CHECK(right.part(0.95) < 15.0f);
 }

@@ -113,12 +113,19 @@ fn headset_settings(target: Target) -> Vec<Setting> {
     vec![
         t(toggle("PSVR2_HAND_TRACKING", "Hand tracking",
                  "Off by default. Tracks your bare hands with the headset's cameras while a Sense controller is off. Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.", false)),
+        t(value("PSVR2_HAND_RATE", "Hand tracking rate",
+                "60 fps (the default) keeps up best with fast hands. 30 fps uses less of the processor; hands that move fast are followed less exactly. Applies the next time SteamVR or the OpenXR service starts.", "60", true)),
+        t(value("PSVR2_HAND_CAMERAS", "Hand tracking cameras",
+                "4 cameras (the default) see your hands in the largest area. 2 cameras: only the headset's bottom pair, as while passthrough is on; raised hands are lost sooner. Applies the next time SteamVR or the OpenXR service starts.", "4", true)),
         t(toggle("RECOLOR_CAMERA", "Recolor camera (experimental)",
                  "Experimental, off by default. Colours the headset's black-and-white camera picture with an AI model running on your GPU (any GPU with a Vulkan driver), for Mixed Reality games: games that show your room behind or around them. It isn't used for the default passthrough (SteamVR's Room View, the room behind WayVR). Needs a driver compiled with Compile Camera Recolor (Compile Driver tab).", false)),
         t(toggle("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "Recalibrate cameras",
                  "For better controller tracking. Each headset's cameras sit slightly differently, so the driver measures yours once by itself, during your first session (needs about 10 minutes of gameplay with the controllers in view), saves it and uses it from then on. Turn this on only to measure again (for example after the headset was dropped): play about 10 minutes, then turn it off again. It only needs to run once.", false)),
     ]
 }
+
+/// Settings without a row of their own: dropdowns in the "Hand tracking" row, in this order.
+const HAND_MODES: [&str; 2] = ["PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS"];
 
 /// What a setting can be, where that's a short list (shown as a dropdown): its value and its name.
 fn choices(key: &str) -> Option<&'static [(&'static str, &'static str)]> {
@@ -130,8 +137,75 @@ fn choices(key: &str) -> Option<&'static [(&'static str, &'static str)]> {
             ("giant", "Ringed giant"),
             ("none", "None"),
         ]),
+        "PSVR2_HAND_RATE" => Some(&[("60", "60 fps tracking"), ("30", "30 fps tracking")]),
+        "PSVR2_HAND_CAMERAS" => Some(&[("4", "4 cameras"), ("2", "2 cameras")]),
         _ => None,
     }
+}
+
+/// One of the list, picked from a dropdown; the first for anything that isn't in it.
+fn dropdown(ui: &mut egui::Ui, key: &str, value: &mut String, list: &[(&str, &str)]) {
+    if !list.iter().any(|(v, _)| v == value) {
+        *value = list.first().map_or(String::new(), |(v, _)| v.to_string());
+    }
+    let name = list.iter().find(|(v, _)| v == value).map_or("", |(_, n)| *n);
+    egui::ComboBox::from_id_salt(key).selected_text(name).width(220.0).show_ui(ui, |ui| {
+        for (v, n) in list {
+            ui.selectable_value(value, v.to_string(), *n);
+        }
+    });
+}
+
+/// One runtime's settings, a row each. `rules`: whether the gamepad's system rules are there, and whether they're old ones.
+fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], target: Target, (rules, rules_old): (bool, bool)) {
+    egui::Grid::new(title).num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+        let passthrough = settings.iter().any(|s| s.key == "PSVR2_PASSTHROUGH" && s.enabled);
+        let (mut modes, rows): (Vec<_>, Vec<_>) =
+            settings.iter_mut().filter(|s| s.target == target).partition(|s| HAND_MODES.contains(&s.key.as_str()));
+        for s in rows {
+            let list = choices(&s.key);
+            let hint = format!("{}\n\n{}", s.help, s.key);
+            if list.is_some() {
+                // A dropdown: always one of the list, nothing to switch off.
+                s.enabled = true;
+                ui.label(&s.label).on_hover_text(hint);
+            } else {
+                ui.checkbox(&mut s.enabled, &s.label).on_hover_text(hint);
+            }
+            match &mut s.kind {
+                Kind::Value { value } if list.is_some() => {
+                    let list = list.unwrap_or(&[]);
+                    ui.add_enabled_ui(passthrough, |ui| dropdown(ui, &s.key, value, list));
+                }
+                Kind::Value { value } => {
+                    ui.add_enabled(s.enabled, egui::TextEdit::singleline(value).desired_width(220.0));
+                }
+                Kind::Toggle { .. } if s.key == "PSVR2_HAND_TRACKING" => {
+                    ui.vertical(|ui| {
+                        for m in &mut modes {
+                            let hint = format!("{}\n\n{}", m.help, m.key);
+                            let (key, list) = (m.key.clone(), choices(&m.key).unwrap_or(&[]));
+                            m.enabled = true;
+                            if let Kind::Value { value } = &mut m.kind {
+                                ui.add_enabled_ui(s.enabled, |ui| dropdown(ui, &key, value, list)).response.on_hover_text(hint);
+                            }
+                        }
+                    });
+                }
+                Kind::Toggle { on, off } => {
+                    let v = if s.enabled { on.as_str() } else { off.as_str() };
+                    ui.label(egui::RichText::new(if v.is_empty() { format!("{} unset", s.key) } else { format!("{}={}", s.key, v) }).monospace().size(12.0).color(theme::SLATE));
+                }
+            }
+            ui.vertical(|ui| {
+                if s.key == "OVRN_THEATER_GAMEPAD" && !rules && (s.enabled || rules_old) {
+                    ui.add(egui::Label::new(egui::RichText::new("One-time setup: press Set XR Hardware Rules (Compile Driver tab).").strong().size(12.0)).wrap());
+                }
+                ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
+            });
+            ui.end_row();
+        }
+    });
 }
 
 /// The options we use, with their defaults (as in the drivers and the launch scripts), in two sections: the SteamVR
@@ -511,7 +585,7 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nTHEATER_GAMEPAD={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nTHEATER_GAMEPAD={}\nPSVR2_HAND_RATE={}\nPSVR2_HAND_CAMERAS={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
@@ -519,7 +593,9 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
         if on("OVRN_DIRECT_MODE") { 1 } else { 0 },
         if on("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE") { 1 } else { 0 },
         if on("RECOLOR_CAMERA") { 1 } else { 0 },
-        if on("OVRN_THEATER_GAMEPAD") { 1 } else { 0 }
+        if on("OVRN_THEATER_GAMEPAD") { 1 } else { 0 },
+        value_of("PSVR2_HAND_RATE"),
+        value_of("PSVR2_HAND_CAMERAS")
     );
     let path = config_dir().join("settings.conf");
     if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
@@ -1566,6 +1642,103 @@ mod compile_tests {
         let get = |t| c.env(t).into_iter().find(|(k, _)| k == "PSVR2_SKYBOX").map(|(_, v)| v);
         assert_eq!(get(Target::Monado).as_deref(), Some("lake"));
         assert_eq!(get(Target::SteamVR), None);
+    }
+
+    /// The hand tracking rate and cameras: 60 fps and 4 cameras by default, each runtime with its own.
+    #[test]
+    fn hand_mode_choices() {
+        let names = |k| choices(k).unwrap().iter().map(|(v, _)| *v).collect::<Vec<_>>();
+        assert_eq!(names("PSVR2_HAND_RATE"), ["60", "30"]);
+        assert_eq!(names("PSVR2_HAND_CAMERAS"), ["4", "2"]);
+        for (key, first, other) in [("PSVR2_HAND_RATE", "60", "30"), ("PSVR2_HAND_CAMERAS", "4", "2")] {
+            for (t, not_t) in [(Target::SteamVR, Target::Monado), (Target::Monado, Target::SteamVR)] {
+                let mut c = Config::default();
+                let get = |c: &Config, t| c.env(t).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+                assert_eq!(get(&c, t).as_deref(), Some(first));
+                c.settings.iter_mut().find(|s| s.key == key && s.target == t).unwrap().kind = Kind::Value { value: other.into() };
+                assert_eq!(get(&c, t).as_deref(), Some(other));
+                assert_eq!(get(&c, not_t).as_deref(), Some(first));
+            }
+        }
+    }
+
+    /// The settings page's hand tracking row, as it's drawn and clicked: its two dropdowns in place of the switch's text, one
+    /// runtime's picks saved for that one alone, and a file from before them opens with 60 fps and 4 cameras.
+    #[test]
+    fn hand_modes_picked_on_the_page() {
+        let _turn = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let old = std::env::var("XDG_CONFIG_HOME").ok();
+        let dir = std::env::temp_dir().join(format!("dk-hands-{}", std::process::id()));
+        std::env::set_var("XDG_CONFIG_HOME", &dir);
+        let mut before = Config::default();
+        before.settings.retain(|s| !HAND_MODES.contains(&s.key.as_str()));
+        save_config(&before).unwrap();
+
+        for target in [Target::SteamVR, Target::Monado] {
+            let mut cfg = load_config();
+            let ctx = egui::Context::default();
+            // One picture of the page: every text on it and where that is.
+            let draw = |cfg: &mut Config, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 4000.0))),
+                    events,
+                    ..Default::default()
+                };
+                #[allow(deprecated)]
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| settings_rows(ui, "page", &mut cfg.settings, target, (true, false)));
+                });
+                fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+                    match s {
+                        egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos + t.galley.size() / 2.0)),
+                        egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                        _ => {}
+                    }
+                }
+                let mut all = Vec::new();
+                out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+                all
+            };
+            let click = |cfg: &mut Config, text: &str| {
+                draw(cfg, vec![]);
+                let at = draw(cfg, vec![]).iter().rev().find(|(t, _)| t == text).unwrap_or_else(|| panic!("no {text} on the page")).1;
+                let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                draw(cfg, vec![egui::Event::PointerMoved(at)]);
+                draw(cfg, vec![button(true)]);
+                draw(cfg, vec![button(false)]);
+                draw(cfg, vec![])
+            };
+            // Off: the dropdowns are there and can't be opened.
+            let hands = |cfg: &mut Config, on| cfg.settings.iter_mut().filter(|s| s.key == "PSVR2_HAND_TRACKING").for_each(|s| s.enabled = on);
+            hands(&mut cfg, false);
+            assert!(!click(&mut cfg, "60 fps tracking").iter().any(|(t, _)| t == "30 fps tracking"));
+            hands(&mut cfg, true);
+            let page = click(&mut cfg, "60 fps tracking");
+            assert!(!page.iter().any(|(t, _)| t.contains("PSVR2_HAND_") || t == "Hand tracking rate" || t == "Hand tracking cameras"));
+            let row = |t: &str| page.iter().find(|(x, _)| x == t).unwrap().1;
+            assert!((row("Hand tracking").y - row("4 cameras").y).abs() < 60.0, "in the hand tracking row");
+            click(&mut cfg, "30 fps tracking");
+            click(&mut cfg, "4 cameras");
+            let page = click(&mut cfg, "2 cameras");
+            assert!(page.iter().any(|(t, _)| t == "30 fps tracking") && page.iter().any(|(t, _)| t == "2 cameras"));
+
+            save_config(&cfg).unwrap();
+            let again = load_config();
+            for t in [Target::SteamVR, Target::Monado] {
+                let env = again.env(t);
+                let picked = t == target || target == Target::Monado; // SteamVR's were saved in the round before
+                let is = |k: &str, v: &str| env.iter().any(|(key, value)| key == k && value == v);
+                assert!(is("PSVR2_HAND_RATE", if picked { "30" } else { "60" }) && is("PSVR2_HAND_CAMERAS", if picked { "2" } else { "4" }));
+            }
+            // What SteamVR's driver reads, started from here or from Steam.
+            let file = fs::read_to_string(config_dir().join("settings.conf")).unwrap();
+            assert!(file.lines().any(|l| l == "PSVR2_HAND_RATE=30") && file.lines().any(|l| l == "PSVR2_HAND_CAMERAS=2"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+        match old {
+            Some(v) => std::env::set_var("XDG_CONFIG_HOME", v),
+            None => std::env::remove_var("XDG_CONFIG_HOME"),
+        }
     }
 
     /// Only a compile that worked and left a DriverKit asks to reload, and only once.
@@ -4561,50 +4734,7 @@ impl Launcher {
         for (target, title, what) in sections {
             theme::section(ui, title, |ui| {
                 theme::note(ui, what);
-                egui::Grid::new(title).num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                    let passthrough = self.cfg.settings.iter().any(|s| s.key == "PSVR2_PASSTHROUGH" && s.enabled);
-                    for s in self.cfg.settings.iter_mut().filter(|s| s.target == target) {
-                        let list = choices(&s.key);
-                        let hint = format!("{}\n\n{}", s.help, s.key);
-                        if list.is_some() {
-                            // A dropdown: always one of the list, nothing to switch off.
-                            s.enabled = true;
-                            ui.label(&s.label).on_hover_text(hint);
-                        } else {
-                            ui.checkbox(&mut s.enabled, &s.label).on_hover_text(hint);
-                        }
-                        match &mut s.kind {
-                            Kind::Value { value } if list.is_some() => {
-                                let list = list.unwrap_or(&[]);
-                                if !list.iter().any(|(v, _)| v == value) {
-                                    *value = list[0].0.to_string();
-                                }
-                                let name = list.iter().find(|(v, _)| v == value).map_or("", |(_, n)| *n);
-                                ui.add_enabled_ui(passthrough, |ui| {
-                                    egui::ComboBox::from_id_salt(&s.key).selected_text(name).width(220.0).show_ui(ui, |ui| {
-                                        for (v, n) in list {
-                                            ui.selectable_value(value, v.to_string(), *n);
-                                        }
-                                    });
-                                });
-                            }
-                            Kind::Value { value } => {
-                                ui.add_enabled(s.enabled, egui::TextEdit::singleline(value).desired_width(220.0));
-                            }
-                            Kind::Toggle { on, off } => {
-                                let v = if s.enabled { on.as_str() } else { off.as_str() };
-                                ui.label(egui::RichText::new(if v.is_empty() { format!("{} unset", s.key) } else { format!("{}={}", s.key, v) }).monospace().size(12.0).color(theme::SLATE));
-                            }
-                        }
-                        ui.vertical(|ui| {
-                            if s.key == "OVRN_THEATER_GAMEPAD" && !self.gamepad_rules && (s.enabled || self.gamepad_rules_old) {
-                                ui.add(egui::Label::new(egui::RichText::new("One-time setup: press Set XR Hardware Rules (Compile Driver tab).").strong().size(12.0)).wrap());
-                            }
-                            ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
-                        });
-                        ui.end_row();
-                    }
-                });
+                settings_rows(ui, title, &mut self.cfg.settings, target, (self.gamepad_rules, self.gamepad_rules_old));
                 ui.add_space(4.0);
                 theme::note(ui, "Environment these settings give:");
                 let env: Vec<String> = self.cfg.env(target).iter().map(|(k, v)| format!("{k}={v}")).collect();
