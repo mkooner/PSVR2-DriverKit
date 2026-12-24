@@ -47,9 +47,39 @@
 #include "psvr2_top_turn.h"
 #include "psvr2_camera_views.h"
 
-#include <endian.h>
+#ifdef _WIN32
+	// This MinGW toolchain has no POSIX <endian.h>, and Windows provides no *toh byte-order
+	// helpers. The only use is le32toh on the camera header's u32 exposure stamp; the guarded
+	// definitions below reproduce POSIX semantics exactly (identity on little-endian, byte
+	// swap on big-endian) without the header. Windows x64/ARM64 are little-endian.
+	#include <stdint.h>
+	#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+		#define le32toh(x) __builtin_bswap32(x)
+	#else
+		#define le32toh(x) (x)
+	#endif
+#else
+	#include <endian.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+	// The Windows CRT has no POSIX setenv. This file-local one keeps the same signature and
+	// semantics for all 20 call sites (select_profile + the CEMU pinch tuning):
+	// SetEnvironmentVariableA (windows.h, already included via the os_/util_ headers) always
+	// overwrites, so the overwrite=0 case — "don't clobber an explicit MERCURY_* setting"
+	// (see the comment above select_profile) — checks getenv first, and overwrite!=0
+	// (MERCURY_MEDIAPIPE_FIT) overwrites directly, exactly as POSIX setenv does.
+	static int
+	setenv(const char *name, const char *value, int overwrite)
+	{
+		if (overwrite == 0 && getenv(name) != NULL) {
+			return 0;
+		}
+		return SetEnvironmentVariableA(name, value) ? 0 : -1;
+	}
+#endif
 
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_ht_log, "PSVR2_HT_LOG", U_LOGGING_INFO)
 /*
