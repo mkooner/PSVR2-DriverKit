@@ -306,24 +306,24 @@ $cmakeArgs = @(
                                                      # disjunction, monado/CMakeLists.txt:383,385)
     "-DXRT_BUILD_DRIVER_PSSENSE=ON",                 # the Sense controller driver (same gate, :385)
     # ---------------------------------------------------------------------
-    # HAND TRACKING (Phase 7) — FLAG PLACEHOLDER, CONFIRM BEFORE RUNNING.
-    #
-    # TODO(T13): task-14-report.md DID NOT EXIST when this script was written
-    # (checked 2026-12-23). Task T14 is provisioning OpenCV into the Windows
-    # dependency set; the hand-tracking gate chain is
-    #   XRT_BUILD_DRIVER_HANDTRACKING  <-  XRT_MODULE_MERCURY_HANDTRACKING
-    #     <-  XRT_HAVE_OPENCV + XRT_HAVE_ONNXRUNTIME
-    # (monado/CMakeLists.txt:293,374), so whether -DXRT_BUILD_DRIVER_HANDTRACKING=ON
-    # configures cleanly depends on T14's outcome. BEFORE RUNNING THIS SCRIPT ON
-    # WINDOWS, check
-    #   .../PSVR2 DriverKit Windows Port/task-14-report.md
-    # and adjust the flags in this block to whatever it prescribes (OpenCV
-    # discovery, -DXRT_OPENCV_HIGHGUI, any extra prefix/vcpkg feature flags).
+    # HAND TRACKING (Phase 7) — FLAG CONFIRMED against task-14-report.md
+    # (2026-12-23; T14 provisioned OpenCV 5.1.0 and proved the gate chain in a
+    # scratch configure: XRT_HAVE_OPENCV -> XRT_MODULE_MERCURY_HANDTRACKING
+    # -> XRT_BUILD_DRIVER_HANDTRACKING all resolved ON; CMakeLists.txt:293,374).
+    # On Windows, OpenCV discovery via vcpkg (or -PrefixPath) must succeed for
+    # this flag to configure; if OpenCV is absent the chain degrades to OFF
+    # with a FATAL_ERROR only when explicitly forced — see T14 report.
     # ---------------------------------------------------------------------
-    "-DXRT_BUILD_DRIVER_HANDTRACKING=ON",            # TODO(T13): confirm against task-14-report.md
+    "-DXRT_BUILD_DRIVER_HANDTRACKING=ON",            # confirmed vs task-14-report.md (T14)
     "-DXRT_FEATURE_SERVICE=ON",                      # out-of-process monado-service.exe (winbuild.html)
     "-DXRT_FEATURE_OPENXR=ON",                       # the OpenXR runtime DLL + manifest
-    "-DXRT_OPENCV_HIGHGUI=OFF",                      # fork option; the Linux build passes OFF too (supplement §6.2)
+    # HIGHGUI=OFF is a supported provisioning choice (supplement §6.2/§6.5):
+    # source-verified 2026-12-23 — t_calibration.cpp's putText call comes from
+    # imgproc (built in both configs); the highgui-gated sources are only the
+    # t_debug_hsv_* trio (tracking/CMakeLists.txt:47-50), and t_calibration.cpp
+    # :1346-1361 has an explicit #ifdef XRT_OPENCV_HIGHGUI OFF path with a
+    # warning fallback. Set ON only if you want the HSV debug windows.
+    "-DXRT_OPENCV_HIGHGUI=OFF",
     $(if ($RunTests) { "-DBUILD_TESTING=ON" } else { "-DBUILD_TESTING=OFF" })  # -RunTests runs the test target after build
 )
 
