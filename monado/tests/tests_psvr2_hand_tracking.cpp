@@ -44,6 +44,44 @@ extern "C" {
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+	#include <cerrno>
+	#include <direct.h> // _mkdir: MinGW's sys/stat.h mkdir is 1-arg, no mode
+	// The Windows CRT has no POSIX setenv/unsetenv, and its mkdir takes no mode.
+	// The Session fixture below points XDG_CONFIG_HOME/XDG_DATA_HOME at a fresh temp
+	// dir, damps PSVR2_HT_LOG, clears PSVR2_UMETRACK, and makes the two model
+	// subdirs; provide file-local shims with the same signatures and semantics — the
+	// pattern of psvr2_hand_tracking.c's driver shim. The writes MUST go through
+	// _putenv_s: it updates BOTH the Win32 process environment block and the CRT's
+	// own environment copy that getenv reads — SetEnvironmentVariableA updates only
+	// the former and would be invisible to the CRT-based readers here (T4b
+	// CRITICAL-1, probe-verified under Wine). overwrite=0 checks getenv first
+	// (POSIX no-clobber); unsetenv is _putenv_s(name, ""), which deletes the variable
+	// (probe-verified under Wine); failures set errno=ENOMEM and return -1.
+	static int
+	setenv(const char *name, const char *value, int overwrite)
+	{
+		if (overwrite == 0 && getenv(name) != NULL) {
+			return 0;
+		}
+		if (_putenv_s(name, value) == 0) {
+			return 0;
+		}
+		errno = ENOMEM;
+		return -1;
+	}
+
+	static int
+	unsetenv(const char *name)
+	{
+		if (_putenv_s(name, "") == 0) {
+			return 0;
+		}
+		errno = ENOMEM;
+		return -1;
+	}
+#endif
+
 namespace {
 
 using V = xrt_vec3;
@@ -778,7 +816,12 @@ struct Session
 			setenv("PSVR2_HT_LOG", "warn", 0);
 			unsetenv("PSVR2_UMETRACK");
 			for (const char *d : {"/monado", "/monado/hand-tracking-models"}) {
+#ifdef _WIN32
+				// Windows directories carry no POSIX mode; 0700 is not expressible.
+				_mkdir((g_dir + d).c_str());
+#else
 				mkdir((g_dir + d).c_str(), 0700);
+#endif
 			}
 			std::atexit([] { (void)!system(("rm -rf '" + g_dir + "'").c_str()); });
 			return true;
