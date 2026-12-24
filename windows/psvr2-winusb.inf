@@ -1,0 +1,104 @@
+;
+; ============================================================================
+;  DRAFT WinUSB INF for the PlayStation VR2 headset — USB\VID_054C&PID_0CDE
+; ============================================================================
+;
+;  **DRAFT — EXPERIMENT ONLY. NOT VALIDATED ON HARDWARE.**
+;  Composite-interface behavior of this device under WinUSB is the plan's
+;  open question 1 (see windows/winusb-binding.md, Route B2). Do not treat
+;  this as a production driver package.
+;
+;  Template: Microsoft's universal WinUSB installation INF
+;  https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation
+;  ("Writing a custom INF for WinUSB installation", fetched 2026-12-23).
+;
+;  Binds WinUSB to the 7 interfaces the PSVR2 driver claims (interface
+;  numbers from monado/src/xrt/drivers/psvr2/psvr2_protocol.h:19-38 and
+;  psvr2.c:2124-2132; MI_xx suffixes are the hex bInterfaceNumber):
+;
+;     MI_03  SLAM           (EP3 bulk)
+;     MI_05  Gaze           (EP 0x85)
+;     MI_06  Camera         (EP7 bulk, x2 streams)
+;     MI_07  Status         (EP8 interrupt, alt setting 1)
+;     MI_08  LED Detector   (EP9)
+;     MI_09  Relocalizer    (EP10)
+;     MI_0A  VD             (EP11)         ; interface 10 = 0x0A, hex!
+;
+;  The composite device's other interfaces (0, 1, 2, 4 by the numbering
+;  pattern — presumably Sony's video/audio functions) are deliberately NOT
+;  bound: leave whatever driver Windows/Sony gave them alone.
+;  EXPERIMENT: confirm the actual MI_xx layout in Device Manager before
+;  trusting this list.
+;
+;  Signing: a driver package normally requires a signed catalog to install
+;  (same Microsoft page: "This file is required to install WinUSB on
+;  Windows"). For the experiment: sign via the Hardware Dev Center
+;  Dashboard portal, or enable test signing on the machine
+;  (bcdedit /set testsigning on — watermark + weakened verification).
+;  Unsigned-INF install practice is an open plan question — record what
+;  actually happens. TODO: produce psvr2winusb.cat once a signing route
+;  is chosen.
+;
+;  Install (elevated): Device Manager -> update driver on each interface
+;  node -> browse to this folder; or: pnputil /add-driver psvr2-winusb.inf /install
+;
+; ============================================================================
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = USBDevice
+ClassGUID   = {88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider    = %ManufacturerName%
+CatalogFile = psvr2winusb.cat          ; TODO: sign before any real install
+DriverVer   = 12/23/2026,1.0.0.0       ; DRAFT date — bump on every change
+PnpLockdown = 1
+
+; ========== Manufacturer and Models sections ===========
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTamd64
+
+; x64 only: monado-service.exe is win64 (deploy-layout.md). Add NTarm64 if
+; ever needed — Microsoft's template shows the pattern.
+
+[Standard.NTamd64]
+; The driver's 7 claimed interfaces. One install section for all of them;
+; each node gets the same DeviceInterfaceGUIDs value (Zadig convention:
+; one GUID per bound composite device — required for libusb to enumerate
+; composite devices properly, see libusb wiki "Known Restrictions":
+; https://github.com/libusb/libusb/wiki/Windows#known-restrictions)
+%DeviceName% = USB_Install, USB\VID_054C&PID_0CDE&MI_03   ; SLAM
+%DeviceName% = USB_Install, USB\VID_054C&PID_0CDE&MI_05   ; Gaze
+%DeviceName% = USB_Install, USB\VID_054C&PID_0CDE&MI_06   ; Camera
+%DeviceName% = USB_Install, USB\VID_054C&PID_0CDE&MI_07   ; Status (alt 1)
+%DeviceName% = USB_Install, USB\VID_054C&PID_0CDE&MI_08   ; LED Detector
+%DeviceName% = USB_Install, USB\VID_054C&PID_0CDE&MI_09   ; Relocalizer
+%DeviceName% = USB_Install, USB\VID_054C&PID_0CDE&MI_0A   ; VD
+
+; =================== Installation ===================
+; Include/Needs directives are required verbatim by Microsoft's template —
+; do not modify them.
+
+[USB_Install]
+Include = winusb.inf
+Needs   = WINUSB.NT
+
+[USB_Install.Services]
+Include = winusb.inf
+Needs   = WINUSB.NT.Services
+
+[USB_Install.HW]
+AddReg = Dev_AddReg
+
+[Dev_AddReg]
+; One-off generated GUID for this draft (uuidgen, 2026-12-23). Microsoft's
+; guidance: generate a GUID per device; a new one if the protocols change.
+; 0x00010000 = REG_MULTI_SZ.
+HKR,,DeviceInterfaceGUIDs,0x10000,"{CCE83F80-2F68-42BD-83CC-18A4E3F87139}"
+
+; =================== Strings ===================
+
+[Strings]
+ManufacturerName = "PSVR2-DriverKit (draft)"
+ClassName        = "Universal Serial Bus devices"
+DeviceName       = "PlayStation VR2 (WinUSB draft binding)"
