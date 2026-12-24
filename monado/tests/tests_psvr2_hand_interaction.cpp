@@ -225,6 +225,21 @@ struct Rig
 
 	Rig()
 	{
+#ifdef _WIN32
+		// 1 ms sleeps, as monado-service has them (ipc_server_process.c): at the default 15.6 ms
+		// run()'s 8 ms steps take up to twice as long, so it makes fewer of them.
+		static const bool timer = [] {
+			timeBeginPeriod(1);
+			PROCESS_POWER_THROTTLING_STATE throttling = {
+			    .Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+			    .ControlMask = PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+			    .StateMask = 0,
+			};
+			(void)SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
+			return true;
+		}();
+		(void)timer;
+#endif
 		w = World{};
 		setenv("XDG_CONFIG_HOME", "/nonexistent", 1); // the built-in gesture rules
 #ifdef XRT_OS_WINDOWS
