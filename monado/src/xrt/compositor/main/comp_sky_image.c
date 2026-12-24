@@ -57,6 +57,12 @@ comp_sky_get(uint32_t index)
 
 #include "jpeglib.h"
 
+#ifdef _MSC_VER
+// No .incbin: CMake makes an object file with these two symbols (sky/embed_coff_windows.py).
+#define EMBED(NAME)                                                                                                    \
+	extern const unsigned char comp_sky_##NAME##_data[];                                                           \
+	extern const unsigned char comp_sky_##NAME##_end[];
+#else
 #define EMBED(NAME)                                                                                                    \
 	__asm__(".section .rodata\n"                                                                                   \
 	        ".global comp_sky_" #NAME "_data\n"                                                                    \
@@ -71,6 +77,7 @@ comp_sky_get(uint32_t index)
 	        ".previous\n");                                                                                        \
 	extern const unsigned char comp_sky_##NAME##_data[] __attribute__((visibility("hidden")));                     \
 	extern const unsigned char comp_sky_##NAME##_end[] __attribute__((visibility("hidden")));
+#endif
 
 EMBED(lake)
 EMBED(ridgeline)
