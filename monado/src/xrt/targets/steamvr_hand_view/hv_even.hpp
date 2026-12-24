@@ -4,7 +4,7 @@
  * @file
  * @brief  The hand at even times: the driver stores it about 111 times a second, it's drawn 90 times, so the newest one is
  *         now 1 and now 9 ms old and a moving hand went in uneven steps (2026-11-29: 0.3-1 mm more off its path as drawn
- *         than as stored). Shown a little in the past, between two that were measured; nothing is made up.
+ *         than as stored). Shown a little before the moment asked for, between two the driver gave.
  */
 #pragma once
 
@@ -17,8 +17,11 @@ namespace hv {
 class Even
 {
 public:
-	//! So far back the next one has normally been stored: one interval and some slack.
-	static constexpr int64_t kBackNs = 12000000;
+	/*!
+	 * So far back the next one has normally been stored: one interval (9 ms), some slack, and what the moment asked for
+	 * (1.5 refreshes from now) is past the one the driver gives them for (a refresh and a millisecond).
+	 */
+	static constexpr int64_t kBackNs = 14000000;
 
 	//! What the driver has now (the same again is nothing new).
 	void
@@ -44,11 +47,11 @@ public:
 		m_n = 0;
 	}
 
-	//! The joints kBackNs before @p now; the oldest or newest where there's nothing around it. Its time comes back.
+	//! The joints kBackNs before @p at; the oldest or newest where there's nothing around it. Its time comes back.
 	int64_t
-	get(int64_t now, uint32_t &valid, V out[kJoints]) const
+	get(int64_t at_ns, uint32_t &valid, V out[kJoints]) const
 	{
-		const int64_t t = now - kBackNs;
+		const int64_t t = at_ns - kBackNs;
 		int i = 0;
 		while (i + 1 < m_n && at(i).t > t) {
 			i++;

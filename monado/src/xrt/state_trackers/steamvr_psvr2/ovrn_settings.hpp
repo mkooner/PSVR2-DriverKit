@@ -160,6 +160,25 @@ apply_tracking_switches()
 }
 
 /*!
+ * How hands are tracked, from the settings file (the dropdowns at DriverKit's "Hand tracking"): PSVR2_HAND_RATE 60 or 30 times a
+ * second, PSVR2_HAND_CAMERAS 4 or 2. Into this process's environment as the switches above, and before the kept settings for the
+ * same reason. Returns what was applied, "PSVR2_HAND_RATE=30 PSVR2_HAND_CAMERAS=2".
+ */
+inline std::string
+apply_hand_modes()
+{
+	static const char *const modes[2][3] = {{"PSVR2_HAND_RATE", "60", "30"}, {"PSVR2_HAND_CAMERAS", "4", "2"}};
+	std::string applied;
+	for (const auto &m : modes) {
+		const std::string v = driverkit_setting(m[0]);
+		if ((v == m[1] || v == m[2]) && getenv(m[0]) == NULL && setenv(m[0], v.c_str(), 0) == 0) {
+			applied += (applied.empty() ? "" : " ") + std::string(m[0]) + "=" + v;
+		}
+	}
+	return applied;
+}
+
+/*!
  * What the headset's cameras do in SteamVR (DriverKit's "Headset cameras in SteamVR"):
  *  - on: as always: SteamVR's camera switched on for the session (see-through on the headset button, Room View)
  *    and the picture streamed while SteamVR reads it.

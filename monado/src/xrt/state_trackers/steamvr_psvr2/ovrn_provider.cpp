@@ -608,6 +608,10 @@ private:
 		if (!switches.empty()) {
 			log("ovrn: controller tracking switches from DriverKit's settings: %s\n", switches.c_str());
 		}
+		const std::string hands = apply_hand_modes();
+		if (!hands.empty()) {
+			log("ovrn: hand tracking modes from DriverKit's settings: %s\n", hands.c_str());
+		}
 		const std::string path = driverkit_kept_settings_path();
 		std::string skipped;
 		const std::string applied = apply_kept_settings(path, &skipped);

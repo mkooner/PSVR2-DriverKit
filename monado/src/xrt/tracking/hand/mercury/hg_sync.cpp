@@ -489,8 +489,8 @@ hand_bounding_boxes_iou(const hand_region_of_interest &one, const hand_region_of
 static cv::Mat
 without_followed(struct HandTracking *hgt, int view_idx)
 {
-	const ht_view &view = hgt->views[view_idx];
-	cv::Mat out = view.run_model_on_this;
+	ht_view &view = hgt->views[view_idx];
+	cv::Mat out = view.picture();
 	for (int h = 0; h < 2; h++) {
 		if (!hgt->followed(h) || !hgt->follow[h].placed || !view.regions_of_interest_this_frame[h].found) {
 			continue;
@@ -1470,6 +1470,10 @@ callback_process_unsafe(HandTracking *hgt,
 
 	for (int v = 0; v < 2; v++) {
 		const struct xrt_frame *f = v == 0 ? left_frame : right_frame;
+		hgt->views[v].frame = v == 0 ? left_frame : right_frame;
+		if (hgt->views[v].make != nullptr) {
+			hgt->views[v].made = std::make_unique<std::once_flag>();
+		}
 		hgt->views[v].fine = fine_in_frame(f->data, f->size, f->stride, f->height, hgt->fine_width, hgt->fine_height);
 		hgt->views[v].fine_is_small = hgt->views[v].fine.data == nullptr;
 		if (hgt->views[v].fine_is_small) {
@@ -1494,9 +1498,9 @@ callback_process_unsafe(HandTracking *hgt,
 
 		debug_output = cv::Mat(full_size, CV_8UC3, debug_frame->data, debug_frame->stride);
 
-		cv::cvtColor(hgt->views[0].run_model_on_this, debug_output(cv::Rect(view_offsets[0], view_size)),
+		cv::cvtColor(hgt->views[0].picture(), debug_output(cv::Rect(view_offsets[0], view_size)),
 		             cv::COLOR_GRAY2BGR);
-		cv::cvtColor(hgt->views[1].run_model_on_this, debug_output(cv::Rect(view_offsets[1], view_size)),
+		cv::cvtColor(hgt->views[1].picture(), debug_output(cv::Rect(view_offsets[1], view_size)),
 		             cv::COLOR_GRAY2BGR);
 
 		hgt->views[0].debug_out_to_this = debug_output(cv::Rect(view_offsets[0], view_size));
@@ -2561,6 +2565,15 @@ t_hand_tracking_sync_mercury_create(struct t_stereo_camera_calibration *calib,
 	HG_DEBUG(hgt, "Hand Tracker initialized!");
 
 	return &hgt->base;
+}
+
+extern "C" void
+t_hand_tracking_sync_mercury_set_view_maker(struct t_hand_tracking_sync *ht_sync, void (*make)(struct xrt_frame *frame))
+{
+	xrt::tracking::hand::mercury::HandTracking *hgt = &xrt::tracking::hand::mercury::HandTracking::fromC(ht_sync);
+	for (int v = 0; v < 2; v++) {
+		hgt->views[v].make = make;
+	}
 }
 
 void

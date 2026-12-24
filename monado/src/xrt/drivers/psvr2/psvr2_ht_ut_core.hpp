@@ -187,14 +187,38 @@ extern const int k_ut_unobserved_joints[5];
 extern const int k_ut_lm_to_xr[21];
 
 /*!
- * How far a followed hand is, from two cameras' pictures alone: the skin at its finger joints, cut out of the one, is looked for
- * in the other as if it were nearer or farther. Returns the true distance over the tracked one, 0 when the pictures don't tell
- * (too little on the skin: many distances fit alike).
+ * How far a followed hand is, from two cameras' pictures alone: points all over its skin, laid around the tracked joints, are looked
+ * up in both pictures with the hand a little nearer or farther, and where the two are most alike is the distance. Returns the true
+ * distance over the tracked one, both from distance_from(), 0 when the pictures don't tell (many distances fit alike, or none does).
  *
- * The network's distance goes with the size it's given, and the size it finds itself (regressor_u) depends on how far apart the
- * cameras are: about 6 % too large here.
+ * The network's distance is up to 5 % off, differently for each pose of the hand and the same every time (2026-12-23), and goes with
+ * the hand size it's given. With true hands put in, 13 recordings of 7 people from UmeTrack's test set: 0.974 to 1.014.
  */
 float
 picture_distance(const Camera &ca, const uint8_t *img_a, int stride_a, const Camera &cb, const uint8_t *img_b, int stride_b, const float lm[21][3]);
+
+//! Where picture_distance() measures from: the middle between the cameras.
+Vec3
+distance_from(const Camera &a, const Camera &b);
+
+/*!
+ * What a followed hand's distance is corrected by, from the readings of picture_distance(). A reading is about 2 % off by itself, which
+ * would shake the hand; what the network is off by goes with the pose. So a hand that's still takes the readings in slowly, and one
+ * that moves quickly. A hand lost for less than half a second goes on where it was: starting over with one reading made it jump.
+ */
+class DistanceFix
+{
+public:
+	//! After each result, its joints' @p middle as the network has it (mm) and the reading (0: none). Returns the factor.
+	float
+	next(int64_t now, Vec3 middle, float reading);
+
+private:
+	static constexpr int k_places = 5;
+	float m_by = 1.0f;
+	int m_read = 0, m_n = 0;
+	int64_t m_ns = 0, m_at_ns[k_places] = {0};
+	Vec3 m_at[k_places] = {};
+};
 
 } // namespace psvr2_ut
