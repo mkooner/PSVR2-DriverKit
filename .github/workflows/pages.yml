@@ -31,6 +31,7 @@ jobs:
           sparse-checkout: |
             site
             docs
+            models/umetrack
             README.md
             CONTRIBUTING.md
             SECURITY.md
