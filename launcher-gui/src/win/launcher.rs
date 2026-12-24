@@ -4,7 +4,7 @@
 //! when its stdin is closed (older ones: on a key in their console); the active OpenXR runtime is the whole PC's and only an
 //! administrator can change it, so DriverKit only shows it and gives its own apps XR_RUNTIME_JSON.
 
-use super::{active_openxr_runtime, checks, files, first_file, package, press_key, processes_of, quiet, service_listens, stamp, texts, tray};
+use super::{active_openxr_runtime, checks, files, first_file, package, press_key, processes_of, quiet, service_listens, shell, stamp, texts, tray};
 use crate::{background, controllers_warning, copy_row, theme, Config, Launcher, Tab, Target};
 use eframe::egui;
 use std::fs;
@@ -229,6 +229,10 @@ impl Launcher {
         // From Installed apps: asked about on the Driver tab, as its own button does.
         if tray::ASKED_TO_UNINSTALL.swap(false, Ordering::SeqCst) {
             self.tab = Tab::Compile;
+            if let Some(dir) = shell::installed_in() {
+                self.cfg.install_dir = dir;
+                self.win.installed = None;
+            }
             self.win.uninstall_asked = true;
         }
         self.app_launched();
