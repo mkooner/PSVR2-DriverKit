@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: BSL-1.0
 //! The ready-made driver on Windows: a package (windows/package.ps1) with package.json, which names every file with its
 //! SHA-256. Installing copies it into place, or uses it where it is; everything is checked before it's used. Nothing here
-//! needs an administrator or writes to the registry.
+//! needs an administrator.
 
-use super::{files, launcher::Task, local_app_data, quiet, replace_file, SERVICE};
+use super::{files, launcher::Task, shell, local_app_data, quiet, replace_file, SERVICE};
 use crate::{config_dir, driver_env, openvrpaths_file, version_key, CheckResult, Config};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -235,6 +235,7 @@ pub fn install(from: &Path, to: &Path, task: &Task) -> Result<String, String> {
     }
     models_from(&new, old.as_ref(), to, &models_folder(), task)?;
     record(&config_dir().join("driver.env"), to, &new)?;
+    shell::add(to, &new).iter().for_each(|n| task.say(n));
     Ok(format!("PSVR2-DriverKit {} is installed in {}.", new.title(), to.display()))
 }
 
@@ -359,6 +360,7 @@ pub fn uninstall(dir: &Path, task: &Task) -> Result<String, String> {
     if driver_env().iter().any(|(k, v)| k == "PSVR2_DRIVERKIT_HOME" && Path::new(v) == dir) {
         let _ = fs::remove_file(config_dir().join("driver.env"));
     }
+    shell::remove(dir);
     let rest = if files::left(dir).0.is_empty() { "" } else { " This app goes when you close it." };
     Ok(format!("PSVR2-DriverKit {} was removed. Your settings are kept in {}.{rest}", p.title(), config_dir().display()))
 }
@@ -847,6 +849,7 @@ mod tests {
         let p = Package::read(&to).unwrap();
         assert!(p.problems(&to, &|_, _| {}).is_empty());
         assert_eq!(fs::read_to_string(models_folder().join("backbone.onnx")).unwrap(), "model");
+        assert_eq!(shell::tests::entries(), (Some(to.join(APP)), Some(to.display().to_string())));
         // The app uses it from now on.
         let mut cfg = Config::default();
         use_installed(&mut cfg);
@@ -875,6 +878,7 @@ mod tests {
         fs::write(models_folder().join("mine.onnx"), "mine").unwrap();
         uninstall(&to, &task).unwrap();
         assert!(!to.join("bin").exists() && !to.join(MANIFEST).exists() && driver_env().is_empty());
+        assert_eq!(shell::tests::entries(), (None, None));
         assert!(to.join("kit/logs/monado.log").exists() && models_folder().join("mine.onnx").exists());
         assert!(!models_folder().join("backbone.onnx").exists());
     }

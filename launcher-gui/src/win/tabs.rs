@@ -90,6 +90,7 @@ impl Launcher {
 
         theme::section(ui, "OpenXR with Monado", |ui| {
             theme::note(ui, "Runs Monado's own OpenXR service instead of SteamVR, for OpenXR apps.");
+            let trouble = self.no_picture();
             ui.horizontal(|ui| {
                 if ui.add_enabled(!service, theme::primary("Start Monado OpenXR")).clicked() {
                     self.start_service();
@@ -97,9 +98,13 @@ impl Launcher {
                 if ui.add_enabled(service, egui::Button::new("Stop Monado OpenXR")).clicked() {
                     self.stop_service();
                 }
-                let state = if st.service { "Running" } else if self.service.is_some() { "Starting" } else { "Stopped" };
-                ui.label(egui::RichText::new(state).color(if st.service { theme::LIT } else { theme::SLATE }).font(theme::bold(14.0)));
+                let state = if trouble.is_some() { "Not working" } else if st.service { "Running" } else if self.service.is_some() { "Starting" } else { "Stopped" };
+                let colour = if trouble.is_some() { theme::FAULT } else if st.service { theme::LIT } else { theme::SLATE };
+                ui.label(egui::RichText::new(state).color(colour).font(theme::bold(14.0)));
             });
+            if let Some(why) = &trouble {
+                ui.colored_label(theme::FAULT, why);
+            }
             self.stuck_service(ui, st.service);
             ui.horizontal(|ui| {
                 let why = "Not available on Windows yet. Xrizer runs OpenVR (SteamVR) games on Monado.";

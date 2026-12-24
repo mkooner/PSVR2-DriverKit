@@ -9,6 +9,16 @@ pub const NO_STEAMVR: &str = "Not on Windows yet: this needs our SteamVR driver,
 pub const NO_EYE_CALIBRATION: &str = "Not on Windows yet: the calibration program comes with our SteamVR driver, which is still being ported.";
 pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that runs the AI model isn't ported.";
 
+/// monado-service couldn't set up the headset, and said @p why. Its advice for the display (cable, desktop) is for Linux: on
+/// Windows it can't use the headset's display at all yet (is_headset_display in comp_compositor.c).
+pub fn no_picture(why: &str) -> String {
+    if why.contains("PS VR2's display wasn't found") {
+        "Monado OpenXR can't show a picture in the PS VR2 on Windows yet: it has no way to use the headset's display there. Nothing is wrong with your headset or its cable. OpenXR apps won't start with it; press Stop Monado OpenXR.".into()
+    } else {
+        format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {why}")
+    }
+}
+
 /// Settings that only mean something on Linux, left out here (the user's decision, 2026-12-24): a layer and a switch of
 /// SteamVR for Linux, and WayVR, a program for Linux, with the models it shows.
 const LINUX_ONLY: [&str; 4] = ["LINUX_FIXES", "ASYNC", "WAYVR", "PSVR2_CONTROLLER_MODELS"];

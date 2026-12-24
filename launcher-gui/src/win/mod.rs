@@ -1,15 +1,17 @@
 // Copyright 2026, Mehrab Kooner
 // SPDX-License-Identifier: BSL-1.0
 //! What DriverKit asks of Windows, where the rest of the app asks Linux (pgrep, /sys, bluetoothctl, kill, date, fc-match).
-//! Nothing here opens the headset or changes the registry.
+//! Nothing here opens the headset, and only shell.rs writes to the registry: our own line in Installed apps.
 
 pub mod checks;
 pub mod driver_tab;
 pub mod drops;
 pub mod files;
 pub mod hid;
+pub mod icon;
 pub mod launcher;
 pub mod package;
+pub mod shell;
 pub mod tabs;
 pub mod texts;
 pub mod tray;
@@ -21,6 +23,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::Ordering;
 use windows_sys::Win32::Devices::Bluetooth::*;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Foundation::*;
@@ -31,6 +34,7 @@ use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{OpenProcess, SetProcessShutdownParameters, QueryFullProcessImageNameW, WaitForSingleObject, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const SERVICE: &str = "monado-service";
@@ -43,6 +47,11 @@ pub fn start(args: &[String]) -> Option<i32> {
         return Some(code);
     }
     use_callers_console();
+    shell::say_who_we_are();
+    tray::ASKED_TO_UNINSTALL.store(args.iter().any(|a| a == shell::UNINSTALL), Ordering::SeqCst);
+    // The window library says this too, but only with its first window: the tray's icon would have the wrong size.
+    // SAFETY: a constant.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     // DriverKit is told of the end of the session before programs of the usual level (0x280), so before its monado-service.
     // SAFETY: numbers.
     unsafe { SetProcessShutdownParameters(0x300, 0) };
@@ -337,7 +346,7 @@ fn bluetooth_devices() -> Vec<(String, bool)> {
 }
 
 /*
- * The registry, only read.
+ * The registry, only read here.
  */
 
 fn registry_text(root: HKEY, key: &str, value: &str) -> Option<String> {

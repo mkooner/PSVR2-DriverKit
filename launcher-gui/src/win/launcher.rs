@@ -1,18 +1,19 @@
 // Copyright 2026, Mehrab Kooner
 // SPDX-License-Identifier: BSL-1.0
-//! monado-service and OpenXR apps on Windows. What differs from Linux: monado-service has no Ctrl+C signal and doesn't look
-//! at its stdin, it ends properly on a key in its console; the active OpenXR runtime is the whole PC's and only an
+//! monado-service and OpenXR apps on Windows. What differs from Linux: monado-service has no Ctrl+C signal, it ends properly
+//! when its stdin is closed (older ones: on a key in their console); the active OpenXR runtime is the whole PC's and only an
 //! administrator can change it, so DriverKit only shows it and gives its own apps XR_RUNTIME_JSON.
 
-use super::{active_openxr_runtime, checks, files, first_file, package, press_key, processes_of, quiet, service_listens, stamp, texts};
-use crate::{background, controllers_warning, copy_row, theme, Config, Launcher, Target};
+use super::{active_openxr_runtime, checks, files, first_file, package, press_key, processes_of, quiet, service_listens, stamp, texts, tray};
+use crate::{background, controllers_warning, copy_row, theme, Config, Launcher, Tab, Target};
 use eframe::egui;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -65,6 +66,44 @@ pub fn end_with_windows() {
     if let Some((line, process)) = runs {
         line.lock().unwrap().take();
         wait_for_end(&process, ENDS_WITHIN);
+    }
+}
+
+/// The log of the service started here, read as it grows: a service that couldn't set up the headset doesn't end, it waits
+/// for somebody who tries again, and looks as if it ran.
+struct Watch {
+    log: PathBuf,
+    at: u64,
+    /// The last error that says something.
+    error: String,
+    /// Why nothing can be shown.
+    trouble: Option<String>,
+    looked: Instant,
+}
+
+/// The line that says so (ipc_server_process.c), and those before it that only repeat that something failed.
+const NO_SYSTEM: &str = "xrt_instance_create_system failed";
+const NO_REASON: [&str; 1] = ["Failed to init compositor"];
+
+impl Watch {
+    fn new(log: &Path) -> Watch {
+        Watch { log: log.into(), at: 0, error: String::new(), trouble: None, looked: Instant::now() }
+    }
+
+    fn look(&mut self) {
+        let mut new = vec![];
+        let read = fs::File::open(&self.log).and_then(|mut f| f.seek(SeekFrom::Start(self.at)).and_then(|_| f.take(1 << 20).read_to_end(&mut new)));
+        let Some(end) = read.ok().and_then(|_| new.iter().rposition(|b| *b == b'\n')) else { return };
+        self.at += end as u64 + 1;
+        for line in String::from_utf8_lossy(&new[..end]).lines() {
+            let Some((_, said)) = line.split_once("ERROR [").and_then(|(_, l)| l.split_once("] ")) else { continue };
+            if said.contains(NO_SYSTEM) {
+                let why = if self.error.is_empty() { said } else { &self.error };
+                self.trouble = Some(texts::no_picture(why));
+            } else if !NO_REASON.iter().any(|n| said.contains(n)) {
+                self.error = said.trim().into();
+            }
+        }
     }
 }
 
@@ -166,6 +205,8 @@ pub struct State {
     launching: Arc<Mutex<(bool, Option<Result<(Child, String), String>>)>>,
     /// monado-services that were asked to end and didn't.
     stuck: Arc<Mutex<Vec<u32>>>,
+    /// What the service started here says of itself.
+    watch: Option<Watch>,
     /// The PC's active OpenXR runtime, looked at every few seconds.
     runtime: Option<(Instant, Option<PathBuf>)>,
 }
@@ -184,6 +225,12 @@ impl Config {
 impl Launcher {
     /// With every frame, and twice a second without a window: what threads have finished.
     pub fn look_after(&mut self) {
+        super::icon::keep_on_window();
+        // From Installed apps: asked about on the Driver tab, as its own button does.
+        if tray::ASKED_TO_UNINSTALL.swap(false, Ordering::SeqCst) {
+            self.tab = Tab::Compile;
+            self.win.uninstall_asked = true;
+        }
         self.app_launched();
         if !std::mem::replace(&mut self.win.looked_after, true) {
             // What a crash left half done, before anything of it is used.
@@ -211,6 +258,19 @@ impl Launcher {
                 self.message = r.unwrap_or_else(|e| e);
             }
         }
+    }
+
+    /// The service runs, but can't show anything in the headset: why.
+    pub fn no_picture(&mut self) -> Option<String> {
+        if self.service.is_none() {
+            self.win.watch = None;
+        }
+        let w = self.win.watch.as_mut()?;
+        if w.trouble.is_none() && w.looked.elapsed() > Duration::from_millis(500) {
+            w.looked = Instant::now();
+            w.look();
+        }
+        w.trouble.clone()
     }
 
     /// Quitting has to wait: the driver's files are being changed. Said in the window.
@@ -369,6 +429,7 @@ impl Launcher {
             Ok(mut c) => {
                 let line = Lifeline::of(&mut c);
                 self.service = Some((c, line));
+                self.win.watch = Some(Watch::new(&log));
                 self.message = format!("monado-service starting (log {})", log.display());
                 let hands = self.cfg.settings.iter().any(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == Target::Monado && s.enabled);
                 if let Some(w) = controllers_warning(status.left, status.right).filter(|_| !hands) {
@@ -461,6 +522,10 @@ impl Launcher {
             return;
         }
         if self.win.launching.lock().unwrap().0 || !self.start_service() {
+            return;
+        }
+        if let Some(why) = self.no_picture() {
+            self.message = format!("The app wasn't started. {why}");
             return;
         }
         *self.win.launching.lock().unwrap() = (true, None);
@@ -746,13 +811,55 @@ mod tests {
         assert_eq!(start_after(Path::new(r"C:\not there\x.exe")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
+    /// Lines of the first try on the real headset (2026-12-24, D1), in pieces as they arrive.
+    #[test]
+    fn a_service_without_a_picture_is_noticed() {
+        let d = folder("watch");
+        let f = d.join("monado.log");
+        let mut w = Watch::new(&f);
+        w.look(); // not there yet
+        let add = |t: &str| fs::OpenOptions::new().create(true).append(true).open(&f).unwrap().write_all(t.as_bytes()).unwrap();
+        add("[    0.146] DEBUG [comp_main_create_system_compositor] Doing init 00000281D01FD540\n[    0.146] ERROR [compositor_init_window_pre_vulkan] The PS VR2's display wasn't found, or something");
+        w.look();
+        add(" else uses it. Check that the headset is on.\n[    0.146] ERROR [comp_main_create_system_compositor] Failed to init compositor 00000281D01FD540\n");
+        w.look();
+        assert_eq!(w.trouble, None);
+        add("[    1.308] ERROR [ipc_server_init_system_if_available_locked] xrt_instance_create_system failed: XRT_ERROR_VULKAN [ipc_server_process.c:872]\n[    1.308] ERROR [ipc_server_main_common] ipc_server_init_system_if_available_locked failed: XRT_ERROR_VULKAN [ipc_server_process.c:1210]\n");
+        w.look();
+        let said = w.trouble.clone().unwrap();
+        assert!(said.contains("on Windows yet") && said.contains("Stop Monado OpenXR"), "{said}");
+        // Another reason is said as it is, and without one the line itself.
+        fs::write(&f, "[1] ERROR [psvr2_usb_start] Couldn't open the headset\n[1] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_DEVICE_CREATION_FAILED\n").unwrap();
+        let mut w = Watch::new(&f);
+        w.look();
+        assert!(w.trouble.unwrap().ends_with("Couldn't open the headset"));
+        fs::write(&f, "[1] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n").unwrap();
+        let mut w = Watch::new(&f);
+        w.look();
+        assert!(w.trouble.unwrap().contains("XRT_ERROR_VULKAN"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A real headset can be plugged in: with this, the prober asks the builder of the simulated one before ours, and takes it
+    /// (target_lists.c, p_create_system), so ours never opens anything. No window either. Not with controllers connected:
+    /// the app itself reads their battery.
+    fn simulated() {
+        assert!(crate::win::hid::find("0E45").is_none() && crate::win::hid::find("0E46").is_none());
+        std::env::set_var("SIMULATED_ENABLE", "true");
+        std::env::set_var("XRT_COMPOSITOR_NULL", "true");
+    }
+
+    fn was_simulated(log: &str) {
+        assert!(log.contains("Using builder simulated") && !log.contains("psvr2_open_system"), "{log}");
+    }
+
     /// DriverKit gone without a word (a copy of this test that starts the service and aborts), and the end of the session:
     /// the service ends properly each time. As a_real_service_and_app.
     #[test]
     #[ignore = "needs a compiled driver"]
     fn the_service_never_stays_alone() {
         let build = std::env::var("DRIVERKIT_TEST_BUILD").unwrap();
-        std::env::set_var("SIMULATED_ENABLE", "true");
+        simulated();
         let start = |d: &Path| {
             let mut l = Launcher::new(crate::background::Wake::default());
             (l.cfg.monado_build, l.cfg.test_kit) = (build.clone(), d.display().to_string());
@@ -770,7 +877,6 @@ mod tests {
             fs::write(Path::new(&d).join("pid"), l.service.as_ref().unwrap().0.id().to_string()).unwrap();
             std::process::abort();
         }
-        assert!(!crate::usb_present("054c", "0cde") && crate::win::hid::find("0E45").is_none() && crate::win::hid::find("0E46").is_none());
         assert!(!service_listens(), "someone's service runs");
         let program = first_file(Path::new(&build), &[r"bin\monado-service.exe"]);
         let log = |d: &Path| String::from_utf8_lossy(&fs::read(fs::read_dir(d.join("logs")).unwrap().flatten().next().unwrap().path()).unwrap()).to_string();
@@ -781,6 +887,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(50));
             }
             assert!(log(d).contains("stdin closed! exiting") && log(d).contains("Server exiting: '0'"), "{}", log(d));
+            was_simulated(&log(d));
             println!("ended properly after {:.1} s", t0.elapsed().as_secs_f32());
         };
         let d = folder("crash");
@@ -803,14 +910,13 @@ mod tests {
     }
 
     /// The real thing, on a driver build (DRIVERKIT_TEST_BUILD) with Monado's simulated headset, and an OpenXR app
-    /// (DRIVERKIT_TEST_APP, DRIVERKIT_TEST_ARGS). Not with a headset or controllers connected: it would open them.
+    /// (DRIVERKIT_TEST_APP, DRIVERKIT_TEST_ARGS).
     #[test]
     #[ignore = "needs a compiled driver"]
     fn a_real_service_and_app() {
         let build = std::env::var("DRIVERKIT_TEST_BUILD").unwrap();
-        assert!(!crate::usb_present("054c", "0cde") && crate::win::hid::find("0E45").is_none() && crate::win::hid::find("0E46").is_none());
+        simulated();
         assert!(!service_listens(), "someone's service runs");
-        std::env::set_var("SIMULATED_ENABLE", "true");
         let d = folder("service");
         let mut l = Launcher::new(crate::background::Wake::default());
         (l.cfg.monado_build, l.cfg.test_kit) = (build, d.display().to_string());
@@ -847,6 +953,8 @@ mod tests {
         until(&mut l, "service ended", &|_| running(&program, &[pid]).is_empty());
         let text = log(&l);
         assert!(text.contains("stdin closed! exiting") && text.contains("Server exiting: '0'"), "{text}");
+        assert_eq!(l.no_picture(), None);
+        was_simulated(&text);
         assert!(l.win.stuck.lock().unwrap().is_empty());
         // DriverKit ending ends it too.
         thread::sleep(Duration::from_millis(1100)); // another log file, and the status is looked at again
