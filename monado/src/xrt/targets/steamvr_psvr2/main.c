@@ -8,7 +8,11 @@
 
 #include "ovrn_interface.h"
 
+#ifdef _MSC_VER
+__declspec(dllexport) void *
+#else
 __attribute__((visibility("default"))) void *
+#endif
 HmdDriverFactory(const char *pInterfaceName, int *pReturnCode)
 {
 	return ovrn_hmd_driver_impl(pInterfaceName, pReturnCode);

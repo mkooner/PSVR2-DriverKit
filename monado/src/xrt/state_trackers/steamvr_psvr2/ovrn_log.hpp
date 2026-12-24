@@ -15,8 +15,10 @@
 
 namespace ovrn {
 
+#ifndef _MSC_VER
 inline void
 log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+#endif
 
 inline void
 log(const char *fmt, ...)

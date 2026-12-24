@@ -21,6 +21,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <unistd.h> // clock_gettime
+#endif
+
 class OvrnDirectMode; // ovrn_direct_mode.hpp
 
 namespace ovrn {

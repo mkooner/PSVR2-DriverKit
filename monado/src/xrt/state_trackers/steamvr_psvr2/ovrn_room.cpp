@@ -13,6 +13,7 @@
 #include "ovrn_room.hpp"
 
 #include "math/m_api.h"
+#include "os/os_rename.h"
 #include "util/u_json.h"
 
 #include <algorithm>
@@ -25,7 +26,7 @@
 #include <memory>
 #include <vector>
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -64,7 +65,7 @@ read_file(const std::string &path, size_t maximum, bool *out_exists)
 bool
 write_file_atomic(const std::string &path, const std::string &bytes, const std::string *expected, bool expect_missing)
 {
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 	std::string temporary = path + ".monado-XXXXXX";
 	int fd = mkstemp(temporary.data());
 	if (fd < 0) {
@@ -80,7 +81,9 @@ write_file_atomic(const std::string &path, const std::string &bytes, const std::
 	written = fflush(file) == 0 && written;
 	written = fsync(fd) == 0 && written;
 	written = fclose(file) == 0 && written;
+#ifndef _WIN32 // there it has the folder's permissions already
 	(void)chmod(temporary.c_str(), 0644);
+#endif
 
 	bool unchanged = true;
 	if (expected != nullptr) {
@@ -88,7 +91,7 @@ write_file_atomic(const std::string &path, const std::string &bytes, const std::
 		std::string now = read_file(path, 4 * 1024 * 1024, &exists);
 		unchanged = expect_missing ? !exists : (exists && now == *expected);
 	}
-	if (!written || !unchanged || rename(temporary.c_str(), path.c_str()) != 0) {
+	if (!written || !unchanged || XRT_RENAME(temporary.c_str(), path.c_str()) != 0) {
 		unlink(temporary.c_str());
 		return false;
 	}
@@ -483,7 +486,11 @@ std::string
 ovrd_room_chaperone_path(void)
 {
 	const char *home = getenv("HOME");
+#ifdef _WIN32
+	const char *config = getenv("LOCALAPPDATA"); // where SteamVR keeps openvrpaths.vrpath there
+#else
 	const char *config = getenv("XDG_CONFIG_HOME");
+#endif
 	if (home == nullptr && config == nullptr) {
 		return {};
 	}
@@ -736,7 +743,7 @@ ovrd_room_prepare_chaperone(const std::string &path,
 		*out_has_room = false;
 	}
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 	// A driver-owned file lives in a folder of its own (SteamVR's config folder/<driver>): create it once.
 	const size_t slash = path.rfind('/');
 	if (slash != std::string::npos && slash > 0) {

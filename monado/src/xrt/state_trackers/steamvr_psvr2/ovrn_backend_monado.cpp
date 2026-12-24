@@ -68,6 +68,13 @@ comp_recolor_host_destroy(struct comp_recolor_host **host_ptr) __attribute__((we
 #include <thread>
 #endif
 
+#include "os/os_rename.h"
+#ifdef _WIN32
+#include "ovrn_display_edid_windows.hpp"
+
+#include <unistd.h> // clock_gettime, localtime_r, mkdir
+#endif
+
 #include <algorithm>
 #include <dlfcn.h>
 #include <sys/stat.h>
@@ -253,6 +260,13 @@ public:
 		 */
 		setenv("PSVR2_ACCEL_FUSION", "1", 0);
 		ovrd_log_init(vr::VRDriverLog());
+#ifdef _WIN32
+		ovrd_log("ovrn: SteamVR's unpublished interfaces: %s\n",
+		         steamvr_internal_wanted()
+		             ? "used (STEAMVR_INTERNAL in DriverKit's settings or OVRN_STEAMVR_INTERNAL)"
+		             : "not used, they are unchecked on Windows: Room View may stay without a picture, and a playspace "
+		               "drawn in SteamVR isn't saved (OVRN_STEAMVR_INTERNAL=1 uses them)");
+#endif
 		/*
 		 * The room, before any device is added: playspace mode (see OvrdRoom::init), the playspace handed to SteamVR as
 		 * JSON as the Steam Frame's PC driver does, SteamVR's own chaperone file left alone. Before that (until
@@ -270,7 +284,7 @@ public:
 				const std::string room_id = std::to_string(kRoomUniverse);
 				ovrd_room_migrate_universe(old_file, global, room_id.c_str(), &note);
 				const std::string done = old_file + ".moved-to-steamvr";
-				const bool renamed = rename(old_file.c_str(), done.c_str()) == 0;
+				const bool renamed = XRT_RENAME(old_file.c_str(), done.c_str()) == 0;
 				ovrd_log("Room: the driver's old chaperone file: %s; %s\n", note.c_str(),
 				         renamed ? ("renamed to " + done).c_str() : "could not rename it");
 			}
@@ -570,10 +584,23 @@ public:
 				d.int_props.push_back({2111, 4});
 				d.int_props.push_back({2112, 160});
 			}
+#ifdef _WIN32
+			// Whatever OVRN_SONY_PROPS says: SteamVR on Windows finds the headset's display by these.
+			static const edid::Ids ids = [] {
+				std::string source;
+				const edid::Ids i = edid::headset(&source);
+				ovrd_log("ovrn: the headset's display is Vid=0x%04X Pid=0x%04X (%s)\n", i.vendor, i.product,
+				         source.c_str());
+				return i;
+			}();
+			d.int_props.push_back({vr::Prop_EdidVendorID_Int32, ids.vendor});
+			d.int_props.push_back({vr::Prop_EdidProductID_Int32, ids.product});
+#else
 			if (want("edid")) {
 				d.int_props.push_back({vr::Prop_EdidVendorID_Int32, 55629});
 				d.int_props.push_back({vr::Prop_EdidProductID_Int32, 49671});
 			}
+#endif
 			if (want("display")) {
 				d.bool_props.push_back({vr::Prop_DisplayAllowNightMode_Bool, true});
 				d.bool_props.push_back({vr::Prop_DisplaySupportsAnalogGain_Bool, true});
@@ -588,7 +615,11 @@ public:
 			if (want("mask")) {
 				// Sony's hidden-area mask (22.3% of each eye's render target), saved from that dump.
 				const char *env = debug_get_option_ovrn_hidden_area_file();
+#ifdef _WIN32
+				const char *xdg = getenv("LOCALAPPDATA"); // its counterpart, as u_file.cpp
+#else
 				const char *xdg = getenv("XDG_CONFIG_HOME");
+#endif
 				const char *home = getenv("HOME");
 				if (env != NULL && env[0] != '\0') {
 					d.hidden_area_file = strcmp(env, "none") == 0 ? "" : env;
@@ -1435,6 +1466,11 @@ public:
 		         now / 1e9, head, g[0], a[0], trig[0], g[1], a[1], trig[1], root[0], root[1]);
 		if (now - m_traceOriginsNs > U_TIME_1S_IN_NS && m_room.playspace()) {
 			m_traceOriginsNs = now;
+#ifdef _WIN32
+			if (!steamvr_internal_wanted()) {
+				return;
+			}
+#endif
 			if (m_paths == nullptr) {
 				vr::EVRInitError e = vr::VRInitError_None;
 				m_paths = static_cast<steamvr::Paths *>(
@@ -1468,6 +1504,14 @@ public:
 		if (!m_room.playspace()) {
 			return;
 		}
+#ifdef _WIN32
+		if (!steamvr_internal_wanted()) {
+			ovrd_log("Room: %s: can't read the playspace without SteamVR's unpublished interfaces "
+			         "(OVRN_STEAMVR_INTERNAL=1 uses them): not saved, SteamVR keeps its own\n",
+			         why);
+			return;
+		}
+#endif
 		if (m_paths == nullptr) {
 			vr::EVRInitError e = vr::VRInitError_None;
 			m_paths = static_cast<steamvr::Paths *>(

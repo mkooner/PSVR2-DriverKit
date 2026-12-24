@@ -141,7 +141,11 @@ public:
 		m_room_path = path;
 		m_have_room = ovrd_room_load(m_room_path, &m_room);
 
+#ifdef _WIN32
+		const char *runtime_dir = getenv("TEMP");
+#else
 		const char *runtime_dir = getenv("XDG_RUNTIME_DIR");
+#endif
 		if (runtime_dir != nullptr) {
 			m_command_path = std::string(runtime_dir) + "/monado-room-command";
 		}
@@ -461,7 +465,11 @@ private:
 		if (path.empty() || stat(path.c_str(), &st) != 0) {
 			return 0;
 		}
+#ifdef _WIN32
+		return (int64_t)st.st_mtime * 1000000000LL; // whole seconds: it's looked at once a second
+#else
 		return (int64_t)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+#endif
 	}
 
 	/*!

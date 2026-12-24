@@ -13,6 +13,18 @@
 #include <cstring>
 #include <string>
 
+#ifdef _WIN32
+/*
+ * POSIX's, for everything in this driver. An empty value takes the variable away on Windows, where it can't be empty;
+ * this driver's readers treat the two alike.
+ */
+static inline int
+setenv(const char *name, const char *value, int overwrite)
+{
+	return !overwrite && getenv(name) != NULL ? 0 : _putenv_s(name, value);
+}
+#endif
+
 namespace ovrn {
 
 /*!
@@ -22,7 +34,11 @@ namespace ovrn {
 inline std::string
 driverkit_config_dir()
 {
+#ifdef _WIN32
+	const char *xdg = getenv("LOCALAPPDATA"); // where the DriverKit app has them too
+#else
 	const char *xdg = getenv("XDG_CONFIG_HOME");
+#endif
 	const char *home = getenv("HOME");
 	const std::string base = xdg != NULL && *xdg != '\0' ? std::string(xdg)
 	                         : home != NULL           ? std::string(home) + "/.config"
@@ -208,6 +224,13 @@ camera_mode(std::string *out_source, std::string *out_invalid)
 inline bool
 direct_mode_wanted(std::string *out_source)
 {
+#ifdef _WIN32
+	// ovrn_direct_mode_windows.hpp
+	const char *asked = getenv("OVRN_DIRECT_MODE");
+	const bool on = asked != nullptr && asked[0] != '\0' ? strcmp(asked, "1") == 0 : driverkit_setting("DIRECT_MODE") == "1";
+	*out_source = on ? "asked for, but the Windows driver doesn't have it yet" : "not in the Windows driver yet";
+	return false;
+#else
 	const char *env = getenv("OVRN_DIRECT_MODE");
 	if (env != nullptr && env[0] != '\0') {
 		*out_source = "OVRN_DIRECT_MODE";
@@ -215,6 +238,7 @@ direct_mode_wanted(std::string *out_source)
 	}
 	*out_source = "DriverKit's setting";
 	return driverkit_setting("DIRECT_MODE") == "1";
+#endif
 }
 
 /*!
@@ -254,5 +278,22 @@ direct_mode_camera_test()
 	const char *e = getenv("OVRN_DIRECT_MODE_CAMERA");
 	return e != nullptr && strcmp(e, "1") == 0;
 }
+
+#ifdef _WIN32
+/*!
+ * SteamVR's unpublished interfaces (ovrn_steamvr_internal.hpp) and its camera clock on Windows: known from SteamVR on Linux
+ * and not checked in SteamVR on Windows yet, so only used when asked for: OVRN_STEAMVR_INTERNAL=1 or 0, else
+ * STEAMVR_INTERNAL=1 in DriverKit's settings file.
+ */
+inline bool
+steamvr_internal_wanted()
+{
+	const char *env = getenv("OVRN_STEAMVR_INTERNAL");
+	if (env != nullptr && env[0] != '\0') {
+		return strcmp(env, "1") == 0;
+	}
+	return driverkit_setting("STEAMVR_INTERNAL") == "1";
+}
+#endif
 
 } // namespace ovrn
