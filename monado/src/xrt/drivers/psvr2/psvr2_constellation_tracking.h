@@ -14,6 +14,9 @@
 #include "xrt/xrt_byte_order.h"
 #include "tracking/t_constellation.h"
 
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+#endif
 struct gen_calibration_block
 {
 	char magic[4];     // "SIE\x01" (@ref slam_usb_record has the same 0x01 trailing byte)
@@ -46,6 +49,12 @@ struct calibration_camera_relation
 	struct __le_matrix_3x3 orientation; // 3x3 rotation matrix
 	struct __levec3 translation;        // translation offset.
 } PSVR2_PACKED;
+#ifdef _MSC_VER
+static_assert(sizeof(struct gen_calibration_block) == 24, "bad size");
+static_assert(sizeof(struct calibration_camera_distortion) == 228, "bad size");
+static_assert(sizeof(struct calibration_camera_relation) == 52, "bad size");
+#pragma pack(pop)
+#endif
 
 /*!
  * Takes the calibration block from GEN_DATA_CALIBRATION_BLOCK returned on the vd endpoint.

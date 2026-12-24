@@ -208,7 +208,11 @@ pt_run(void *ptr)
 
 		if (!pt->have_pending) {
 			struct timespec until;
+#ifdef _MSC_VER
+			timespec_get(&until, TIME_UTC); // pthreads4w only waits on the wall clock
+#else
 			clock_gettime(CLOCK_MONOTONIC, &until);
+#endif
 			until.tv_nsec += 250 * U_TIME_1MS_IN_NS;
 			if (until.tv_nsec >= U_TIME_1S_IN_NS) {
 				until.tv_nsec -= U_TIME_1S_IN_NS;
@@ -271,7 +275,9 @@ psvr2_passthrough_create(struct xrt_device *head)
 	pthread_mutex_init(&pt->sink_lock, NULL);
 	pthread_condattr_t attr;
 	pthread_condattr_init(&attr);
+#ifndef _MSC_VER
 	pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
 	pthread_cond_init(&pt->cond, &attr);
 	pthread_condattr_destroy(&attr);
 
