@@ -27,6 +27,10 @@
 #define R_OK 4
 #endif
 
+#ifndef S_ISDIR
+#define S_ISDIR(mode) (((mode) & _S_IFMT) == _S_IFDIR)
+#endif
+
 #define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
 
@@ -117,3 +121,26 @@ mkdtemp(char *name)
 	}
 	return NULL;
 }
+
+//! As localtime_s, which has its arguments the other way round.
+static __inline struct tm *
+localtime_r(const time_t *when, struct tm *out)
+{
+	return localtime_s(out, when) == 0 ? out : NULL;
+}
+
+static __inline int
+fsync(int fd)
+{
+	return _commit(fd);
+}
+
+#ifdef __cplusplus
+//! Beside the CRT's mkdir(path): Windows has no mode, a new folder takes its parent's permissions.
+static __inline int
+mkdir(const char *path, int mode)
+{
+	(void)mode;
+	return _mkdir(path);
+}
+#endif
