@@ -42,7 +42,10 @@ h_hidapi_write(struct h_hid_device *ohdev, const uint8_t *data, size_t length)
 {
 	struct hid_hidapi *hadev = (struct hid_hidapi *)ohdev;
 
-	return hid_write(hadev->handle, data, length);
+	int ret = hid_write(hadev->handle, data, length);
+
+	// On Windows hidapi pads to the device's longest output report and counts the padding, hidraw doesn't.
+	return ret > 0 && (size_t)ret > length ? (int)length : ret;
 }
 
 static int
