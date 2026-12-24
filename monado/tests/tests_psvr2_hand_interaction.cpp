@@ -227,6 +227,9 @@ struct Rig
 	{
 		w = World{};
 		setenv("XDG_CONFIG_HOME", "/nonexistent", 1); // the built-in gesture rules
+#ifdef XRT_OS_WINDOWS
+		setenv("LOCALAPPDATA", "/nonexistent", 1);
+#endif
 		unsetenv("OVRN_GESTURE_RULES");
 		setenv("CEMU_PINCH_ON_MM", "40", 1); // as psvr2_hand_tracking_create
 		setenv("CEMU_PINCH_OFF_MM", "55", 1);

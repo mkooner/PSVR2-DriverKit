@@ -879,6 +879,13 @@ TEST_CASE("connects only to a SteamVR that has been up for a while")
 
 TEST_CASE("processes are found by their whole name")
 {
+#ifdef _WIN32
+	CHECK(processRuns("tests_hand_view"));
+	CHECK(processRuns("Tests_Hand_View"));
+	CHECK_FALSE(processRuns("tests_hand"));
+	CHECK_FALSE(processRuns("tests_hand_view2"));
+	CHECK_FALSE(processRuns("tests_hand_view.exe"));
+#else
 	char dir[] = "/tmp/hv_proc_XXXXXX";
 	REQUIRE(mkdtemp(dir) != nullptr);
 	const std::string base = dir;
@@ -904,6 +911,7 @@ TEST_CASE("processes are found by their whole name")
 	for (const char *n : {"/77", "/78", "/self", ""}) {
 		rmdir((base + n).c_str());
 	}
+#endif
 }
 
 TEST_CASE("the room transform turns, then shifts")

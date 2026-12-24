@@ -15,11 +15,17 @@
 #include <algorithm>
 #include <unistd.h>
 #include <cstdarg>
+#ifdef _WIN32
+#include "ovrn_test_windows.hpp"
+
+#include <setupapi.h>
+#else
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#endif
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +41,7 @@
 
 using namespace vr;
 
+#ifndef _WIN32 // no gamepad there (ovrn_gamepad_windows.hpp)
 /*
  * --gamepad: the driver's /dev/uinput is this instead (the program's symbols come before the C library's for the driver it
  * loads), so the test's presses reach no program on this desktop.
@@ -104,6 +111,7 @@ write(int fd, const void *data, size_t size)
 	}
 	return syscall(SYS_write, fd, data, size);
 }
+#endif // _WIN32
 
 namespace {
 
@@ -120,6 +128,22 @@ check(bool ok, const char *what)
 bool
 psvr2_on_usb()
 {
+#ifdef _WIN32
+	// From Windows' list of what is connected.
+	bool found = false;
+	const HDEVINFO set = SetupDiGetClassDevsA(nullptr, "USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+	SP_DEVINFO_DATA dev = {};
+	dev.cbSize = sizeof(dev);
+	for (DWORD i = 0; set != INVALID_HANDLE_VALUE && !found && SetupDiEnumDeviceInfo(set, i, &dev); i++) {
+		char id[256] = {};
+		found = SetupDiGetDeviceInstanceIdA(set, &dev, id, sizeof(id), nullptr) &&
+		        strstr(id, "VID_054C&PID_0CDE") != nullptr;
+	}
+	if (set != INVALID_HANDLE_VALUE) {
+		SetupDiDestroyDeviceInfoList(set);
+	}
+	return found;
+#else
 	for (int bus = 1; bus < 64; bus++) {
 		for (int port = 0; port < 64; port++) {
 			char p[96];
@@ -143,6 +167,7 @@ psvr2_on_usb()
 		}
 	}
 	return false;
+#endif
 }
 
 int64_t
@@ -661,7 +686,11 @@ main(int argc, char **argv)
 		f = fopen((room_steam_config + "/monado_psvr2/chaperone_info.vrchap").c_str(), "w");
 		fprintf(f, "{\"jsonid\":\"chaperone_info\",\"version\":5,\"universes\":[%s]}\n", universe("5022").c_str());
 		fclose(f);
+#ifdef _WIN32
+		setenv("LOCALAPPDATA", room_dir.c_str(), 1);
+#else
 		setenv("XDG_CONFIG_HOME", room_dir.c_str(), 1);
+#endif
 		unsetenv("OVRD_ROOM");
 	} else {
 		setenv("OVRD_ROOM", "0", 1);
@@ -789,6 +818,12 @@ main(int argc, char **argv)
 	 * A press goes to the flat game on the theater screen or to SteamVR, never to both; the dashboard changes nothing; PS is
 	 * SteamVR's. With the setting off SteamVR gets everything, as if the gamepad didn't exist.
 	 */
+#ifdef _WIN32
+	if (gamepad) {
+		printf("skipped: no gamepad on Windows\n");
+		return 0;
+	}
+#else
 	if (gamepad) {
 		check(provider->Init(&context) == VRInitError_None, "gamepad: Init succeeds");
 		for (uint32_t i = 0; i < g_added.size(); i++) {
@@ -954,6 +989,7 @@ main(int argc, char **argv)
 		printf(g_fails == 0 ? "ALL PASSED\n" : "FAILED\n");
 		return g_fails == 0 ? 0 : 1;
 	}
+#endif
 
 	if (argc > 1 && !strcmp(argv[1], "--refresh")) {
 		{
@@ -1423,9 +1459,15 @@ main(int argc, char **argv)
 		{
 			const char *off = getenv("DISABLE_STEAMVR_LINUX_FIXES");
 			std::lock_guard<std::mutex> l(g_mutex);
+#ifdef _WIN32
+			// Neither is there on Windows: nothing in the environment, nothing in the user's SteamVR settings.
+			check(off == nullptr, "nothing of SteamVRLinuxFixes in the environment");
+			if (asyncAsked && false) { // SteamVR's setting for Linux isn't written, asked for or not
+#else
 			check(off != nullptr && strcmp(off, "1") == 0,
 			      "the SteamVRLinuxFixes layer is switched off for the compositor (environment it inherits)");
 			if (asyncAsked) {
+#endif
 				check(g_bools.count("steamvr/enableLinuxVulkanAsync") && g_bools["steamvr/enableLinuxVulkanAsync"],
 				      "OVRN_ASYNC=1: SteamVR's async reprojection is switched on before the compositor starts");
 			} else {
@@ -1511,8 +1553,13 @@ main(int argc, char **argv)
 			// Sony's icons in the driver's resources (copied by build-driver.sh / linked by launch-steamvr.sh): the
 			// driver finds them next to itself and gives SteamVR the PS VR2 headset icons, without any variable.
 			// Only a real PS VR2 gets them (the Monado mode without --real runs on a simulated headset).
+#ifdef _WIN32
+			const char *const plugin_bin = "/bin/win64/";
+#else
+			const char *const plugin_bin = "/bin/linux64/";
+#endif
 			std::string so = path, icon, type;
-			const std::string plugin = so.substr(0, so.rfind("/bin/linux64/"));
+			const std::string plugin = so.substr(0, so.rfind(plugin_bin));
 			struct stat st;
 			const bool have = stat((plugin + "/resources/icons/playstation_vr2/headset_status_off@2x.png").c_str(), &st) == 0;
 			{
@@ -1845,7 +1892,13 @@ main(int argc, char **argv)
 			const double med = gaps.empty() ? 0 : gaps[gaps.size() / 2];
 			const double p99 = gaps.empty() ? 0 : gaps[(size_t)(0.99 * (gaps.size() - 1))];
 			printf("device %u: %zu poses, interval median %.3f ms, p99 %.3f ms\n", i, t.size(), med, p99);
-			cadence = cadence && (real || (t.size() > 950 && t.size() < 1100)) && fabs(med - 1.0) < 0.05 && p99 < 1.5;
+#ifdef _WIN32
+			// Windows' precise timers go off on a grid of 0.5 ms, so a step can be 1.5 ms; the poses are for their own time.
+			const double most = 2.1;
+#else
+			const double most = 1.5;
+#endif
+			cadence = cadence && (real || (t.size() > 950 && t.size() < 1100)) && fabs(med - 1.0) < 0.05 && p99 < most;
 		}
 		check(cadence, "every device's pose is sent on a steady 1 ms grid");
 		const DriverPose_t &hp = poses[0].last;

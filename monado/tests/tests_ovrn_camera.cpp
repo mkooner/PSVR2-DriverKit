@@ -26,6 +26,9 @@
 #include <thread>
 
 #include <unistd.h>
+#ifdef _WIN32
+#include "ovrn_test_windows.hpp"
+#endif
 
 using Catch::Approx;
 
@@ -1090,7 +1093,12 @@ TEST_CASE("ovrn camera: the camera mode setting (OVRN_CAMERA_MODE, else DriverKi
 {
 	std::string source, invalid;
 	unsetenv("OVRN_CAMERA");
-	setenv("XDG_CONFIG_HOME", "/nonexistent-ovrn-test", 1); // no settings file
+#ifdef _WIN32
+	const char *const config = "LOCALAPPDATA"; // its counterpart there
+#else
+	const char *const config = "XDG_CONFIG_HOME";
+#endif
+	setenv(config, "/nonexistent-ovrn-test", 1); // no settings file
 	unsetenv("OVRN_CAMERA_MODE");
 	CHECK(ovrn::camera_mode(&source, &invalid) == ovrn::CameraMode::On);
 	CHECK(source == "default");
@@ -1106,7 +1114,7 @@ TEST_CASE("ovrn camera: the camera mode setting (OVRN_CAMERA_MODE, else DriverKi
 	setenv("OVRN_CAMERA", "0", 1); // the older switch
 	CHECK(ovrn::camera_mode(&source, &invalid) == ovrn::CameraMode::Off);
 	unsetenv("OVRN_CAMERA");
-	unsetenv("XDG_CONFIG_HOME");
+	unsetenv(config);
 }
 
 TEST_CASE("ovrn camera: the passthrough cameras' true placement from a calibration block (OVRN_CAMERA_TEST_BLOCK)")
@@ -1237,6 +1245,23 @@ TEST_CASE("ovrn camera: undistortion table, fitted model vs the camera's own (OV
 	}
 }
 
+#ifdef _WIN32
+//! Before anything asks for it (once per process): the clock is off on Windows otherwise.
+static const int g_internal = setenv("OVRN_STEAMVR_INTERNAL", "1", 1);
+
+TEST_CASE("ovrn camera: picture time stamps in Windows' ticks (QueryPerformanceCounter)")
+{
+	REQUIRE(g_internal == 0);
+	LARGE_INTEGER ticks, per_s;
+	QueryPerformanceFrequency(&per_s);
+	const int64_t mono = ovrn::now_ns();
+	QueryPerformanceCounter(&ticks);
+	const int64_t got = ovrn::Camera::steamvr_ticks(mono);
+	CHECK(std::llabs(got - ticks.QuadPart) < per_s.QuadPart / 500); // within 2 ms
+	// 30 ms ago in our clock is 30 ms ago in SteamVR's.
+	CHECK(std::llabs((ovrn::Camera::steamvr_ticks(mono - 30000000) - got) + per_s.QuadPart * 30 / 1000) <= 1);
+}
+#else
 TEST_CASE("ovrn camera: picture time stamps in SteamVR's clock (CLOCK_MONOTONIC_RAW ns)")
 {
 	// SteamVR reads /server_time_ticks against clock_gettime(CLOCK_MONOTONIC_RAW) (vrcompositor 0x2e7eb0): a stamp
@@ -1250,6 +1275,7 @@ TEST_CASE("ovrn camera: picture time stamps in SteamVR's clock (CLOCK_MONOTONIC_
 	// 30 ms ago in our clock is 30 ms ago in SteamVR's.
 	CHECK(std::llabs((ovrn::Camera::steamvr_ticks(mono - 30000000) - got) + 30000000) < 1000);
 }
+#endif
 
 namespace {
 

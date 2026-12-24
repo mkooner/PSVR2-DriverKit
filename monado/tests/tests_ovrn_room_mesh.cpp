@@ -7,6 +7,9 @@
  */
 
 #include "catch_amalgamated.hpp"
+#ifdef _WIN32
+#include "ovrn_test_windows.hpp"
+#endif
 
 #include "ovrn_room_mesh.hpp"
 

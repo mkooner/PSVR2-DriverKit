@@ -13,6 +13,9 @@
 #include "catch_amalgamated.hpp"
 
 #include <sys/stat.h>
+#ifdef _WIN32
+#include "ovrn_test_windows.hpp"
+#endif
 
 #include <cmath>
 #include <cstdlib>
@@ -58,6 +61,11 @@ problem(const vr::VRBoneTransform_t bones[kBoneCount])
 std::string
 installed_steamvr()
 {
+#ifdef _WIN32
+	const std::string w = windows_steamvr();
+	struct stat ws;
+	return stat((w + "/resources/skeletons/vr_glove_left_skeleton.glb").c_str(), &ws) == 0 ? w : std::string();
+#else
 	const char *home = getenv("HOME");
 	if (home == nullptr) {
 		return {};
@@ -70,6 +78,7 @@ installed_steamvr()
 		}
 	}
 	return {};
+#endif
 }
 
 //! The hands to test: "builtin" always, "steamvr" when SteamVR is installed.
