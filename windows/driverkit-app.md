@@ -24,13 +24,15 @@ fills it; the paths in it are Linux's:
 | In the kit | From the repository |
 |---|---|
 | `launch-steamvr.ps1`, `launch-openxr.ps1`, `run-test.ps1`, `summarize.ps1` | `windows\` |
-| `tools\stop-steamvr.ps1` | `windows\stop-steamvr.ps1` |
-| `tools\openvr_paths.py`, `tools\cpusample.py`, `tools\gesture_prompts.py` | `tools\` |
-| `tools\vrlaunch.exe` and the other OpenVR tools | built from `tools\*.cpp` |
+| `tools\`: `stop-steamvr.ps1`, `driverkit-common.ps1`, `send-console.ps1`, `openvr_paths.ps1`, `cpusample.ps1`, `gesture_prompts_windows.py` | `windows\` |
+| `tools\gesture_prompts.py` | `tools\` |
+| `tools\`: `vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp`, taken from `kit\tools` of the install folder |
 | `analysis\steamvr_frame_shift.py`, `steamvr_probe.py`, `steamvr_timeline.py` | `analysis\` |
+| `README.md`, `ROOM.md` | the same |
 | `logs\` | made by the app and the scripts |
 
-`package.ps1` takes what is there and lists what is missing, so scripts can arrive one by one.
+`package.ps1` takes what is there and lists what is missing, so scripts can arrive one by one (`-ScriptsDir` takes them from
+another folder than `windows\`).
 
 ### What the app starts
 
@@ -93,7 +95,8 @@ script must not hand the file to something that reads backslashes as escapes.
 | Controllers' battery | hidraw, `/sys/class/hidraw` | HID; the same reports and checks | written; reading a real controller not tried yet |
 | SteamVR, monado-service running | `pgrep` | list of processes | works |
 | Settings, their folder | `~/.config/PSVR2-DriverKit` | `%LOCALAPPDATA%\PSVR2-DriverKit` | works |
-| Start, stop monado-service | process, `SIGINT`; ends with DriverKit when its stdin closes | process with a hidden console; ends with a key press in it, also when DriverKit quits | works |
+| Start, stop monado-service | process, `SIGINT`; ends with DriverKit when its stdin closes | the same way: its stdin is closed, also by Windows when DriverKit crashes, and at log-off. A service from before 2026-12-25 gets a key press | works with the simulated headset |
+| monado-service that can't use the headset | in its log | in its log; the app also says it, and doesn't start apps with it | **with a real PS VR2 that is always so on Windows now: decision J** |
 | Launch, stop an OpenXR app | `XR_RUNTIME_JSON`, `SIGTERM` | the same variable; its window is closed, or Ctrl+Break if it has none | works |
 | An app's arguments | split as a shell does | handed over as typed | works |
 | Monado as the active OpenXR runtime while it runs | `~/.config/openxr/1/active_runtime.json` | for all users, in the registry, administrators only: shown, not changed | decision A |
@@ -101,7 +104,9 @@ script must not hand the file to something that reads backslashes as escapes.
 | App Settings: render size of one app | `app_render_sizes.json`, by the file the process runs (`/proc`) | the file is written; the service only looks at the path on Linux (`ipc_server_app_sizes.c`); the pop-up says so | driver |
 | App Settings: arguments; dropped files; paste | Wayland code of our own, X11 | the window library does it | works |
 | One DriverKit at a time | Unix socket | named pipe, this user only | works |
-| Tray icon | StatusNotifierItem | notification area | works |
+| Tray icon | StatusNotifierItem | notification area, in the size for its screen's scaling | works |
+| Icon | `assets/icon`: simple drawing up to 32 pixels, detailed above | the same pictures (`psvr2-driverkit.ico`, `-tray.ico`; `make-icons.py --check` compares them) in the program, window, taskbar, Alt+Tab, tray, Start menu, Installed apps | works |
+| Menu entry | `.desktop` file, by `build-driver.sh` | Start menu entry and a line in Installed apps, for this user, by the Driver tab's install; Uninstall takes them away | tested in stand-ins for both; see section 6 |
 | Detect Steam | known folders | registry (read), then the same library list | works |
 | Compile Driver tab | `build-driver.sh`, `install-deps.sh`, `install-recolor.sh` | **Driver** tab, section 4 | works |
 | Start, stop SteamVR; Room Setup (legacy) | `launch-steamvr.sh`, `stop-steamvr.sh`, `vrlaunch` | the same with `.ps1` (section 1) | SteamVR |
@@ -187,13 +192,19 @@ is the latest. The app is built with the C++ runtime inside, so that it starts, 
 | Use it where it is | the same without copying |
 | Repair, Check files | the same again: only missing or changed files are written. An app running from the install folder has no second copy, so it only checks; its zip repairs |
 | Install from a zip | a downloaded package |
-| Uninstall | says how many files and from where, asks, then removes what `package.json` lists, our models and `driver.env`; settings, logs and other files stay. Refused while our driver is registered with SteamVR |
+| Uninstall (also from Installed apps) | says how many files and from where, asks, then removes what `package.json` lists, our models, `driver.env`, the Start menu entry and the line in Installed apps; settings, logs and other files stay. Refused while our driver is registered with SteamVR |
 | Check for Updates, Update | `windows-release.json`, then the zip, both from GitHub's latest release over https, checked by size and SHA-256 before anything is replaced |
 | What Windows needs | below |
 | Hand tracking models | downloads Mercury's two (no licence stated, so not in the package) from the addresses and with the hashes in `build-driver.sh` |
 
-Nothing in it needs an administrator or writes to the registry. It refuses to install into a folder with other files. While
-monado-service or SteamVR runs, it changes nothing. The log is `install.log` beside the settings.
+Nothing in it needs an administrator. In the registry it only writes its own line for Installed apps
+(`HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\PSVR2-DriverKit`). While monado-service or SteamVR runs, it
+changes nothing. The log is `install.log` beside the settings.
+
+**Whose files:** installing, repairing, updating and uninstalling only write over or delete files `package.json` names, only
+remove folders that are empty and ours, and don't follow links. It refuses a folder with other files, and a file of the user's
+that has a name of ours. **All or nothing:** new files are put in `.psvr2-driverkit-work-*` beside the old ones and checked, then swapped;
+if that is interrupted, the next start puts the old ones back or finishes. Meanwhile Start Monado and Quit wait.
 
 | Check | How, without opening anything | What to do |
 |---|---|---|
@@ -213,14 +224,16 @@ monado-service or SteamVR runs, it changes nothing. The log is `install.log` bes
 | OpenXR layer (`tools/xr_layer`: passthrough for games on SteamVR, frame log) | missing. A layer is found through the registry (`HKCU` is enough) or `XR_API_LAYER_PATH` |
 | Sony's render models and icons from the PlayStation VR2 App | belongs to the SteamVR part |
 | loads the driver once as a test | missing |
-| menu entry | decision D |
+| menu entry | the Driver tab's install |
 
 `build-driver.ps1` writes none of `driver.env`, kit or app, always builds hand tracking, and never recolor. It stays for
 developers.
 
 ### What's in the package, for the notices
 
-`package.ps1` writes `licenses\NOTICES.txt` and the texts, and stops at a DLL it knows no licence for.
+`package.ps1` writes `licenses\NOTICES.txt` and the texts, and stops at a DLL it knows no licence for, and at a crate or a part
+of Monado without its text. It also stops when a file has the builder's user name or folders in it: `build-driver.ps1` and
+the app's build leave them out, and in vcpkg's DLLs, which name them in messages, they're written over with `*`.
 
 | Part | Licence |
 |---|---|
@@ -230,6 +243,7 @@ developers.
 | vcpkg DLLs | abseil, ceres' dependencies, opencv, metis, pthreads, vulkan-loader: Apache-2.0; ceres, gflags, glog, protobuf, libwebp, hidapi: BSD; libjpeg-turbo: IJG and BSD; cjson: MIT; libpng, tiff, liblzma, zlib, SDL2: their own free ones; **libusb: LGPL-2.1**, fine as a DLL of its own with its source named |
 | UmeTrack models | **CC BY-NC 4.0: the package may not be sold or used commercially** |
 | MediaPipe models | Apache-2.0 |
+| Pictures of the headset and controllers in the app | CC BY-SA 4.0 and CC BY 4.0, with their authors (`pictures.txt`); the app's icon is our own |
 | Rust crates in the app | MIT, Apache-2.0, BSD, Zlib, ISC, Unicode, font licences: listed one by one in `rust-crates.txt` |
 
 This is a list, not legal advice.
@@ -250,8 +264,8 @@ Recommended: 2. Steam's OpenXR games need it, and it happens only when asked for
 Windows needs a driver of its own; Direct mode the plugin; Recolor a port of `psvr2-recolor` (plan R6). Recommended: decide
 once the plugin runs.
 
-**D. Installer.** 1. The zip with this app, as made now. 2. An installer (Inno Setup or MSI) around it, with a Start menu entry
-and an entry under Installed apps. 3. MSIX. Recommended: 1 for testers, 2 for a public release. MSIX keeps programs in a
+**D. Installer.** 1. The zip with this app, as made now; its Driver tab makes the Start menu entry and the line in Installed
+apps. 2. An installer (Inno Setup or MSI) around it. 3. MSIX. Recommended: 1 for testers, 2 for a public release. MSIX keeps programs in a
 closed-off folder, which doesn't suit a driver other programs load.
 
 **E. Signing.** Unsigned, SmartScreen warns at the first start of every new version. 1. Unsigned, with a line in the README.
@@ -264,8 +278,8 @@ public release. Signing also says who made an update; the hash alone only says i
 2. A separate `windows-latest` release. 3. winget, later. Recommended: 1.
 
 **G. A monado-service that doesn't end.** Linux's app kills it after 12 seconds. Here the app says so after 30 and offers "End
-it by force", as the headset's display and the controllers can stay on after that. Alternatives: kill after a time as on
-Linux, or give the service a proper way to be told. Recommended: as now.
+it by force", as the headset's display and the controllers can stay on after that. Alternative: kill after a time as on
+Linux. Recommended: as now.
 
 **H. The driver's part** of three things the app already does its part of: `monado-ctl` for Windows, per-app render sizes by
 path, the eye calibration program. Recommended: do all three, the first two as one small task.
@@ -274,14 +288,41 @@ path, the eye calibration program. Recommended: do all three, the first two as o
 SteamVR the passthrough. 1. Port `xr_layer.c` and let the installer register it for the user (`HKCU`). 2. Leave it out.
 Recommended: 1, with the SteamVR part.
 
+**J. What "Start Monado OpenXR" starts on Windows.** With a real PS VR2 monado-service gives up after a second: it only shows
+pictures on the headset's own display (`is_headset_display` in `comp_compositor.c`), and Windows has no way to it that Monado
+knows. Today the app says so. Nothing further was built.
+1. SteamVR is the way into the headset on Windows, also for OpenXR apps: "Launch app" starts SteamVR with our driver and gives
+   the app SteamVR's OpenXR runtime. "Start Monado OpenXR" is off while a PS VR2 is connected, and says why.
+2. The same, and a "Test without a picture" that starts the service with `XRT_COMPOSITOR_NULL=true`: tracking, controllers and
+   the log work, the headset stays dark. For finding faults, not for playing.
+3. Give Monado the headset's display on Windows (`Windows.Devices.Display.Core`, or the graphics card makers' own interfaces).
+   Neither our Monado nor upstream has that: a project of its own, and nobody knows yet whether the headset allows it.
+Recommended: 1 with 2, once the SteamVR plugin shows a picture; 3 only if OpenXR without SteamVR matters.
+
 ## 6. Tests
 
-`cargo test` in `launcher-gui`, with `LOCALAPPDATA`, `APPDATA`, `TEMP` and `USERPROFILE` pointed at an empty folder. Two run
+`cargo test` in `launcher-gui`, with `LOCALAPPDATA`, `APPDATA`, `TEMP` and `USERPROFILE` pointed at an empty folder. Three run
 only when asked for: `DRIVERKIT_TEST_BUILD=<package>` (and `DRIVERKIT_TEST_APP`, `DRIVERKIT_TEST_ARGS`) with
-`a_real_service_and_app -- --ignored`: starts and ends monado-service with Monado's simulated headset; and
+`a_real_service_and_app -- --ignored` and `the_service_never_stays_alone -- --ignored`: start and end monado-service with
+Monado's simulated headset (no window, and a real headset that is plugged in isn't opened); and
 `DRIVERKIT_TEST_PACKAGES=<folder with windows-release.json>` with `a_real_package -- --ignored`.
 
 `DRIVERKIT_UPDATES` makes Check for Updates look in a folder or at a server on this PC.
+
+**To be proven from the user's own terminal or Explorer.** Programs started by the Claude app write `%LOCALAPPDATA%`, `%APPDATA%`
+and `HKCU` into a private copy only it sees, and the tests use an empty profile and a registry file of their own. So these have
+only been shown there, not on the real folders:
+
+| What | How to see it |
+|---|---|
+| Install from the zip into `%LOCALAPPDATA%\Programs\PSVR2-DriverKit` | the folder is there in Explorer, Check files says all is right |
+| Start menu entry | in the Start menu, with the icon; pinned, it and the window are one button |
+| Line in Installed apps, and its Uninstall | in Settings, Apps; it opens the Driver tab with the question |
+| `settings.json`, `settings.conf`, `driver.env`, `install.log` | in `%LOCALAPPDATA%\PSVR2-DriverKit`; scripts started from a normal terminal read them |
+| Hand tracking models | in `%LOCALAPPDATA%\monado\hand-tracking-models`; monado-service started from a normal terminal finds them |
+| Repair, update, and uninstall: a file of one's own stays, everything of ours goes, the app itself too once closed | in Explorer and Settings |
+| Register and Unregister (`%LOCALAPPDATA%\openvr`), PS VR2 features and Undo (Steam's folder) | with the SteamVR part |
+| Log off with the service running | it ends cleanly (last lines of its log); only shown with the messages Windows sends |
 
 Linux: the app is only marked with `cfg(unix)` and `cfg(windows)`. To check that it stays the same there, on any PC:
 `rustup target add x86_64-unknown-linux-gnu`, then compare `cargo rustc --target x86_64-unknown-linux-gnu --profile check --
