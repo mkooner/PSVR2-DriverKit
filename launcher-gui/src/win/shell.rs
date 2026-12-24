@@ -39,6 +39,11 @@ pub fn add(dir: &Path, p: &Package) -> Vec<String> {
     [link.map_err(|e| format!("No Start menu entry: {e}")), entry.map_err(|e| format!("No line in Installed apps: {e}"))].into_iter().filter_map(Result::err).collect()
 }
 
+/// The folder whose Uninstall was pressed in Installed apps: the settings can name another one.
+pub fn installed_in() -> Option<String> {
+    apps().ok()?.read("InstallLocation")
+}
+
 /// Takes them away again, if they're those of the driver in @p dir.
 pub fn remove(dir: &Path) {
     if let Some(link) = start_menu().map(|m| link_file(&m)) {
@@ -222,7 +227,7 @@ pub mod tests {
 
     /// Both entries, as a test's Windows has them: the shortcut's program, and the folder in Installed apps.
     pub fn entries() -> (Option<PathBuf>, Option<String>) {
-        (link_of(&link_file(&start_menu().unwrap())).map(|(_, t)| t), apps().unwrap().read("InstallLocation"))
+        (link_of(&link_file(&start_menu().unwrap())).map(|(_, t)| t), installed_in())
     }
 
     #[test]

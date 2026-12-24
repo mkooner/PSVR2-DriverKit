@@ -130,13 +130,13 @@ impl Launcher {
             if self.win.uninstall_asked {
                 if let Some(p) = &installed {
                     ui.label(format!(
-                        "Remove the {} files of version {} from {}, and the driver's hand tracking models? Your settings, logs and other files there stay.",
+                        "Remove the {} files of version {} from {}, the driver's hand tracking models, and the entries in the Start menu and Installed apps? Your settings, logs and other files there stay.",
                         p.files.len(),
                         p.title(),
                         to.display()
                     ));
                     ui.horizontal(|ui| {
-                        if ui.button("Yes, uninstall").clicked() {
+                        if ui.add_enabled(free, egui::Button::new("Yes, uninstall")).on_disabled_hover_text(used.unwrap_or("Busy...")).clicked() {
                             self.win.uninstall_asked = false;
                             let dir = to.clone();
                             self.win.removed = Some(to.clone());
