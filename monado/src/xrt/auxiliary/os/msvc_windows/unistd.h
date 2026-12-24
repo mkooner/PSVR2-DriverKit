@@ -30,7 +30,7 @@
 #define CLOCK_REALTIME 0
 #define CLOCK_MONOTONIC 1
 
-//! CLOCK_MONOTONIC is the performance counter, the same clock as os_monotonic_get_ns.
+//! CLOCK_MONOTONIC is os_monotonic_get_ns's clock, calculated the same way: their times are compared.
 static __inline int
 clock_gettime(int clock, struct timespec *ts)
 {
@@ -40,8 +40,9 @@ clock_gettime(int clock, struct timespec *ts)
 	LARGE_INTEGER count, freq;
 	QueryPerformanceCounter(&count);
 	QueryPerformanceFrequency(&freq);
-	ts->tv_sec = (time_t)(count.QuadPart / freq.QuadPart);
-	ts->tv_nsec = (long)((count.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart);
+	const long long ns = count.QuadPart * (1000000000LL / freq.QuadPart);
+	ts->tv_sec = (time_t)(ns / 1000000000LL);
+	ts->tv_nsec = (long)(ns % 1000000000LL);
 	return 0;
 }
 
@@ -65,7 +66,12 @@ usleep(unsigned int us)
 static __inline int
 mkstemp(char *name)
 {
-	char *x = name + strlen(name) - 6;
+	const size_t length = strlen(name);
+	if (length < 6 || strcmp(name + length - 6, "XXXXXX") != 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	char *x = name + length - 6;
 	for (unsigned int i = 0; i < 1000; i++) {
 		LARGE_INTEGER count;
 		QueryPerformanceCounter(&count);
@@ -89,7 +95,12 @@ mkstemp(char *name)
 static __inline char *
 mkdtemp(char *name)
 {
-	char *x = name + strlen(name) - 6;
+	const size_t length = strlen(name);
+	if (length < 6 || strcmp(name + length - 6, "XXXXXX") != 0) {
+		errno = EINVAL;
+		return NULL;
+	}
+	char *x = name + length - 6;
 	for (unsigned int i = 0; i < 1000; i++) {
 		LARGE_INTEGER count;
 		QueryPerformanceCounter(&count);

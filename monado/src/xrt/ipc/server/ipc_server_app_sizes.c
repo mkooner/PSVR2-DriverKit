@@ -26,6 +26,10 @@
 #include <sys/stat.h>
 #endif
 
+#if defined(XRT_OS_WINDOWS) && !defined(XRT_ENV_MINGW)
+#define PATH_MAX 4096 // as in u_file.c
+#endif
+
 #ifdef XRT_OS_WINDOWS
 // Windows' rename() refuses to replace an existing destination (MS's rename() doc:
 // EACCES when the new name exists; CERT FIO10-C), but writing to a .new file and
