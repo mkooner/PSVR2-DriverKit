@@ -9,6 +9,7 @@
 #include "ipc_server_app_sizes.h"
 
 #include "xrt/xrt_config_os.h"
+#include "xrt/xrt_windows.h" // Windows.h (MoveFileExA); expands to nothing on the other OSes
 
 #include "math/m_api.h"
 #include "util/u_file.h"
@@ -23,6 +24,18 @@
 
 #ifdef XRT_OS_LINUX
 #include <sys/stat.h>
+#endif
+
+#ifdef XRT_OS_WINDOWS
+// Windows' rename() refuses to replace an existing destination (MS's rename() doc:
+// EACCES when the new name exists; CERT FIO10-C), but writing to a .new file and
+// renaming it into place needs replace. MoveFileEx with MOVEFILE_REPLACE_EXISTING
+// replaces; the ternary maps its nonzero-for-success BOOL onto rename()'s
+// zero-for-success, so the write below reads the same on both platforms.
+#define XRT_RENAME(from, to) ((MoveFileExA((from), (to), MOVEFILE_REPLACE_EXISTING)) ? 0 : -1)
+#else
+// POSIX rename() replaces the destination atomically.
+#define XRT_RENAME(from, to) rename(from, to)
 #endif
 
 //! The file's JSON, NULL if there is none or it isn't JSON. The caller deletes it.
@@ -395,7 +408,7 @@ ipc_app_sizes_note_seen(const char *name, int64_t unix_time_s)
 	if (file != NULL) {
 		bool ok = fprintf(file, "%s\n", text) > 0;
 		ok = fclose(file) == 0 && ok;
-		if (!ok || rename(tmp, path) != 0) {
+		if (!ok || XRT_RENAME(tmp, path) != 0) {
 			U_LOG_W("Can't write %s", path);
 			(void)remove(tmp);
 		}
