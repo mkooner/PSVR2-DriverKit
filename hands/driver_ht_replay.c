@@ -77,6 +77,24 @@ psvr2_hmd_offer_hand_tracking_cameras(struct psvr2_hmd *hmd, const struct t_came
 	g_have_cams = 1;
 }
 
+static struct t_camera_calibration g_cams_all[4];
+static struct xrt_pose g_poses_all[4];
+static struct xrt_quat g_straight;
+
+//! The parser hands all four cameras here (the UmeTrack 4-camera path; psvr2.c's
+//! version also forwards them to the hand tracker via psvr2_hand_tracking_set_all_cameras).
+//! Like the pair hook above, the replay loop feeds the tracker itself, so this only
+//! stores — the data is there for a future 4-camera replay path to consume.
+void
+psvr2_hmd_offer_all_hand_tracking_cameras(struct psvr2_hmd *hmd, const struct t_camera_calibration cams[4],
+                                          const struct xrt_pose poses[4], const struct xrt_quat *straight)
+{
+	(void)hmd;
+	memcpy(g_cams_all, cams, sizeof(g_cams_all));
+	memcpy(g_poses_all, poses, sizeof(g_poses_all));
+	g_straight = *straight;
+}
+
 //! The hand tracker asks the headset for the camera images; here the recording is the headset.
 void
 psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psvr2_camera_want want)
