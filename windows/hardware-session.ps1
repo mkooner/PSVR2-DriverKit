@@ -19,7 +19,7 @@ the real profile stays as it is. Registry and saved environment are not changed.
 The service is always asked to exit with a key press in its own hidden console, also after an error or Ctrl+C: only then
 does the driver switch the headset's cameras off and let go of it. A forced stop is the last resort, and is said.
 
-Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = could not run.
+Exit code: 0 = no FAIL, 1 = at least one FAIL, 2 = could not run or stopped early, 130 = Ctrl+C.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Run')]
 param(
@@ -66,6 +66,8 @@ public class HwProc {
     public Process P; public string Log; public static Stopwatch Clock = Stopwatch.StartNew();
     StreamWriter w; object gate = new object(); int open = 2;
     public static double Now { get { return Clock.Elapsed.TotalSeconds; } }
+    // The clock of the driver's recordings (os_monotonic_get_ns: the performance counter, in ns).
+    public static long DriverNs { get { return (long)(Stopwatch.GetTimestamp() * (1e9 / Stopwatch.Frequency)); } }
     // stdout and stderr go to one log file as they arrive, each line with this script's clock in front.
     public static HwProc Start(string exe, string args, string dir, string log, IDictionary<string, string> env, bool input) {
         var s = new HwProc(); s.Log = log;
@@ -186,16 +188,18 @@ public static class HwNative {
 public class HwCsv {
     public long I, S, C, Other, Bad; public string FirstBad = "";
     public double ISeconds, SSeconds, LongestGapI, LongestGapS; public double[] Low = { 1e9, 1e9, 1e9 }, High = { -1e9, -1e9, -1e9 };
-    public int SMinutes, IMinutes; // minutes since the first line with at least one record a second
+    public double CoveredI, CoveredS; // seconds of the wanted time without the gaps longer than MaxGap
+    public const double MaxGap = 2;   // what the driver itself calls silent (psvr2_start_watch.h, PSVR2_START_WAIT_NS)
+    public long After; public double Rate; // of a controller
     public string Letters = "";
     static bool Num(string[] f, int from) {
         double d; for (int i = from; i < f.Length; i++) if (!double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out d) || double.IsNaN(d) || double.IsInfinity(d)) return false;
         return true;
     }
     // PSVR2_RECORD_FILE: I = motion sensor, S = head pose, C = camera 0 pose; D, H, L, V are extra lines (psvr2.c).
-    public static HwCsv Headset(string path) {
-        var r = new HwCsv(); var seen = new SortedDictionary<char, long>(); var sm = new Dictionary<int, int>(); var im = new Dictionary<int, int>();
-        long i0 = 0, il = 0, s0 = 0, sl = 0, t0 = 0;
+    public static HwCsv Headset(string path, long from, long to) {
+        var r = new HwCsv(); var seen = new SortedDictionary<char, long>();
+        long i0 = 0, il = from, s0 = 0, sl = from; double lostI = 0, lostS = 0;
         using (var f = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) {
             string line, next = f.ReadLine();
             while ((line = next) != null) {
@@ -207,11 +211,12 @@ public class HwCsv {
                     var p = line.Split(',');
                     ok = p.Length == (k == 'I' ? 9 : k == 'S' ? 10 : 9) && p[0].Length == 1 && Num(p, 1);
                     if (ok && k != 'C') {
-                        long t = long.Parse(p[1], CultureInfo.InvariantCulture); if (t0 == 0) t0 = t;
-                        int m = (int)((t - t0) / 60000000000L); var d = k == 'I' ? im : sm; int c; d.TryGetValue(m, out c); d[m] = c + 1;
-                        if (k == 'I') { if (i0 == 0) i0 = t; else r.LongestGapI = Math.Max(r.LongestGapI, (t - il) / 1e9); il = t; }
+                        long t = long.Parse(p[1], CultureInfo.InvariantCulture);
+                        // With a wanted time given, only what is in it counts, and its start and end count as edges of a gap.
+                        if (from > 0 && (t < from || t > to)) { if (k == 'I') r.I++; else r.S++; continue; }
+                        if (k == 'I') { if (i0 == 0) i0 = t; if (il > 0) { double g = (t - il) / 1e9; r.LongestGapI = Math.Max(r.LongestGapI, g); if (g > MaxGap) lostI += g; } il = t; }
                         else {
-                            if (s0 == 0) s0 = t; else r.LongestGapS = Math.Max(r.LongestGapS, (t - sl) / 1e9); sl = t;
+                            if (s0 == 0) s0 = t; if (sl > 0) { double g = (t - sl) / 1e9; r.LongestGapS = Math.Max(r.LongestGapS, g); if (g > MaxGap) lostS += g; } sl = t;
                             for (int a = 0; a < 3; a++) { double v = double.Parse(p[3 + a], CultureInfo.InvariantCulture); r.Low[a] = Math.Min(r.Low[a], v); r.High[a] = Math.Max(r.High[a], v); }
                         }
                     }
@@ -220,15 +225,18 @@ public class HwCsv {
                 else if (k == 'I') r.I++; else if (k == 'S') r.S++; else if (k == 'C') r.C++; else r.Other++;
             }
         }
-        r.ISeconds = (il - i0) / 1e9; r.SSeconds = (sl - s0) / 1e9;
-        foreach (var e in sm) if (e.Value >= 60) r.SMinutes++;
-        foreach (var e in im) if (e.Value >= 60) r.IMinutes++;
+        r.ISeconds = i0 > 0 ? (il - i0) / 1e9 : 0; r.SSeconds = s0 > 0 ? (sl - s0) / 1e9 : 0;
+        if (from > 0) {
+            double gi = (to - il) / 1e9, gs = (to - sl) / 1e9, all = (to - from) / 1e9;
+            r.LongestGapI = Math.Max(r.LongestGapI, gi); if (gi > MaxGap) lostI += gi; r.LongestGapS = Math.Max(r.LongestGapS, gs); if (gs > MaxGap) lostS += gs;
+            r.CoveredI = Math.Max(0, all - lostI); r.CoveredS = Math.Max(0, all - lostS);
+        }
         foreach (var e in seen) r.Letters += (r.Letters == "" ? "" : ", ") + e.Key + " " + e.Value;
         return r;
     }
     // PSSENSE_RECORD_FILE: 12 numbers a line, times in ns; '#' lines are notes.
-    public static HwCsv Sense(string path) {
-        var r = new HwCsv(); long t0 = 0, tl = 0;
+    public static HwCsv Sense(string path, long after) {
+        var r = new HwCsv(); long t0 = 0, tl = 0; double steady = 0; long steadyN = 0;
         using (var f = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))) {
             string line, next = f.ReadLine();
             while ((line = next) != null) {
@@ -236,16 +244,20 @@ public class HwCsv {
                 var p = line.Split(',');
                 if (p.Length != 12 || !Num(p, 0)) { if (next != null) { r.Bad++; if (r.FirstBad == "") r.FirstBad = line; } continue; }
                 long t = long.Parse(p[1], CultureInfo.InvariantCulture); // the controller's own clock
-                if (r.I++ == 0) t0 = t; else r.LongestGapI = Math.Max(r.LongestGapI, (t - tl) / 1e9);
+                if (r.I++ == 0) t0 = t; else { double g = (t - tl) / 1e9; r.LongestGapI = Math.Max(r.LongestGapI, g); if (g < 0.1) { steady += g; steadyN++; } }
+                if (after > 0 && long.Parse(p[0], CultureInfo.InvariantCulture) > after) r.After++;
+                for (int a = 0; a < 3; a++) { double v = double.Parse(p[5 + a], CultureInfo.InvariantCulture); r.Low[a] = Math.Min(r.Low[a], v); r.High[a] = Math.Max(r.High[a], v); }
                 tl = t;
             }
         }
-        r.ISeconds = (tl - t0) / 1e9; return r;
+        r.ISeconds = (tl - t0) / 1e9; r.CoveredI = steady; if (steady > 0) r.Rate = steadyN / steady; return r;
     }
 }
 
 public class HwPictures {
     public long Transfers, Bottom, Top, Full, OtherSize, Dropped; public double Seconds; public bool Cut; public string Png = ""; public string Contrast = "";
+    public int Blank; public bool Changed; // pictures with nothing in them; whether the later ones differ from the first ones
+    const double BlankBelow = 1; // grey levels of spread: a black or evenly grey picture has less
     static double Spread(byte[] b, int off, int stride, int w, int h) {
         double s = 0, q = 0; for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { double v = b[off + y * stride + x]; s += v; q += v * v; }
         double n = (double)w * h; return Math.Sqrt(Math.Max(0, q / n - s / n * s / n));
@@ -263,7 +275,7 @@ public class HwPictures {
     // A PSVR2_RECORD_CAMERA file (psvr2_camera_recorder.h). Transfers of 819456 bytes hold two 640x640 pictures, the bottom
     // or the top pair by header byte 16 (psvr2_small_pair.h). Saves the four pictures from two thirds in as one PNG.
     public static HwPictures Read(string path, string png) {
-        var r = new HwPictures(); byte[] bottom = null, top = null; ulong first = 0, last = 0;
+        var r = new HwPictures(); byte[] bottom = null, top = null, bottom0 = null, top0 = null; ulong first = 0, last = 0;
         using (var f = new BinaryReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1 << 20))) {
             long size = f.BaseStream.Length;
             if (size < 8 || Encoding.ASCII.GetString(f.ReadBytes(4)) != "PV2C" || f.ReadUInt32() != 1) throw new InvalidDataException("not a camera recording: " + path);
@@ -273,7 +285,8 @@ public class HwPictures {
                 if (first == 0) first = t; last = t; r.Transfers++;
                 if (len == 819456) {
                     var head = f.ReadBytes(256); bool isTop = (head[16] & 1) != 0; if (isTop) r.Top++; else r.Bottom++;
-                    if (f.BaseStream.Position > size * 2 / 3 && (isTop ? top : bottom) == null) { var b = f.ReadBytes(819200); if (isTop) top = b; else bottom = b; }
+                    if ((isTop ? top0 : bottom0) == null) { var b = f.ReadBytes(819200); if (isTop) top0 = b; else bottom0 = b; }
+                    else if (f.BaseStream.Position > size * 2 / 3 && (isTop ? top : bottom) == null) { var b = f.ReadBytes(819200); if (isTop) top = b; else bottom = b; }
                     else f.BaseStream.Seek(819200, SeekOrigin.Current);
                 } else { if (len == 1040640) r.Full++; else r.OtherSize++; f.BaseStream.Seek(len, SeekOrigin.Current); }
             }
@@ -284,23 +297,27 @@ public class HwPictures {
                 for (int i = 0; i < 2; i++) { Put(m, i * 640, 0, top, i * 640, 1280, 640, 640); Put(m, i * 640, 640, bottom, i * 640, 1280, 640, 640); }
                 m.Save(png, ImageFormat.Png);
             }
-            r.Png = png;
-            r.Contrast = string.Format(CultureInfo.InvariantCulture, "top left {0:F1}, top right {1:F1}, bottom left {2:F1}, bottom right {3:F1}", Spread(top, 0, 1280, 640, 640), Spread(top, 640, 1280, 640, 640), Spread(bottom, 0, 1280, 640, 640), Spread(bottom, 640, 1280, 640, 640));
+            r.Png = png; r.Changed = Differ(top, top0) && Differ(bottom, bottom0);
+            var c = new[] { Spread(top, 0, 1280, 640, 640), Spread(top, 640, 1280, 640, 640), Spread(bottom, 0, 1280, 640, 640), Spread(bottom, 640, 1280, 640, 640) };
+            foreach (double v in c) if (v < BlankBelow) r.Blank++;
+            r.Contrast = string.Format(CultureInfo.InvariantCulture, "top left {0:F1}, top right {1:F1}, bottom left {2:F1}, bottom right {3:F1}", c[0], c[1], c[2], c[3]);
         }
         return r;
     }
-    // Two of the driver's PGM files (PSVR2_RECORD_IMAGES) side by side; returns their contrast.
-    public static string Pair(string a, string b, string png) {
-        string c = ""; var paths = new[] { a, b };
+    static bool Differ(byte[] a, byte[] b) { if (a == null || b == null || a.Length != b.Length) return false; for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return true; return false; }
+    // Two of the driver's PGM files (PSVR2_RECORD_IMAGES) side by side.
+    public static HwPictures Pair(string a, string b, string png) {
+        var r = new HwPictures(); string c = ""; var paths = new[] { a, b };
         Bitmap m = null;
         for (int i = 0; i < 2; i++) {
             var d = File.ReadAllBytes(paths[i]); var h = Encoding.ASCII.GetString(d, 0, 32).Split(new[] { '\n' }, 4); var s = h[1].Split(' ');
             int w = int.Parse(s[0]), hh = int.Parse(s[1]), off = h[0].Length + h[1].Length + h[2].Length + 3;
             if (h[0] != "P5" || d.Length != off + w * hh) throw new InvalidDataException("not a whole picture: " + paths[i]);
             if (m == null) m = new Bitmap(w * 2, hh, PixelFormat.Format24bppRgb);
-            Put(m, i * w, 0, d, off, w, w, hh); c += (i == 0 ? "left " : ", right ") + Spread(d, off, w, w, hh).ToString("F1", CultureInfo.InvariantCulture);
+            Put(m, i * w, 0, d, off, w, w, hh); double v = Spread(d, off, w, w, hh); if (v < BlankBelow) r.Blank++;
+            c += (i == 0 ? "left " : ", right ") + v.ToString("F1", CultureInfo.InvariantCulture);
         }
-        m.Save(png, ImageFormat.Png); m.Dispose(); return c;
+        m.Save(png, ImageFormat.Png); m.Dispose(); r.Png = png; r.Contrast = c; return r;
     }
 }
 
@@ -475,7 +492,11 @@ function Add-Row([string] $Step, [string] $Criterion, [string] $Source, [string]
     if ($Evidence) { Write-Host "             $Evidence" }
 }
 function Add-Test([string] $Step, [string] $Criterion, [string] $Source, [bool] $Ok, [string] $Evidence) {
-    Add-Row $Step $Criterion $Source $(if ($noDevice) { 'DRY' } elseif ($Ok) { 'PASS' } else { 'FAIL' }) $Evidence
+    Add-Judged $Step $Criterion $Source $(if ($Ok) { 'PASS' } else { 'FAIL' }) $Evidence
+}
+# In a dry run nothing that needs a device can be judged.
+function Add-Judged([string] $Step, [string] $Criterion, [string] $Source, [string] $Status, [string] $Evidence) {
+    Add-Row $Step $Criterion $Source $(if ($noDevice) { 'DRY' } else { $Status }) $Evidence
 }
 
 # ---- what is connected and running (opens no device) ----
@@ -485,6 +506,11 @@ function Test-Sense([string] $Side) { return @([HwNative]::Present('HID') | Wher
 function Get-Blockers { return @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(vrserver|vrmonitor|vrcompositor|vrdashboard|vrstartup|vrwebhelper|vrprismhost|steamtours|steamvr_room_setup|PlayStationVR2App|psvr2_overlay|psvr2_dialog|PlayAreaSetup.*)$' } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) }
 
 # Returns the problems that forbid the stage. $Controllers: on, off or any.
+# Whether the service has this script's counterpart in the driver: the write-time log and the raised controller threads.
+function Test-Build([string] $Exe) {
+    $t = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($Exe))
+    return $t.Contains('Write time: mean') -and $t.Contains("Could not raise priority for thread 'PS Sense': error")
+}
 function Test-Ready([bool] $NeedHeadset, [string] $Controllers) {
     $bad = @()
     if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -494,6 +520,10 @@ function Test-Ready([bool] $NeedHeadset, [string] $Controllers) {
     if ($run.Count) { $bad += "Close SteamVR and the PlayStation VR2 app first (only one program can use the headset). Running: $($run -join ', ')" }
     if (Get-Process -Name 'monado-service' -ErrorAction SilentlyContinue) { $bad += 'A monado-service is already running. If it was left over from this script: hardware-session.ps1 -StopService' }
     foreach ($f in 'monado-service.exe', 'hidapi.dll', 'libusb-1.0.dll', 'onnxruntime.dll', 'openxr_monado.dll') { if (-not (Test-Path -LiteralPath (Join-Path $BinDir $f))) { $bad += "Missing: $(Join-Path $BinDir $f). Run build-driver.ps1 -Install." } }
+    $exe = Join-Path $BinDir 'monado-service.exe'
+    if ((Test-Path -LiteralPath $exe) -and -not (Test-Build $exe)) { $bad += "$exe is too old for this session: it lacks the controller thread priority and the write-time log. Build and install again (hardware-session.md, 'Before you start')." }
+    if (-not (Test-Path -LiteralPath $ClientExe -PathType Leaf)) { $bad += "The OpenXR test app is missing (D2 needs it for the vibration): $ClientExe" }
+    if (@(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'monado\hand-tracking-models\*.onnx') -ErrorAction SilentlyContinue).Count -lt 13) { $bad += "The 13 hand tracking models are not all in $env:LOCALAPPDATA\monado\hand-tracking-models: run build-driver.ps1." }
     $ort = Join-Path $BinDir 'onnxruntime.dll'
     if ((Test-Path -LiteralPath $ort) -and -not (Get-Item -LiteralPath $ort).VersionInfo.FileVersion.StartsWith($ortVersion)) { $bad += "onnxruntime.dll beside the service is $((Get-Item -LiteralPath $ort).VersionInfo.FileVersion), not $ortVersion" }
     $drive = Get-PSDrive -Name (Split-Path $ResultsDir -Qualifier).TrimEnd(':') -ErrorAction SilentlyContinue
@@ -613,7 +643,7 @@ function Save-Facts($Svc) {
         $script:facts['pinch_mm'] = "$([HwNative]::Setting($Svc.P.Id, 'CEMU_PINCH_ON_MM'))/$([HwNative]::Setting($Svc.P.Id, 'CEMU_PINCH_OFF_MM'))"
         if ($m.Count) { $script:facts['ort_path'] = $m[0].FileName; $script:facts['ort_version'] = $m[0].FileVersionInfo.FileVersion }
     }
-    $script:facts['ran_seconds'] = [HwProc]::Now - $script:facts['started']
+    $script:facts['ran_seconds'] = [HwProc]::Now - $script:facts['started']; $script:facts['to_clock'] = [HwProc]::Now; $script:facts['to_ns'] = [HwProc]::DriverNs
     $script:facts['threads'] = @($script:stacks.Values | Sort-Object UsedKB -Descending | Select-Object Tid, Name, Priority, UsedKB, ReservedKB)
 }
 
@@ -630,51 +660,86 @@ function Judge-Common([string] $Step, [string] $Log, $F) {
 function Get-Resets([string] $Log) { return @([regex]::Matches($Log, '(?m)^.*(The headset answers but sends nothing|The headset still sends nothing|USB reset:|USB restart:|USB stream stopped:).*$') | ForEach-Object { $_.Value.Trim() }) }
 
 function Judge-D1([string] $Dir, [string] $Log, $F) {
-    $s = 'runbook D1; plan I Phase 4'
-    Add-Test D1 'the headset enumerates' $s ($Log -match 'Device scan: .*0cde PS VR2 headset \(USB\)' -and $Log -match 'Selected psvr2 because it was certain') "$(Get-Line $Log 'Device scan: \d+'); interfaces on WinUSB: $($F.interfaces)"
+    $s = 'runbook D1; plan I Phase 4'; $sec = [Math]::Max(1, [double]$F.ran_seconds)
+    $have = @(([string]$F.interfaces) -split ', ' ); $miss = @($interfaces | Where-Object { $have -notcontains $_ })
+    Add-Test D1 'the headset enumerates' $s ($Log -match 'Device scan: .*0cde PS VR2 headset \(USB\)' -and $Log -match 'Selected psvr2 because it was certain' -and $miss.Count -eq 0) "$(Get-Line $Log 'Device scan: \d+'); its interfaces: $($F.interfaces)$(if ($miss.Count) { "; missing: $($miss -join ', ')" })"
     $opened = $Log -match 'startup: headset: driver created' -and $Log -notmatch 'Failed to (open|init) USB'
     Add-Test D1 'seven interfaces are claimed' $s ($opened -and $Log -notmatch 'Failed to claim USB') $(if ($Log -match 'Failed to claim USB') { Get-Line $Log 'Failed to claim USB' } else { "no claim failed (the driver stops at the first that does); at the end: $(Get-Line $Log 'every interface released|letting go')" })
     Add-Test D1 'alternate settings are set (status 1, the others 0)' $s ($opened -and $Log -notmatch 'Failed to set USB') $(if ($Log -match 'Failed to set USB') { Get-Line $Log 'Failed to set USB' } else { 'none refused' })
     $ok = $Log -match 'Headset has firmware version of' -and $Log -match 'Lens calibration \(0x8f\): version' -and $Log -match "Sent Sony's LED detector settings \(0x14 ok, 0x09 ok\)" -and $Log -notmatch 'Failed to (get|send) report id'
-    Add-Test D1 'vendor control requests go there and back' $s $ok "read: $(Get-Line $Log 'Headset has firmware'), $(Get-Line $Log 'Lens calibration'); written: $(Get-Line $Log 'Sent Sony'); seen in the headset's own data: $(Get-Line $Log 'LED detector settings (NOT )?applied') $(Get-Line $Log 'Failed to (get|send) report id')"
-    $m = [regex]::Match($Log, 'stopping the streams \((\d+) status reports, calibration (\w+), camera (\w+), SLAM (\w+)\)')
-    Add-Test D1 'status reports arrive (endpoint 8)' $s ($m.Success -and [int]$m.Groups[1].Value -ge 20) $(if ($m.Success) { "$($m.Groups[1].Value) reports" } else { 'the driver gave no count' })
-    $file = Join-Path $Dir 'headset.csv'; $c = $null; if (Test-Path -LiteralPath $file) { $c = [HwCsv]::Headset($file) }
-    Add-Test D1 'SLAM records arrive (endpoint 3)' $s ($c -and $c.S -gt 0 -and $c.I -gt 0) $(if ($c) { '{0} head poses ({1:N1} a second), {2} motion samples ({3:N0} a second, about 2000 expected)' -f $c.S, $(if ($c.SSeconds) { $c.S / $c.SSeconds } else { 0 }), $c.I, $(if ($c.ISeconds) { $c.I / $c.ISeconds } else { 0 }) } else { 'no recording' })
-    Add-Test D1 'the recording has the Linux format (I, S and C lines)' $s ($c -and $c.Bad -eq 0 -and $c.I -gt 0 -and $c.S -gt 0 -and $c.C -gt 0) $(if ($c) { "lines: $($c.Letters); wrong: $($c.Bad) $($c.FirstBad). Checked against the format in psvr2.c, not against a file from Linux" } else { 'no recording' })
+    # The headset repeats the settings in its own data: the only proof that a write arrived.
+    $st = if (-not $ok) { 'FAIL' } elseif ($Log -match 'LED detector settings applied') { 'PASS' } else { 'LOOK' }
+    $echo = Get-Line $Log 'LED detector settings (NOT )?applied'; if ($echo -eq '') { $echo = 'nothing, so not proven' }
+    Add-Judged D1 'vendor control requests go there and back' $s $st "read: $(Get-Line $Log 'Headset has firmware'), $(Get-Line $Log 'Lens calibration'); written: $(Get-Line $Log 'Sent Sony'); seen in the headset's own data: $echo $(Get-Line $Log 'Failed to (get|send) report id')"
+    $m = [regex]::Match($Log, 'stopping the streams \((\d+) status reports, calibration (\w+), camera (\w+), SLAM (\w+)\)'); $n = if ($m.Success) { [int]$m.Groups[1].Value } else { 0 }
+    Add-Judged D1 'status reports arrive (endpoint 8)' $s $(if ($n / $sec -ge 50) { 'PASS' } elseif ($n) { 'LOOK' } else { 'FAIL' }) $(if ($m.Success) { '{0} reports, {1:N0} a second. The driver expects some hundreds in 2 s; PASS here means at least 50 a second' -f $n, ($n / $sec) } else { 'the driver gave no count' })
+    $file = Join-Path $Dir 'headset.csv'; $c = $null; if (Test-Path -LiteralPath $file) { $c = [HwCsv]::Headset($file, 0, 0) }
+    $ps = if ($c -and $c.SSeconds) { $c.S / $c.SSeconds } else { 0 }; $pi = if ($c -and $c.ISeconds) { $c.I / $c.ISeconds } else { 0 }
+    $far = if ($c -and $c.S) { (0..2 | ForEach-Object { $c.High[$_] - $c.Low[$_] } | Measure-Object -Maximum).Maximum } else { 0 }
+    $good = $c -and $c.SSeconds -ge $sec / 2 -and $ps -ge 30 -and $c.LongestGapS -le [HwCsv]::MaxGap -and $pi -ge 1000 -and $far -ge 0.01
+    Add-Judged D1 'SLAM records arrive (endpoint 3)' $s $(if ($good) { 'PASS' } elseif ($c -and $c.S -gt 0) { 'LOOK' } else { 'FAIL' }) $(if ($c) { '{0} head poses over {1:N0} s ({2:N0} a second, longest gap {3:N1} s, moved {4:N2} m), {5} motion samples ({6:N0} a second, about 2000 expected). PASS here means poses for at least half the step, 30 a second, no gap over 2 s, moving, and 1000 motion samples a second' -f $c.S, $c.SSeconds, $ps, $c.LongestGapS, $far, $c.I, $pi } else { 'no recording' })
+    $st = if (-not $c -or $c.Bad -or -not $c.I -or -not $c.S -or -not $c.C) { 'FAIL' } elseif ([Math]::Min($c.I, [Math]::Min($c.S, $c.C)) -lt 100) { 'LOOK' } else { 'PASS' }
+    Add-Judged D1 'the recording has the Linux format (I, S and C lines)' $s $st $(if ($c) { "lines: $($c.Letters); wrong: $($c.Bad) $($c.FirstBad). Checked against the format in psvr2.c, not against a file from Linux. PASS needs 100 of each" } else { 'no recording' })
+    # Only the debug log says that the filter is on, and only this step has it.
+    $q = @([regex]::Matches($Log, 'Pose stats: SLAM ([\d.]+) Hz.*filter (on|off)')); $on = @($q | Where-Object { $_.Groups[2].Value -eq 'on' }).Count
+    Add-Judged D1 'the head pose goes through the pose filter (for D3)' 'runbook D3; plan I Phase 5' $(if ($on -ge 5 -and $on -eq $q.Count) { 'PASS' } elseif ($on) { 'LOOK' } else { 'FAIL' }) "$on of $($q.Count) reports (one every 2 s) with the filter on; $(Get-Line $Log 'Pose stats:' -Last)"
     Add-Row D1 'calibration' '' INFO "$(Get-Line $Log 'headset: calibration block'); $(Get-Line $Log 'Saved the headset|Couldn.t save the calibration')"
     $r = @(Get-Resets $Log); Add-Row D1 'restarts or resets of the USB streams' '' $(if ($r.Count) { 'LOOK' } else { 'INFO' }) $(if ($r.Count) { "$($r.Count): $($r[0])" } else { 'none' })
 }
 
+# Pictures count only when you have seen them and they aren't blank.
+function Get-PictureStatus($P, [bool] $Enough, $Answer) {
+    if (-not $P -or $P.Png -eq '' -or $P.Blank -gt 0 -or $Answer -eq 'no') { return 'FAIL' }
+    if ($Answer -ne 'yes' -or -not $Enough) { return 'LOOK' }
+    return 'PASS'
+}
 function Judge-D3a([string] $Dir, [string] $Log, $F) {
-    $s = 'runbook D3; plan I Phase 5'
+    $s = 'runbook D3; plan I Phase 5'; $p = $null
     if ($F.part -eq 'full') {
-        $g = @(Get-ChildItem -LiteralPath $Dir -Filter 'cam*.pgm' | Sort-Object Name); $a = @($g | Where-Object { $_.Name -like 'cam0-*' }); $c = ''
-        if ($a.Count) { $l = $a[-1].FullName; $c = [HwPictures]::Pair($l, ($l -replace 'cam0-', 'cam1-'), (Join-Path $Dir 'bottom-pair.png')) }
-        Add-Test D3 'compressed camera pictures decode (bcdec, the bottom pair at full size)' $s ($a.Count -gt 0 -and $F.answer -ne 'no') "$($a.Count) pairs decoded by the driver, contrast $c; real pictures according to you: $($F.answer); $(Join-Path $Dir 'bottom-pair.png')"
+        $a = @(Get-ChildItem -LiteralPath $Dir -Filter 'cam0-*.pgm' | Sort-Object Name)
+        if ($a.Count) { $l = $a[-1].FullName; $p = [HwPictures]::Pair($l, ($l -replace 'cam0-', 'cam1-'), (Join-Path $Dir 'bottom-pair.png')) }
+        Add-Judged D3 'compressed camera pictures decode (bcdec, the bottom pair at full size)' $s (Get-PictureStatus $p ($a.Count -ge 3) $F.answer) "$($a.Count) pairs decoded by the driver (one every 2 s, 3 needed), $(if ($p) { "$($p.Blank) of the 2 pictures blank, contrast $($p.Contrast)" }); real pictures according to you: $($F.answer); $(Join-Path $Dir 'bottom-pair.png')"
         return
     }
-    $file = Join-Path $Dir 'cameras.pv2c'; $p = $null; if (Test-Path -LiteralPath $file) { $p = [HwPictures]::Read($file, (Join-Path $Dir 'four-cameras.png')) }
-    Add-Test D3 'all four cameras deliver pictures' $s ($p -and $p.Bottom -gt 0 -and $p.Top -gt 0 -and $p.Png -ne '' -and $F.answer -ne 'no') $(if ($p) { '{0} bottom and {1} top pairs in {2:N1} s, {3} left out by the recorder, contrast {4}; real pictures according to you: {5}; {6}' -f $p.Bottom, $p.Top, $p.Seconds, $p.Dropped, $p.Contrast, $F.answer, $p.Png } else { 'no recording' })
+    $file = Join-Path $Dir 'cameras.pv2c'; if (Test-Path -LiteralPath $file) { $p = [HwPictures]::Read($file, (Join-Path $Dir 'four-cameras.png')) }
+    Add-Judged D3 'all four cameras deliver pictures' $s (Get-PictureStatus $p ($p -and $p.Bottom -ge 100 -and $p.Top -ge 100 -and $p.Changed) $F.answer) $(if ($p) { '{0} bottom and {1} top pairs in {2:N1} s (100 of each needed), {3} left out by the recorder, {4} of the 4 pictures blank, they change: {5}, contrast {6}; real pictures according to you: {7}; {8}' -f $p.Bottom, $p.Top, $p.Seconds, $p.Dropped, $p.Blank, $p.Changed, $p.Contrast, $F.answer, $p.Png } else { 'no recording' })
 }
 
+# Where the four cameras' count, logged after every 1200 pairs (psvr2_camera_time), says they paused: returns the longest pause and the seconds lost.
+function Get-CameraGaps([string] $Log, [double] $From, [double] $To) {
+    $l = @([regex]::Matches($Log, '(?m)^\[\s*([\d.]+)\].*Four cameras: (\d+) bottom and (\d+) top pairs;') | ForEach-Object { [pscustomobject]@{ T = [double]::Parse($_.Groups[1].Value, $inv); B = [int]$_.Groups[2].Value; U = [int]$_.Groups[3].Value } } | Where-Object { $_.T -le $To })
+    $o = @{ Lines = $l.Count; Bottom = ($l | Measure-Object B -Sum).Sum; Top = ($l | Measure-Object U -Sum).Sum; OneSided = @($l | Where-Object { [Math]::Min($_.B, $_.U) -lt 400 }).Count; Longest = $To - $From; Lost = $To - $From; Usual = 0.0 }
+    if ($l.Count -lt 3) { return $o }
+    $d = @(for ($i = 1; $i -lt $l.Count; $i++) { $l[$i].T - $l[$i - 1].T }); $o.Usual = ($d | Sort-Object)[[int][Math]::Floor($d.Count / 2)]
+    # The wanted time's start and end count too: what is missing there is a pause as well.
+    $p = @($d) + @(($To - $l[-1].T)) + @(@($l | Where-Object { $_.T -ge $From } | Select-Object -First 1 | ForEach-Object { $_.T - $From }))
+    $over = @($p | ForEach-Object { [Math]::Max(0, $_ - $o.Usual) }); $o.Longest = ($over | Measure-Object -Maximum).Maximum; $o.Lost = (@($over | Where-Object { $_ -gt [HwCsv]::MaxGap }) | Measure-Object -Sum).Sum
+    return $o
+}
 function Judge-D3b([string] $Dir, [string] $Log, $F) {
-    $s = 'runbook D1 and D3; plan I Phase 5; supp 6.5 step 5'
-    $m = [regex]::Match($Log, 'stopping the streams \((\d+) status reports, calibration (\w+), camera (\w+), SLAM (\w+)\)')
-    $dead = Get-Count $Log 'USB stream stopped:|Could not (submit|alloc) USB|had already stopped'
-    Add-Test D3 'all seven streams run' $s ($Log -match 'startup: headset: USB streams started' -and $dead -eq 0 -and $m.Success -and $m.Value -notmatch ' no\b') "$(Get-Line $Log 'stopping the streams'); $dead stopped early. The relocalizer and gaze streams are open but send nothing unless asked to, so for those this shows only that they stayed open"
-    $q = [regex]::Matches($Log, 'Four cameras: (\d+) bottom and (\d+) top pairs; (\d+) and (\d+) without'); $lo = 0; $hi = 0; foreach ($x in $q) { $lo += [int]$x.Groups[1].Value; $hi += [int]$x.Groups[2].Value }
-    Add-Test D3 'four cameras during the long run' $s ($lo -gt 0 -and $hi -gt 0) "$lo bottom and $hi top pairs counted; $(Get-Line $Log 'Four cameras:' -Last)"
-    $file = Join-Path $Dir 'headset.csv'; $c = $null; if (Test-Path -LiteralPath $file) { $c = [HwCsv]::Headset($file) }
-    $snap = [regex]::Matches($Log, 'Headset tracking \(\d+ s\): ([\d.]+) positions a second'); $filter = $Log -match 'Head position: (accelerometer-aided|SLAM only)'
-    Add-Test D3 'head pose with the pose filter' $s ($c -and $c.S -gt 0 -and $Log -match 'first head-tracking \(SLAM\) pose' -and $filter) $(if ($c -and $c.S) { 'moved within {0:N2} x {1:N2} x {2:N2} m; {3} poses, longest gap {4:N1} s; {5}' -f ($c.High[0] - $c.Low[0]), ($c.High[1] - $c.Low[1]), ($c.High[2] - $c.Low[2]), $c.S, $c.LongestGapS, (Get-Line $Log 'Headset tracking \(\d+ s\)' -Last) } else { 'no head poses' })
-    $r = @(Get-Resets $Log); $min = [double]$F.ran_seconds / 60
-    $ev = '{0:N1} min; {1}' -f $min, $(if ($r.Count) { "$($r.Count) resets, restarts or stopped streams, first: $($r[0])" } else { 'no reset, restart or stopped stream' })
-    if ($noDevice) { Add-Row D3 "no watchdog reset in $planMinutes minutes" $s DRY $ev }
-    elseif ($r.Count -or $F.ended_early) { Add-Row D3 "no watchdog reset in $planMinutes minutes" $s FAIL $ev }
-    elseif ($min -lt $planMinutes) { Add-Row D3 "no watchdog reset in $planMinutes minutes" $s SHORT $ev }
-    else { Add-Row D3 "no watchdog reset in $planMinutes minutes" $s PASS $ev }
-    if ($c) { Add-Row D3 'how much of that time the headset sent data' '' $(if ($noDevice -or $c.SMinutes -ge [Math]::Floor($min) - 1) { 'INFO' } else { 'LOOK' }) "head poses in $($c.SMinutes) of $([Math]::Ceiling($min)) minutes, motion samples in $($c.IMinutes); it sends pictures and poses only while it thinks it is worn" }
+    $s = 'runbook D1 and D3; plan I Phase 5; supp 6.5 step 5'; $max = [HwCsv]::MaxGap; $sec = [Math]::Max(1, [double]$F.ran_seconds)
+    $from = [double]$F.from_clock; $to = [double]$F.to_clock; $min = ($to - $from) / 60
+    $file = Join-Path $Dir 'headset.csv'; $c = $null; if (Test-Path -LiteralPath $file) { $c = [HwCsv]::Headset($file, [long]$F.from_ns, [long]$F.to_ns) }
+    $cam = Get-CameraGaps $Log $from $to; $r = @(Get-Resets $Log)
+    $m = [regex]::Match($Log, 'stopping the streams \((\d+) status reports, calibration (\w+), camera (\w+), SLAM (\w+)\)'); $n = if ($m.Success) { [int]$m.Groups[1].Value } else { 0 }
+    $dead = Get-Count $Log 'USB stream stopped:|Could not (submit|alloc) USB|had already stopped'; $ld = $Log -match 'LED detector settings (NOT )?applied'
+    $open = $Log -match 'startup: headset: USB streams started' -and $dead -eq 0 -and $m.Success
+    Add-Test D3 'the five streams that send by themselves do so' $s ($open -and $n / $sec -ge 50 -and $m.Value -notmatch ' no\b' -and $ld) "$(Get-Line $Log 'stopping the streams') ($([int]($n / $sec)) status reports a second, 50 needed; the calibration comes over the VD stream); LED detector data: $ld; $dead streams stopped early"
+    Add-Judged D3 'the other two (relocalizer, gaze) are open' $s $(if ($open) { 'LOOK' } else { 'FAIL' }) 'open to the end without an error. They send nothing unless asked to, so that data arrives on them is not shown here'
+    $covered = if ($c) { [Math]::Min($c.CoveredS, [Math]::Max(0, ($to - $from) - $cam.Lost)) / 60 } else { 0 }
+    # Motion samples come with the status reports, worn or not: a pause there is a fault. Poses and pictures also pause when the headset is taken off.
+    $fault = $r.Count -or $F.ended_early -or $dead -or -not $c -or $c.LongestGapI -gt $max
+    $whole = $c -and $c.LongestGapS -le $max -and $cam.Longest -le $max -and $cam.OneSided -eq 0
+    $st = if ($fault -or $covered -le 0) { 'FAIL' } elseif ($min -ge $planMinutes -and $whole) { 'PASS' } else { 'SHORT' }
+    $ev = '{0:N1} min, {1:N1} of them with head poses and pictures. Longest pause: motion samples {2:N1} s, head poses {3:N1} s, pictures {4:N1} s. Allowed: 2 s, the time after which the driver itself calls the headset silent; its own watchdog only looks at the start, so this looks at the data. {5}' -f $min, $covered, $(if ($c) { $c.LongestGapI } else { 0 }), $(if ($c) { $c.LongestGapS } else { 0 }), $cam.Longest, $(if ($r.Count) { "$($r.Count) resets, restarts or stopped streams, first: $($r[0])" } else { 'No reset, restart or stopped stream.' })
+    Add-Judged D3 "$planMinutes minutes with data throughout and no watchdog reset" $s $st $ev
+    $st = if (-not $cam.Bottom -or -not $cam.Top) { 'FAIL' } elseif ($cam.Longest -le $max -and $cam.OneSided -eq 0) { 'PASS' } else { 'LOOK' }
+    Add-Judged D3 'four cameras during the long run' $s $st "$($cam.Bottom) bottom and $($cam.Top) top pairs, counted $($cam.Lines) times, usually every $([Math]::Round($cam.Usual, 1)) s; $($cam.OneSided) counts with hardly any of one pair; $(Get-Line $Log 'Four cameras:' -Last)"
+    $far = if ($c -and $c.SSeconds) { (0..2 | ForEach-Object { $c.High[$_] - $c.Low[$_] } | Measure-Object -Maximum).Maximum } else { 0 }
+    $t = @([regex]::Matches($Log, 'Headset tracking \((\d+) s\): ([\d.]+) positions a second, longest gap \d+ ms, (\d+) not tracking, (\d+) stuck')); $all = 0.0; $off = 0
+    foreach ($x in $t) { $all += [double]$x.Groups[1].Value * [double]::Parse($x.Groups[2].Value, $inv); $off += [int]$x.Groups[3].Value + [int]$x.Groups[4].Value }
+    $st = if (-not $far) { 'FAIL' } elseif ($t.Count -and $off -le 0.1 * $all -and $far -ge 0.05 -and $c.LongestGapS -le $max) { 'PASS' } else { 'LOOK' }
+    Add-Judged D3 'live head pose' $s $st "moved up to $([Math]::Round($far, 2)) m (0.05 needed); of $([int]$all) positions $off not tracking or stuck (at most a tenth); $(Get-Line $Log 'Headset tracking \(\d+ s\)' -Last). That the pose filter is on is shown in D1"
     Add-Row D3 'service memory and CPU' '' INFO "$($F.memory_mb) MB at the end, $($F.cpu_cores) cores on average"
 }
 
@@ -682,25 +747,31 @@ function Judge-D2([string] $Dir, [string] $Log, $F) {
     $s = 'runbook D2; plan I Phase 6'
     # The tracker numbers its devices in the order they are added: left, right (target_builder_psvr2.c).
     foreach ($i in 0, 1) {
-        $side = ('left', 'right')[$i]; $L = ('L', 'R')[$i]; $file = Join-Path $Dir "sense-$L.csv"; $c = $null; if (Test-Path -LiteralPath $file) { $c = [HwCsv]::Sense($file) }
+        $side = ('left', 'right')[$i]; $L = ('L', 'R')[$i]; $file = Join-Path $Dir "sense-$L.csv"; $c = $null; $onNs = if ($F."on_again_ns_$side") { [long]$F."on_again_ns_$side" + 3000000000 } else { 0 }; if (Test-Path -LiteralPath $file) { $c = [HwCsv]::Sense($file, $onNs) }
         $calib = $Log -match "startup: $side controller: calibration read"
-        Add-Test D2 "$side controller: motion sensor" $s ($calib -and $c -and $c.I -gt 0 -and $c.Bad -eq 0) $(if ($c) { "$(Get-Line $Log "$side controller: calibration read"); $($c.I) samples, $([Math]::Round($(if ($c.ISeconds) { $c.I / $c.ISeconds } else { 0 }))) a second (the driver asks for about 133; the protocol's ceiling is about 1000), longest gap $([Math]::Round($c.LongestGapI * 1000)) ms; $(Get-Line $Log "\[$side\] Motion sensor" -Last)" } else { "no recording; $(Get-Line $Log 'calibration')" })
+        $live = $c -and $c.I -and ((0..2 | ForEach-Object { $c.High[$_] - $c.Low[$_] } | Measure-Object -Maximum).Maximum -ge 1)
+        $st = if (-not $calib -or -not $c -or $c.I -eq 0 -or $c.Bad) { 'FAIL' } elseif ($c.Rate -ge 100 -and $c.CoveredI -ge 60 -and $live) { 'PASS' } else { 'LOOK' }
+        Add-Judged D2 "$side controller: motion sensor" $s $st $(if ($c) { "$(Get-Line $Log "$side controller: calibration read"); $($c.I) samples, $([Math]::Round($c.Rate)) a second while they came, for $([Math]::Round($c.CoveredI)) s; values follow the movement: $live (the driver asks for about 133 a second, the protocol's ceiling is about 1000; PASS needs 100 a second for 60 s), longest gap $([Math]::Round($c.LongestGapI * 1000)) ms; $(Get-Line $Log "\[$side\] Motion sensor" -Last)" } else { "no recording; $(Get-Line $Log 'calibration')" })
         $j = @([regex]::Matches($Log, "Joint tracker: device $i found in ([\d.]+) % of (\d+) exposures, (\d+) losses") | ForEach-Object { [double]::Parse($_.Groups[1].Value, $inv) }); $best = if ($j.Count) { ($j | Measure-Object -Maximum).Maximum } else { 0 }
         $acc = 0; foreach ($x in [regex]::Matches($Log, "Tracker report device ${i}: .*?accepted (\d+)")) { $acc += [int]$x.Groups[1].Value }
         $st = if ($noDevice) { 'DRY' } elseif ($best -ge 50) { 'PASS' } elseif ($best -gt 0 -or $acc -gt 0) { 'LOOK' } else { 'FAIL' }
         Add-Row D2 "$side controller: found by the cameras (constellation)" $s $st "found in $($j -join ', ') % of the exposures, minute by minute; $acc poses accepted. The plan gives no number: PASS here means at least 50 % in one minute"
-        $done = $Log -match "\[$side\] controller: LED timing found|\[$side\] Count calibration done|\[$side\] Entering STABLE"; $slip = Get-Count $Log "\[$side\] LED timing slipped"; $relatch = Get-Count $Log "\[$side\] Count calibration: LEDs visible when always on"
-        $st = if ($noDevice) { 'DRY' } elseif (-not $done) { 'FAIL' } elseif ($slip + $relatch -eq 0) { 'PASS' } else { 'LOOK' }
-        Add-Row D2 "$side controller: LED sync stable" $s $st "$(Get-Line $Log "\[$side\] (Count calibration done|Entering STABLE)"); slipped $slip times, started over $relatch times"
-        $h = 0; foreach ($x in [regex]::Matches($Log, 'haptics (\d+),')) { $h += [int]$x.Groups[1].Value }
+        $done = @([regex]::Matches($Log, "(?m)^\[\s*([\d.]+)\].*\[$side\] (Count calibration done|Entering STABLE)") | ForEach-Object { [double]::Parse($_.Groups[1].Value, $inv) }); $slip = Get-Count $Log "\[$side\] LED timing slipped"; $relatch = Get-Count $Log "\[$side\] Count calibration: LEDs visible when always on"
+        $on = $F."on_again_$side"; $anew = -not $on -or @($done | Where-Object { $_ -gt [double]$on }).Count -gt 0
+        $st = if (-not $done.Count) { 'FAIL' } elseif ($slip + $relatch -eq 0 -and $best -ge 50 -and $anew) { 'PASS' } else { 'LOOK' }
+        Add-Judged D2 "$side controller: LED sync stable" $s $st "$(Get-Line $Log "\[$side\] (Count calibration done|Entering STABLE)"); slipped $slip times, started over $relatch times; found again after the reconnect: $anew. PASS also needs the cameras to have found it"
+        # The driver's 5 s count doesn't say which controller; one is squeezed at a time, with a pause between.
+        $h = 0; $q0 = $F."squeeze_from_$side"; if ($q0) { foreach ($x in [regex]::Matches($Log, '(?m)^\[\s*([\d.]+)\].*Send stats:.*haptics (\d+),')) { $t = [double]::Parse($x.Groups[1].Value, $inv); if ($t -ge [double]$q0 -and $t -le [double]$F."squeeze_to_$side") { $h += [int]$x.Groups[2].Value } } }
         $ans = $F."buzz_$side"
-        Add-Row D2 "$side controller: haptics" $s $(if ($noDevice) { 'DRY' } elseif ($ans -eq 'yes') { 'PASS' } elseif ($ans -eq 'no') { 'FAIL' } else { 'NOT-RUN' }) "felt by you: $ans; $h reports with haptics sent to both"
+        $st = if ($ans -eq 'no') { 'FAIL' } elseif ($ans -ne 'yes') { 'NOT-RUN' } elseif ($h -gt 0) { 'PASS' } else { 'LOOK' }
+        Add-Judged D2 "$side controller: haptics" $s $st "felt by you: $ans; $h vibration reports sent while it was squeezed$(if ($ans -eq 'yes' -and -not $h) { ': what you felt did not come from the driver, or the log is incomplete' })"
         $on = $F."on_again_$side"; $back = $null
         if ($on) { foreach ($x in [regex]::Matches($Log, "(?m)^\[\s*([\d.]+)\].*$side Sense controller connected while running", 'IgnoreCase')) { $t = [double]::Parse($x.Groups[1].Value, $inv); if ($t -ge [double]$on - 1) { $back = $t; break } } }
-        $st = if ($noDevice) { 'DRY' } elseif (-not $on) { 'NOT-RUN' } elseif ($null -eq $back) { 'FAIL' } elseif ($back - [double]$on -le 2) { 'PASS' } elseif ($back - [double]$on -le 3) { 'LOOK' } else { 'FAIL' }
-        Add-Row D2 "$side controller: reconnects within the 2 s cycle" $s $st $(if ($null -ne $back) { 'the driver had it {0:N1} s after Windows did (the scan runs every 2 s and opening takes a moment more, so 2 to 3 s is for you to judge)' -f ($back - [double]$on) } else { "Windows had it again: $(if ($on) { 'yes' } else { 'no' }); the driver: no" })
+        $st = if ($noDevice) { 'DRY' } elseif (-not $on) { 'NOT-RUN' } elseif ($null -eq $back) { 'FAIL' } elseif ($back - [double]$on -gt 3) { 'FAIL' } elseif (-not $c -or $c.After -lt 100) { 'FAIL' } elseif ($back - [double]$on -le 2) { 'PASS' } else { 'LOOK' }
+        Add-Row D2 "$side controller: reconnects within the 2 s cycle" $s $st $(if ($null -ne $back) { 'the driver had it {0:N1} s after Windows did (the scan runs every 2 s and opening takes a moment more, so 2 to 3 s is for you to judge); {1} motion samples after that' -f ($back - [double]$on), $(if ($c) { $c.After } else { 0 }) } else { "Windows had it again: $(if ($on) { 'yes' } else { 'no' }); the driver: no" })
     }
-    Add-Row D2 'the OpenXR test app (for the haptics) ran to the end' '' $(if ($F.client_ran) { 'PASS' } else { 'FAIL' }) "$(Get-Line $Log 'Client \d+ connected'); $(Get-Line (Read-Log (Join-Path $Dir 'client.log')) 'XR_SESSION_STATE_FOCUSED')"
+    $app = Get-Line (Read-Log (Join-Path $Dir 'client.log')) 'XR_SESSION_STATE_FOCUSED'
+    Add-Row D2 'the OpenXR test app (for the haptics) ran to the end' '' $(if ($F.client_ran -and $app -ne '' -and $Log -match 'Client \d+ connected') { 'PASS' } else { 'FAIL' }) "$(Get-Line $Log 'Client \d+ connected'); $app"
     $n = Get-Count $Log 'Calibration data retrieved and parsed'
     Add-Row D2 'size of the calibration read (report 0x05)' 'plan open question 2' INFO $(if ($Log -match 'Invalid byte count transferred') { Get-Line $Log 'Invalid byte count transferred' } elseif ($n) { "64 bytes as expected, twice for each controller ($n controllers read)" } else { 'nothing read' })
     foreach ($q in @(@('time of the writes, in the driver', 'Write time:'), @('time of the feature reports', 'Feature reports took'), @('reports sent', 'Send stats:'), @('LED command there and back (latency)', 'LED command round trip'))) {
@@ -719,17 +790,22 @@ function Judge-D4([string] $Dir, [string] $Log, $F) {
     Add-Test D4 'the profile line shows real values, not (null)' $s ($p -ne '' -and $p -notmatch '\(null\)' -and $p -match 'acquire 0\.55, keypoint hand 0\.98; detection tiles 3x3') $p
     Add-Test D4 'the pinch thresholds are 40/55 mm' $s ($F.pinch_mm -eq '40/55') "$($F.pinch_mm) in the running service"
     $ok = $F.ort_version -and ([string]$F.ort_version).StartsWith($ortVersion) -and ([string]$F.ort_path).StartsWith([string]$F.bin_dir, 'OrdinalIgnoreCase')
-    Add-Test D4 'ONNX Runtime 1.32 is the one loaded' $s $ok "$($F.ort_path), $($F.ort_version); $(Get-Line $Log 'onnxruntime .* loaded')"
-    Add-Test D4 'all four cameras are used for the hands' $s ($Log -match 'UmeTrack started: all four cameras' -and $Log -match 'Hands are found and gestures read with the top cameras too') "$(Get-Line $Log 'UmeTrack started'); $(Get-Line $Log 'top cameras too')$(Get-Line $Log 'UmeTrack didn.t start|Mercury failed to start')"
-    $best = @(0, 0); foreach ($x in [regex]::Matches($Log, 'left hand found (\d+)%, right (\d+)%')) { $best[0] = [Math]::Max($best[0], [int]$x.Groups[1].Value); $best[1] = [Math]::Max($best[1], [int]$x.Groups[2].Value) }
-    $st = if ($noDevice) { 'DRY' } elseif ($best[0] -ge 50 -and $best[1] -ge 50) { 'PASS' } elseif ($best[0] + $best[1] -gt 0) { 'LOOK' } else { 'FAIL' }
-    Add-Row D4 'both hands are tracked live' $s $st "best 5 s: left found in $($best[0]) %, right in $($best[1]) % of the pictures. The plan gives no number: PASS here means at least 50 % for both. $(Get-Line $Log 'UmeTrack \x28' -Last)"
-    $g = @(Get-ChildItem -LiteralPath $Dir -Filter 'hand-diag-*.csv' -ErrorAction SilentlyContinue)
-    Add-Test D4 'the diagnostics file is written' $s ($g.Count -gt 0) "$($g.Count) files $(if ($g.Count) { $g[0].Name })"
+    Add-Test D4 'ONNX Runtime 1.32 is the one loaded' $s ($ok -and $Log -match 'onnxruntime 1\.32\.\d+ loaded') "$($F.ort_path), $($F.ort_version); $(Get-Line $Log 'onnxruntime .* loaded')"
+    $u = @([regex]::Matches($Log, 'camera pairs in: bottom (\d+), top (\d+); ran (\d+) times, (\d+) with all four cameras.*?left hand found (\d+)%, right (\d+)%'))
+    $ran = 0; $four = 0; $lo = 0; $hi = 0; $both = 0; $best = @(0, 0)
+    foreach ($x in $u) {
+        $g = $x.Groups; $lo += [int]$g[1].Value; $hi += [int]$g[2].Value; $ran += [int]$g[3].Value; $four += [int]$g[4].Value
+        if ([int]$g[5].Value -ge 50 -and [int]$g[6].Value -ge 50) { $both++ }; $best[0] = [Math]::Max($best[0], [int]$g[5].Value); $best[1] = [Math]::Max($best[1], [int]$g[6].Value)
+    }
+    $said = $Log -match 'UmeTrack started: all four cameras' -and $Log -match 'Hands are found and gestures read with the top cameras too'
+    Add-Judged D4 'all four cameras are used for the hands' $s $(if (-not $said -or -not $lo -or -not $hi) { 'FAIL' } elseif ($ran -and $four -ge $ran / 2) { 'PASS' } else { 'LOOK' }) "$(Get-Line $Log 'UmeTrack started'); $(Get-Line $Log 'top cameras too')$(Get-Line $Log 'UmeTrack didn.t start|Mercury failed to start'); $lo bottom and $hi top pairs came in; $four of $ran runs used all four (half needed)"
+    Add-Judged D4 'both hands are tracked live' $s $(if ($both -ge 3) { 'PASS' } elseif ($best[0] + $best[1]) { 'LOOK' } else { 'FAIL' }) "in $both of $($u.Count) periods of 5 s both hands were found in at least half the pictures; best: left $($best[0]) %, right $($best[1]) %. The plan gives no number: PASS here means 3 such periods"
+    $g = @(Get-ChildItem -LiteralPath $Dir -Filter 'hand-diag-*.csv' -ErrorAction SilentlyContinue); $lines = 0; foreach ($x in $g) { $lines += @(Get-Content -LiteralPath $x.FullName -TotalCount 1000 | Where-Object { $_ -match '^-?[\d.]+,(capture|frame|result|event|shown|marks|pinch|rules),' }).Count }
+    Add-Test D4 'the diagnostics file is written' $s ($lines -gt 100) "$($g.Count) files $(if ($g.Count) { $g[0].Name }), $lines records in their first 1000 lines (more than 100 needed)"
     $t = @($F.threads); $low = $t | Sort-Object { $_.ReservedKB - $_.UsedKB } | Select-Object -First 1; $deep = $t | Sort-Object UsedKB -Descending | Select-Object -First 1
-    $mercury = $Log -match 'Hand tracking running'
-    $ok = $mercury -and $low -and ($low.ReservedKB - $low.UsedKB) -ge 128 -and -not $F.ended_early
-    Add-Test D4 'the threads have enough stack with the real Mercury' 'project_kb4 needs 459 KB of 1 MB (MSVC review)' $ok $(if ($deep) { "deepest: '$($deep.Name)' $($deep.UsedKB) of $($deep.ReservedKB) KB; closest to its end: '$($low.Name)' $($low.UsedKB) of $($low.ReservedKB) KB; $($t.Count) threads; Mercury running: $mercury. PASS here means at least 128 KB left" } else { 'not measured' })
+    # project_kb4 alone takes 459 KB: if no thread went that deep, it wasn't measured.
+    $st = if (-not $low -or $F.ended_early -or ($low.ReservedKB - $low.UsedKB) -lt 128) { 'FAIL' } elseif ($Log -match 'Hand tracking running' -and $deep.UsedKB -ge 459) { 'PASS' } else { 'LOOK' }
+    Add-Judged D4 'the threads have enough stack with the real Mercury' 'project_kb4 needs 459 KB of 1 MB (MSVC review)' $st $(if ($deep) { "deepest: $($deep.UsedKB) of $($deep.ReservedKB) KB$(if ($deep.UsedKB -lt 459) { ', so project_kb4 was not seen at work' }); closest to its end: $($low.UsedKB) of $($low.ReservedKB) KB; $($t.Count) threads; Mercury running: $($Log -match 'Hand tracking running'). PASS here means at least 128 KB left" } else { 'not measured' })
     Add-Row D4 'speed' 'plan open question 5' INFO "$($F.cpu_cores) cores on average, $($F.memory_mb) MB. The replay half of Phase 7 is not part of this session"
 }
 
@@ -741,9 +817,9 @@ function Judge-Sense([string] $Dir, $F) {
         foreach ($q in @(@('its own', $r.Own), @("after the driver's setting (0x08)", $r.Pc))) {
             Add-Row CTRL "$w controller: report rate, $($q[0])" $s $(if ($q[1].Reports -gt 0) { 'INFO' } else { 'FAIL' }) ("{0:N0} reports a second of {1} bytes (motion samples {2:N0}); apart {3:N1} ms typically, {4:N1} at most for 99 %, {5:N0} the longest; {6} missed, {7} damaged, {8} of another kind" -f $q[1].PerSecond, $q[1].Size, $q[1].ImuPerSecond, $q[1].GapP50, $q[1].GapP99, $q[1].GapMax, $q[1].Missed, $q[1].BadCrc, $q[1].OtherReports)
         }
-        Add-Row CTRL "$w controller: feature write 0x08" $s $(if ($r.SetRateResult -ge 0) { 'PASS' } else { 'FAIL' }) ("returned {0} after {1:N0} ms" -f $r.SetRateResult, $r.SetRateMs)
-        Add-Row CTRL "$w controller: output reports" $s $(if ($r.WriteFails -eq 0 -and $r.Writes -gt 0) { 'PASS' } else { 'FAIL' }) ("{0} writes, {1} failed, returned {2}; each took {3:N2} ms on average, {4:N2} ms for 95 %, {5:N1} ms at most; there and back {6:N0} ms on average, {7:N0} at most ({8} seen)" -f $r.Writes, $r.WriteFails, $r.WriteReturned, $r.WriteMean, $r.WriteP95, $r.WriteMax, $r.EchoMean, $r.EchoMax, $r.Echoes)
-        Add-Row CTRL "$w controller: buzz" $s $(if ($F."buzz_$w" -eq 'yes') { 'PASS' } elseif ($F."buzz_$w" -eq 'no') { 'FAIL' } else { 'NOT-RUN' }) "felt by you: $($F."buzz_$w")"
+        Add-Row CTRL "$w controller: feature write 0x08" $s $(if ($r.SetRateResult -lt 0) { 'FAIL' } elseif ($r.Pc.PerSecond -ge 100 -and $r.Pc.PerSecond -le 170) { 'PASS' } else { 'LOOK' }) ("returned {0} after {1:N0} ms; {2:N0} reports a second after it (about 133 is what it asks for)" -f $r.SetRateResult, $r.SetRateMs, $r.Pc.PerSecond)
+        Add-Row CTRL "$w controller: output reports" $s $(if ($r.WriteFails -or -not $r.Writes) { 'FAIL' } elseif ($r.Echoes -ge $r.Writes / 2) { 'PASS' } else { 'LOOK' }) ("{0} writes, {1} failed, returned {2}; each took {3:N2} ms on average, {4:N2} ms for 95 %, {5:N1} ms at most; there and back {6:N0} ms on average, {7:N0} at most ({8} answered by the controller, half needed)" -f $r.Writes, $r.WriteFails, $r.WriteReturned, $r.WriteMean, $r.WriteP95, $r.WriteMax, $r.EchoMean, $r.EchoMax, $r.Echoes)
+        Add-Row CTRL "$w controller: buzz" $s $(if ($F."buzz_$w" -eq 'yes') { if ($r.Writes -gt $r.WriteFails) { 'PASS' } else { 'LOOK' } } elseif ($F."buzz_$w" -eq 'no') { 'FAIL' } else { 'NOT-RUN' }) "felt by you: $($F."buzz_$w")"
         $a = @($F.again | Where-Object { $_.Side -eq $w })
         if (-not $a.Count) { Add-Row CTRL "$w controller: does 0x08 outlast switching off?" $s NOT-RUN ''; continue }
         if ($a[0].Error) { Add-Row CTRL "$w controller: does 0x08 outlast switching off?" $s LOOK $a[0].Error; continue }
@@ -757,6 +833,7 @@ function Judge([string] $Dir) {
     $f = Get-Content -LiteralPath (Join-Path $Dir 'facts.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $script:noDevice = [bool]$f.dry_run; $log = Read-Log (Join-Path $Dir 'service.log')
     Write-Host ''
+    if ($f.error) { Add-Row $f.step.ToUpper() 'the step ran to its end' '' FAIL $f.error }
     if ($f.others_started) { Add-Row $f.step 'another VR program started during the step' '' LOOK $f.others_started }
     switch ($f.step) {
         'controllers' { Judge-Sense $Dir $f }
@@ -866,7 +943,7 @@ function Show-Picture([string] $Name, [string] $Question) {
     $png = Join-Path $script:dir $Name
     try {
         if ($Name -eq 'four-cameras.png') { [void][HwPictures]::Read((Join-Path $script:dir 'cameras.pv2c'), $png) }
-        else { $a = @(Get-ChildItem -LiteralPath $script:dir -Filter 'cam0-*.pgm' | Sort-Object Name)[-1].FullName; [void][HwPictures]::Pair($a, ($a -replace 'cam0-', 'cam1-'), $png) }
+        else { $a = @(Get-ChildItem -LiteralPath $script:dir -Filter 'cam0-*.pgm' | Sort-Object Name)[-1].FullName; $null = [HwPictures]::Pair($a, ($a -replace 'cam0-', 'cam1-'), $png) }
     } catch { }
     if (Test-Path -LiteralPath $png) { if (-not $DryRun) { Invoke-Item -LiteralPath $png }; $script:facts['answer'] = Ask-YesNo $Question } else { $script:facts['answer'] = 'no picture' }
 }
@@ -892,7 +969,6 @@ D2: the controllers with the headset (about 5 minutes).
   - Put the headset on and hold a controller in each hand, in front of you. The voice tells you what to do.
 '@
     Assert-Ready $true 'on'; New-Step d2
-    if (-not (Test-Path -LiteralPath $ClientExe -PathType Leaf)) { throw "The OpenXR test app is missing (needed for the vibration): $ClientExe" }
     Invoke-Step @{ PSVR2_LOG = 'debug'; PSSENSE_LOG = 'debug'; CONSTELLATION_TRACKER_LOG = 'info'; T_LED_SYNC_REFINEMENT_LOG = 'info'
         PSVR2_RECORD_FILE = (Join-Path $dir 'headset.csv'); PSSENSE_RECORD_FILE = (Join-Path $dir 'sense') } {
         param($svc)
@@ -905,12 +981,15 @@ D2: the controllers with the headset (about 5 minutes).
         $client = [HwProc]::Start($ClientExe, '-g Vulkan2', (Split-Path $ClientExe), (Join-Path $script:dir 'client.log'), (New-ChildEnv $cenv), $true) # hello_xr ends when it reads a key, or finds its input closed
         try {
             Say 'Move both controllers slowly in front of you.'; if (-not (Wait-Watching $svc (100 * $TimeScale))) { return }
-            foreach ($side in 'left', 'right') { Say "Squeeze the grip of the $side controller, a few times."; if (-not (Wait-Watching $svc (12 * $TimeScale))) { return } }
+            foreach ($side in 'left', 'right') {
+                Say "Squeeze the grip of the $side controller, a few times."; $script:facts["squeeze_from_$side"] = [HwProc]::Now; if (-not (Wait-Watching $svc (10 * $TimeScale))) { return }
+                Say 'Let go.'; if (-not (Wait-Watching $svc (6 * $TimeScale))) { return }; $script:facts["squeeze_to_$side"] = [HwProc]::Now # the driver counts every 5 s
+            }
             foreach ($side in 'right', 'left') {
                 Say "Switch the $side controller off: hold its PS button until its light goes out."
                 [void](Wait-Watching $svc (60 * $TimeScale) { -not (Test-Sense $side) }); if (Test-Sense $side) { Say "The $side controller is still on. Going on."; continue }
                 Start-Sleep -Seconds 3; Say "Now switch the $side controller on again."
-                [void](Wait-Watching $svc (60 * $TimeScale) { Test-Sense $side }); if (Test-Sense $side) { $script:facts["on_again_$side"] = [HwProc]::Now; [void](Wait-Watching $svc (8 * $TimeScale)) }
+                [void](Wait-Watching $svc (60 * $TimeScale) { Test-Sense $side }); if (Test-Sense $side) { $script:facts["on_again_$side"] = [HwProc]::Now; $script:facts["on_again_ns_$side"] = [HwProc]::DriverNs; [void](Wait-Watching $svc (8 * $TimeScale)) }
             }
             Say 'Once more, move both controllers slowly in front of you.'; [void](Wait-Watching $svc (70 * $TimeScale)); Say 'Done.'
         } finally {
@@ -923,15 +1002,17 @@ D2: the controllers with the headset (about 5 minutes).
 function Step-D3b {
     Ask-Ready @"
 D3, second part: the long run ($LongMinutes minutes).
-  - Wear the headset for the first minutes and move around. You can take it off afterwards, but it sends pictures only
-    while it thinks it is worn: keep it on, or cover the small sensor between the lenses with a soft cloth.
+  - Wear the headset the whole time; move around now and then. Taken off, it stops sending, and the time doesn't count.
   - Don't start SteamVR or the PlayStation VR2 app, don't unplug anything. Controllers on or off, as you like.
 "@
     Assert-Ready $true 'any'; New-Step d3b
     Invoke-Step @{ PSVR2_RECORD_FILE = (Join-Path $dir 'headset.csv') } {
         param($svc)
-        Say 'The long run has started. Move around.'
-        [void](Wait-Watching $svc ($LongMinutes * 60 + 5)); Say 'The long run is over. Thank you.'
+        Say 'Put the headset on.'
+        [void](Wait-Watching $svc (60 * $TimeScale) { (Read-Log $svc.Log) -match 'first head-tracking \(SLAM\) pose' }); [void](Wait-Watching $svc (10 * $TimeScale))
+        $script:facts['from_clock'] = [HwProc]::Now; $script:facts['from_ns'] = [HwProc]::DriverNs
+        Say 'The long run has started. Move around now and then, and keep the headset on.'
+        [void](Wait-Watching $svc ($LongMinutes * 60 + 1)); Say 'The long run is over. Thank you.'
     }
 }
 function Step-Controllers {
@@ -956,7 +1037,7 @@ Does the report rate setting outlast switching off?
 }
 
 $steps = switch ($Stage) { 'headset' { 'D1', 'D3a', 'D4', 'D2', 'D3b' } 'd3' { 'D3a', 'D3b' } 'check' { @() } default { $Stage } }
-$code = 0
+$code = 0; $finished = $false
 try {
     New-Item -ItemType Directory -Force -Path $ResultsDir | Out-Null
     [HwNative]::KeepAwake($true)
@@ -966,14 +1047,35 @@ try {
         Write-Host "Headset on USB: $h$(if ($h) { ", interfaces $((Get-HeadsetInterfaces) -join ', ')" }); controllers connected: left $l, right $r"
         Assert-Ready $h 'any'; Write-Host 'Ready.' -ForegroundColor Green
     }
-    foreach ($x in $steps) { & "Step-$x" }
+    foreach ($x in $steps) {
+        & "Step-$x"
+        if ($x -eq 'D1' -and $steps.Count -gt 1) {
+            $f = @($rows | Where-Object { $_.Step -eq 'D1' -and $_.Status -eq 'FAIL' })
+            if ($f.Count) {
+                throw @"
+D1 failed ($(($f | ForEach-Object { $_.Criterion }) -join '; ')). The other steps build on it, so they are not run.
+  1. Switch the headset off and on, plugged straight into the PC. Close SteamVR, Steam and the PlayStation VR2 app.
+  2. Run D1 alone:  -Stage d1     When it has no FAIL, start again with -Stage headset.
+  3. If it fails again, leave it there and pass on this folder: $dir
+     (interfaces that can't be claimed or set: winusb-binding.md)
+"@
+            }
+        }
+    }
+    $finished = $true
 } catch {
-    $failure = $_.ToString(); $code = 2; Write-Host ''; Write-Host "Stopped: $failure" -ForegroundColor Red
+    $finished = $true; $failure = $_.ToString(); $code = 2; Write-Host ''; Write-Host "Stopped: $failure" -ForegroundColor Red
 } finally {
-    # Ctrl+C lands here too.
+    # Ctrl+C lands here too, without having finished.
     foreach ($p in @($running)) { if (-not $p.P.HasExited) { Write-Host 'Ending the service...'; [void](Stop-Service2 $p.P) } }
     [HwNative]::KeepAwake($false)
     if ($rows.Count) { Save-Rows (Join-Path $ResultsDir "results-$Stage-$(Get-Date -Format HHmmss).csv") }
+    if (-not $finished) {
+        Write-Host ''
+        if ($broken) { Write-Host 'Interrupted. The service did NOT stop cleanly: switch the headset off and on.' -ForegroundColor Red }
+        else { Write-Host 'Interrupted. Everything was stopped cleanly; the headset can be used again. This step does not count.' -ForegroundColor Yellow }
+        [Console]::Out.Flush(); [Environment]::Exit(130)
+    }
 }
 if ($rows.Count) {
     Write-Host ''
