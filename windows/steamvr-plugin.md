@@ -78,12 +78,15 @@ They are used on Windows too, but if a layout differed in some SteamVR, a camera
 own memory. So the plugin checks them once per session, before the first use (`ovrn_steamvr_check_windows.hpp`). Each step
 only runs if the one before was right:
 
-1. **Look, call nothing.** The object SteamVR gives, its function table and the functions we use must lie in one loaded
-   module, readable, and for the functions executable (`VirtualQuery`).
+1. **Look, call nothing.** The object SteamVR gives must be readable, and its function table and the functions we use must
+   lie in one loaded module, the functions executable (`VirtualQuery`).
 2. **A queue of our own**, under a name that nobody reads. The same path name must give the same number twice and another
    name another one; a value set on the queue must come back with its type and size, also when the buffer is too small for
    it. Everything SteamVR writes to is surrounded by a pattern that must stay as it was.
-3. **Two of its blocks.** Before one byte is written, Windows is asked whether a whole picture is writable there.
+3. **Its blocks.** Windows is asked whether a whole picture is writable in each, and none may lie over another. Nothing is
+   written to them.
+
+Step 2 has to call the functions, so another order of them under the same version name could still do harm there.
 
 The log says `ovrn: check of SteamVR's unpublished interfaces: all right, ...` or `NOT used:` with the reason. Not used:
 

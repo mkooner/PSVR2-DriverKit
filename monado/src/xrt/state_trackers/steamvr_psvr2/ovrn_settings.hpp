@@ -291,8 +291,8 @@ direct_mode_camera_test()
 #ifdef _WIN32
 /*!
  * SteamVR's unpublished interfaces (ovrn_steamvr_internal.hpp) and its camera clock on Windows: on, as on Linux, but the
- * interfaces are checked before each session's first use (ovrn_steamvr_check_windows.hpp). OVRN_STEAMVR_INTERNAL=0 or 1,
- * else STEAMVR_INTERNAL=0 in DriverKit's settings file, turns them off.
+ * interfaces are checked before each session's first use (ovrn_steamvr_check_windows.hpp). OVRN_STEAMVR_INTERNAL=0
+ * turns them off, 1 on; without it STEAMVR_INTERNAL=0 in DriverKit's settings file turns them off.
  */
 inline bool
 steamvr_internal_wanted()

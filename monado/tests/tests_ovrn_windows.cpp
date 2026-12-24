@@ -327,6 +327,7 @@ struct FakeInternal : ovrn::steamvr::FrameQueue, ovrn::steamvr::Paths
 	{
 		Nothing,
 		SmallBlock,    //!< a block with less room than asked for
+		OverEachOther, //!< the second block begins inside the first
 		SameNumbers,   //!< one number for every name
 		OtherValue,    //!< another value than the one set
 		BesideQueue,   //!< writes more than the queue's number
@@ -356,7 +357,7 @@ struct FakeInternal : ovrn::steamvr::FrameQueue, ovrn::steamvr::Paths
 		for (uint8_t *&b : blocks) {
 			// Whole pages, and nothing usable after them.
 			b = static_cast<uint8_t *>(VirtualAlloc(nullptr, data + 0x10000, MEM_RESERVE, PAGE_NOACCESS));
-			VirtualAlloc(b, wrong == Wrong::SmallBlock ? data / 2 : data, MEM_COMMIT, PAGE_READWRITE);
+			VirtualAlloc(b, wrong == Wrong::SmallBlock ? data / 2 : data + 0x1000, MEM_COMMIT, PAGE_READWRITE);
 		}
 		out[0] = 0x7000;
 		if (wrong == Wrong::BesideQueue) {
@@ -377,6 +378,9 @@ struct FakeInternal : ovrn::steamvr::FrameQueue, ovrn::steamvr::Paths
 	AcquireWriteOnlyBlock(vr::PropertyContainerHandle_t, vr::PropertyContainerHandle_t *out, void **buf) override
 	{
 		*buf = blocks[acquired % 2];
+		if (wrong == Wrong::OverEachOther) {
+			*buf = blocks[0] + (acquired % 2) * 0x1000;
+		}
 		*out = 0x8000 + acquired++ % 2;
 		return Result::Ok;
 	}
@@ -448,22 +452,28 @@ TEST_CASE("ovrn windows: SteamVR's unpublished interfaces are used only when the
 		FakeInternal f;
 		CHECK(internal_ok(f, &why));
 		CHECK(why.empty());
-		CHECK(f.acquired == 2);
-		CHECK(f.released == 2);
+		CHECK(f.acquired == 8);
+		CHECK(f.released == 8);
+		CHECK(f.blocks[0][0] == 0); // nothing written to them
 		CHECK(f.created == 1);
 		CHECK(f.destroyed == 1);
 		CHECK_FALSE(steamvr::check::all_ok(nullptr, &f, kPicture, &why));
 		CHECK_FALSE(steamvr::check::all_ok(&f, nullptr, kPicture, &why));
 	}
 	using Wrong = FakeInternal::Wrong;
-	for (Wrong w : {Wrong::SmallBlock, Wrong::SameNumbers, Wrong::OtherValue, Wrong::BesideQueue, Wrong::HasReader,
-	                Wrong::IgnoresRoom}) {
+	const std::pair<Wrong, const char *> cases[] = {
+	    {Wrong::SmallBlock, "doesn't fit"},      {Wrong::OverEachOther, "doesn't fit"},
+	    {Wrong::SameNumbers, "numbers for path"}, {Wrong::OtherValue, "isn't the one set"},
+	    {Wrong::BesideQueue, "beside the queue"}, {Wrong::HasReader, "our own queue is read"},
+	    {Wrong::IgnoresRoom, "too small"},
+	};
+	for (const auto &[w, reason] : cases) {
 		FakeInternal f;
 		f.wrong = w;
 		why.clear();
-		CAPTURE((int)w);
+		CAPTURE(reason, why);
 		CHECK_FALSE(internal_ok(f, &why));
-		CHECK_FALSE(why.empty());
+		CHECK(why.find(reason) != std::string::npos);
 		CHECK(f.created == f.destroyed); // nothing left behind
 	}
 }

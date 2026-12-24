@@ -1500,7 +1500,7 @@ public:
 		if (now - m_traceOriginsNs > U_TIME_1S_IN_NS && m_room.playspace()) {
 			m_traceOriginsNs = now;
 #ifdef _WIN32
-			if (!steamvr_internal_wanted()) {
+			if (!steamvr_internal_usable()) {
 				return;
 			}
 #endif

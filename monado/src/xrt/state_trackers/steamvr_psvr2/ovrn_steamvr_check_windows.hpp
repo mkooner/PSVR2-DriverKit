@@ -7,10 +7,12 @@
  *         runs here, a camera picture could be written over vrserver's own memory.
  *
  * Each step runs only if the one before was right:
- *  1. Nothing is called: the objects, their function tables and the functions used lie in one loaded module.
+ *  1. Nothing is called: the objects are readable, and their function tables and the functions used lie in one loaded
+ *     module.
  *  2. A queue under a name of our own, which nobody reads: made, a value set on it and read back, also into too little room.
  *     Everything SteamVR writes to is surrounded by a pattern that has to stay as it was.
- *  3. Two of its blocks: a whole picture has to be writable there, before the first byte is written.
+ *  3. Its blocks: a whole picture has to be writable in each, and none may lie over another. Nothing is written there.
+ * Step 2 has to call the functions: another order of them under the same version name could still do harm there.
  * @ingroup st_ovrn
  */
 
@@ -63,6 +65,14 @@ module_of(const void *p)
 		return nullptr;
 	}
 	return m.AllocationBase;
+}
+
+//! Where the piece of memory @p p lies in begins.
+inline const void *
+allocation_of(const void *p)
+{
+	MEMORY_BASIC_INFORMATION m = {};
+	return VirtualQuery(p, &m, sizeof(m)) == sizeof(m) ? m.AllocationBase : nullptr;
 }
 
 //! Step 1 for one object: calls nothing. @p used: the slots of its function table that are used.
@@ -125,6 +135,8 @@ template <typename T> struct Guarded
 	}
 };
 
+inline constexpr int kBlocks = 8; //!< as the camera's queue
+
 //! Steps 2 and 3 on a queue of our own; @p picture_bytes as the real one's.
 inline bool
 use_ok(FrameQueue *queue, Paths *paths, uint32_t picture_bytes, std::string *why)
@@ -148,7 +160,7 @@ use_ok(FrameQueue *queue, Paths *paths, uint32_t picture_bytes, std::string *why
 	}
 
 	Guarded<vr::PropertyContainerHandle_t> q(vr::k_ulInvalidPropertyContainer);
-	if (queue->Create(q.ptr(), "/monado_psvr2/check", picture_bytes, 512, 8) != QueueResult::Ok) {
+	if (queue->Create(q.ptr(), "/monado_psvr2/check", picture_bytes, 512, kBlocks) != QueueResult::Ok) {
 		return no("it makes no queue");
 	}
 	const vr::PropertyContainerHandle_t handle = q.get();
@@ -209,30 +221,30 @@ use_ok(FrameQueue *queue, Paths *paths, uint32_t picture_bytes, std::string *why
 		return no("it writes a value beside a buffer that is too small");
 	}
 
-	// Two blocks after each other: room for a whole picture in each, and not over each other.
-	uint8_t *first = nullptr;
-	for (int i = 0; i < 2; i++) {
+	// Every block: room for a whole picture in one piece of memory, none over another. Nothing is written to them: were a
+	// block smaller than asked for, that would be the harm this check is for.
+	const uint8_t *blocks[kBlocks] = {};
+	for (int i = 0; i < kBlocks; i++) {
 		Guarded<vr::PropertyContainerHandle_t> block(vr::k_ulInvalidPropertyContainer);
 		Guarded<void *> data(nullptr);
 		if (queue->AcquireWriteOnlyBlock(handle, block.ptr(), data.ptr()) != QueueResult::Ok) {
 			return no("it gives no block to write to");
 		}
-		uint8_t *const p = static_cast<uint8_t *>(data.get());
-		const bool fits = block.intact() && data.intact() && memory_ok(p, picture_bytes, true);
-		const uintptr_t apart = first == nullptr || p == first ? picture_bytes
-		                        : p > first                    ? (uintptr_t)(p - first)
-		                                                       : (uintptr_t)(first - p);
-		if (fits && apart >= picture_bytes) {
-			memset(p, 0x80, picture_bytes);
+		const uint8_t *const p = static_cast<const uint8_t *>(data.get());
+		bool fits = block.intact() && data.intact() && memory_ok(p, picture_bytes, true) &&
+		            allocation_of(p) == allocation_of(p + picture_bytes - 1);
+		for (int k = 0; k < i && fits; k++) {
+			const uint8_t *const q = blocks[k];
+			fits = p == q || (size_t)(p > q ? p - q : q - p) >= picture_bytes; // the same one again is fine
 		}
 		const QueueResult released = queue->ReleaseWriteOnlyBlock(handle, block.get());
-		if (!fits || apart < picture_bytes) {
+		if (!fits) {
 			return no("a picture doesn't fit into its block");
 		}
 		if (released != QueueResult::Ok) {
 			return no("it doesn't take a block back");
 		}
-		first = p;
+		blocks[i] = p;
 	}
 	Guarded<bool> reader(false);
 	if (queue->QueueHasReader(handle, reader.ptr()) != QueueResult::Ok || !reader.intact()) {
@@ -279,6 +291,8 @@ steamvr_internal_usable()
 		auto *queue =
 		    static_cast<steamvr::FrameQueue *>(vr::VRDriverContext()->GetGenericInterface(steamvr::kFrameQueueVersion, &e));
 		auto *paths = static_cast<steamvr::Paths *>(vr::VRDriverContext()->GetGenericInterface(steamvr::kPathsVersion, &e));
+		// First, so that the log tells should SteamVR end in the check.
+		log("ovrn: checking SteamVR's unpublished interfaces (OVRN_STEAMVR_INTERNAL=0 leaves them alone)\n");
 		std::string why;
 		const bool good = steamvr::check::all_ok(queue, paths, 2 * 1016 * 1016 * 3 / 2, &why);
 		log("ovrn: check of SteamVR's unpublished interfaces: %s%s\n",
