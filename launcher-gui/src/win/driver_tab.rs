@@ -136,7 +136,7 @@ impl Launcher {
                         to.display()
                     ));
                     ui.horizontal(|ui| {
-                        if ui.add_enabled(free, egui::Button::new("Yes, uninstall")).on_disabled_hover_text(used.unwrap_or("Busy...")).clicked() {
+                        if ui.add_enabled(!busy && used.is_none(), egui::Button::new("Yes, uninstall")).on_disabled_hover_text(used.unwrap_or("Busy...")).clicked() {
                             self.win.uninstall_asked = false;
                             let dir = to.clone();
                             self.win.removed = Some(to.clone());
