@@ -89,13 +89,18 @@ TEST_CASE("kept settings: next to settings.conf in DriverKit's config folder")
 
 TEST_CASE("hand tracking modes: from settings.conf, and a start's own value wins")
 {
-	const char *old = getenv("XDG_CONFIG_HOME");
+#ifdef _WIN32
+	static const char config[] = "LOCALAPPDATA";
+#else
+	static const char config[] = "XDG_CONFIG_HOME";
+#endif
+	const char *old = getenv(config);
 	const std::string saved = old != nullptr ? old : "";
 	char dir[] = "/tmp/ovrn-rate-XXXXXX";
 	REQUIRE(mkdtemp(dir) != nullptr);
 	const std::string kit = std::string(dir) + "/PSVR2-DriverKit", file = kit + "/settings.conf";
 	REQUIRE(mkdir(kit.c_str(), 0700) == 0);
-	setenv("XDG_CONFIG_HOME", dir, 1);
+	setenv(config, dir, 1);
 	auto applied = [&](const char *line) {
 		FILE *f = fopen(file.c_str(), "w");
 		REQUIRE(f != nullptr);
@@ -124,8 +129,8 @@ TEST_CASE("hand tracking modes: from settings.conf, and a start's own value wins
 	rmdir(kit.c_str());
 	rmdir(dir);
 	if (old != nullptr) {
-		setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
+		setenv(config, saved.c_str(), 1);
 	} else {
-		unsetenv("XDG_CONFIG_HOME");
+		unsetenv(config);
 	}
 }

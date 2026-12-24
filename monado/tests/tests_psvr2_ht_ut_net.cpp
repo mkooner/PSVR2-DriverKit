@@ -20,6 +20,12 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+#ifdef _WIN32
+#include <windows.h>
+
+#include <BaseTsd.h>
+typedef SSIZE_T ssize_t;
+#endif
 
 using psvr2_ut::PictureNet;
 
@@ -265,7 +271,9 @@ start(Net &n, int side)
 bool
 can()
 {
-#if defined(__x86_64__)
+#if defined(_WIN32) && defined(_M_X64)
+	return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE) != 0; // the driver's own check has to agree
+#elif defined(__x86_64__)
 	return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
 #else
 	return false;
