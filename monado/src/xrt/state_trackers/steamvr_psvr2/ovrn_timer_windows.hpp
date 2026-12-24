@@ -7,6 +7,10 @@
  * Windows wakes sleeping threads every 15.6 ms unless a program asks for more, and Windows 11 ignores that wish from a
  * program without a visible window, which SteamVR's vrserver is. monado-service does the same for itself
  * (ipc_server_process.c); vrserver isn't ours, so here everything is put back at the end.
+ *
+ * The published call goes down to 1 ms, and between those ticks the pose thread's precise timer came late now and then.
+ * With ticks of 0.5 ms it doesn't. Only ntdll's NtSetTimerResolution can ask for them, which Microsoft doesn't document:
+ * looked up by name, and without it the 1 ms stays.
  * @ingroup st_ovrn
  */
 #pragma once
@@ -44,6 +48,7 @@ public:
 			return "already on";
 		}
 		m_on = timeBeginPeriod(1) == TIMERR_NOERROR;
+		m_half = m_on && ask(5000);
 		m_before = {};
 		m_before.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
 		// Windows before 11 has no such switch, and needs none.
@@ -55,7 +60,8 @@ public:
 			s.StateMask &= ~(ULONG)PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
 			m_throttling = SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s, sizeof(s));
 		}
-		return !m_on ? "refused by Windows" : m_throttling ? "on, also without a window" : "on";
+		return !m_on ? "refused by Windows" : m_half ? (m_throttling ? "on, with 0.5 ms ticks, also without a window" : "on, with 0.5 ms ticks")
+		                                             : (m_throttling ? "on, also without a window" : "on");
 	}
 
 	void
@@ -66,6 +72,11 @@ public:
 			SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &m_before, sizeof(m_before));
 			m_throttling = false;
 		}
+		if (m_half) {
+			// Windows keeps one wish per process, and vrserver can have asked for 1 ms itself: back to that, not to none.
+			ask(10000);
+			m_half = false;
+		}
 		if (m_on) {
 			timeEndPeriod(1);
 			m_on = false;
@@ -73,23 +84,38 @@ public:
 	}
 
 private:
+	//! Ticks of this many 100 ns for this process.
+	static bool
+	ask(ULONG ticks)
+	{
+		const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+		const auto set = ntdll == nullptr ? nullptr
+		                                  : reinterpret_cast<LONG(NTAPI *)(ULONG, BOOLEAN, ULONG *)>(
+		                                        GetProcAddress(ntdll, "NtSetTimerResolution"));
+		ULONG now = 0;
+		return set != nullptr && set(ticks, TRUE, &now) >= 0;
+	}
+
 	PROCESS_POWER_THROTTLING_STATE m_before = {};
 	bool m_on = false;
+	bool m_half = false;
 	bool m_throttling = false;
 };
 
 /*!
  * Sleeps until a time of os_monotonic_get_ns's clock (clock_nanosleep with TIMER_ABSTIME on Linux). One thread.
  *
- * Even the precise timer goes off only every 0.5 ms or so. With deadlines 1 ms apart that made some steps 1.5 ms, more
- * than 1 in 100 in a third of the seconds measured; neither a higher priority nor MMCSS changed it. So it is set kEarlyNs
- * early, which takes the tick nearest to the deadline, and what's left after an early one is waited for awake: 99 of 100
- * steps are then at most 1.38 ms, also on a busy PC, for 3 to 6 % of one core (2026-12-24).
+ * Even the precise timer goes off only every 0.5 ms or so. With deadlines 1 ms apart that made some steps 1.5 ms; neither
+ * a higher priority nor MMCSS changed it. So it is set kEarlyNs early, and what's left after an early tick is waited for
+ * awake. Measured on a busy PC (2026-12-24, 25 seconds each): with TimerResolution's 0.5 ms ticks 1 step in 100 was longer
+ * than 1.23 ms in the worst second, for 6 % of one core; with 1 ms ticks 1.51 ms and 12 %. The ticks aren't regular enough
+ * to line our steps up with them instead.
  */
 class SleepUntil
 {
 public:
-	static constexpr int64_t kEarlyNs = 250000; //!< half a tick
+	static constexpr int64_t kTickNs = 500000;
+	static constexpr int64_t kEarlyNs = 350000;
 
 	SleepUntil()
 	{
