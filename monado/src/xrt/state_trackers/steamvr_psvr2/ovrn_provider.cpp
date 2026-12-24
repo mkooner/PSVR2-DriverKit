@@ -106,8 +106,10 @@ public:
 			}
 			theater_feed_setup(theater_full_rate_wanted(), m_padWanted);
 #ifdef _WIN32
-			log("ovrn: theater gamepad: not on Windows yet%s\n", m_padWanted ? " (it's on in DriverKit)" : "");
-			m_padWanted = false;
+			if (m_padWanted) {
+				log("ovrn: theater gamepad: it's on, but not available on Windows yet: the controllers stay SteamVR's\n");
+				m_padWanted = false;
+			}
 #endif
 		} else if (getenv("OVRN_SIM_SENSE") != nullptr) {
 #ifndef _WIN32
@@ -634,21 +636,22 @@ private:
 	void
 	applyCompositorDefaults()
 	{
-#ifndef _WIN32
 		const char *fixes = getenv("OVRN_LINUX_FIXES");
 		if (fixes == nullptr || strcmp(fixes, "1") != 0) {
 			setenv("DISABLE_STEAMVR_LINUX_FIXES", "1", 1);
 			log("ovrn: SteamVRLinuxFixes layer off for the compositor (OVRN_LINUX_FIXES=1 keeps it)\n");
 		}
-#endif
 		vr::IVRSettings *settings = vr::VRSettings();
 		if (settings == nullptr) {
 			return;
 		}
 		applyFacetOff(settings);
 #ifdef _WIN32
-		// kAsyncKey is SteamVR's for Linux only (its Windows programs don't know the name).
-		log("ovrn: async reprojection: SteamVR's own setting\n");
+		// kAsyncKey is SteamVR's for Linux: its Windows programs don't have the name, so writing it would do nothing.
+		const char *async = getenv("OVRN_ASYNC");
+		if (async != nullptr && strcmp(async, "1") == 0) {
+			log("ovrn: async reprojection: it's on, but not available on Windows yet: SteamVR's own setting counts\n");
+		}
 #else
 		vr::EVRSettingsError err = vr::VRSettingsError_None;
 		const bool noted = settings->GetBool(kOwnSection, kAsyncNoteKey, &err) && err == vr::VRSettingsError_None;
@@ -823,6 +826,8 @@ private:
 		const int64_t step = 1000000;
 		int64_t next = now_ns() + step;
 #ifdef _WIN32
+		// On a busy PC Windows keeps a thread of normal priority waiting for up to 10 ms (measured); it needs very little.
+		SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
 		SleepUntil sleep_until;
 #endif
 		while (m_running) {

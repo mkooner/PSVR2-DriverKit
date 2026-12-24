@@ -37,8 +37,6 @@ target_link_libraries(
 if(NOT XRT_HAVE_SYSTEM_CJSON)
 	target_sources(psvr2-xr-models PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
 endif()
-else()
-	message(STATUS "WIN32: psvr2-xr-models (hands and controllers over WayVR) is not built: WayVR is Linux only")
 endif() # NOT WIN32
 
 # The optional eye tracking calibration (DriverKit: Settings, "Calibrate eyes"), on SteamVR or monado-service.
