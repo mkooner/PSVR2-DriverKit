@@ -78,10 +78,19 @@ private:
 	bool m_throttling = false;
 };
 
-//! Sleeps until a time of os_monotonic_get_ns's clock (clock_nanosleep with TIMER_ABSTIME on Linux). One thread.
+/*!
+ * Sleeps until a time of os_monotonic_get_ns's clock (clock_nanosleep with TIMER_ABSTIME on Linux). One thread.
+ *
+ * Even the precise timer goes off only every 0.5 ms or so. With deadlines 1 ms apart that made some steps 1.5 ms, more
+ * than 1 in 100 in a third of the seconds measured; neither a higher priority nor MMCSS changed it. So it is set kEarlyNs
+ * early, which takes the tick nearest to the deadline, and what's left after an early one is waited for awake: 99 of 100
+ * steps are then at most 1.38 ms, also on a busy PC, for 3 to 6 % of one core (2026-12-24).
+ */
 class SleepUntil
 {
 public:
+	static constexpr int64_t kEarlyNs = 250000; //!< half a tick
+
 	SleepUntil()
 	{
 		// The precise kind is from Windows 10 1803 on; the plain one goes by timeBeginPeriod.
@@ -103,16 +112,18 @@ public:
 	void
 	operator()(int64_t at_ns)
 	{
-		const int64_t left = at_ns - os_monotonic_get_ns();
-		if (left <= 0) {
-			return;
+		const int64_t left = at_ns - kEarlyNs - os_monotonic_get_ns();
+		if (left > 0) {
+			LARGE_INTEGER due;
+			due.QuadPart = -((left + 99) / 100); // in 100 ns, negative: from now
+			if (m_timer != nullptr && SetWaitableTimer(m_timer, &due, 0, nullptr, nullptr, FALSE)) {
+				WaitForSingleObject(m_timer, INFINITE);
+			} else {
+				Sleep((DWORD)(left / 1000000));
+			}
 		}
-		LARGE_INTEGER due;
-		due.QuadPart = -((left + 99) / 100); // in 100 ns, negative: from now
-		if (m_timer != nullptr && SetWaitableTimer(m_timer, &due, 0, nullptr, nullptr, FALSE)) {
-			WaitForSingleObject(m_timer, INFINITE);
-		} else {
-			Sleep((DWORD)((left + 999999) / 1000000));
+		while (os_monotonic_get_ns() < at_ns) {
+			YieldProcessor();
 		}
 	}
 

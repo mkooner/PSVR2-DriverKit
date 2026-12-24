@@ -1890,13 +1890,7 @@ main(int argc, char **argv)
 			const double med = gaps.empty() ? 0 : gaps[gaps.size() / 2];
 			const double p99 = gaps.empty() ? 0 : gaps[(size_t)(0.99 * (gaps.size() - 1))];
 			printf("device %u: %zu poses, interval median %.3f ms, p99 %.3f ms\n", i, t.size(), med, p99);
-#ifdef _WIN32
-			// Windows' precise timers go off on a grid of 0.5 ms, so a step can be 1.5 ms; the poses are for their own time.
-			const double most = 2.1;
-#else
-			const double most = 1.5;
-#endif
-			cadence = cadence && (real || (t.size() > 950 && t.size() < 1100)) && fabs(med - 1.0) < 0.05 && p99 < most;
+			cadence = cadence && (real || (t.size() > 950 && t.size() < 1100)) && fabs(med - 1.0) < 0.05 && p99 < 1.5;
 		}
 		check(cadence, "every device's pose is sent on a steady 1 ms grid");
 		const DriverPose_t &hp = poses[0].last;
