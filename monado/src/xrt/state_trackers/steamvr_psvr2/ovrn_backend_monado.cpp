@@ -190,6 +190,30 @@ namespace ovrn {
 
 namespace {
 
+#ifdef _WIN32
+/*!
+ * Which libusb the headset is read with. Windows gives a program one DLL per name: if another SteamVR driver has loaded its
+ * libusb-1.0.dll before us (PSVR2 Toolkit has one), ours is that one too.
+ */
+void
+logLibusb()
+{
+	struct Version // libusb.h's libusb_version
+	{
+		uint16_t major, minor, micro, nano;
+	};
+	void *const lib = (void *)GetModuleHandleA("libusb-1.0.dll");
+	const auto get = lib != nullptr ? (const Version *(__stdcall *)())dlsym(lib, "libusb_get_version") : nullptr;
+	Dl_info info = {};
+	if (get == nullptr || dladdr((void *)get, &info) == 0) {
+		ovrd_log("ovrn: libusb: version not known\n");
+		return;
+	}
+	const Version *v = get();
+	ovrd_log("ovrn: libusb %u.%u.%u from %s\n", v->major, v->minor, v->micro, info.dli_fname);
+}
+#endif
+
 //! One SteamVR input component of a controller and the Monado input it reads.
 struct InputMap
 {
@@ -261,6 +285,12 @@ public:
 		setenv("PSVR2_ACCEL_FUSION", "1", 0);
 		ovrd_log_init(vr::VRDriverLog());
 #ifdef _WIN32
+		if (xrt::auxiliary::os::env_path_lost("LOCALAPPDATA")) {
+			ovrd_log("ovrn: your user folder has letters that Windows' code page %u doesn't have: settings, calibrations and "
+			         "the saved playspace in it can't be found or saved\n",
+			         GetACP());
+		}
+		logLibusb();
 		ovrd_log("ovrn: SteamVR's unpublished interfaces: %s\n",
 		         steamvr_internal_wanted()
 		             ? "used (STEAMVR_INTERNAL in DriverKit's settings or OVRN_STEAMVR_INTERNAL)"

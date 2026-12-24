@@ -10,7 +10,10 @@
 #include "openvr_driver.h"
 #include "os/os_rename.h"
 #include "ovrn_display_edid_windows.hpp"
+#include "ovrn_ring_log.hpp"
+#include "ovrn_room.hpp"
 #include "ovrn_timer_windows.hpp"
+#include "util/u_file.h"
 
 #include "catch_amalgamated.hpp"
 
@@ -195,12 +198,11 @@ TEST_CASE("timers: sleeping to a 1 ms grid, and vrserver's own settings put back
 		int early = 0;
 		for (int i = 1; i <= 200; i++) {
 			sleep_until(start + i * 1000000LL);
-			early += os_monotonic_get_ns() < start + i * 1000000LL - 200000 ? 1 : 0;
+			early += os_monotonic_get_ns() < start + i * 1000000LL ? 1 : 0;
 		}
 		const double took = (os_monotonic_get_ns() - start) / 1e6;
 		CHECK(early == 0);
-		CHECK(took >= 199.0);
-		CHECK(took < 260.0); // 15.6 ms wake-ups would still end here: the mean below is what tells
+		CHECK(took >= 200.0);
 		int64_t late = 0;
 		for (int i = 0; i < 50; i++) {
 			const int64_t at = os_monotonic_get_ns() + 1000000;
@@ -208,7 +210,8 @@ TEST_CASE("timers: sleeping to a 1 ms grid, and vrserver's own settings put back
 			late += os_monotonic_get_ns() - at;
 		}
 		WARN("woken on average " << late / 50 / 1000 << " us late");
-		CHECK(late / 50 < 5000000);
+		// The timer goes off within a tick of when it's set for, which is kEarlyNs before the deadline.
+		CHECK(late / 50 <= SleepUntil::kTickNs - SleepUntil::kEarlyNs);
 	}
 	timers.end();
 	timers.end();
@@ -216,6 +219,66 @@ TEST_CASE("timers: sleeping to a 1 ms grid, and vrserver's own settings put back
 		REQUIRE(read(&after));
 		CHECK(after.ControlMask == before.ControlMask);
 		CHECK(after.StateMask == before.StateMask);
+	}
+}
+
+TEST_CASE("paths: a user name with letters outside ASCII, from the environment and from SteamVR's UTF-8 files")
+{
+	if (GetACP() != 1252) {
+		SKIP("made for the western code page");
+	}
+	using xrt::auxiliary::os::path_from_utf8;
+	CHECK(path_from_utf8("C:\\Users\\Jos\xc3\xa9\\x") == "C:\\Users\\Jos\xe9\\x");
+	CHECK(path_from_utf8("C:\\Users\\Jos\xe9") == "C:\\Users\\Jos\xe9"); // in the code page already
+	CHECK(path_from_utf8("plain") == "plain");
+	CHECK(path_from_utf8("") == "");
+	const std::string cyrillic = "C:\\Users\\\xd0\x98\xd0\xb2\xd0\xb0\xd0\xbd";
+	CHECK(path_from_utf8(cyrillic) == cyrillic); // no such file, so no short name for it either
+
+	// SteamVR's registry in a folder with an e acute, naming a config folder with another.
+	char dir[] = "/tmp/ovrn-Jos\xe9-XXXXXX";
+	REQUIRE(mkdtemp(dir) != nullptr);
+	const std::string base = dir;
+	REQUIRE(mkdir((base + "/openvr").c_str(), 0755) == 0);
+	REQUIRE(mkdir((base + "/config\xe9").c_str(), 0755) == 0);
+	std::string utf8 = base;
+	utf8.replace(utf8.find('\xe9'), 1, "\xc3\xa9");
+	std::ofstream(base + "/openvr/openvrpaths.vrpath")
+	    << "{\"config\":[\"" << utf8 << "/config\xc3\xa9\"],\"log\":[\"" << utf8 << "/config\xc3\xa9\"]}";
+	std::ofstream(base + "/config\xe9/vrcompositor.txt") << "here";
+	const std::string old = getenv("LOCALAPPDATA") != nullptr ? getenv("LOCALAPPDATA") : "";
+	setenv("LOCALAPPDATA", base.c_str(), 1);
+	CHECK_FALSE(xrt::auxiliary::os::env_path_lost("LOCALAPPDATA"));
+	CHECK(ovrd_room_chaperone_path() == base + "/config\xe9/chaperone_info.vrchap");
+	CHECK(text(RingLog::defaultPath()) == "here");
+
+	// The playspace, at the path u_file gives (backslashes), in a folder that isn't there yet and one that is.
+	char path[1024];
+	REQUIRE(u_file_get_path_in_config_dir("ovrd_playspace.json", path, sizeof(path)) > 0);
+	CHECK(std::string(path).find("\\monado\\ovrd_playspace.json") != std::string::npos);
+	const std::string room = ovrd_room_square_universe("5022", 2.0f);
+	// Until 2026-12-24 saving made a folder of the file's name, and no save worked after that.
+	REQUIRE(mkdir((base + "/monado").c_str(), 0755) == 0);
+	REQUIRE(mkdir(path, 0755) == 0);
+	CHECK(ovrd_room_save_playspace(path, room, "test"));
+	CHECK(ovrd_room_save_playspace(path, room, "test")); // over the old one
+	std::string back;
+	CHECK(ovrd_room_load_playspace(path, &back));
+	unlink(path);
+	rmdir((base + "/monado").c_str());
+	CHECK(ovrd_room_save_playspace(path, room, "test")); // makes the folder
+	CHECK(ovrd_room_load_playspace(path, &back));
+
+	wchar_t *const kept = _wgetenv(L"LOCALAPPDATA");
+	REQUIRE(kept != nullptr);
+	SetEnvironmentVariableW(L"LOCALAPPDATA", L"C:\\Users\\\x0418\x0432\x0430\x043d");
+	CHECK(xrt::auxiliary::os::env_path_lost("LOCALAPPDATA"));
+	setenv("LOCALAPPDATA", old.c_str(), 1);
+	for (const char *f : {"/monado/ovrd_playspace.json", "/openvr/openvrpaths.vrpath", "/config\xe9/vrcompositor.txt"}) {
+		unlink((base + f).c_str());
+	}
+	for (const char *d : {"/monado", "/openvr", "/config\xe9", ""}) {
+		rmdir((base + d).c_str());
 	}
 }
 

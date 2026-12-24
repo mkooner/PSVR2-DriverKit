@@ -30,6 +30,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+#ifdef _WIN32
+#include "os/os_path_windows.hpp"
+#endif
 
 
 namespace {
@@ -502,7 +505,11 @@ ovrd_room_chaperone_path(void)
 	if (!cJSON_IsString(config_path) || config_path->valuestring[0] == '\0') {
 		return {};
 	}
+#ifdef _WIN32
+	return xrt::auxiliary::os::path_from_utf8(config_path->valuestring) + "/chaperone_info.vrchap";
+#else
 	return std::string(config_path->valuestring) + "/chaperone_info.vrchap";
+#endif
 }
 
 //! The driver's own rectangle in universe 2 (not a room drawn in Room Setup).
@@ -745,7 +752,11 @@ ovrd_room_prepare_chaperone(const std::string &path,
 
 #if defined(__linux__) || defined(_WIN32)
 	// A driver-owned file lives in a folder of its own (SteamVR's config folder/<driver>): create it once.
+#ifdef _WIN32
+	const size_t slash = path.find_last_of("/\\");
+#else
 	const size_t slash = path.rfind('/');
+#endif
 	if (slash != std::string::npos && slash > 0) {
 		const std::string dir = path.substr(0, slash);
 		struct stat st;
@@ -1343,7 +1354,15 @@ ovrd_room_save_playspace(const std::string &path, const std::string &universe_js
 	}
 	const std::string bytes(printed);
 	cJSON_free(printed);
+#ifdef _WIN32
+	// u_file's paths have backslashes. Cut at '/' only, the whole path was taken for the folder and made one (until
+	// 2026-12-24), and the file could never be written: that folder goes. Only an empty one can be removed so.
+	const size_t slash = path.find_last_of("/\\");
+	const std::string dir = slash == std::string::npos ? std::string() : path.substr(0, slash);
+	(void)_rmdir(path.c_str());
+#else
 	const std::string dir = path.substr(0, path.rfind('/'));
+#endif
 	if (!dir.empty()) {
 		mkdir(dir.c_str(), 0755);
 	}

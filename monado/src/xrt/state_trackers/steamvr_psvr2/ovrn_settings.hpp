@@ -14,6 +14,8 @@
 #include <string>
 
 #ifdef _WIN32
+#include "os/os_path_windows.hpp"
+
 /*
  * POSIX's, for everything in this driver. An empty value takes the variable away on Windows, where it can't be empty;
  * this driver's readers treat the two alike.
@@ -86,6 +88,9 @@ apply_kept_settings(const std::string &path, std::string *out_skipped)
 		while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) {
 			s.pop_back();
 		}
+#ifdef _WIN32
+		s = xrt::auxiliary::os::path_from_utf8(s); // PSVR2_DRIVER_LOG_DIR and other folders
+#endif
 		const size_t eq = s.find('=');
 		if (s.empty() || s[0] == '#' || eq == std::string::npos || eq == 0) {
 			continue;
@@ -129,6 +134,9 @@ driverkit_setting(const char *key)
 		}
 	}
 	fclose(f);
+#ifdef _WIN32
+	value = xrt::auxiliary::os::path_from_utf8(value);
+#endif
 	return value;
 }
 
