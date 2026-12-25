@@ -3549,6 +3549,7 @@ fn register_driver(plugin: &Path) -> Result<String, String> {
     })
 }
 
+#[cfg(unix)]
 /// Unregister: our plugin out of SteamVR's list, the PS VR2 driver it replaced (Sony's) back.
 fn unregister_driver() -> Result<String, String> {
     let (v, list) = external_drivers()?;

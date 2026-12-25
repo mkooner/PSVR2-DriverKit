@@ -5,7 +5,7 @@
 //! needs an administrator.
 
 use super::{files, launcher::Task, local_app_data, quiet, replace_file, same_path, shell, steamvr, SERVICE};
-use crate::{config_dir, driver_env, openvrpaths_file, version_key, CheckResult, Config};
+use crate::{config_dir, driver_env, external_drivers, openvrpaths_file, version_key, CheckResult, Config};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -175,8 +175,8 @@ fn may_install(dir: &Path) -> Result<(), String> {
     if dir.join(MANIFEST).is_file() {
         return Package::read(dir).map(|_| ());
     }
-    // An uninstalled one leaves its logs there: ours still.
-    if !dir.join(r"kit\logs").is_dir() && fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
+    // An uninstalled one leaves its logs there, and itself in a work folder as long as it runs: ours still.
+    if !dir.join(r"kit\logs").is_dir() && !files::only_work(dir) && fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some()) {
         return Err(format!("{} has other files in it: pick an empty or new folder.", dir.display()));
     }
     Ok(())
@@ -425,7 +425,12 @@ pub fn uninstall(dir: &Path, told: &[PathBuf], task: &Task) -> Result<String, St
     if let Some(steps) = steamvr::by_hand(&new) {
         return Err(format!("Nothing was removed yet. {steps} Then press Uninstall again."));
     }
-    if fs::read_to_string(openvrpaths_file()).is_ok_and(|t| t.contains("steamvr-monado-psvr2")) {
+    // As Unregister finds it, however the list spells it. By its text, if it can't be read as a list.
+    let registered = match external_drivers() {
+        Ok((_, list)) => list.iter().any(|p| steamvr::is_a_copy_of_ours(p)),
+        Err(_) => fs::read_to_string(openvrpaths_file()).is_ok_and(|t| t.to_lowercase().contains("steamvr-monado-psvr2")),
+    };
+    if registered {
         return Err("Our driver is still registered with SteamVR: press Unregister first (below).".into());
     }
     task.say(&format!("Removing PSVR2-DriverKit {} from {}", p.title(), dir.display()));
@@ -1397,6 +1402,129 @@ pub mod tests {
         assert!(!models_folder().join("backbone.onnx").exists());
     }
 
+    /// Uninstall knows our driver on SteamVR's list as Unregister does, in whatever spelling, and takes nothing away before it's off.
+    #[test]
+    fn no_uninstall_while_our_driver_is_registered() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("registered");
+        let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
+        make(&one, "0.5", &ONE);
+        install(&one, &to, &task).unwrap();
+        let by_name = h.1.join("my copy");
+        fs::create_dir_all(&by_name).unwrap();
+        fs::write(by_name.join("driver.vrdrivermanifest"), r#"{"name": "monado_psvr2"}"#).unwrap();
+        let by_name = by_name.display().to_string();
+        for ours in [r"C:\DK\STEAMVR-MONADO-PSVR2", r"C:\dk\SteamVR-Monado-PSVR2\", "C:/dk/steamvr-monado-psvr2/", by_name.as_str()] {
+            steamvr::tests::listed(&[r"C:\other\driver", ours]);
+            let said = uninstall(&to, &task);
+            assert!(said.as_ref().is_err_and(|e| e.contains("Unregister")), "{ours}: {said:?}");
+            assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty(), "{ours}: something is gone");
+        }
+        // Not a list: by its text.
+        fs::write(openvrpaths_file(), r#"{"external_drivers":["C:\\DK\\SteamVR-Monado-PSVR2""#).unwrap();
+        assert!(uninstall(&to, &task).unwrap_err().contains("Unregister"));
+        steamvr::tests::listed(&[r"C:\other\driver", r"D:\Steam\steamapps\common\PlayStation VR2 App\SteamVR_Plug-In"]);
+        uninstall(&to, &task).unwrap();
+        assert!(!to.join(MANIFEST).exists());
+    }
+
+    /// A package whose app is Windows' ping, with @p tail at its end.
+    fn with_a_program(d: &Path, version: &str, tail: &str) {
+        let ping = fs::read(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ping.exe")).unwrap();
+        make(d, version, &ONE);
+        fs::write(d.join(APP), [&ping[..], tail.as_bytes()].concat()).unwrap(); // still a program
+        let mut p = Package::read(d).unwrap();
+        p.files.iter_mut().filter(|f| f.path == APP).for_each(|f| f.sha256 = hash_of(&d.join(APP)).unwrap());
+        fs::write(d.join(MANIFEST), serde_json::to_string(&p).unwrap()).unwrap();
+    }
+
+    /// Uninstalled, then installed again while the app still runs from there: what is left of it is ours, and not in the way.
+    /// When it ends, only that goes.
+    #[test]
+    fn installed_again_while_the_app_runs() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("again");
+        let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
+        with_a_program(&one, "0.5", "1");
+        install(&one, &to, &task).unwrap();
+        let mut c = quiet(Command::new(to.join(APP)).args(["-n", "60", "127.0.0.1"])).stdout(Stdio::null()).spawn().unwrap();
+        let gone = uninstall(&to, &task);
+        let left = fs::read_dir(&to).unwrap().count();
+        // With a file of the user's it isn't only ours.
+        fs::write(to.join("photo.jpg"), "a photo").unwrap();
+        let theirs = install(&one, &to, &task);
+        fs::remove_file(to.join("photo.jpg")).unwrap();
+        let again = install(&one, &to, &task);
+        clean_after(&to, c.id());
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert!(gone.is_ok() && left == 1, "{gone:?}");
+        assert!(theirs.unwrap_err().contains("other files"));
+        again.unwrap();
+        let t0 = std::time::Instant::now();
+        while files::tests::users(&to).len() != files::tests::all(&to).len() {
+            assert!(t0.elapsed() < Duration::from_secs(30), "its work folder is still there");
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty());
+    }
+
+    /// package.ps1, on made-up folders: it names every part that isn't there, among them all that this app looks for beside
+    /// itself, and makes nothing.
+    #[test]
+    fn no_package_without_all_its_parts() {
+        let h = std::env::temp_dir().join(format!("dk whole package {}", std::process::id()));
+        let _ = fs::remove_dir_all(&h);
+        let (repo, driver, out, app) = (h.join("repo"), h.join("driver"), h.join("out"), h.join(APP));
+        for d in [repo.join("windows"), driver.clone(), h.join("vcpkg"), h.join("ort")] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let script = repo.join("windows").join("package.ps1");
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\windows\package.ps1"), &script).unwrap();
+        // Whether it was content, what it named as missing with where that comes from, and all it said.
+        let run = |check: bool| {
+            let mut cmd = Command::new("powershell.exe");
+            cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).args(["-Version", "0.6", "-Commit", "0123456"]);
+            for (name, dir) in [("-InstallDir", &driver), ("-VcpkgInstalled", &h.join("vcpkg")), ("-OrtDir", &h.join("ort")), ("-OutDir", &out), ("-App", &app)] {
+                cmd.arg(name).arg(dir);
+            }
+            if check {
+                cmd.arg("-Check");
+            }
+            let o = quiet(&mut cmd).stdin(Stdio::null()).output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            let named = said.lines().filter_map(|l| l.trim().strip_prefix("missing: ")?.strip_suffix(")")?.split_once(" (from "));
+            let named: Vec<(String, PathBuf)> = named.map(|(part, from)| (part.to_string(), PathBuf::from(from))).collect();
+            (o.status.success(), named, said)
+        };
+        let (ok, all, said) = run(true);
+        assert!(!ok, "{said}");
+        let eyes = crate::eye_calibration::program("").display().to_string();
+        let asked_for = |part: &str| assert!(all.iter().any(|(p, _)| p == part), "{part}: {said}");
+        OPENXR_PARTS.iter().chain(&STEAMVR_PARTS).for_each(|p| asked_for(p));
+        [eyes.as_str(), APP].iter().for_each(|p| asked_for(p));
+        assert_eq!(all.iter().filter(|(p, _)| p.starts_with(r"models\") && p.ends_with(".onnx")).count(), 11, "{said}");
+        let text = fs::read_to_string(&script).unwrap();
+        assert!(super::super::checks::LIBRARIES.iter().all(|l| text.contains(&format!("'{l}'"))));
+
+        let put = |file: &Path| {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "").unwrap();
+        };
+        all.iter().for_each(|(_, from)| put(from));
+        let (ok, left, said) = run(true);
+        assert!(ok && left.is_empty(), "{said}");
+        for gone in [STEAMVR_PARTS[1], r"kit\launch-steamvr.ps1", r"kit\tools\send-console.ps1", r"models\umetrack\backbone.onnx", APP] {
+            let from = &all.iter().find(|(p, _)| p == gone).unwrap_or_else(|| panic!("{gone} isn't asked for")).1;
+            fs::remove_file(from).unwrap();
+            let (ok, left, said) = run(false);
+            assert!(!ok && left.len() == 1 && left[0].0 == gone, "{gone}: {said}");
+            assert!(!out.exists(), "{gone}: a package was begun");
+            put(from);
+        }
+        let _ = fs::remove_dir_all(&h);
+    }
+
     /// A running program is replaced, and removed: it goes once it has ended, also from another drive than TEMP's.
     #[test]
     fn a_running_program_is_replaced() {
@@ -1406,13 +1534,8 @@ pub mod tests {
         let near = std::env::current_exe().unwrap().with_file_name(format!("dk running-{}", std::process::id()));
         for to in [h.1.join("to"), near.join("to")] {
             let (one, two, task) = (h.1.join("one"), h.1.join("two"), Task::default());
-            let ping = fs::read(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ping.exe")).unwrap();
             for (d, v, tail) in [(&one, "0.5", "1"), (&two, "0.6", "2")] {
-                make(d, v, &ONE);
-                fs::write(d.join(APP), [&ping[..], tail.as_bytes()].concat()).unwrap(); // still a program
-                let mut p = Package::read(d).unwrap();
-                p.files.iter_mut().filter(|f| f.path == APP).for_each(|f| f.sha256 = hash_of(&d.join(APP)).unwrap());
-                fs::write(d.join(MANIFEST), serde_json::to_string(&p).unwrap()).unwrap();
+                with_a_program(d, v, tail);
             }
             install(&one, &to, &task).unwrap();
             let run = || quiet(Command::new(to.join(APP)).args(["-n", "60", "127.0.0.1"])).stdout(Stdio::null()).spawn().unwrap();
@@ -1529,6 +1652,12 @@ pub mod tests {
         println!("{} in {:.1} s", update(&r, &to, &task).unwrap(), t0.elapsed().as_secs_f32());
         let p = Package::read(&to).unwrap();
         assert!(p.problems(&to, &|_, _| {}).is_empty() && p.version == r.version);
+        // All that this app looks for beside itself, and Microsoft's libraries beside the programs and the plugin.
+        assert_eq!((missing(&to, &OPENXR_PARTS), missing(&to, &STEAMVR_PARTS)), (None, None));
+        assert!(crate::eye_calibration::program(&to.display().to_string()).is_file());
+        for dir in ["bin", r"steamvr-monado-psvr2\bin\win64"] {
+            assert!(super::super::checks::LIBRARIES.iter().all(|l| to.join(dir).join(l).is_file()), "{dir}");
+        }
         assert!(matches!(check_build(&to), CheckResult::UpToDate(_)));
         println!("{} files; models: {:?}", p.files.len(), fs::read_dir(models_folder()).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>());
         assert!(mercury_missing());

@@ -13,6 +13,9 @@ pub const NO_STOP_SCRIPT: &str = r"kit\tools\stop-steamvr.ps1, which stops Steam
 pub const NO_EYE_CALIBRATION: &str = r"The calibration program, bin\psvr2-eye-calibration.exe, isn't in DriverKit's folder: unpack the whole package together.";
 pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that runs the AI model isn't ported.";
 
+/// On Undo of the PS VR2 features: undo_psvr2_settings puts the whole file back.
+pub const UNDO: &str = "Puts SteamVR's whole settings file back as it was before the features were turned on here. Whatever changed in SteamVR's settings since then is lost.";
+
 /// Beside Start Monado OpenXR, before anybody presses it.
 pub const NO_PICTURE_YET: &str = "On Windows it can't show a picture in the PS VR2 yet: the headset stays dark.";
 
