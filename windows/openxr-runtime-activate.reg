@@ -1,3 +1,5 @@
+Windows Registry Editor Version 5.00
+
 ; ============================================================================
 ;  openxr-runtime-activate.reg — make Monado the active OpenXR runtime (HKLM)
 ; ============================================================================
@@ -5,6 +7,10 @@
 ;  READ setup-openxr.md FIRST. This is the registry route of the two; the
 ;  XR_RUNTIME_JSON environment-variable route needs no registry at all and is
 ;  recommended for testing.
+;
+;  The "Windows Registry Editor" line above has to stay the very first line:
+;  with comments in front of it, Windows refuses the file as "not a registry
+;  file".
 ;
 ;  WHAT IT DOES:
 ;    Sets HKLM\SOFTWARE\Khronos\OpenXR\1\ActiveRuntime (REG_SZ) to the full
@@ -14,35 +20,39 @@
 ;    It OVERWRITES whatever runtime was active before (SteamVR, etc.).
 ;
 ;  BEFORE MERGING:
-;    1. Edit the path below to where YOUR install tree put the manifest
-;       (e.g. C:\psvr2-driverkit\install-win\bin\openxr_monado.json).
+;    1. Note the value that is there now; you need it to undo this. Reading it
+;       changes nothing:
+;         reg query "HKLM\SOFTWARE\Khronos\OpenXR\1" /v ActiveRuntime
+;    2. Edit the path below to where YOUR install tree put the manifest
+;       (e.g. C:\psvr2-driverkit\install-win\openxr_monado.json).
 ;       In .reg string values, backslashes must be doubled ("C:\\...").
-;    2. Remember an elevated prompt is required to merge under HKLM.
+;    3. Remember an elevated prompt is required to merge under HKLM.
 ;
 ;  HOW TO MERGE:  right-click -> Merge (UAC prompt), or from an ELEVATED
 ;                 command prompt:  reg import openxr-runtime-activate.reg
 ;
-;  HOW TO REVERT (this is fully reversible — nothing else is touched):
-;                 reg delete "HKLM\SOFTWARE\Khronos\OpenXR\1" /v ActiveRuntime /f
-;                 (plus the WOW6432Node key below, IF you also wrote it)
-;    or merge this file edited to remove the value... simplest is the
-;    reg delete above. Deleting the value returns "no active runtime".
+;  HOW TO REVERT: put back exactly the value you noted, from an ELEVATED
+;    command prompt. With SteamVR's as the example (all on one line):
+;      reg add "HKLM\SOFTWARE\Khronos\OpenXR\1" /v ActiveRuntime /t REG_SZ /d "C:\Program Files (x86)\Steam\steamapps\common\SteamVR\steamxr_win64.json" /f
+;    ONLY if there was no value before, delete it instead:
+;      reg delete "HKLM\SOFTWARE\Khronos\OpenXR\1" /v ActiveRuntime /f
+;    Deleting does not bring the earlier runtime back: it leaves the PC with
+;    no active OpenXR runtime.
 ;
 ;  32-BIT CLIENTS: on 64-bit Windows a 32-bit process reads the redirected
 ;    view HKLM\WOW6432Node\SOFTWARE\Khronos\OpenXR\1 (spec note, same page).
 ;    If a 32-bit test client must see Monado, uncomment the second key below
-;    (and revert it the same way). EXPERIMENT: check which view your clients
-;    actually read.
+;    after noting its own present value: it is a separate one (SteamVR's ends
+;    in steamxr_win32.json there), so put that one back. EXPERIMENT: check
+;    which view your clients actually read.
 ;
-;  Marked DRAFT-adjacent: harmless to import, but untested on a real machine
-;  (no Windows host in this workspace). See windows/README.md.
+;  NOT TRIED: this file has not been imported, and the two undo commands have
+;  not been run. See windows/README.md.
 ; ============================================================================
 
-Windows Registry Editor Version 5.00
-
 [HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\OpenXR\1]
-"ActiveRuntime"="C:\\REPLACE\\ME\\install-win\\bin\\openxr_monado.json"
+"ActiveRuntime"="C:\\REPLACE\\ME\\install-win\\openxr_monado.json"
 
 ; --- optional: same value in the 32-bit redirected view (uncomment if needed)
 ;[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Khronos\OpenXR\1]
-;"ActiveRuntime"="C:\\REPLACE\\ME\\install-win\\bin\\openxr_monado.json"
+;"ActiveRuntime"="C:\\REPLACE\\ME\\install-win\\openxr_monado.json"

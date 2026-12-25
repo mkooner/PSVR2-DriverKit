@@ -30,6 +30,8 @@ driver binding, build orchestration, runtime activation, and deployment layout
 | `tests/headset-display.tests.ps1` | Tests of that script on a stand-in registry key; needs no headset, touches no real entry | After changing the script |
 | `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
 | `steamvr-plugin.md` | The SteamVR plugin: what is off on Windows and why, its settings, files and tests | Building or testing the plugin (Phase 10) |
+| `package.ps1` | Makes the package for users from an install folder of `build-driver.ps1`: driver, DriverKit app, models, scripts, licences, `package.json` with SHA-256 hashes, zip. Uploads nothing | A build is to be given to someone |
+| `driverkit-app.md` | The DriverKit app on Windows: its functions and settings, what it expects from the scripts, the Driver tab and package, open decisions | Working on the app, its scripts or packaging |
 
 ## Framing: "run on Windows later"
 

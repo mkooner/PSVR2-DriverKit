@@ -6,14 +6,24 @@
 //! On Wayland a window can't be hidden and shown again, so closing it ends the window and the app goes on; showing makes
 //! a new one. Without a tray, starting DriverKit again shows the window of the one that runs, so it can't be lost.
 
+#[cfg(unix)]
 use ksni::blocking::TrayMethods;
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(unix)]
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
+
+#[cfg(windows)]
+pub use crate::win::tray::{show_running, socket_path, start, Background};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Msg {
@@ -48,6 +58,7 @@ pub fn summary(steamvr: bool, service: bool, compiling: bool) -> &'static str {
     }
 }
 
+#[cfg(unix)]
 struct Tray {
     tx: Sender<Msg>,
     wake: Wake,
@@ -56,6 +67,7 @@ struct Tray {
     icons: Vec<ksni::Icon>,
 }
 
+#[cfg(unix)]
 impl Tray {
     fn send(&self, m: Msg) {
         let _ = self.tx.send(m);
@@ -63,6 +75,7 @@ impl Tray {
     }
 }
 
+#[cfg(unix)]
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
         "psvr2-driverkit".into()
@@ -116,6 +129,7 @@ impl Wake {
     }
 }
 
+#[cfg(unix)]
 pub struct Background {
     pub rx: Receiver<Msg>,
     pub wake: Wake,
@@ -125,6 +139,7 @@ pub struct Background {
     socket: Option<PathBuf>,
 }
 
+#[cfg(unix)]
 impl Background {
     /// Whether something shows our tray icon.
     pub fn tray_shown(&self) -> bool {
@@ -142,6 +157,7 @@ impl Background {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Background {
     fn drop(&mut self) {
         if let Some(p) = &self.socket {
@@ -150,6 +166,7 @@ impl Drop for Background {
     }
 }
 
+#[cfg(unix)]
 pub fn socket_path() -> PathBuf {
     let dir = std::env::var("XDG_RUNTIME_DIR").ok().filter(|d| !d.is_empty());
     match dir {
@@ -159,6 +176,7 @@ pub fn socket_path() -> PathBuf {
 }
 
 /// Asks a DriverKit that runs already to show its window. True: it will.
+#[cfg(unix)]
 pub fn show_running(socket: &Path) -> bool {
     let Ok(mut s) = UnixStream::connect(socket) else {
         return false;
@@ -169,6 +187,7 @@ pub fn show_running(socket: &Path) -> bool {
 }
 
 /// Nobody answered there: ours now (a file left by one that was killed is replaced).
+#[cfg(unix)]
 fn listen(socket: &Path, tx: Sender<Msg>, wake: Wake) -> bool {
     if UnixStream::connect(socket).is_err() {
         let _ = std::fs::remove_file(socket);
@@ -192,6 +211,7 @@ fn listen(socket: &Path, tx: Sender<Msg>, wake: Wake) -> bool {
 }
 
 /// The app's icon, drawn simpler for small sizes, at the ones trays ask for (ARGB, the highest byte first).
+#[cfg(unix)]
 fn icons() -> Vec<ksni::Icon> {
     let files: [&[u8]; 4] =
         [include_bytes!("../assets/icon/22.png"), include_bytes!("../assets/icon/32.png"), include_bytes!("../assets/icon/tray-48.png"), include_bytes!("../assets/icon/tray-64.png")];
@@ -204,6 +224,7 @@ fn icons() -> Vec<ksni::Icon> {
 }
 
 /// The tray icon and the door for another DriverKit. Works without either (no session bus, no runtime folder).
+#[cfg(unix)]
 pub fn start() -> Background {
     let (tx, rx) = channel();
     let wake = Wake::default();
@@ -238,6 +259,7 @@ mod tests {
         assert_eq!(on_close(true, false, true), OnClose::Background);
     }
 
+    #[cfg(unix)]
     #[test]
     fn one_at_a_time() {
         let p = std::env::temp_dir().join(format!("psvr2-dk-test-{}.sock", std::process::id()));
@@ -259,6 +281,7 @@ mod tests {
         let _ = std::fs::remove_file(&p);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_icon() {
         let i = icons();

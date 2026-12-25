@@ -14,8 +14,20 @@ criterion of the plan.
 | D3 second part, long run | 32 min, at most 47 | yes, wearing the headset |
 | **Together** | **about 55 min** | |
 
-These are estimates: none of it has run with the real devices yet. The order differs from the numbers so that you
-switch the controllers on only once, and the 30 minutes come last.
+The times are estimates. The order differs from the numbers so that you switch the controllers on only once, and the 30
+minutes come last.
+
+**What has run with the real devices** (2026-12-24, one Windows 11 PC):
+
+| Step | Result |
+|---|---|
+| `check` | ran |
+| `controllers` | Both controllers: calibration read, 224 messages each and none failed, buzz felt. About 98 to 100 reports a second after the driver's setting, not the 133 it asks for |
+| `d1` | With the headset lying there, not worn: all 7 interfaces, 41 s without a reset, about 1020 status reports and 2039 motion samples a second. The lines about head positions say `FAIL`: none came in that run |
+| `d3a`, `d4`, `d2`, `d3b` | Not yet with somebody wearing the headset; only rehearsed with stand-ins |
+
+**Shorter:** `-TimeScale 0.5` halves the waiting times of `d1`, `d3a`, `d4` and `d2`; `-LongMinutes 1` makes `d3b` a run of one minute.
+A shortened `d3b` can't show the 30 minutes: its result is `SHORT`.
 
 ## Before you start
 
@@ -55,8 +67,9 @@ long a write takes, and does the report rate setting survive switching the contr
 
 ## 2. The headset: `-Stage headset`
 
-Plug the headset in and switch it on. The headset's screens stay dark in all of this: showing a picture in it is a later
-step (D7). A window may open on the monitor in D2.
+Plug the headset in and switch it on. The headset's screens stay dark in all of this: the script runs `monado-service`
+without a picture. A picture in the headset comes through the SteamVR plugin for now (`steamvr-plugin.md`).
+A window may open on the monitor in D2.
 
 | Step | What you do |
 |---|---|
@@ -100,6 +113,8 @@ What it can't show:
   looks at the data. Motion samples come whether the headset is worn or not: missing for over 2 seconds, or any reset, is a
   `FAIL`. Head poses and pictures also pause for harmless reasons: such pauses are listed with their times and left out of
   the 30 minutes. Pictures are counted in blocks of about 10 seconds, so their pauses are estimates.
+- **The controllers' report rate:** it differs between connections. In SteamVR both 133 and about 100 a second were seen, with no
+  reports missing in the short check. Why isn't proven.
 
 ## What is written to the devices
 
@@ -129,7 +144,7 @@ The driver knows two more reports, 0x08 (the headset's motor) and 0x0D (eye cali
 | What | Why | Does it last? |
 |---|---|---|
 | Reading report 0x05 (calibration) | also switches the controller to full reports | no, until it disconnects (to be confirmed) |
-| Feature report 0x08: report rate for PC | about 133 reports a second instead of its own rate | **not known: the short check finds out.** If it lasts, the next device it is used with may see the lower rate until it sets its own |
+| Feature report 0x08: report rate for PC | about 133 reports a second instead of its own rate | **yes, over switching off and on** (seen in the short check on 2026-12-24: 287 and 384 a second before it, about 100 after). The next device it is used with may see the lower rate until it sets its own |
 | Output report 0x31, up to 30 a second | time, LED blinking, vibration | no |
 
 At the end the driver sends the controllers nothing: their LEDs may go on blinking until they switch off, and a buzz that

@@ -1,8 +1,9 @@
 # WinUSB binding for the PSVR2 headset (`054c:0cde`) — Windows
 
-**Status: procedure document. Nothing here has been run — no Windows machine exists in
-this workspace. Items that require the actual headset are marked EXPERIMENT** (plan
-open question 1; the plan's own labeling discipline).
+**Status, 2026-12-24: Route A works.** On one Windows 11 PC with Sony's PlayStation VR2 App
+installed, its signed WinUSB driver was in place, and our driver opened all 7 interfaces and
+received data for 41 s without a reset. **Route B (Zadig, our own INF) has never been tried.**
+What is still unknown is marked EXPERIMENT.
 
 ## Why binding is needed at all
 
@@ -17,7 +18,7 @@ The headset is not HID, so **something must put WinUSB (or an equivalent) on the
 interfaces before `monado-service.exe` can open it**.
 
 The driver claims exactly 7 interfaces and sets alt-setting 1 on the status one
-(`interface_list`, `monado/src/xrt/drivers/psvr2/psvr2.c:2124-2132`):
+(`interface_list`, `monado/src/xrt/drivers/psvr2/psvr2.c:2139-2147`):
 
 | Interface no. | Name | Endpoint | Source |
 |---|---|---|---|
@@ -30,10 +31,10 @@ The driver claims exactly 7 interfaces and sets alt-setting 1 on the status one
 | 10 | VD | EP11 | `psvr2_protocol.h:37-38` |
 
 (Interface numbers are the device's own `bInterfaceNumber` values — the driver claims
-them by number on real hardware on Linux today. The remaining interfaces of the
-composite device — 0, 1, 2, 4 by the numbering pattern — are not claimed by the driver;
-presumably Sony's video/audio functions. **EXPERIMENT:** confirm the full interface
-layout in Device Manager on the Windows machine.)
+them by number on real hardware on Linux and Windows. The others, as seen on Windows on
+2026-12-24: 1 is the audio, with Microsoft's `usbaudio` driver; 0, 4, 11 (`MI_0B`) and 12
+(`MI_0C`) are more WinUSB interfaces of Sony's package that our driver doesn't use; there is
+no `MI_02`.)
 
 ## Elevation model (applies to both routes)
 
@@ -67,14 +68,15 @@ plugin DLL (not a kernel driver) that libusb's WinUSB backend talks to
    hub; community reports flag bandwidth/selective-suspend issues on bad ports
    ([Troubleshooting wiki](https://github.com/BnuuySolutions/PSVR2Toolkit/wiki/Troubleshooting),
    [r/PSVR2onPC](https://reddit.com/r/PSVR2onPC/comments/1ql7oli/psvr2_only_connects_as_usb_20)).
-3. **EXPERIMENT — verify the binding** (checklist below) before concluding Route A worked.
+3. Check the binding (list below).
 4. Do **not** uninstall the Sony app/driver afterwards: our driver only needs the WinUSB
    binding, but removing the package removes the binding. (Whether the binding survives
    an app uninstall is itself EXPERIMENT.)
 
 **Why recommended:** Sony's package is signed and in-market; no INF authoring, no
 signing ceremony, no test-signing mode. It is also the only route with community
-evidence of working raw-libusb access to this headset on Windows (PSVR2Toolkit).
+evidence of working raw-libusb access to this headset on Windows (PSVR2Toolkit), and the
+one our driver runs with.
 
 ## Route B: Zadig or the draft INF (when Route A is unavailable)
 
@@ -93,7 +95,8 @@ Zadig is libusb's recommended automated driver installer
    ([libusb wiki: Development Considerations](https://github.com/libusb/libusb/wiki/Windows#development-considerations)).
    Bind WinUSB to each of the 7 the driver claims (interface numbers 3, 5, 6, 7, 8, 9,
    10 — match them by the hardware ID `MI_xx` suffix, hex: `MI_03`, `MI_05`, `MI_06`,
-   `MI_07`, `MI_08`, `MI_09`, `MI_0A`), and **leave interfaces 0, 1, 2, 4 alone** (Sony's).
+   `MI_07`, `MI_08`, `MI_09`, `MI_0A`), and **leave the others alone** (`MI_00`, `MI_01`,
+   `MI_04`, `MI_0B`, `MI_0C`).
 3. Install WinUSB for each selected interface. Zadig writes the `DeviceInterfaceGUIDs`
    registry value itself — required for libusb to enumerate composite devices properly
    ([libusb wiki: Known Restrictions](https://github.com/libusb/libusb/wiki/Windows#known-restrictions)).
@@ -108,8 +111,8 @@ template ([Microsoft: WinUSB installation → Writing a custom INF](https://lear
 with the 7 interface IDs from the driver's own table. Open points, all EXPERIMENT:
 
 - **Composite behavior is the plan's open question 1.** Whether binding these 7 vendor
-  interfaces to WinUSB coexists cleanly with Sony's binding of interfaces 0/1/2/4 is
-  unverified on hardware.
+  interfaces to WinUSB with our own INF coexists cleanly with Windows' and Sony's drivers on
+  the others is unverified. (Sony's package binds all of them but the audio to WinUSB.)
 - **Signing:** a driver package normally needs a signed catalog to install on Windows
   ([Microsoft: WinUSB installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation)
   — "This file is required to install WinUSB on Windows"). Options for the experiment:
@@ -123,7 +126,7 @@ with the 7 interface IDs from the driver's own table. Open points, all EXPERIMEN
   you prefer.
 - The interface IDs assume the driver's `bInterfaceNumber` values map 1:1 onto the
   device's `MI_xx` hardware-ID suffixes (they do by USB spec for a single-configuration
-  device) — **EXPERIMENT: confirm against Device Manager's Hardware Ids tab.**
+  device). Seen on Windows: all seven are there under these IDs.
 
 Install path for B2: Device Manager → update driver on each interface node → browse to
 the folder → (or `pnputil /add-driver psvr2-winusb.inf /install`, elevated).
@@ -136,15 +139,17 @@ the folder → (or `pnputil /add-driver psvr2-winusb.inf /install`, elevated).
 2. Each bound node's **Hardware Ids** contain the expected
    `USB\VID_054C&PID_0CDE&MI_xx` (xx = 03, 05, 06, 07, 08, 09, 0A).
 3. **No error states** (no yellow bang, no Code 10/39/52 in Properties → General).
-4. Interfaces 0, 1, 2, 4 (if present) still carry **Sony's** driver — we did not touch
-   them.
+4. The other interfaces keep their drivers. With Sony's package: `MI_00`, `MI_04`, `MI_0B` and
+   `MI_0C` also WinUSB from Sony, `MI_01` (audio) `usbaudio` from Microsoft.
 5. Unplug/replug into the same port: binding survives (device-interface GUIDs are
    per-port/per-device — Microsoft's manual-GUID procedure notes a port change can
    require redoing the GUID step
    ([Microsoft: WinUSB installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation#installing-winusb-by-specifying-the-system-provided-device-class))).
-6. **EXPERIMENT (Phase 4):** `monado-service.exe` opens the device — prober log shows
-   the headset, driver claims all 7 interfaces, alt-setting 1 on interface 7, vendor
-   control round-trip succeeds, EP3 SLAM records arrive.
+6. `monado-service.exe` opens the device: `hardware-session.ps1 -Stage d1` checks it
+   (`hardware-session.md`). On 2026-12-24, with the headset not worn: found by the prober, all 7
+   interfaces claimed, no alternate setting refused, firmware version and calibration read,
+   status reports and motion samples arrived. Not shown by it: head positions (none came),
+   and that the headset acts on what is written.
 
 ## WinUSB restrictions to keep in mind (they shape the driver's behavior)
 
@@ -152,11 +157,11 @@ From the libusb wiki's Known Restrictions
 ([libusb wiki: Windows](https://github.com/libusb/libusb/wiki/Windows#known-restrictions)):
 
 - **No bus reset.** WinUSB cannot issue a device reset. The driver's USB-restart path
-  calls `libusb_reset_device` (`psvr2.c:2702`); under WinUSB that call will fail — the
+  calls `libusb_reset_device` (`psvr2.c:2717`); under WinUSB that call will fail — the
   code already treats a failed reset as a warning and continues re-arming the
-  interfaces, so this is a degraded-recovery path, not a crash. **EXPERIMENT:** observe
-  what a real stream stall does under WinUSB (Phase 5 criterion: no watchdog resets in
-  30 min).
+  interfaces, so this is a degraded-recovery path, not a crash. **EXPERIMENT:** what a real
+  stream stall does under WinUSB hasn't been seen yet; nor has a run of 30 minutes without a
+  reset been shown.
 - **No configuration other than the first.** WinUSB/libusbK cannot select a
   non-first device configuration ([libusb wiki](https://github.com/libusb/libusb/wiki/Windows#known-restrictions);
   [Microsoft: configuring USB devices — limitations](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/configuring-usb-devices#limitations-for-selecting-a-configuration)).
@@ -169,7 +174,7 @@ From the libusb wiki's Known Restrictions
   Concretely: the Sony PSVR2 App's SteamVR plugin and `monado-service.exe` **cannot run
   at the same time** — and on Linux the udev/claim rules play the same role. If both
   try, the second gets BUSY (the driver logs libusb's reason:
-  `psvr2.c:2180-2186` comment).
+  `psvr2.c:2194-2196` comment).
 - Isochronous transfers need Windows 8.1+ — irrelevant here: the headset's streams are
   bulk + interrupt only (`psvr2_protocol.h:19-38`).
 
@@ -181,4 +186,4 @@ From the libusb wiki's Known Restrictions
 - [PSVR2Toolkit Installation wiki](https://github.com/BnuuySolutions/PSVR2Toolkit/wiki/Installation) — Sony's installed WinUSB package is what community libusb code rides on; official driver is a userspace SteamVR plugin DLL.
 - [r/psvr2: USB 3.0 help thread](https://reddit.com/r/psvr2/comments/1emxhmh/usb_30_help_psvr2_not_connecting) — Sony's Windows support installs a signed WinUSB driver package (community observation).
 - [r/PSVR: firmware-update thread](https://reddit.com/r/PSVR/comments/1eln1rd/stuck_on_firmware_update_solution_here) — official app/adapter flow.
-- Repo: `psvr2_protocol.h:19-38` (interface/endpoint table), `psvr2.c:2124-2132` (claimed interfaces), `psvr2.c:2702` (`libusb_reset_device`), `p_libusb.c:19-51` (prober), plan §C Class C + §I Phase 4/5, supplement §6.5 step 5.
+- Repo: `psvr2_protocol.h:19-38` (interface/endpoint table), `psvr2.c:2139-2147` (claimed interfaces), `psvr2.c:2717` (`libusb_reset_device`), `p_libusb.c:19-51` (prober), plan §C Class C + §I Phase 4/5, supplement §6.5 step 5.
