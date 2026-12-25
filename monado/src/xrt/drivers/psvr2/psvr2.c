@@ -77,6 +77,7 @@
 #include "psvr2_camera_recorder.h"
 #include "psvr2_interface.h"
 #include "psvr2_passthrough.h"
+#include "psvr2_room_record.h"
 #include "psvr2_start_watch.h"
 #include "xrt/xrt_config_drivers.h"
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
@@ -189,6 +190,10 @@ DEBUG_GET_ONCE_OPTION(psvr2_record_slam_raw, "PSVR2_RECORD_SLAM_RAW", NULL)
  * relocalisation offline. Off when unset: the stream stays off and its transfers are dropped as before.
  */
 DEBUG_GET_ONCE_OPTION(psvr2_record_reloc, "PSVR2_RECORD_RELOC", NULL)
+//! Take the slide of the headset's own tracking out of the head position, from its room pictures (psvr2_room_hold.h).
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_room_hold, "PSVR2_ROOM_HOLD", true)
+//! Record what that works from to this file, for a minute (psvr2_room_record.h). Off when unset.
+DEBUG_GET_ONCE_OPTION(psvr2_record_room, "PSVR2_RECORD_ROOM", NULL)
 //! Optical hand tracking from the bottom camera pair (Mercury), see psvr2_hand_tracking.h. Off when unset.
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_hand_tracking, "PSVR2_HAND_TRACKING", false)
 /*!
@@ -219,6 +224,9 @@ psvr2_tell_stop(struct psvr2_hmd *hmd)
 	PSVR2_INFO(hmd, "Headset told to stop: eye tracking %s, cameras %s", gaze ? "ok" : "failed",
 	           camera ? "ok" : "failed");
 }
+
+static void
+room_hold_stop(struct psvr2_hmd *hmd);
 
 static void
 psvr2_hmd_destroy(struct xrt_device *xdev)
@@ -261,6 +269,7 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 		libusb_interrupt_event_handler(hmd->ctx);
 	}
 	os_thread_helper_destroy(&hmd->usb_thread);
+	room_hold_stop(hmd);                // likewise: its pictures come from there
 	psvr2_free_et_data(hmd);            // likewise: its eye data callback uses it
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 	// Destroyed after the headset, being made after it; its threads ask this one where the head is.
@@ -591,6 +600,12 @@ process_imu_record(struct psvr2_hmd *hmd, size_t index, struct imu_usb_record *i
 		}
 	}
 
+	if (hmd->room_record != NULL) {
+		const float v[6] = {hmd->last_gyro.x,  hmd->last_gyro.y,  hmd->last_gyro.z,
+		                    hmd->last_accel.x, hmd->last_accel.y, hmd->last_accel.z};
+		const int64_t ts = sample.timestamp_ns;
+		psvr2_room_record_push(hmd->room_record, PSVR2_ROOM_RECORD_IMU, estimated_sample_time, &ts, sizeof(ts), v, sizeof(v));
+	}
 	if (hmd->record_file != NULL) {
 		fprintf(hmd->record_file, "I,%" PRId64 ",%" PRId64 ",%.7f,%.7f,%.7f,%.5f,%.5f,%.5f\n",
 		        (int64_t)estimated_sample_time, (int64_t)sample.timestamp_ns, hmd->last_gyro.x, hmd->last_gyro.y,
@@ -1167,6 +1182,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	 * SteamVR room calibration has to know (psvr2_get_slam_reset_count).
 	 */
 	bool restarted = false;
+	bool world_replaced = false;
 	{
 		enum psvr2_slam_carry_event event;
 		float jump_m;
@@ -1176,6 +1192,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 		hmd->last_slam_pose.position =
 		    psvr2_slam_carry_push(&hmd->slam_carry, vts_ns, &hmd->last_slam_pose.position, lying, &event, &jump_m);
 		restarted = event != PSVR2_SLAM_CARRY_NONE; // each steps SLAM's position somewhere else
+		world_replaced = event == PSVR2_SLAM_CARRY_NOT_CARRIED_DISABLED || event == PSVR2_SLAM_CARRY_NOT_CARRIED_SETTLING;
 		if (event != PSVR2_SLAM_CARRY_NONE) {
 			hmd->slam_reset_max_gyro = 0.0f;
 			static const char *what[] = {
@@ -1237,6 +1254,18 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	}
 
 	// Before anything uses the pose: the view, the controllers' cameras and the room all get the same position.
+	if (hmd->room_hold != NULL) {
+		if (hmd->room_hold_since == 0 || vts_ns - hmd->room_hold_last > (timepoint_ns)U_TIME_1S_IN_NS) {
+			hmd->room_hold_since = vts_ns; // the first pose, or the first one after a gap
+		}
+		hmd->room_hold_last = vts_ns;
+		if (world_replaced) {
+			psvr2_room_correction_forget(&hmd->room_correction);
+			hmd->room_hold_reset_due = true;
+		}
+		const struct xrt_vec3 added = psvr2_room_correction_step(&hmd->room_correction, vts_ns);
+		math_vec3_accum(&added, &hmd->pose.position);
+	}
 	if (hmd->use_pose_filter && !stuck) {
 		const bool held = psvr2_pose_filter_settle(&hmd->pose_filter, vts_ns, restarted, &hmd->pose);
 		if (held && !hmd->slam_held) {
@@ -1269,6 +1298,17 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	}
 	psvr2_pose_stats_update_locked(hmd, vts_ns, &filter_update);
 
+	if (hmd->room_record != NULL) {
+		const struct psvr2_room_record_pose p = {
+		    .vts_ns = vts_ns,
+		    .pose = {hmd->pose.position.x, hmd->pose.position.y, hmd->pose.position.z, hmd->pose.orientation.x,
+		             hmd->pose.orientation.y, hmd->pose.orientation.z, hmd->pose.orientation.w},
+		    .added = {hmd->room_correction.now.x, hmd->room_correction.now.y, hmd->room_correction.now.z},
+		    .worn = hmd->proximity_sensor != 0,
+		};
+		psvr2_room_record_push(hmd->room_record, PSVR2_ROOM_RECORD_SLAM, os_monotonic_get_ns(), buf,
+		                       sizeof(struct slam_usb_record), &p, sizeof(p));
+	}
 	if (hmd->record_file != NULL) {
 		fprintf(hmd->record_file, "S,%" PRId64 ",%" PRId64 ",%.6f,%.6f,%.6f,%.7f,%.7f,%.7f,%.7f\n",
 		        (int64_t)os_monotonic_get_ns(), (int64_t)vts_ns, hmd->pose.position.x, hmd->pose.position.y,
@@ -1332,6 +1372,216 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	}
 
 	m_relation_history_push_with_motion_estimation(hmd->slam_relation_history, &relation, pose_sample.timestamp_ns);
+}
+
+/*
+ *
+ * The room's pictures against the headset's slide (psvr2_room_hold.h).
+ *
+ */
+
+// A RelocPre packet (ovrn_reloc.cpp has the same): the picture, then the camera's number, matrix and pose.
+#define ROOM_PACKET_HEADER 0x2c
+#define ROOM_PACKET_IMAGE 0x36e68
+#define ROOM_PACKET_TAIL 0x9ae68
+#define ROOM_PACKET_TAIL_SIZE (72 * 4)
+#define ROOM_PICTURE_SIZE (PSVR2_ROOM_HOLD_SIDE * PSVR2_ROOM_HOLD_SIDE)
+
+//! One bottom camera's picture of the room, as it came.
+struct room_hold_picture
+{
+	int64_t host_ns;
+	uint32_t ts_us;
+	uint32_t tail[ROOM_PACKET_TAIL_SIZE / 4];
+	uint8_t pixels[ROOM_PICTURE_SIZE];
+};
+
+//! USB thread: keeps the newest picture for the comparing thread.
+static void
+room_hold_packet(struct psvr2_hmd *hmd, const uint8_t *packet, size_t size, int64_t host_ns)
+{
+	if (hmd->room_hold == NULL || size < ROOM_PACKET_HEADER + ROOM_PACKET_TAIL + ROOM_PACKET_TAIL_SIZE) {
+		return;
+	}
+	uint32_t camera;
+	memcpy(&camera, packet + ROOM_PACKET_HEADER + ROOM_PACKET_TAIL, sizeof(camera));
+	if (__le32_to_cpu(camera) > 1) {
+		return; // the top cameras: nothing gives their distances
+	}
+	os_thread_helper_lock(&hmd->room_hold_thread);
+	struct room_hold_picture *p = hmd->room_hold_new;
+	p->host_ns = host_ns;
+	memcpy(&p->ts_us, packet + ROOM_PACKET_HEADER, sizeof(p->ts_us));
+	memcpy(p->tail, packet + ROOM_PACKET_HEADER + ROOM_PACKET_TAIL, sizeof(p->tail));
+	memcpy(p->pixels, packet + ROOM_PACKET_HEADER + ROOM_PACKET_IMAGE, sizeof(p->pixels));
+	hmd->room_hold_have = true;
+	os_thread_helper_signal_locked(&hmd->room_hold_thread);
+	os_thread_helper_unlock(&hmd->room_hold_thread);
+	if (hmd->room_record != NULL) {
+		uint32_t head[ROOM_PACKET_TAIL_SIZE / 4 + 1];
+		memcpy(head, packet + ROOM_PACKET_HEADER + ROOM_PACKET_TAIL, ROOM_PACKET_TAIL_SIZE);
+		memcpy(&head[ROOM_PACKET_TAIL_SIZE / 4], packet + ROOM_PACKET_HEADER, 4);
+		psvr2_room_record_push(hmd->room_record, PSVR2_ROOM_RECORD_PICTURE, host_ns, head, sizeof(head),
+		                       packet + ROOM_PACKET_HEADER + ROOM_PACKET_IMAGE, ROOM_PICTURE_SIZE);
+	}
+}
+
+static float
+room_hold_float(uint32_t v)
+{
+	float f;
+	v = __le32_to_cpu(v);
+	memcpy(&f, &v, sizeof(f));
+	return f;
+}
+
+//! Compares @p p with the room as seen before and gives what it finds to the head position.
+static void
+room_hold_compare(struct psvr2_hmd *hmd, const struct room_hold_picture *p)
+{
+	os_mutex_lock(&hmd->data_lock);
+	/*
+	 * When it was taken: the packet's time is on the headset's clock, as the tracking records' is. If it isn't within what
+	 * a picture can be old, the measured 90 ms (ovrn_reloc.cpp, two sessions).
+	 */
+	const int32_t old_us = (int32_t)(hmd->last_slam_vts_us - __le32_to_cpu(p->ts_us));
+	const bool known = old_us > -50 * 1000 && old_us < 400 * 1000;
+	const timepoint_ns ts = hmd->last_slam_vts_ns - (known ? (timepoint_ns)old_us * U_TIME_1US_IN_NS : 90 * U_TIME_1MS_IN_NS);
+	const bool ready = hmd->room_hold_since != 0 && ts - hmd->room_hold_since > 3 * (timepoint_ns)U_TIME_1S_IN_NS;
+	const bool reset = hmd->room_hold_reset_due;
+	hmd->room_hold_reset_due = false;
+	os_mutex_unlock(&hmd->data_lock);
+	if (reset) {
+		psvr2_room_hold_reset(hmd->room_hold);
+	}
+	struct xrt_space_relation now = XRT_SPACE_RELATION_ZERO, before = XRT_SPACE_RELATION_ZERO;
+	const timepoint_ns apart = 33 * U_TIME_1MS_IN_NS;
+	if (!ready || m_relation_history_get(hmd->slam_relation_history, ts, &now) == M_RELATION_HISTORY_RESULT_INVALID ||
+	    m_relation_history_get(hmd->slam_relation_history, ts - apart, &before) == M_RELATION_HISTORY_RESULT_INVALID) {
+		return; // the headset's tracking has just begun: it settles first
+	}
+	struct psvr2_room_picture picture = {
+	    .pixels = p->pixels,
+	    .camera = (int)__le32_to_cpu(p->tail[0]),
+	    .fx = room_hold_float(p->tail[2]),
+	    .cx = room_hold_float(p->tail[4]),
+	    .fy = room_hold_float(p->tail[6]),
+	    .cy = room_hold_float(p->tail[7]),
+	    .ts = ts,
+	};
+	math_pose_transform(&now.pose, &hmd->T_imu_head, &picture.head);
+	const float dot = fminf(1.0f, fabsf(math_quat_dot(&now.pose.orientation, &before.pose.orientation)));
+	picture.turn_rad_s = 2.0f * acosf(dot) / (float)time_ns_to_s(apart);
+
+	struct psvr2_room_hold_info info;
+	psvr2_room_hold_look(hmd->room_hold, &picture, &info);
+
+	struct xrt_vec3 added = XRT_VEC3_ZERO;
+	os_mutex_lock(&hmd->data_lock);
+	if (info.result == PSVR2_ROOM_HOLD_MEASURED && !hmd->room_hold_reset_due) {
+		psvr2_room_correction_measured(&hmd->room_correction, ts, &info.off);
+	}
+	added = hmd->room_correction.now;
+	os_mutex_unlock(&hmd->data_lock);
+	const int64_t at = ts;
+	psvr2_room_record_push(hmd->room_record, PSVR2_ROOM_RECORD_LOOK, p->host_ns, &at, sizeof(at), &info, sizeof(info));
+
+	// For the log, every 30 s.
+	hmd->room_hold_looks++;
+	if (info.result == PSVR2_ROOM_HOLD_MEASURED) {
+		hmd->room_hold_measured++;
+		hmd->room_hold_agree += (uint32_t)info.agree;
+		if (!hmd->room_hold_said) {
+			hmd->room_hold_said = true;
+			PSVR2_INFO(hmd, "Room pictures: the head position is checked against them (%d of %d patches agree, picture %d ms old%s)",
+			           info.agree, info.found, known ? old_us / 1000 : 90, known ? "" : " assumed");
+		}
+	}
+	if (hmd->room_hold_report_ns == 0) {
+		hmd->room_hold_report_ns = p->host_ns;
+	} else if (p->host_ns - hmd->room_hold_report_ns > 30 * (int64_t)U_TIME_1S_IN_NS) {
+		PSVR2_INFO(hmd,
+		           "Room pictures (30 s): %u compared, %u gave the position (%u patches each), %d views; taken out of the "
+		           "headset's slide so far %.1f %.1f %.1f cm",
+		           hmd->room_hold_looks, hmd->room_hold_measured,
+		           hmd->room_hold_measured > 0 ? hmd->room_hold_agree / hmd->room_hold_measured : 0, info.views,
+		           added.x * 100.0f, added.y * 100.0f, added.z * 100.0f);
+		hmd->room_hold_report_ns = p->host_ns;
+		hmd->room_hold_looks = hmd->room_hold_measured = hmd->room_hold_agree = 0;
+	}
+}
+
+static void *
+room_hold_thread(void *ptr)
+{
+	struct psvr2_hmd *hmd = (struct psvr2_hmd *)ptr;
+	os_thread_name_self("PSVR2 room hold");
+	os_thread_helper_lock(&hmd->room_hold_thread);
+	while (os_thread_helper_is_running_locked(&hmd->room_hold_thread)) {
+		if (!hmd->room_hold_have) {
+			os_thread_helper_wait_locked(&hmd->room_hold_thread);
+			continue;
+		}
+		struct room_hold_picture *p = hmd->room_hold_new;
+		hmd->room_hold_new = hmd->room_hold_work;
+		hmd->room_hold_work = p;
+		hmd->room_hold_have = false;
+		os_thread_helper_unlock(&hmd->room_hold_thread);
+		room_hold_compare(hmd, p);
+		os_thread_helper_lock(&hmd->room_hold_thread);
+	}
+	os_thread_helper_unlock(&hmd->room_hold_thread);
+	return NULL;
+}
+
+/*!
+ * Before the USB streams. The bottom cameras' straightened pictures in the head: turned as measured from two sessions' packets
+ * (ovrn_reloc.cpp's mounts and link; the rest is learned from the head's turns), placed as the controllers' camera rig is.
+ */
+static void
+room_hold_start(struct psvr2_hmd *hmd)
+{
+	if (!debug_get_bool_option_psvr2_room_hold()) {
+		return;
+	}
+	static const float to_head[2][9] = {
+	    {0.998427f, -0.026838f, 0.049228f, -0.013419f, -0.966865f, -0.254934f, 0.054440f, 0.253874f, -0.965705f},
+	    {0.998065f, -0.021019f, 0.058532f, -0.005208f, -0.966102f, -0.258111f, 0.061974f, 0.257307f, -0.964341f},
+	};
+	static const struct xrt_vec3 at[2] = {{-0.029f, -0.016f, -0.113f}, {0.050f, -0.015f, -0.113f}};
+	hmd->room_hold_new = U_TYPED_CALLOC(struct room_hold_picture);
+	hmd->room_hold_work = U_TYPED_CALLOC(struct room_hold_picture);
+	struct psvr2_room_hold *hold = psvr2_room_hold_create();
+	for (int i = 0; i < 2; i++) {
+		psvr2_room_hold_set_camera(hold, i, to_head[i], &at[i]);
+	}
+	if (os_thread_helper_init(&hmd->room_hold_thread) != 0) {
+		psvr2_room_hold_destroy(&hold);
+		return;
+	}
+	hmd->room_hold = hold;
+	if (debug_get_option_psvr2_record_room() != NULL) {
+		hmd->room_record = psvr2_room_record_create(debug_get_option_psvr2_record_room(), 60.0f);
+	}
+	if (os_thread_helper_start(&hmd->room_hold_thread, room_hold_thread, hmd) != 0) {
+		PSVR2_ERROR(hmd, "Room pictures: their thread didn't start, the headset's slide stays in");
+		os_thread_helper_destroy(&hmd->room_hold_thread);
+		psvr2_room_hold_destroy(&hmd->room_hold);
+	}
+}
+
+//! After the USB thread.
+static void
+room_hold_stop(struct psvr2_hmd *hmd)
+{
+	if (hmd->room_hold != NULL) {
+		os_thread_helper_destroy(&hmd->room_hold_thread);
+		psvr2_room_hold_destroy(&hmd->room_hold);
+	}
+	psvr2_room_record_destroy(&hmd->room_record);
+	free(hmd->room_hold_new);
+	free(hmd->room_hold_work);
+	hmd->room_hold_new = hmd->room_hold_work = NULL;
 }
 
 static void LIBUSB_CALL
@@ -1776,7 +2026,8 @@ dump_xfer_cb(struct libusb_transfer *xfer)
 		if (cb != NULL) {
 			cb(user, xfer->buffer, (size_t)xfer->actual_length, host_ns);
 		}
-		if ((hmd->reloc_recorder != NULL || cb != NULL) && xfer->actual_length >= 0x30) {
+		room_hold_packet(hmd, xfer->buffer, (size_t)xfer->actual_length, host_ns);
+		if ((hmd->reloc_recorder != NULL || cb != NULL || hmd->room_hold != NULL) && xfer->actual_length >= 0x30) {
 			// The packet's timestamp: the first u32 after the 0x2C byte header (Sony echoes it back).
 			memcpy(&hmd->reloc_reply_ts, xfer->buffer + 0x2c, sizeof(hmd->reloc_reply_ts));
 			hmd->reloc_reply_due = true;
@@ -2571,6 +2822,9 @@ psvr2_usb_start(struct psvr2_hmd *hmd)
 		goto out;
 	}
 	psvr2_usb_count_xfer(hmd);
+	if (hmd->room_hold != NULL) {
+		hmd->reloc_enable_due = true; // sent from the USB thread's loop
+	}
 	if (hmd->reloc_recorder != NULL) {
 		hmd->reloc_enable_due = true; // sent from the USB thread's loop
 		U_LOG_I("psvr2: RelocPre recording to %s", debug_get_option_psvr2_record_reloc());
@@ -2616,6 +2870,8 @@ set_slam_correction(struct psvr2_hmd *hmd)
 {
 	os_mutex_lock(&hmd->data_lock);
 	math_pose_invert(&hmd->last_slam_pose, &hmd->slam_correction_pose);
+	U_ZERO(&hmd->room_correction); // a new zero, without what was added to the old one
+	hmd->room_hold_reset_due = true;
 	os_mutex_unlock(&hmd->data_lock);
 }
 
@@ -2624,6 +2880,8 @@ reset_slam_correction(struct psvr2_hmd *hmd)
 {
 	os_mutex_lock(&hmd->data_lock);
 	hmd->slam_correction_pose = (struct xrt_pose)SLAM_POSE_CORRECTION;
+	U_ZERO(&hmd->room_correction); // a new zero, without what was added to the old one
+	hmd->room_hold_reset_due = true;
 	os_mutex_unlock(&hmd->data_lock);
 }
 
@@ -3140,6 +3398,7 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	}
 
 	m_relation_history_create(&hmd->slam_relation_history);
+	room_hold_start(hmd);
 
 	if (!psvr2_usb_open(hmd, xpdev)) {
 		goto cleanup;
@@ -3398,6 +3657,16 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 cleanup:
 	psvr2_hmd_destroy(&hmd->base);
 	return NULL;
+}
+
+struct xrt_vec3
+psvr2_get_room_correction(struct xrt_device *xdev)
+{
+	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
+	os_mutex_lock(&hmd->data_lock);
+	const struct xrt_vec3 added = hmd->room_correction.now;
+	os_mutex_unlock(&hmd->data_lock);
+	return added;
 }
 
 void
