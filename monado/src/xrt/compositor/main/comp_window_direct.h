@@ -48,6 +48,24 @@ struct mswin_headset_display;
 bool
 comp_window_direct_mswin_take(struct comp_target_swapchain *cts, const struct mswin_headset_display *headset);
 
+/*!
+ * Looks for the graphics card that @p headset is plugged into among those that Vulkan lists.
+ *
+ * @param[out] out_can_acquire Whether its driver can take displays (VK_NV_acquire_winrt_display).
+ * @return its index, as in XRT_COMPOSITOR_FORCE_GPU_INDEX, or -1: not listed, or its driver didn't tell what it can do.
+ */
+int
+comp_window_direct_mswin_core_find_gpu(struct vk_bundle *vk,
+                                       const struct mswin_headset_display *headset,
+                                       bool *out_can_acquire);
+
+typedef int (*comp_window_direct_mswin_core_look_fn)(const struct mswin_headset_display *headset,
+                                                     bool *out_can_acquire);
+
+//! For tests: called instead of asking the real Vulkan driver before the compositor has its own. NULL: asks it again.
+void
+comp_window_direct_mswin_core_replace_look(comp_window_direct_mswin_core_look_fn look);
+
 #endif
 
 

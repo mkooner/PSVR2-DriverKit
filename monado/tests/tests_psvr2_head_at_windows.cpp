@@ -412,6 +412,53 @@ TEST_CASE("psvr2 head at the picture's time: the headset correcting itself, as r
 	CHECK(worst < 0.005f);
 }
 
+TEST_CASE("psvr2 head at the picture's time: nodding and turning at once, 26 to 28 ms ahead", "[psvr2][head_at]")
+{
+	/*
+	 * A head that already looks 30 degrees to the side and 40 down nods for 14 ms, then turns, both at 230 deg/s round its own
+	 * axes. Turning a point one step after the other says where it has to be, without multiplying rotations. In the wrong
+	 * order (the room's axes for the head's, or the turn before the nod) points 1 m away are 2.7 mm or more off.
+	 */
+	const xrt_vec3 x_axis = {1, 0, 0}, y_axis = {0, 1, 0}, nod = {4, 0, 0}, turn = {0, 4, 0}, other = {0, 0, 4};
+	xrt_quat side, down;
+	math_quat_from_angle_vector(30.0f * (float)M_PI / 180.0f, &y_axis, &side);
+	math_quat_from_angle_vector(-40.0f * (float)M_PI / 180.0f, &x_axis, &down);
+	const auto start = [&](xrt_vec3 v) {
+		math_quat_rotate_vec3(&down, &v, &v);
+		math_quat_rotate_vec3(&side, &v, &v);
+		return v;
+	};
+	xrt_pose p = XRT_POSE_IDENTITY;
+	math_quat_rotate(&side, &down, &p.orientation);
+	p.position = {0.1f, 1.6f, -0.2f};
+
+	Imu imu;
+	for (int64_t ts = kStart - 20 * kMs; ts <= kStart + 28 * kMs; ts += kImuStep) {
+		// Up to the pose's own time it turned some other way: that is in the pose already.
+		m_ff_vec3_f32_push(imu.gyro, ts <= kStart ? &other : ts <= kStart + 14 * kMs ? &nod : &turn, (uint64_t)ts);
+	}
+	psvr2_head_at h = {};
+	psvr2_head_at_push(&h, kStart, &p, &kSensor, imu.accel);
+	for (int64_t ms : {26, 27, 28}) {
+		INFO(ms << " ms ahead");
+		xrt_pose out;
+		REQUIRE(psvr2_head_at_get(&h, imu.gyro, kStart + ms * kMs, &out));
+		CHECK(m_vec3_len(m_vec3_sub(out.position, p.position)) < 1e-6f); // one pose: no speed
+		xrt_quat nodded, turned;
+		math_quat_from_angle_vector(4.0f * 0.014f, &x_axis, &nodded);
+		math_quat_from_angle_vector(4.0f * (float)(ms - 14) / 1000.0f, &y_axis, &turned);
+		for (const xrt_vec3 &at : {xrt_vec3{1, 0, 0}, xrt_vec3{0, 1, 0}, xrt_vec3{0, 0, -1}}) {
+			xrt_vec3 right = at, got;
+			math_quat_rotate_vec3(&turned, &right, &right);
+			math_quat_rotate_vec3(&nodded, &right, &right);
+			right = start(right);
+			math_quat_rotate_vec3(&out.orientation, &at, &got);
+			INFO("point " << at.x << " " << at.y << " " << at.z);
+			CHECK(m_vec3_len(m_vec3_sub(got, right)) < 1e-4f);
+		}
+	}
+}
+
 TEST_CASE("psvr2 head at the picture's time: gyro samples missing or with one time", "[psvr2][head_at]")
 {
 	Imu imu;

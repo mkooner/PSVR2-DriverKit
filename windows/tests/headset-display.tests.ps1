@@ -1,7 +1,7 @@
 ﻿<#
 Tests for headset-display.ps1: the changed EDID, and that undo restores exactly what was there, also after an interrupted
-apply. Everything happens in a stand-in under HKCU\Software, which is removed at the end. The real entries under HKLM and
-the headset aren't touched.
+apply; what status says for each result; what is saved. Everything happens in a stand-in under HKCU\Software and in a
+folder under TEMP, which are removed at the end. The real entries under HKLM, the headset and SteamVR aren't touched.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File headset-display.tests.ps1
 
@@ -15,6 +15,8 @@ $StandIn = "Software\PSVR2DriverKit-test-$([guid]::NewGuid().ToString('N'))"
 $User = [Microsoft.Win32.Registry]::CurrentUser
 $Base = $User.CreateSubKey($StandIn)
 if ($Base.Name -notlike 'HKEY_CURRENT_USER\Software\PSVR2DriverKit-test-*') { throw 'Not the stand-in: stopped.' }
+$RealFolder = $Folder
+$Folder = Join-Path ([IO.Path]::GetTempPath()) (Split-Path $StandIn -Leaf)
 
 $script:Failed = 0; $script:Passed = 0
 function Check([string] $What, $Condition) {
@@ -59,7 +61,24 @@ $OldEntry = "$Headset\1&8713bca&0&UID0"
 $NewPath = "$Headset\5&1012a81&0&UID45317"
 $RealWriteBlock = ${function:Write-Block}
 # In place of the graphics card and of Windows' device list.
-function Get-Headset { [pscustomobject]@{ Target = 45317; Edid = (Get-RealEdid) } }
+# Used: what the driver says it uses. Older: what NvAPI_GPU_GetEDID gives, the same unless said otherwise.
+function New-Headset($Used, $Registry = $null, $Older = $Used) {
+    [pscustomobject]@{ Target = 45317; CardLow = 7; CardHigh = 0; Edid = $Older; Active = $Used; ActiveCode = 0; ActiveKind = 0; Monitor = (Get-RealEdid); MonitorCode = 0; Registry = $Registry; RegistryCode = $(if ($Registry) { 0 } else { -1 }) }
+}
+$script:TheHeadset = New-Headset (Get-RealEdid)
+function Get-Headset { if (-not $script:TheHeadset) { throw 'stand-in: no headset' }; $script:TheHeadset }
+$script:Displays2 = @()
+function Get-WindowsDisplays { $script:Displays2 }
+function New-Display($Output, $Usage, $Card = 7) { [pscustomobject]@{ Output = $Output; Name = "display $Output"; Usage = $Usage; CardLow = $Card; CardHigh = 0 } }
+$script:Boot = [datetime] '2000-01-01'
+function Get-BootTime { $script:Boot }
+function Get-SteamVrLog { Join-Path $Folder 'vrcompositor.txt' }
+function Assert-Ready { }
+# Makes a block's checksum right again.
+function Set-Checksum([byte[]] $Edid, [int] $Block) {
+    $sum = 0; for ($i = 0; $i -lt 127; $i++) { $sum += $Edid[128 * $Block + $i] }
+    $Edid[128 * $Block + 127] = (256 - $sum % 256) % 256
+}
 function Get-NewEntryPath($Target) { $NewPath }
 
 function Reset-StandIn([switch] $NoEntry) {
@@ -177,9 +196,160 @@ try {
     $k = $Base.CreateSubKey($NewPath); $k.SetValue('HardwareID', [string[]] 'MONITOR\SNYC207', 'MultiString'); $k.Close()
     Remove-Ours
     Check 'an entry that Windows uses stays, without our override' ((Test-Key $NewPath) -and (Get-OverrideKind "$NewPath\Device Parameters\EDID_OVERRIDE") -eq 'none' -and -not (Test-Key $Note))
+
+    # Too little room in an extension block: refused before anything is written.
+    Check 'free bytes of the real EDID' ((@(Get-FreeBytes (Get-RealEdid)) -join ',') -eq '89,78')
+    foreach ($case in @{ Block = 1; End = 126; Free = 1 }, @{ Block = 1; End = 125; Free = 2 }, @{ Block = 2; End = 120; Free = 1 }, @{ Block = 2; End = 119; Free = 2 }) {
+        $tight = Get-RealEdid; $tight[128 * $case.Block + 2] = $case.End; Set-Checksum $tight $case.Block
+        $name = "$($case.Free) free bytes in block $($case.Block)"
+        Check "${name}: counted" (@(Get-FreeBytes $tight)[$case.Block - 1] -eq $case.Free)
+        $NewEntry = $true; Reset-StandIn; $before = Get-Picture; $script:TheHeadset = New-Headset $tight
+        $said = Get-Failure { Start-Action 'apply' }
+        if ($case.Free -lt 2) { Check "${name}: apply refuses and changes nothing" ($said -like "Block $($case.Block) *free bytes*Nothing was changed." -and (Test-AsBefore)) }
+        else { Check "${name}: apply goes on" ($said -eq '' -and -not (Test-AsBefore 6>$null)) }
+    }
+    $timed = Get-RealEdid; $timed[128 + 38] = 1
+    Check 'a timing takes 18 bytes' (@(Get-FreeBytes $timed)[0] -eq 71)
+    $strange = Get-RealEdid; $strange[128] = 0x99; Set-Checksum $strange 1
+    Check 'an unknown block is no reason to refuse' (@(Get-FreeBytes $strange)[0] -eq -1 -and (Get-Failure { Assert-Room $strange }) -eq '')
+    $script:TheHeadset = New-Headset (Get-RealEdid)
+
+    # NVIDIA's NvAPI_DISP_GetEdidData, with a stand-in for the driver: the monitor's EDID and the registry's kept apart.
+    Add-Type -TypeDefinition $NvSource
+    $script:Asked = @()
+    $answer = [PsVr2Nv+GetEdidData] {
+        param($id, $data, $kind)
+        $m = [Runtime.InteropServices.Marshal]
+        $which = $m::ReadInt32($kind); $buffer = $m::ReadIntPtr($data, 8)
+        $script:Asked += "$id $which $($m::ReadInt32($data).ToString('x'))"
+        if ($which -eq 4 -and $script:NoRegistry) { return -1 }
+        if ($which -eq 0) { $m::WriteInt32($kind, 4) }
+        $edid = Get-RealEdid; if ($which -ne 5) { $edid = Get-ChangedEdid $edid }
+        if ($buffer -ne [IntPtr]::Zero) { if ($m::ReadInt32($data, 16) -lt 384) { return -2 }; $m::Copy($edid, 0, $buffer, 384) }
+        $m::WriteInt32($data, 16, 384)
+        0
+    }
+    $code = 99; $kindSaid = 99; $script:NoRegistry = $false
+    $monitor = [PsVr2Nv]::ReadKind($answer, 77, [PsVr2Nv]::FromMonitor, [ref] $code, [ref] $kindSaid)
+    Check 'the EDID from the headset' ($code -eq 0 -and $monitor.Length -eq 384 -and (Get-Maker $monitor) -eq 'SNY (its own)')
+    Check 'asked as nvapi.h says' (($script:Asked -join ';') -eq '77 5 20038;77 5 20038')
+    Check 'the EDID from the registry' ((Get-Maker ([PsVr2Nv]::ReadKind($answer, 77, [PsVr2Nv]::FromRegistry, [ref] $code, [ref] $kindSaid))) -eq 'XRT (ours)')
+    $script:NoRegistry = $true
+    Check 'none in the registry, and the code says so' ($null -eq [PsVr2Nv]::ReadKind($answer, 77, [PsVr2Nv]::FromRegistry, [ref] $code, [ref] $kindSaid) -and $code -eq -1)
+    # The one in use is asked for by itself, and the driver says which kind it is.
+    $o = New-Object PsVr2Nv+Output; $o.Id = 77; $script:Asked = @(); [PsVr2Nv]::ReadKinds($answer, $o)
+    Check 'the EDID in use is kind 0' ($script:Asked[0] -eq '77 0 20038' -and (Get-Maker $o.Active) -eq 'XRT (ours)' -and $o.ActiveCode -eq 0)
+    Check 'and the kind that the driver says is kept' ($o.ActiveKind -eq 4 -and (Get-KindName $o.ActiveKind) -eq 'from the registry')
+    Check 'the other two are filled in' ((Get-Maker $o.Monitor) -eq 'SNY (its own)' -and $null -eq $o.Registry -and $o.RegistryCode -eq -1)
+
+    # The result that status names, and that status changes nothing in the registry.
+    $sny = Get-RealEdid; $xrt = Get-ChangedEdid $sny
+    $lg = New-Display 45313 'Standard'
+    foreach ($case in
+        @{ Set = 'new'; Used = $xrt; Registry = $xrt; Usage = 'HeadMounted'; Want = 'RESULT A*Our change did it*' },
+        @{ Set = 'new'; Used = $sny; Registry = $null; Usage = 'HeadMounted'; Want = 'RESULT A*can''t be put down to our change: *SNY*' },
+        @{ Set = 'old'; Used = $xrt; Registry = $xrt; Usage = 'HeadMounted'; Want = 'RESULT A*can''t be put down*another output*' },
+        @{ Set = 'new'; Used = $xrt; Registry = $xrt; Usage = 'HeadMounted'; Card = 8; Want = 'RESULT C so far*' },
+        @{ Set = 'new'; Used = $xrt; Registry = $xrt; Usage = 'Standard'; Want = 'RESULT B*undo*' },
+        @{ Set = 'new'; Used = $xrt; Registry = $xrt; Usage = ''; Want = 'RESULT C so far*restart*status again*' },
+        @{ Set = 'new'; Used = $xrt; Registry = $xrt; Usage = ''; Restarted = $true; Want = 'RESULT C:*also after a restart*undo*' },
+        @{ Set = 'new'; Used = $xrt; Registry = $xrt; Older = $sny; Usage = ''; Restarted = $true; Want = 'RESULT C:*' },
+        @{ Set = 'new'; Used = $sny; Registry = $null; Older = $xrt; Usage = ''; Restarted = $true; Want = 'RESULT D:*' },
+        @{ Set = 'new'; Used = $sny; Registry = $null; NoMonitor = $true; Usage = ''; Want = 'RESULT D so far*unknown*fails as well*' },
+        @{ Set = 'new'; Used = $sny; Registry = $null; NoActive = $true; Usage = ''; Want = 'RESULT: C or D*code -5*' },
+        @{ Set = 'new'; Used = $sny; Registry = $null; Usage = ''; Want = 'RESULT D so far*doesn''t read*restart*' },
+        @{ Set = 'new'; Used = $sny; Registry = $xrt; Usage = ''; Want = 'RESULT D so far*reads our change but doesn''t use it*' },
+        @{ Set = 'new'; Used = $sny; Registry = $null; Usage = ''; Restarted = $true; Want = 'RESULT D:*also after a restart*undo*' },
+        @{ Set = 'old'; Used = $sny; Registry = $null; Usage = ''; Want = 'RESULT: none yet*not for the output*-NewEntry*' },
+        @{ Set = ''; Used = $sny; Registry = $null; Usage = ''; Want = '*nothing of ours is set*hidden*as usual*' },
+        @{ Set = ''; Used = $xrt; Registry = $xrt; Usage = ''; Want = '*not*any more*restart*' },
+        @{ Set = 'new'; Used = $null; Registry = $null; Usage = ''; Want = 'RESULT: none yet*is it on*' }) {
+        if (Test-Path -LiteralPath $Folder) { Remove-Item -LiteralPath $Folder -Recurse -Force }
+        $NewEntry = $case.Set -eq 'new'; Reset-StandIn; $script:TheHeadset = New-Headset $sny; $script:Boot = [datetime] '2000-01-01'
+        if ($case.Set) { Start-Action 'apply' | Out-Null }
+        $script:TheHeadset = if ($case.Used) { New-Headset $case.Used $case.Registry } else { $null }
+        if ($case['Older']) { $script:TheHeadset.Edid = $case.Older }
+        if ($case['NoMonitor']) { $script:TheHeadset.Monitor = $null; $script:TheHeadset.MonitorCode = -5 }
+        if ($case['NoActive']) { $script:TheHeadset.Active = $null; $script:TheHeadset.ActiveCode = -5 }
+        $card = 7; if ($case['Card']) { $card = $case.Card }
+        $script:Displays2 = @($lg); if ($case.Usage) { $script:Displays2 += New-Display 45317 $case.Usage $card }
+        if ($case['Restarted']) { $script:Boot = (Get-Date).AddMinutes(1) }
+        $before = Get-Picture; $said = @(Start-Action 'status')
+        $result = @($said -like '*RESULT*')
+        Check "result '$($case.Want)'" ($result.Count -eq 1 -and $result[0] -like $case.Want)
+        if ($result.Count -ne 1 -or $result[0] -notlike $case.Want) { Write-Host "  it said: $($result -join ' / ')" }
+        Check "result '$($case.Want)': status changes nothing" (Test-AsBefore)
+    }
+    $script:TheHeadset = New-Headset $sny; $script:Displays2 = @()
+
+    # What is saved: the text of status, apply and undo, and each EDID once, complete.
+    Remove-Item -LiteralPath $Folder -Recurse -Force
+    $NewEntry = $true; Reset-StandIn
+    Start-Action 'apply' | Out-Null; $script:TheHeadset = New-Headset $xrt $xrt
+    $said = @(Start-Action 'status'); Start-Action 'undo' | Out-Null
+    foreach ($n in 'apply', 'status', 'undo') { Check "$n is saved" (@(Get-ChildItem -LiteralPath $Folder -Filter "$n-*.txt").Count -eq 1) }
+    $file = @(Get-ChildItem -LiteralPath $Folder -Filter 'status-*.txt')[0]
+    Check 'what status said is in its file' (-not (Compare-Object @($said[0..($said.Count - 2)]) @([IO.File]::ReadAllLines($file.FullName)) -SyncWindow 0))
+    $kept = @(Get-ChildItem -LiteralPath $Folder -Filter 'edid-monitor-*.bin')
+    Check "the headset's EDID is saved once, complete" ($kept.Count -eq 1 -and -not (Compare-Object ([IO.File]::ReadAllBytes($kept[0].FullName)) $sny -SyncWindow 0))
+    Check 'the one from the registry too' (@(Get-ChildItem -LiteralPath $Folder -Filter 'edid-registry-*.bin').Count -eq 1)
+    Check 'when undo ran is known' (((Get-Date) - (Get-LastRun 'undo')).TotalMinutes -lt 5)
+    Check 'the real folder is outside the repository' ($RealFolder -eq 'C:\psvr2-build\headset-display' -and $PSScriptRoot -notlike 'C:\psvr2-build\*')
+    # A folder that can't be written doesn't stop apply or undo, and is said.
+    $real = $Folder; $Folder = Join-Path $file.FullName 'inside a file'; $script:TheHeadset = New-Headset $sny
+    Reset-StandIn; $before = Get-Picture
+    Check 'apply without its files' (((Start-Action 'apply') -join "`n") -like '*could not be saved*Set. Now*Could not be saved*' -and (Get-OverrideKind "$NewPath\Device Parameters\EDID_OVERRIDE") -eq 'ours')
+    Check 'undo without its files' (((Start-Action 'undo') -join "`n") -like 'Taken back*Could not be saved*' -and (Test-AsBefore))
+    $Folder = $real
+
+    # An entry that Windows made under our maker: shown, and undo leaves it.
+    $NewEntry = $true; Reset-StandIn; Start-Action 'apply' | Out-Null
+    $k = $Base.CreateSubKey("$Displays\XRTC207\5&1012a81&0&UID45317"); $k.SetValue('HardwareID', [string[]] 'MONITOR\XRTC207', 'MultiString'); $k.Close()
+    Check 'status shows the XRTC207 entry' (((Start-Action 'status') -join "`n") -like '*XRTC207\5&1012a81&0&UID45317: made by Windows*')
+    Start-Action 'undo' | Out-Null
+    Check 'undo leaves the XRTC207 entry' (Test-Key "$Displays\XRTC207\5&1012a81&0&UID45317")
+    Reset-StandIn
+    Check 'no XRTC207 entry, no word of it' (((Start-Action 'status') -join "`n") -notlike '*XRTC207*')
+
+    # The hint to restart, and a disk repair that waits for it.
+    foreach ($case in @{ Boot = 'autocheck autochk *'; Warn = $false }, @{ Boot = 'autocheck autochk /m /f \Device\HarddiskVolume2', 'autocheck autochk *'; Warn = $true }) {
+        Reset-StandIn
+        $k = $Base.CreateSubKey('SYSTEM\CurrentControlSet\Control\Session Manager'); $k.SetValue('BootExecute', [string[]] $case.Boot, 'MultiString'); $k.Close()
+        foreach ($n in 'apply', 'undo') {
+            $said = (Start-Action $n) -join "`n"
+            Check "$n says to restart if nothing changed" ($said -like '*restart the PC*')
+            Check "${n}: warning of a disk repair = $($case.Warn)" (($said -like '*CAREFUL: a disk repair*HarddiskVolume2*') -eq $case.Warn)
+        }
+    }
+    # That setting can't be read: undo and apply go on, and say so.
+    $realOpen = ${function:Open-Key}
+    Reset-StandIn; $before = Get-Picture
+    Set-Item function:script:Open-Key { param([string] $Path) if ($Path -like '*Session Manager') { throw 'stand-in: not readable' }; $Base.OpenSubKey($Path) }
+    $said = (Start-Action 'apply') -join "`n"
+    Check 'apply goes on without the disk repair setting' ($said -like '*Set. Now*disk repair*could not be read: stand-in*')
+    $said = (Start-Action 'undo') -join "`n"
+    Set-Item function:script:Open-Key $realOpen
+    Check 'undo goes on without it' ($said -like 'Taken back*disk repair*could not be read: stand-in*' -and (Test-AsBefore))
+
+    # SteamVR's log.
+    $log = Get-SteamVrLog
+    $took = 'Thu Dec 24 2026 17:23:21.326 [Info] - Creating nvapi display. requested size: 4000 2040, preferred refresh: 89.910004'
+    $rate = 'Thu Dec 24 2026 17:23:21.844 [Info] - [NvAPI] Current headset frequency: 89.91Hz'
+    Check 'SteamVR: no log' ((Get-SteamVrText (Join-Path $Folder 'none.txt') $null) -eq 'no log found')
+    [IO.File]::WriteAllLines($log, [string[]] @('Thu Dec 24 2026 17:23:20.465 [Info] - Headset is using direct mode'))
+    Check 'SteamVR: never took it' ((Get-SteamVrText $log $null) -like "hasn't taken*")
+    [IO.File]::WriteAllLines($log, [string[]] @(($took -replace '17:23', '16:01'), ($rate -replace '17:23', '16:01'), $took, $rate))
+    Check 'SteamVR: the last time counts' ((Get-SteamVrText $log $null) -like "took*4000x2040, 89.91 Hz*2026-12-24 17:23:21")
+    Check 'SteamVR: after undo' ((Get-SteamVrText $log ([datetime] '2026-12-24 17:00')) -like '*finds the headset again')
+    Check 'SteamVR: before undo' ((Get-SteamVrText $log ([datetime] '2026-12-24 18:00')) -like '*before the last undo*')
+    [IO.File]::WriteAllLines($log, [string[]] @($took, $rate, ($took -replace '17:23', '17:40')))
+    Check 'SteamVR: tried without a picture' ((Get-SteamVrText $log ([datetime] '2026-12-24 17:30')) -like 'tried*no picture rate followed')
+    $open = New-Object IO.FileStream($log, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
+    try { Check 'SteamVR: read while it writes' ((Get-SteamVrText $log $null) -like 'tried*') } finally { $open.Dispose() }
 } finally {
     $Base.Close()
     $User.DeleteSubKeyTree($StandIn)
+    if ($Folder -like '*\PSVR2DriverKit-test-*' -and (Test-Path -LiteralPath $Folder)) { Remove-Item -LiteralPath $Folder -Recurse -Force }
 }
 "$script:Passed passed, $script:Failed failed"
 exit [int] ($script:Failed -gt 0)
