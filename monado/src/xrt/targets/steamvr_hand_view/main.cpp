@@ -286,19 +286,55 @@ run(const std::string &config_path, const std::string &profile)
 	share::Reader reader;
 	std::fprintf(stderr, "hand view: waiting for the driver's hands\n");
 	Ready ready;
+	vr::EVRInitError e = vr::VRInitError_None;
+#ifdef _WIN32
+	// Asks SteamVR which of its programs are connected, once they all run. In the background: that never starts SteamVR.
+	vr::IVRApplications *apps = nullptr;
+	const int64_t began = share::nowNs();
+	constexpr int kReadyLookMs = 100;
+#else
+	constexpr int kReadyLookMs = 250;
+#endif
 	while (!g_stop) {
 		// Opened before this loop's first look; the processes only once the driver writes.
 		const bool driver = reader.alive(share::nowNs(), 300000000);
-		if (ready.update(share::nowNs(), driver, driver && processRuns("vrcompositor"),
-		                 driver && processRuns("vrmonitor"))) {
+		const bool compositor = driver && processRuns("vrcompositor");
+		const bool window = driver && processRuns("vrmonitor");
+		bool connected = false;
+#ifdef _WIN32
+		if (compositor && window && apps == nullptr) {
+			lib.init(&e, vr::VRApplication_Background, nullptr);
+			if (e == vr::VRInitError_None) {
+				apps = lib.interface<vr::IVRApplications>(vr::IVRApplications_Version);
+				if (apps == nullptr) {
+					lib.shutdown();
+				}
+			}
+		}
+		if (!driver && apps != nullptr) { // SteamVR ends or starts again: not held up by us
+			lib.shutdown();
+			apps = nullptr;
+		}
+		connected = compositor && window && apps != nullptr &&
+		            steamvrUp([&](const char *key) { return apps->GetApplicationProcessId(key); });
+#endif
+		if (ready.update(share::nowNs(), driver, compositor, window, connected)) {
+#ifdef _WIN32
+			std::fprintf(stderr, "hand view: SteamVR is up (%s), after %.1f s\n",
+			             connected ? "its programs are connected" : "waited", (share::nowNs() - began) * 1e-9);
+#endif
 			break;
 		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(250));
+		std::this_thread::sleep_for(std::chrono::milliseconds(kReadyLookMs));
 	}
+#ifdef _WIN32
+	if (apps != nullptr) {
+		lib.shutdown();
+	}
+#endif
 	if (g_stop) {
 		return 0;
 	}
-	vr::EVRInitError e = vr::VRInitError_None;
 	lib.init(&e, vr::VRApplication_Background, nullptr); // never starts SteamVR
 	if (e != vr::VRInitError_None) {
 		std::fprintf(stderr, "hand view: SteamVR isn't running (%d)\n", (int)e);

@@ -877,6 +877,42 @@ TEST_CASE("connects only to a SteamVR that has been up for a while")
 	CHECK(run(750, true, true, true));
 }
 
+TEST_CASE("connects at once when SteamVR's own programs are connected, else after a while")
+{
+	Ready r;
+	const int64_t t = 1000 * ms;
+	// Connected counts only while all of them run.
+	CHECK_FALSE(r.update(t, true, true, false, true));
+	CHECK_FALSE(r.update(t + 1 * ms, true, false, true, true));
+	CHECK_FALSE(r.update(t + 2 * ms, false, true, true, true));
+	// Running, but not connected yet: as before, for the whole wait.
+	CHECK_FALSE(r.update(t + 3 * ms, true, true, true, false));
+	CHECK_FALSE(r.update(t + 4900 * ms, true, true, true, false));
+	CHECK(r.update(t + 4901 * ms, true, true, true, true));
+	// Never said to be connected: the wait as before.
+	Ready never;
+	CHECK_FALSE(never.update(t, true, true, true, false));
+	CHECK_FALSE(never.update(t + 4999 * ms, true, true, true, false));
+	CHECK(never.update(t + 5000 * ms, true, true, true, false));
+}
+
+TEST_CASE("SteamVR is up once its compositor, web pages and window are connected")
+{
+	auto up = [](uint32_t compositor, uint32_t web, uint32_t window) {
+		return steamvrUp([&](const char *key) -> uint32_t {
+			const std::string k = key;
+			return k == "openvr.component.vrcompositor" ? compositor
+			       : k == "openvr.component.vrwebhelper" ? web
+			       : k == "openvr.component.vrmonitor"   ? window
+			                                             : 0;
+		});
+	};
+	CHECK(up(10900, 16844, 4960)); // 2026-12-25 15:02:10.740, by SteamVR's own log
+	CHECK_FALSE(up(10900, 16844, 0)); // 10.7 s: the window isn't yet
+	CHECK_FALSE(up(10900, 0, 4960));
+	CHECK_FALSE(up(0, 16844, 4960));
+}
+
 TEST_CASE("processes are found by their whole name")
 {
 #ifdef _WIN32
