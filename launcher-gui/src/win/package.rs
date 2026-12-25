@@ -754,7 +754,7 @@ fn not_registered() -> Result<(), String> {
     let text = match fs::read_to_string(&file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("Nothing was removed: SteamVR's list of drivers can't be read, so it isn't known whether our driver is on it. {}: {e}", file.display())),
+        Err(e) => return Err(format!("Nothing was removed: SteamVR's list of drivers can't be read, so it isn't known whether our driver is on it. {}: {e}. Close SteamVR and press Uninstall again. If that doesn't help, repair the file in a text editor, or save it there as UTF-8.", file.display())),
     };
     match external_drivers() {
         Ok((_, list)) => {
@@ -1447,10 +1447,10 @@ pub mod tests {
         fs::write(&file, r#"{"external_drivers":["C:\\DK\\SteamVR-Monado-PSVR2""#).unwrap();
         refused("is damaged");
         fs::write(&file, [0xff, 0xfe, b'{', 0, b'}', 0]).unwrap(); // not UTF-8
-        refused("can't be read");
+        refused("save it there as UTF-8");
         steamvr::tests::listed(&[]);
         let in_use = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(&file).unwrap();
-        refused("can't be read");
+        refused("Close SteamVR and press Uninstall again");
         drop(in_use);
         steamvr::tests::listed(&[r"C:\other\driver", r"D:\Steam\steamapps\common\PlayStation VR2 App\SteamVR_Plug-In"]);
         uninstall(&to, &task).unwrap();

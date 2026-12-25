@@ -19,26 +19,31 @@ pub const UNDO: &str = "Puts SteamVR's whole settings file back as it was before
 /// The driver's words for a display that NVIDIA's driver hides (comp_window_direct_mswin.c).
 const HIDDEN: &str = "NVIDIA's driver keeps its display from Windows";
 
+/// @p said with a full stop, unless it ends as a sentence already.
+fn sentence(said: &str) -> String {
+    let said = said.trim();
+    if said.ends_with(['.', '!', '?']) { said.into() } else { format!("{said}.") }
+}
+
 /// monado-service can't use the headset's display, and said @p why (nothing: it didn't). A test compares this with the driver.
 /// Its variables for a terminal (XRT_...) and pages that aren't in the package are left out.
 pub fn no_picture(why: &str) -> String {
     let mut why: String = if why.contains(HIDDEN) {
         "NVIDIA's driver keeps the headset's display from Windows. Nothing is wrong with your headset or its cable.".into()
+    } else if why.contains("XRT_HAVE_WINRT") {
+        "this build of the driver was made without the part that shows pictures on the headset's own display. Get a complete package.".into()
     } else {
         why.split_inclusive(". ").filter(|s| !s.contains("XRT_") && !s.contains("windows/")).collect::<String>().trim().to_string()
     };
     if why.is_empty() {
         why = "it can't use the headset's display".into();
     }
-    if !why.ends_with(['.', '!', '?']) {
-        why.push('.');
-    }
-    format!("Monado OpenXR can't show a picture in the PS VR2: {why} OpenXR apps won't start with it; press Stop Monado OpenXR.")
+    format!("Monado OpenXR can't show a picture in the PS VR2: {} OpenXR apps won't start with it; press Stop Monado OpenXR.", sentence(&why))
 }
 
 /// monado-service couldn't set up the headset for another reason, @p why.
 pub fn no_headset(why: &str) -> String {
-    format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {why}")
+    format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {}", sentence(why))
 }
 
 /// Launch app, when the service couldn't set up the headset. Only an app that connects makes it try again.
