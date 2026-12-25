@@ -16,7 +16,9 @@ pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that run
 /// On Undo of the PS VR2 features: undo_psvr2_settings puts the whole file back.
 pub const UNDO: &str = "Puts SteamVR's whole settings file back as it was before the features were turned on here. Whatever changed in SteamVR's settings since then is lost.";
 
-/// The driver's words for a display that NVIDIA's driver hides (comp_window_direct_mswin.c).
+/// The driver's words for a display that NVIDIA's driver hides (comp_window_direct_mswin.c). Start Monado OpenXR has it shown to
+/// Windows first (headset.rs) and doesn't start the service otherwise, so this is a later try, for an app that connects, after
+/// the display was hidden again: Stop and Start switch it over anew.
 const HIDDEN: &str = "NVIDIA's driver keeps its display from Windows";
 
 /// @p said with a full stop, unless it ends as a sentence already.
@@ -28,7 +30,9 @@ fn sentence(said: &str) -> String {
 /// monado-service can't use the headset's display, and said @p why (nothing: it didn't). A test compares this with the driver.
 /// Its variables for a terminal (XRT_...) and pages that aren't in the package are left out.
 pub fn no_picture(why: &str) -> String {
+    let mut to_do = "OpenXR apps won't start with it; press Stop Monado OpenXR.";
     let mut why: String = if why.contains(HIDDEN) {
+        to_do = "OpenXR apps won't start until the headset is switched over: press Stop Monado OpenXR, then Start Monado OpenXR.";
         "NVIDIA's driver keeps the headset's display from Windows. Nothing is wrong with your headset or its cable.".into()
     } else if why.contains("XRT_HAVE_WINRT") {
         "this build of the driver was made without the part that shows pictures on the headset's own display. Get a complete package.".into()
@@ -38,7 +42,7 @@ pub fn no_picture(why: &str) -> String {
     if why.is_empty() {
         why = "it can't use the headset's display".into();
     }
-    format!("Monado OpenXR can't show a picture in the PS VR2: {} OpenXR apps won't start with it; press Stop Monado OpenXR.", sentence(&why))
+    format!("Monado OpenXR can't show a picture in the PS VR2: {} {to_do}", sentence(&why))
 }
 
 /// monado-service couldn't set up the headset for another reason, @p why.

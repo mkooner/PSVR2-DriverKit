@@ -1278,12 +1278,14 @@ pub mod tests {
         };
         for (why, then) in &tries {
             let said = says(why, then);
-            assert!(said.starts_with("Monado OpenXR can't show a picture in the PS VR2: ") && said.ends_with("press Stop Monado OpenXR."), "{said}");
+            let hidden = why.contains("NVIDIA's driver keeps");
+            // The app switches a hidden display over at every start; nothing else gets better by that.
+            let to_do = if hidden { "press Stop Monado OpenXR, then Start Monado OpenXR." } else { "press Stop Monado OpenXR." };
+            assert!(said.starts_with("Monado OpenXR can't show a picture in the PS VR2: ") && said.ends_with(to_do), "{said}");
             assert!(said.contains(". OpenXR apps won't start") && !said.contains(".."), "{said}");
             for not in ["XRT_", ".md", "init_swapchain", "backend!", "while it ends", "Choosing one"] {
                 assert!(!said.contains(not), "{not}: {said}");
             }
-            let hidden = why.contains("NVIDIA's driver keeps");
             assert_eq!(said.contains("Nothing is wrong with your headset"), hidden, "{said}");
             // Up to what is filled in, its first sentence.
             let start = why.split('%').next().unwrap().split(". ").next().unwrap();

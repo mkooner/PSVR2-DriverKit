@@ -36,7 +36,7 @@ endif()
 # next to the driver, which registers it (ovrn_mode_order.hpp). Plain C, only libc and the Vulkan headers.
 if(WIN32)
 	# Windows: the display-mode-order VkLayer and its theater/X11/PipeWire feed are Linux-display-stack
-	# specific (plan §I Phase 10, §C item 4): they drop out — SteamVR's own compositor shows the frames.
+	# specific: they drop out — SteamVR's own compositor shows the frames.
 	# The plugin's Windows runtime needs are side-by-side DLLs (windows/deploy-layout.md), not a VkLayer sidecar.
 	message(STATUS "WIN32: the SteamVR display mode order layer is not built (Linux-display-specific)")
 else()
@@ -152,7 +152,7 @@ set(OVRN_STEAM_RUNTIME "auto" CACHE STRING "Steam runtime files dir for OVRN_BUN
 if(OVRN_BUNDLE_LIBS)
 	if(WIN32)
 		# Windows: bundle_libs.py ldd-scans ELF libraries for Steam's Linux runtime container (sniper) —
-		# not applicable. Windows deployment is side-by-side DLLs: windows/deploy-layout.md (T13's kit).
+		# not applicable. Windows deployment is side-by-side DLLs: windows/deploy-layout.md.
 		message(WARNING "OVRN_BUNDLE_LIBS bundles Linux Steam-runtime libraries; ignored on Windows (side-by-side DLLs instead)")
 	else()
 	find_package(Python3 REQUIRED COMPONENTS Interpreter)
