@@ -11,16 +11,16 @@
 #       -lopencv_geometry -lopencv_highgui -lopencv_imgcodecs -lopencv_imgproc
 #       -lopencv_objdetect -lopencv_stereo -lopencv_video -lopencv_videoio
 #       -lonnxruntime -lcjson -lpthread -lm -ldl
-# Windows deltas (documented in task-15b report):
+# What differs from the Linux build:
 #   - cross toolchain x86_64-w64-mingw32-gcc/g++ 16.2 (same as the monado-win-ht tree)
 #   - -static (matches monado-win-ht CMAKE_EXE_LINKER_FLAGS)
 #   - OpenCV 5.1.0 has no dnn/videoio modules (dnn merged into core upstream in
 #     OpenCV 5; nothing in the mercury/hand libs references cv::dnn:: or
 #     cv::VideoCapture/VideoWriter — nm-verified), so those two are dropped and the
 #     rest map to the libopencv_*510.a statics + their 3rdparty statics
-#   - no -lonnxruntime: ONNX Runtime is runtime-LoadLibrary'd via aux_onnx's T3
-#     LoadLibraryW seam (headers at compile time only); onnxruntime.dll placement
-#     is a deploy/runtime concern (task-15b report §runtime prerequisites)
+#   - no -lonnxruntime: ONNX Runtime is runtime-LoadLibrary'd via aux_onnx's
+#     LoadLibraryW branch (headers at compile time only); onnxruntime.dll
+#     has to be beside the exe or in PATH when it runs
 #   - no -ldl (meaningless on Windows); -lole32 added for OpenCV core's
 #     CoCreateGuid ref (link-verified)
 #   - three more driver TUs compiled directly: psvr2_top_turn.c (turn adds),
@@ -35,24 +35,25 @@
 #     those hooks itself. The missing 4-camera hook
 #     (psvr2_hmd_offer_all_hand_tracking_cameras, new call site in
 #     psvr2_constellation_tracking.c:452) is implemented in driver_ht_replay.c
-#     alongside the existing pair hook (platform-neutral additive edit;
-#     neutrality proof in task-15b report). ORT stays runtime-LoadLibrary'd
+#     alongside the existing pair hook (platform-neutral). ORT stays runtime-LoadLibrary'd
 #     (OnnxWrapper in libaux_onnx.a; nm-verified no direct Ort* refs in the UT
 #     objects), so no libusb/ORT link additions are needed.
-# Env overrides: MONADO_SRC, MONADO_BUILD_DIR, WIN_PREFIX, HARNESS_OUT.
+# Env overrides: MONADO_SRC, MONADO_BUILD_DIR, WIN_PREFIX, HARNESS_OUT; the last three are in BUILD_TOOLS otherwise (by
+# default the folder build_tools beside this repository): out/monado-win-ht, prefix, out/harness-win.
 set -e
 cd "$(dirname "$0")"
 R="${MONADO_SRC:-$PWD/../monado}"
-B="${MONADO_BUILD_DIR:-/mnt/NVME/AI-Models/DriverKit-Windows/build_tools/out/monado-win-ht}"
-P="${WIN_PREFIX:-/mnt/NVME/AI-Models/DriverKit-Windows/build_tools/prefix}"
-OUT="${HARNESS_OUT:-/mnt/NVME/AI-Models/DriverKit-Windows/build_tools/out/harness-win}"
+T="${BUILD_TOOLS:-$PWD/../../build_tools}"
+B="${MONADO_BUILD_DIR:-$T/out/monado-win-ht}"
+P="${WIN_PREFIX:-$T/prefix}"
+OUT="${HARNESS_OUT:-$T/out/harness-win}"
 CC=x86_64-w64-mingw32-gcc
 CXX=x86_64-w64-mingw32-g++
 OBJ="$OUT/obj/driver_ht_replay"
 mkdir -p "$OBJ"
 
 # Same include set as build_driver_replay.sh (incl. libusb-1.0 headers for the
-# driver sources), plus the prefix seams T10's verified syntax check used
+# driver sources), plus the prefix's include folders
 # (prefix root, OpenCV 5, onnxruntime headers).
 INC="-I$R/src/xrt/include -I$B/src/xrt/include -I$R/src/xrt/auxiliary -I$B/src/xrt/auxiliary -I$R/src/xrt/tracking -I$B/src/xrt/tracking -I$R/src/xrt/drivers/psvr2 -I$R/src/xrt/drivers -I$R/src/external -I$R/src/external/bcdec -I$R/src/external/cjson -I$P/include/libusb-1.0 -isystem $P/include -isystem $P/include/opencv5 -isystem $P/include/onnxruntime"
 DEFS="-D_GNU_SOURCE -DXRT_BUILD_DRIVER_PSVR2 -DXRT_BUILD_DRIVER_HANDTRACKING"

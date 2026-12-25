@@ -12,8 +12,7 @@ registry keys** (`monado/CMakeLists.txt:43-49` — the `XRT_OPENXR_INSTALL_ACTIV
 option sits inside `if(NOT WIN32 AND NOT ANDROID)`; the Windows branch of
 `monado/cmake/MonadoOpenXRRuntime.cmake:145-190` installs `openxr_monado.json` into
 the install folder itself, with the relative `library_path` `bin\\openxr_monado.dll`). Activation is therefore the user's
-job — which is exactly what this doc and `openxr-runtime-activate.reg` are for
-(plan §C Class C item 2; plan §I Phase 3/9).
+job — which is exactly what this doc and `openxr-runtime-activate.reg` are for.
 
 > **What the manifest is:** the build produces `openxr_monado-dev.json` (build tree)
 > or `openxr_monado.json` (install tree) — a JSON file whose `runtime.library_path`
@@ -52,8 +51,8 @@ Notes:
   `setx XR_RUNTIME_JSON "<path>"` (takes effect in *new* shells).
 - Use the **dev manifest in the build tree** for run-from-build-tree testing; the
   install-tree manifest (`openxr_monado.json`) after `cmake --build ... --target install`.
-- This is the route plan §I Phase 3's completion test uses ("an OpenXR client
-  connects via IPC" — named pipes on Windows; no registry state to clean up).
+- An OpenXR client then connects via IPC (named pipes on Windows), and there is no
+  registry state to clean up.
 
 ## Route 2 — registry (the "installed runtime" route)
 
@@ -148,7 +147,7 @@ It is not the same: SteamVR's ends in `steamxr_win32.json` there.
   `monado-service.exe` logs a session create; the client's `xrEnumerateInstanceProperties`
   reports Monado's runtime name.
 - Cross-check the registry with `reg query "HKLM\SOFTWARE\Khronos\OpenXR\1" /v ActiveRuntime`.
-- **EXPERIMENT (Phase 9):** a third-party OpenXR title runs with full tracking —
+- **EXPERIMENT:** a third-party OpenXR title runs with full tracking —
   head pose, controller poses, hand joints, gaze, passthrough
   (`-DXRT_FEATURE_OPENXR_LAYER_FB_PASSTHROUGH=ON` at configure; default OFF,
   `monado/CMakeLists.txt:475`).
@@ -166,5 +165,5 @@ specific machine.)*
 
 - [Khronos OpenXR loader spec — runtime.adoc](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/specification/loader/runtime.adoc) (fetched 2026-12-23): Windows active-runtime key, WOW6432Node note, AvailableRuntimes, `XR_RUNTIME_JSON` override semantics, manifest format.
 - [Monado winbuild.html](https://monado.pages.freedesktop.org/monado/winbuild.html) (fetched 2026-12-23): `XR_RUNTIME_JSON` as the easiest test route; "proper install … involves registry modifications"; vcpkg/toolchain guidance.
-- Repo: `monado/CMakeLists.txt:43-49` (active-runtime install option is non-Windows), `monado/cmake/MonadoOpenXRRuntime.cmake:145-190` (Windows manifest install, no registry writes), plan §C Class C item 2, §I Phase 3/9.
+- Repo: `monado/CMakeLists.txt:43-49` (active-runtime install option is non-Windows), `monado/cmake/MonadoOpenXRRuntime.cmake:145-190` (Windows manifest install, no registry writes).
 - [Vrex OpenXR deep troubleshooting](https://academy.vrex.no/knowledge-base/openxr-deep-troubleshooting) — HKCU not consulted by the loader.
