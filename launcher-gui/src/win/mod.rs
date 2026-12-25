@@ -7,6 +7,7 @@ pub mod checks;
 pub mod driver_tab;
 pub mod drops;
 pub mod files;
+pub mod headset;
 pub mod hid;
 pub mod icon;
 pub mod launcher;

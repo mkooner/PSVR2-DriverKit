@@ -442,6 +442,9 @@ if ($Install) {
     # The app changes the render size of a running monado-service with it.
     if (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'bin\monado-ctl.exe'))) { throw "the install folder $InstallDir has no bin\monado-ctl.exe" }
 
+    # The app shows the headset's display to Windows with it, on NVIDIA cards.
+    if (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'bin\headset-visibility.exe'))) { throw "the install folder $InstallDir has no bin\headset-visibility.exe" }
+
     if ($SteamVRPlugin) {
         $kitTools = Join-Path $InstallDir 'kit\tools'
         New-Item -ItemType Directory -Force -Path $kitTools | Out-Null

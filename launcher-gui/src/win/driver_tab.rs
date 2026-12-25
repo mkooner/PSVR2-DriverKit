@@ -21,7 +21,7 @@ impl Launcher {
     pub fn compile_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         self.apply_picked();
         let steamvr = st.steamvr || self.steamvr.is_some();
-        let used = if st.service || self.service.is_some() {
+        let used = if st.service || self.openxr_on() {
             Some("Stop Monado OpenXR first: it uses the driver.")
         } else if steamvr {
             Some("Close SteamVR first: it can have the driver loaded.")
