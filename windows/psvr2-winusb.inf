@@ -14,7 +14,7 @@
 ;
 ;  Binds WinUSB to the 7 interfaces the PSVR2 driver claims (interface
 ;  numbers from monado/src/xrt/drivers/psvr2/psvr2_protocol.h:19-38 and
-;  psvr2.c:2124-2132; MI_xx suffixes are the hex bInterfaceNumber):
+;  psvr2.c:2139-2147; MI_xx suffixes are the hex bInterfaceNumber):
 ;
 ;     MI_03  SLAM           (EP3 bulk)
 ;     MI_05  Gaze           (EP 0x85)
@@ -24,11 +24,10 @@
 ;     MI_09  Relocalizer    (EP10)
 ;     MI_0A  VD             (EP11)         ; interface 10 = 0x0A, hex!
 ;
-;  The composite device's other interfaces (0, 1, 2, 4 by the numbering
-;  pattern — presumably Sony's video/audio functions) are deliberately NOT
-;  bound: leave whatever driver Windows/Sony gave them alone.
-;  EXPERIMENT: confirm the actual MI_xx layout in Device Manager before
-;  trusting this list.
+;  Seen on Windows, 2026-12-24, with Sony's driver package: all seven are
+;  there under these IDs. The device's others are MI_00, MI_04, MI_0B, MI_0C
+;  (WinUSB from Sony's package) and MI_01 (audio); there is no MI_02. They are
+;  deliberately NOT bound: leave whatever driver Windows/Sony gave them alone.
 ;
 ;  Signing: a driver package normally requires a signed catalog to install
 ;  (same Microsoft page: "This file is required to install WinUSB on

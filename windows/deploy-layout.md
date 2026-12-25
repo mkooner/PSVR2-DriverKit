@@ -1,23 +1,28 @@
 # win64 deployment layout — what sits next to `monado-service.exe`
 
 The layout a working Windows install should have, where each file comes from, and how
-Windows finds them. **Nothing here has been executed on Windows** (no Windows machine in
-this workspace) — every claim cites a source; runtime behavior that must be observed is
-marked **EXPERIMENT**.
+Windows finds them. `build-driver.ps1 -Install` makes this layout; checked against such an
+install on 2026-12-24, and `monado-service.exe` runs from it.
 
 ## The layout (install tree)
 
 ```
 <install>\                      (CMAKE_INSTALL_PREFIX, e.g. C:\psvr2-driverkit\install-win)
-└── bin\
-    ├── monado-service.exe      the runtime service (out-of-process; winbuild.html)
-    ├── openxr_monado.dll       the OpenXR runtime library (what apps load)
-    ├── openxr_monado.json      the runtime manifest (registry/env points HERE)
-    ├── onnxruntime.dll         ONNX Runtime 1.32.0 (hand tracking; loaded at runtime)
-    ├── onnxruntime_providers_shared.dll   (ship it if present — ORT provider plumbing)
-    ├── vulkan-1.dll            Vulkan loader (only if the system lacks one)
-    └── (cli.exe, test binaries, … as built)
+├── openxr_monado.json          the runtime manifest (registry/env points HERE)
+├── bin\
+│   ├── monado-service.exe      the runtime service (out-of-process; winbuild.html)
+│   ├── openxr_monado.dll       the OpenXR runtime library (what apps load)
+│   ├── onnxruntime.dll         ONNX Runtime 1.32.0 (hand tracking; loaded at runtime)
+│   ├── onnxruntime_providers_shared.dll   (comes with it)
+│   ├── libusb-1.0.dll, hidapi.dll         the headset and the controllers
+│   ├── vulkan-1.dll            Vulkan loader, from vcpkg
+│   ├── ceres.dll, opencv_*.dll and what they need, from vcpkg
+│   └── monado-cli.exe, monado-gui.exe
+└── steamvr-monado-psvr2\       only with -SteamVRPlugin, and two more programs in bin\: steamvr-plugin.md
 ```
+
+The Visual C++ runtime isn't in it: Windows needs "Microsoft Visual C++ 2015-2022
+Redistributable (x64)".
 
 Plus, **not** side-by-side (user data, not program files):
 
@@ -45,9 +50,9 @@ placing `.onnx` files next to the exe would not be found.
 
 | File | Source | Notes |
 |---|---|---|
-| `monado-service.exe`, `openxr_monado.dll`, manifest | Monado build tree → `cmake --build build --target install` | The Windows install branch of `monado/cmake/MonadoOpenXRRuntime.cmake:145-170` installs the runtime target + manifest into `CMAKE_INSTALL_BINDIR` **and** `$<TARGET_RUNTIME_DLLS:${target}>` (the runtime DLLs CMake knows about) into the same dir — the comment there notes this is preferred over `RUNTIME_DEPENDENCY_SETS`, which tends to drag in system DLLs. |
+| `monado-service.exe`, `openxr_monado.dll`, manifest | Monado build tree → `cmake --build build --target install` | The Windows install branch of `monado/cmake/MonadoOpenXRRuntime.cmake:145-170` installs the manifest into the install folder itself, and the runtime target **and** `$<TARGET_RUNTIME_DLLS:${target}>` (the runtime DLLs CMake knows about) into `CMAKE_INSTALL_BINDIR` — the comment there notes this is preferred over `RUNTIME_DEPENDENCY_SETS`, which tends to drag in system DLLs. |
 | `onnxruntime.dll` (+ `_providers_shared.dll`) | ONNX Runtime **release zip** `onnxruntime-win-x64-1.32.0.zip` → `lib\` | URL + SHA-256 pinned in `build_tools/MANIFEST.md` (`aaa1d04f…d127`) and in `windows/build-driver.ps1`; same 1.32.0 version as the Linux pin in `install-recolor.sh:23-25`. Headers are all the build needs (`FindONNXRuntime.cmake` is headers-only); the DLL is a pure runtime artifact. vcpkg's `onnxruntime` port is the alternative route (source build; supplement §6.2). |
-| `vulkan-1.dll` | Vulkan loader | Vulkan SDK (`winget install KhronosGroup.VulkanSDK` — winbuild.html) or the GPU vendor's driver package; the cross-build's own copy lives in `build_tools/prefix/bin/` | Many systems already have a current `vulkan-1.dll` from the GPU driver — check before shipping one; a stale shipped loader can shadow a newer system one. **EXPERIMENT:** which loader the service actually picks up (below). |
+| `vulkan-1.dll` | Vulkan loader: vcpkg's `vulkan-loader`, put into `bin\` by the install | Windows usually has one from the graphics driver as well. The copy in `bin\` comes first in the search order (below), so an old one there would shadow a newer one in Windows. Which one the service loads wasn't looked at. |
 | `*.onnx` models | Mercury: downloaded by `build-driver.ps1` (SHA-pinned mirrors); MediaPipe/UmeTrack: repo's `models/` | `build-driver.sh:442-473` is the Linux counterpart of the same deployment. |
 
 ## PATH / DLL search notes (why side-by-side matters)
@@ -60,11 +65,10 @@ placing `.onnx` files next to the exe would not be found.
    `XRT_ONNXRUNTIME_LIBDIR` (the folder CMake found the import lib in —
    `onnx_wrapper.cpp` Windows branch, T3's seam). Side-by-side ⇒ the first path
    always works, even if `%PATH%` is wrong.
-2. **The manifest's `library_path` is relative** (`./openxr_monado.dll` style — the
-   install generates it relative to the manifest;
-   `MonadoOpenXRRuntime.cmake`'s `RELATIVE_RUNTIME_DIR ${CMAKE_INSTALL_BINDIR}`), so
-   `openxr_monado.dll` must stay in the same folder as `openxr_monado.json`. Moving
-   one without the other breaks app-side loading. (Manifest `library_path` semantics:
+2. **The manifest's `library_path` is relative** (`bin\\openxr_monado.dll`, from the
+   manifest's own folder), so `openxr_monado.json` stays in the install folder and
+   `openxr_monado.dll` in its `bin\`. Moving one without the other breaks app-side
+   loading. (Manifest `library_path` semantics:
    [Khronos loader spec](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/specification/loader/runtime.adoc#runtime-manifest-file-format).)
 3. **vcpkg app-local deployment:** with `-DX_VCPKG_APPLOCAL_DEPS_INSTALL=ON` (what
    `build-driver.ps1` passes in vcpkg mode, and what upstream CI uses — supplement
@@ -83,26 +87,23 @@ placing `.onnx` files next to the exe would not be found.
    app does **not** need `onnxruntime.dll`/`vulkan-1.dll` next to *it*; the service
    needs them next to *it*.
 6. **No admin, no registration:** running the layout above needs no elevation — the
-   one-time elevated step is the WinUSB bind only (`winusb-binding.md`). **EXPERIMENT
-   (Phase 3):** service starts with no headset attached, logs the prober scan, exits
-   cleanly; a client connects with `XR_RUNTIME_JSON` pointing at the manifest.
+   one-time elevated step is the WinUSB bind only (`winusb-binding.md`). Seen on
+   2026-12-24: the service starts with no headset attached, logs the prober scan and
+   exits cleanly; a client connects with `XR_RUNTIME_JSON` pointing at the manifest.
 
-## Packaging checklist (future work — plan §I Phase 9/10 territory)
+## State, 2026-12-24
 
-- [ ] `cmake --install` into a clean prefix, verify the five files above land in `bin\`.
-- [ ] Check `onnxruntime.dll` (+ `_providers_shared.dll`) is in `bin\`:
-      `build-driver.ps1 -Install` copies it, except with `-SkipOrt`.
-- [ ] Decide the `vulkan-1.dll` policy per target machine (driver-provided vs shipped).
-- [ ] Run the model deployment (`build-driver.ps1 -SkipOrt` suffices for models alone).
-- [ ] Smoke-test per plan §I Phase 3, then Phase 7's replay harnesses
-      (`ctreplay`, `driver_ht_replay` — see task-10-report.md for their Windows seams).
-- [ ] Phase 10's SteamVR plugin adds `bin\win64\driver_monado_psvr2.dll` + side-by-side
-      DLLs to this layout (T11's CMake branch; no RPATH/`bundle_libs.py` on Windows —
-      side-by-side deployment *is* the bundling story here).
+- [x] `build-driver.ps1 -Install` fills the layout, ONNX Runtime included (not with `-SkipOrt`).
+- [x] The hand tracking models: `build-driver.ps1` puts them in place at the end of a build, except
+      with `-SkipModels`.
+- [x] The service runs from it, without a headset and with one (`hardware-session.md`).
+- [x] The SteamVR plugin has its own folder with its own copies of the DLLs (`steamvr-plugin.md`).
+- [ ] Which `vulkan-1.dll` is used, and whether to ship one.
+- [ ] The replay harnesses (`ctreplay`, `driver_ht_replay`) on Windows.
 
 ## Sources
 
-- `monado/cmake/MonadoOpenXRRuntime.cmake:145-170` (Windows install: target + manifest + `$<TARGET_RUNTIME_DLLS>` into BINDIR; the RUNTIME_DEPENDENCY_SETS comment).
+- `monado/cmake/MonadoOpenXRRuntime.cmake:145-170` (Windows install: manifest at the top, target + `$<TARGET_RUNTIME_DLLS>` into BINDIR; the RUNTIME_DEPENDENCY_SETS comment).
 - `monado/src/xrt/auxiliary/util/u_file.c` (Windows model-dir branch, `%LOCALAPPDATA%`); commit `b89a154` (T3 seams: onnx loader + model dir).
 - `build_tools/MANIFEST.md` (ORT win zip URL/SHA; prefix layout; Vulkan loader in `prefix/bin`).
 - `install-recolor.sh:23-25` (the SHA-pin convention this follows; Linux 1.32.0 pin).

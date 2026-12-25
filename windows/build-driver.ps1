@@ -1,59 +1,54 @@
 ﻿# =============================================================================
-#  build-driver.ps1 — Windows build orchestration for the PSVR2-DriverKit fork
+#  build-driver.ps1 - builds the PSVR2-DriverKit driver on Windows
 # =============================================================================
 #
-#  Windows-side counterpart of build-driver.sh (which is bash + Linux package
-#  managers and cannot run on Windows — plan §C Class C item 3). Modeled on
-#  upstream's CI script monado/.gitlab-ci/windows/monado_build.ps1 and the
-#  supplement's recipe (reports/Windows Monado integration supplement.md
-#  §6.3 + §6.5 step 3).
+#  The Windows counterpart of build-driver.sh, for developers: users are
+#  to get a ready-made package. Modeled on upstream's CI script
+#  monado/.gitlab-ci/windows/monado_build.ps1.
 #
-#  **This script has NOT been executed: there is no Windows machine in this
-#  workspace. It is written to be run deliberately, on the user's Windows
-#  machine, after reading windows/README.md.**
+#  What has run (2026-12-24, Windows 11, Build Tools 2022, PowerShell 5.1):
+#    -VcpkgRoot C:\vcpkg -Install         yes, also when started with -File
+#    the same with -SteamVRPlugin         yes, from a copy with one line changed
+#                                         (it built the tests as well)
+#    -PrefixPath                          not yet
 #
 #  What it does:
 #    1. Enters a VS2022 x64 dev shell (auto-detected, or pass -VsInstallPath).
-#    2. Fetches + SHA-256-verifies the ONNX Runtime 1.32.0 Windows release zip
-#       (headers-only at build time; the DLL is loaded at runtime — see
-#       deploy-layout.md).
-#    3. Configures the vendored Monado fork (monado/) with the tracking-first
-#       flag set: PSVR2 + PSSENSE (+ hand tracking — confirmed ON, T14 evidence;
-#       see the HAND TRACKING note in the configure block below) ON, SteamVR
-#       plugin + SLAM OFF.
-#    4. Builds (and optionally tests / installs).
-#    5. Deploys the hand-tracking models: Mercury's two SHA-pinned downloads
-#       (PowerShell port of build-driver.sh:442-473) + the repo's
-#       models/mediapipe and models/umetrack ONNX files, into
-#       %LOCALAPPDATA%\monado\hand-tracking-models — the directory the driver's
-#       Windows seam looks in (monado/src/xrt/auxiliary/util/u_file.c,
-#       u_file_get_hand_tracking_models_dir, Windows branch).
+#    2. Fetches the ONNX Runtime 1.32.0 release zip and checks its SHA-256. The
+#       build needs only the headers; the DLL is loaded at runtime.
+#    3. Configures the Monado fork (monado/): PSVR2, PSSENSE and hand tracking
+#       ON, SLAM OFF. The SteamVR plugin is OFF unless -SteamVRPlugin is given.
+#    4. Builds. -RunTests also builds and runs the tests, -Install installs and
+#       puts ONNX Runtime next to monado-service.exe.
+#    5. Puts the hand tracking models into
+#       %LOCALAPPDATA%\monado\hand-tracking-models, where the driver looks for
+#       them: Mercury's two (downloaded, SHA-256 checked) and the repository's
+#       models/mediapipe and models/umetrack. -SkipModels leaves this out.
 #
-#  Failures are loud: $ErrorActionPreference = 'Stop' + explicit exit-code
-#  checks after every native call.
+#  A failed step stops the script with an error. Only a model that can't be
+#  downloaded gives just a warning: the driver works without it.
 #
-#  Dependency resolution — pick ONE (or both) of:
-#    -VcpkgRoot C:\vcpkg        full vcpkg clone -> manifest mode via its
-#                               scripts/buildsystems/vcpkg.cmake (winbuild.html;
-#                               monado_build.ps1 pattern). The manifest's
-#                               psvr2-windows feature (plan §K) brings ceres and
-#                               opencv, so nothing has to be installed first.
-#    -PrefixPath <dir>          build_tools-style prefix (include/, lib/) for
-#                               pre-provisioned deps (Ceres, ORT headers, ...)
-#                               — the cross-build layout's native counterpart. ABI
-#                               caveat: MINGW-built static libs pair with a native
-#                               mingw-w64 toolchain ONLY (MSVC cannot link them —
-#                               mangling/CRT/ABI); with a MINGW prefix, delete/ignore
-#                               the cross-env case shims (include/Windows.h,
-#                               include/Unknwn.h) — native toolchains ship the real
-#                               headers. A staged MINGW prefix ships in handoff/
-#                               prefix/ (runbook §B).
-#  If both are given, both are passed (vcpkg toolchain + prefix path).
+#  Good to know:
+#    - Needs the Vulkan SDK, Ninja and CMake. Not CMake 4.5.0-rc1: a fault in it
+#      slows ctest so much that two tests fail. 4.5.2 is fine.
+#    - tests_joint_estimator is known to fail, on Linux too. With -RunTests the
+#      script therefore ends at the tests, before -Install and the models.
+#    - Start it from a normal PowerShell window. Windows can give a packaged app
+#      a private copy of %LOCALAPPDATA%; the models would land in that copy.
+#
+#  Where the libraries come from - pick ONE (or both) of:
+#    -VcpkgRoot C:\vcpkg        a full vcpkg clone. The feature psvr2-windows in
+#                               monado/vcpkg.json brings Ceres and OpenCV, so
+#                               nothing has to be installed first.
+#    -PrefixPath <dir>          a folder with include/ and lib/ that has them
+#                               already. They must be built with MSVC: libraries
+#                               built with MinGW can't be linked here.
+#  Without OpenCV the configure step fails, as hand tracking is switched on.
 #
 #  Examples:
-#    .\build-driver.ps1                                  # defaults
+#    .\build-driver.ps1 -VcpkgRoot C:\vcpkg -Install
+#    .\build-driver.ps1 -VcpkgRoot C:\vcpkg -SteamVRPlugin -Install
 #    .\build-driver.ps1 -VcpkgRoot C:\vcpkg -RunTests
-#    .\build-driver.ps1 -PrefixPath D:\psvr2-prefix -SkipOrt -Install
 # =============================================================================
 
 #Requires -Version 5.1
