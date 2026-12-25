@@ -73,6 +73,7 @@ comp_recolor_host_destroy(struct comp_recolor_host **host_ptr) __attribute__((we
 
 #include "os/os_rename.h"
 #ifdef _WIN32
+#include "ovrn_camera_place_windows.hpp"
 #include "ovrn_display_edid_windows.hpp"
 
 #include <unistd.h> // clock_gettime, localtime_r, mkdir
@@ -1346,6 +1347,12 @@ public:
 			info.cam_in_head[c] = toPose(poses[c]);
 			info.fit_rms_px[c] = fit_ftheta(cams[c], info.ftheta[c]);
 		}
+#ifdef _WIN32
+		const bool placed = place_cameras_in_head(info.cam_in_head);
+		log("ovrn: passthrough cameras' place in the headset: %s, camera 0 at %.1f %.1f %.1f cm (right, up, back)\n",
+		    placed ? "front of the visor" : "as the controller tracker has it", info.cam_in_head[0].position.x * 100.0,
+		    info.cam_in_head[0].position.y * 100.0, info.cam_in_head[0].position.z * 100.0);
+#endif
 		// Half-size picture for slower PCs: OVRN_CAMERA_HALF (DriverKit's launch), else DriverKit's settings file.
 		const char *half = getenv("OVRN_CAMERA_HALF");
 		if (half != nullptr && *half != '\0') {
