@@ -148,6 +148,18 @@ struct comp_target *
 comp_window_direct_mswin_create(struct comp_compositor *c);
 
 extern const struct comp_target_factory comp_target_factory_direct_mswin;
+
+/*!
+ * Shows on the PS VR2's own display through Windows' display functions, for graphics cards whose Vulkan driver can't take
+ * a display.
+ *
+ * @ingroup comp_main
+ * @public @memberof comp_window_direct_mswin_core
+ */
+struct comp_target *
+comp_window_direct_mswin_core_create(struct comp_compositor *c);
+
+extern const struct comp_target_factory comp_target_factory_direct_mswin_core;
 #endif // XRT_HAVE_WINRT
 #endif // XRT_OS_WINDOWS
 
