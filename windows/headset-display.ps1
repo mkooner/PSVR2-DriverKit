@@ -269,7 +269,14 @@ function Get-Change {
     $h = Get-Headset
     $entries = @(Get-Entries)
     $foreign = @($entries | Where-Object { $_.Kind -eq 'other' -or ($_.Kind -ne 'none' -and -not $_.Noted) })
-    if ($foreign) { throw "There is an override that this script didn't make, it stays: HKLM\$($foreign[0].Override). Nothing was changed." }
+    if ($foreign) {
+        $why = switch ($foreign[0].Kind) {
+            'ours' { 'Our override is set already, but the note that apply made it is lost; undo says how to delete it' }
+            'empty' { 'There is an empty override that this script has no note of, it stays' }
+            default { "There is an override that isn't ours, it stays" }
+        }
+        throw "${why}: HKLM\$($foreign[0].Override). Nothing was changed."
+    }
     $paths = @($entries | ForEach-Object { $_.Path })
     if ($NewEntry) {
         $path = Get-NewEntryPath $h.Target
@@ -328,6 +335,19 @@ function Remove-Ours {
     if ($key) { $empty = $key.ValueCount -eq 0 -and $key.SubKeyCount -eq 0; $key.Close(); if ($empty) { $Base.DeleteSubKey($parent) } }
 }
 
+# undo. Deletes only what is noted: an override of ours without a note is named, for the user to delete.
+function Undo-Ours {
+    $noted = Test-Key $Note
+    if ($noted) { Remove-Ours }
+    $left = @(Get-Entries | Where-Object { $_.Kind -eq 'ours' } | ForEach-Object { "HKLM\$($_.Override)" })
+    if ($left) {
+        throw ("Our override is still set, but the note that apply made it is lost, so it isn't deleted here:`n  $($left -join "`n  ")`n" +
+            'By hand: start the registry editor (regedit), go to that key, and delete it: only EDID_OVERRIDE, not the keys above it. ' +
+            'Then turn the headset off and on again.')
+    }
+    if ($noted) { 'Taken back. Now turn the headset off and on again.' } else { 'Nothing of ours is set.' }
+}
+
 function Write-Block($Key, [string] $Name, [byte[]] $Block) { $Key.SetValue($Name, $Block, 'Binary') }
 
 function Write-Ours($Change) {
@@ -370,10 +390,7 @@ try {
         }
         'undo' {
             Assert-Ready
-            if (Test-Key $Note) {
-                Remove-Ours
-                'Taken back. Now turn the headset off and on again.'
-            } else { 'Nothing of ours is set.' }
+            Undo-Ours
         }
     }
 } catch {

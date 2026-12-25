@@ -144,12 +144,31 @@ try {
     Remove-Ours
     Check 'undo after a failed clean-up restores exactly' (Test-AsBefore)
 
+    # The note is lost: undo deletes nothing that isn't noted, and names it.
+    $NewEntry = $false; Reset-StandIn; Set-Ours (Get-Change); $Base.DeleteSubKeyTree($Note); $before = Get-Picture
+    $said = Get-Failure { Undo-Ours }
+    Check 'lost note: undo names the key' ($said.Contains("HKLM\$OldEntry\Device Parameters\EDID_OVERRIDE") -and $said.Contains('regedit'))
+    Check 'lost note: apply says so too' ((Get-Failure { Get-Change }) -like 'Our override is set already, but the note*lost*undo*Nothing was changed.')
+    Check 'lost note: nothing is changed' (Test-AsBefore)
+    # Only a part of the note is lost: what is noted goes, the rest is named.
+    $NewEntry = $true; Reset-StandIn; $change = Get-Change; Set-Ours $change
+    Set-Noted @($change.NewKeys | Where-Object { $_ -like "$NewPath*" })
+    $said = Get-Failure { Undo-Ours }
+    Check 'half a note: undo names only the key that stays' ($said.Contains("HKLM\$OldEntry\") -and -not $said.Contains($NewPath))
+    Check 'half a note: the noted entry is gone, the other stays' (-not (Test-Key $NewPath) -and (Get-OverrideKind "$OldEntry\Device Parameters\EDID_OVERRIDE") -eq 'ours')
+    # With its note, and with nothing set.
+    $NewEntry = $false; Reset-StandIn; $before = Get-Picture; Set-Ours (Get-Change)
+    Check 'undo says that it took it back' ((Undo-Ours) -like 'Taken back*')
+    Check 'and did' (Test-AsBefore)
+    Check 'undo with nothing set says so' ((Undo-Ours) -eq 'Nothing of ours is set.')
+
     # What others made stays.
     foreach ($foreign in 'full', 'empty') {
         Reset-StandIn; $k = $Base.CreateSubKey("$OldEntry\Device Parameters\EDID_OVERRIDE")
         if ($foreign -eq 'full') { $k.SetValue('0', [byte[]] (Get-RealEdid)[0..127], 'Binary') }
         $k.Close(); $before = Get-Picture
-        Check "someone else's $foreign override: refused" ((Get-Failure { Get-Change }) -like "*didn't make*")
+        $wanted = if ($foreign -eq 'full') { "*isn't ours, it stays*" } else { '*has no note of, it stays*' }
+        Check "someone else's $foreign override: refused" ((Get-Failure { Get-Change }) -like $wanted)
         Remove-Ours
         Check "someone else's $foreign override: stays" (Test-AsBefore)
     }
