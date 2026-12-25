@@ -60,6 +60,9 @@ public:
 		if (m_running.exchange(false) && m_poseThread.joinable()) {
 			m_poseThread.join();
 		}
+#ifdef _WIN32
+		m_poseReady.stop();
+#endif
 	}
 
 	vr::EVRInitError
@@ -72,6 +75,8 @@ public:
 		applyKeptSettings();
 #ifdef _WIN32
 		log("ovrn: 1 ms timers for the driver's threads: %s\n", m_timers.begin());
+		// The pose thread, long before it's needed: on a busy PC a new thread is held up for 10 ms and more, at any priority.
+		m_poseReady.start(THREAD_PRIORITY_HIGHEST);
 #endif
 		{
 			// Before the backend starts: from here every Monado line also goes to DriverKit's logs folder.
@@ -89,6 +94,7 @@ public:
 			log("ovrn: backend %s didn't start: %s\n", m_backend->name(), why.c_str());
 			m_backend.reset();
 #ifdef _WIN32
+			m_poseReady.stop();
 			m_timers.end();
 #endif
 			VR_CLEANUP_SERVER_DRIVER_CONTEXT();
@@ -134,11 +140,14 @@ public:
 		m_universe = m_backend->universe();
 		m_chaperoneVersion = m_backend->chaperoneVersion(); // the headset's activate() hands SteamVR this one
 		m_running = true;
-		m_poseThread = std::thread(&Provider::poseLoop, this);
 #ifdef _WIN32
-		// On a busy PC Windows keeps a thread of normal priority waiting for 10 ms and more (measured); this one needs
-		// very little. Set from here: by itself it could only do it after that wait, the first poses would be late.
-		SetThreadPriority((HANDLE)m_poseThread.native_handle(), THREAD_PRIORITY_HIGHEST);
+		// Started at the top. The poses flow from the moment SteamVR activates a device, so it has to be there by then.
+		if (!m_poseReady.in(1000)) {
+			log("ovrn: the pose thread hasn't started after 1 s: the first poses come late\n");
+		}
+		m_poseReady.go([this] { poseLoop(); });
+#else
+		m_poseThread = std::thread(&Provider::poseLoop, this);
 #endif
 		log("ovrn: started, backend %s, %zu controllers, %zu tracked hands\n", m_backend->name(), m_controllers.size(),
 		    m_hands.size());
@@ -152,6 +161,9 @@ public:
 		if (m_running.exchange(false) && m_poseThread.joinable()) {
 			m_poseThread.join();
 		}
+#ifdef _WIN32
+		m_poseReady.stop();
+#endif
 		m_gamepad.remove("SteamVR is closing");
 		m_padShare.reset();
 		m_live[0] = m_live[1] = nullptr;
@@ -1018,6 +1030,9 @@ private:
 	uint32_t m_laserDevice = share::kNoDevice; //!< (RunFrame thread) as last logged
 	std::atomic<bool> m_running{false};
 	std::thread m_poseThread;
+#ifdef _WIN32
+	ReadyThread m_poseReady; //!< there it is this one
+#endif
 };
 
 Provider g_provider;

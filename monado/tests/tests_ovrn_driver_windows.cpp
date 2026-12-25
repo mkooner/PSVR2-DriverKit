@@ -71,8 +71,8 @@ run(const char *program, const std::string &arguments)
 
 TEST_CASE("the driver DLL against a fake SteamVR, with the driver's own simulated headset")
 {
-	for (const char *mode : {"", "--predicted", "--late", "--hands", "--refresh", "--brightness", "--see-through",
-	                         "--camera-off", "--camera-noimages"}) {
+	for (const char *mode : {"", "--predicted", "--late", "--hands", "--hands --loader-busy", "--refresh", "--brightness",
+	                         "--see-through", "--camera-off", "--camera-noimages"}) {
 		INFO("ovrn_driver_harness " << mode);
 		CHECK(run(OVRN_HARNESS_PATH, mode) == 0);
 	}
