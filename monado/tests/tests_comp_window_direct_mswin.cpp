@@ -43,6 +43,15 @@ struct Log
 	{
 		return text.find(part) != std::string::npos;
 	}
+	int
+	count(const std::string &part) const
+	{
+		int n = 0;
+		for (size_t at = text.find(part); at != std::string::npos; at = text.find(part, at + 1)) {
+			n++;
+		}
+		return n;
+	}
 };
 
 //! The first 12 bytes of a display's EDID, all that counts.
@@ -256,6 +265,134 @@ TEST_CASE("giving the display back")
 	}
 	CHECK(driver.surfaces_alive == 0);
 	CHECK_FALSE(driver.released_wrongly);
+}
+
+namespace {
+
+//! For fake_open_target.
+fake_driver
+make_open_driver()
+{
+	fake_driver driver = {};
+	driver.has_extension = true;
+	driver.modes = ALL_MODES;
+	driver.mode_count = 4;
+	driver.refresh_hz = 89.91;
+	return driver;
+}
+
+} // namespace
+
+TEST_CASE("pictures: only the renderer's own calls")
+{
+	Log log;
+	fake_driver driver = make_open_driver();
+	REQUIRE(fake_open_target(&driver));
+
+	for (int i = 0; i < 3; i++) {
+		CHECK(fake_draw());
+	}
+	// The wait is the renderer's, after each present. None is added.
+	CHECK(std::string(driver.events) ==
+	      "acquire submit present idle acquire submit present idle acquire submit present idle acquire ");
+	CHECK(driver.release_calls == 0);
+
+	fake_close_target();
+	CHECK(driver.release_calls == 1);
+	CHECK(log.count("Gave the PS VR2's display back") == 1);
+	CHECK(driver.surfaces_alive == 0);
+	CHECK(driver.swapchains_alive == 0);
+	CHECK_FALSE(driver.released_wrongly);
+	CHECK_FALSE(driver.drew_into_nothing);
+}
+
+TEST_CASE("the graphics card is lost: the display is given back at once")
+{
+	Log log;
+	fake_driver driver = make_open_driver();
+	REQUIRE(fake_open_target(&driver));
+	std::string why = "The graphics card or its driver was reset";
+
+	SECTION("at the renderer's submit: with the next picture, which isn't drawn")
+	{
+		CHECK(fake_draw());
+		driver.lost_at = FAKE_LOST_AT_SUBMIT;
+		CHECK(fake_draw());
+		CHECK_FALSE(fake_draw());
+	}
+	SECTION("at the acquire after a picture")
+	{
+		CHECK(fake_draw());
+		driver.lost_at = FAKE_LOST_AT_ACQUIRE;
+		CHECK(fake_draw());
+	}
+	SECTION("at the acquire that a picture starts with: that one still has its images")
+	{
+		driver.lost_at = FAKE_LOST_AT_ACQUIRE;
+		CHECK(fake_draw());
+		CHECK(driver.release_calls == 0);
+		CHECK_FALSE(fake_draw());
+	}
+	SECTION("at present")
+	{
+		CHECK(fake_draw());
+		driver.lost_at = FAKE_LOST_AT_PRESENT;
+		CHECK(fake_draw());
+	}
+	SECTION("Vulkan doesn't say it, but no picture is finished any more: no reset is claimed")
+	{
+		CHECK(fake_draw());
+		driver.submit_fails = true;
+		int more = 0;
+		while (more < 100 && fake_draw()) {
+			more++;
+		}
+		CHECK(more == 10);
+		why = "The last 10 pictures for the PS VR2 couldn't be finished";
+		CHECK_FALSE(log.has("was reset"));
+	}
+
+	CHECK(driver.release_calls == 1);
+	CHECK(driver.surfaces_alive == 0);
+	CHECK(driver.swapchains_alive == 0);
+	CHECK(log.count(why) == 1);
+	CHECK(log.count("Gave the PS VR2's display back") == 1);
+
+	// The compositor goes on, and nothing asks Vulkan again.
+	const std::string events = driver.events;
+	for (int i = 0; i < 3; i++) {
+		CHECK_FALSE(fake_draw());
+	}
+	CHECK(events == driver.events);
+
+	fake_close_target();
+	CHECK(driver.release_calls == 1);
+	CHECK(log.count(why) == 1);
+	CHECK_FALSE(driver.released_wrongly);
+	CHECK_FALSE(driver.drew_into_nothing);
+}
+
+TEST_CASE("a few pictures that fail aren't the end")
+{
+	Log log;
+	fake_driver driver = make_open_driver();
+	REQUIRE(fake_open_target(&driver));
+
+	for (int i = 0; i < 5; i++) {
+		driver.submit_fails = true;
+		for (int k = 0; k < 9; k++) {
+			CHECK(fake_draw());
+		}
+		driver.submit_fails = false;
+		CHECK(fake_draw());
+	}
+	CHECK(driver.release_calls == 0);
+	CHECK_FALSE(log.has("was reset"));
+
+	fake_close_target();
+	CHECK(driver.release_calls == 1);
+	CHECK_FALSE(driver.released_wrongly);
+	CHECK_FALSE(driver.drew_into_nothing);
 }
 
 TEST_CASE("display mode")
