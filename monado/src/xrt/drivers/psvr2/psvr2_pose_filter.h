@@ -349,6 +349,15 @@ bool
 psvr2_pose_filter_settle(struct psvr2_pose_filter *f, timepoint_ns ts, bool restarted, struct xrt_pose *pose);
 
 /*!
+ * The positions given to the filter are @p d further on from now on, without the head having moved (the room correction,
+ * psvr2_room_hold.h). Blended in like a correction, but it's no speed and no slide: put into the positions alone, settle took
+ * it for one and held against it (2026-12-25 16:38: 37 cm one way, 39 cm back, held for up to 3 s). Call after
+ * psvr2_pose_filter_push_slam; the next SLAM pose is the first with @p d.
+ */
+void
+psvr2_pose_filter_shift(struct psvr2_pose_filter *f, const struct xrt_vec3 *d);
+
+/*!
  * Carries the head position across the headset's SLAM resets (see psvr2_slam_carry_push).
  */
 struct psvr2_slam_carry

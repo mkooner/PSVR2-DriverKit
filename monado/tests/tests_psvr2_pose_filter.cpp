@@ -228,6 +228,49 @@ TEST_CASE("psvr2_slam_watch: the headset's state, a stuck position and gaps")
 	CHECK_FALSE(psvr2_slam_watch_stuck(&w));
 }
 
+TEST_CASE("psvr2_pose_filter: the room correction is passed on, not held as a slide")
+{
+	psvr2_pose_filter_params params;
+	psvr2_pose_filter_default_params(&params);
+	params.accel_enable = true;
+	params.pos_blend_ns = 100000000;
+	params.corr_smooth_tau_s = 0.03f;
+	const xrt_vec3 zero = {0, 0, 0};
+	// The head is still; from 8 s on the correction takes out a slide the headset made: 20 cm at 20 cm/s.
+	psvr2_pose_filter f;
+	psvr2_pose_filter_init(&f, &params);
+	int64_t next = 0;
+	int held = 0;
+	double added = 0, late = 0, fastest = 0, last = 0;
+	for (int64_t t = 0; t < 12LL * 1000000000; t += kImuStep) {
+		psvr2_pose_filter_push_gyro(&f, t, &zero);
+		const xrt_vec3 a = {0.0f, 9.81f, 0.0f};
+		psvr2_pose_filter_push_accel(&f, t, &a);
+		if (t >= next) {
+			xrt_pose p = {{0, 0, 0, 1}, {(float)added, 1.6f, 0.0f}};
+			held += psvr2_pose_filter_settle(&f, t, false, &p);
+			psvr2_pose_filter_push_slam(&f, t, &p, nullptr);
+			const double now = 0.2 * std::min(std::max(t * 1e-9 - 8.0, 0.0), 1.0);
+			const xrt_vec3 d = {(float)(now - added), 0, 0};
+			psvr2_pose_filter_shift(&f, &d);
+			added = now;
+			next += kSlamStep;
+		}
+		xrt_space_relation r;
+		if (t > 2LL * 1000000000 && psvr2_pose_filter_get(&f, t, &r)) {
+			late = std::max(late, std::fabs(r.pose.position.x - added));
+			fastest = std::max(fastest, std::fabs(r.pose.position.x - last) / (kImuStep * 1e-9));
+			last = r.pose.position.x;
+		}
+	}
+	xrt_space_relation r;
+	psvr2_pose_filter_get(&f, 12LL * 1000000000, &r);
+	CHECK(held == 0);
+	CHECK(std::fabs(r.pose.position.x - 0.2) < 0.002); // all of it
+	CHECK(late < 0.035);                               // blended in over 0.1 s, so behind by that
+	CHECK(fastest < 0.25);                             // without steps
+}
+
 TEST_CASE("psvr2_pose_filter: a slide of SLAM with the head still is left out, a real move is followed")
 {
 	psvr2_pose_filter_params params;
