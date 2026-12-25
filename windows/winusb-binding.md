@@ -43,8 +43,8 @@ no `MI_02`.)
   headset-per-machine, at provisioning time.
 - **No admin at runtime:** after binding, the headset is an ordinary user-mode device;
   `monado-service.exe` runs as the logged-in user with **no admin rights, no kernel
-  driver of our own, no test signing** ([Microsoft: automatic WinUSB installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/automatic-installation-of-winusb);
-  plan §C Class C item 1). Prior art: PSVR2Toolkit drives this exact headset from a
+  driver of our own, no test signing** ([Microsoft: automatic WinUSB installation](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/automatic-installation-of-winusb)).
+  Prior art: PSVR2Toolkit drives this exact headset from a
   userspace SteamVR plugin DLL via libusb — its install is a DLL drop into Sony's
   already-installed tree, nothing more
   ([PSVR2Toolkit Installation wiki](https://github.com/BnuuySolutions/PSVR2Toolkit/wiki/Installation)).
@@ -101,8 +101,7 @@ Zadig is libusb's recommended automated driver installer
    registry value itself — required for libusb to enumerate composite devices properly
    ([libusb wiki: Known Restrictions](https://github.com/libusb/libusb/wiki/Windows#known-restrictions)).
 4. Fallback driver if WinUSB hits a wall: Zadig also offers libusbK ("only if you hit
-   WinUSB limitations" — libusb wiki). Plan §C names libusbK and Sony-app provisioning
-   as the R1 mitigations.
+   WinUSB limitations" — libusb wiki). The other way out is Sony's package (Route A).
 
 ### B2 — draft INF (`psvr2-winusb.inf` in this folder)
 
@@ -110,7 +109,7 @@ Zadig is libusb's recommended automated driver installer
 template ([Microsoft: WinUSB installation → Writing a custom INF](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-installation#writing-a-custom-inf-for-winusb-installation))
 with the 7 interface IDs from the driver's own table. Open points, all EXPERIMENT:
 
-- **Composite behavior is the plan's open question 1.** Whether binding these 7 vendor
+- **Composite behavior is an open question.** Whether binding these 7 vendor
   interfaces to WinUSB with our own INF coexists cleanly with Windows' and Sony's drivers on
   the others is unverified. (Sony's package binds all of them but the audio to WinUSB.)
 - **Signing:** a driver package normally needs a signed catalog to install on Windows
@@ -118,7 +117,7 @@ with the 7 interface IDs from the driver's own table. Open points, all EXPERIMEN
   — "This file is required to install WinUSB on Windows"). Options for the experiment:
   Hardware Dev Center Dashboard test signing, or test-signing mode on the machine
   (`bcdedit /set testsigning on`, which puts a desktop watermark and weakens
-  verification). **The plan's open question on unsigned-INF install practice is
+  verification). **How an unsigned INF installs in practice is
   unresolved — record what actually happens on the Windows machine.**
 - The INF's `DeviceInterfaceGUIDs` value carries a one-off generated GUID
   (`{CCE83F80-2F68-42BD-83CC-18A4E3F87139}`); Microsoft's guidance is to generate a GUID
@@ -186,4 +185,4 @@ From the libusb wiki's Known Restrictions
 - [PSVR2Toolkit Installation wiki](https://github.com/BnuuySolutions/PSVR2Toolkit/wiki/Installation) — Sony's installed WinUSB package is what community libusb code rides on; official driver is a userspace SteamVR plugin DLL.
 - [r/psvr2: USB 3.0 help thread](https://reddit.com/r/psvr2/comments/1emxhmh/usb_30_help_psvr2_not_connecting) — Sony's Windows support installs a signed WinUSB driver package (community observation).
 - [r/PSVR: firmware-update thread](https://reddit.com/r/PSVR/comments/1eln1rd/stuck_on_firmware_update_solution_here) — official app/adapter flow.
-- Repo: `psvr2_protocol.h:19-38` (interface/endpoint table), `psvr2.c:2139-2147` (claimed interfaces), `psvr2.c:2717` (`libusb_reset_device`), `p_libusb.c:19-51` (prober), plan §C Class C + §I Phase 4/5, supplement §6.5 step 5.
+- Repo: `psvr2_protocol.h:19-38` (interface/endpoint table), `psvr2.c:2139-2147` (claimed interfaces), `psvr2.c:2717` (`libusb_reset_device`), `p_libusb.c:19-51` (prober).

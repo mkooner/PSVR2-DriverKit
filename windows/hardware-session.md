@@ -2,7 +2,7 @@
 
 One short check with only the controllers, then one session with the headset. The script `hardware-session.ps1` starts and
 stops everything, speaks the instructions (you can't see the screen with the headset on) and prints the result of each
-criterion of the plan.
+criterion.
 
 | Part | Time | You need to be there |
 |---|---|---|
@@ -68,7 +68,7 @@ long a write takes, and does the report rate setting survive switching the contr
 ## 2. The headset: `-Stage headset`
 
 Plug the headset in and switch it on. The headset's screens stay dark in all of this: the script runs `monado-service`
-without a picture. A picture in the headset comes through the SteamVR plugin for now (`steamvr-plugin.md`).
+without a picture. For a picture in the headset, start SteamVR or Monado OpenXR from the DriverKit app (`driverkit-app.md`).
 A window may open on the monitor in D2.
 
 | Step | What you do |
@@ -98,7 +98,7 @@ One step on its own: `-Stage d1`, `d2`, `d3a`, `d3b`, `d4`.
 ## Reading the result
 
 `PASS` only when the evidence is there; `FAIL` when it shows a fault or is missing. `LOOK`: something came, but too little
-or unclear, or the plan gives no number. `SHORT`: less than 30 minutes with data throughout. `INFO`: a measurement. Where the plan gives no number, the line says what the script took.
+or unclear, or no number is set for it. `SHORT`: less than 30 minutes with data throughout. `INFO`: a measurement. Where no number is set, the line says what the script took.
 
 Everything is in `build_tools\out\hardware-session-<date>`: a folder for each step with the log, the recordings and the
 settings used, and the results as CSV. The recordings show your room and your hands. They stay on this PC; delete the

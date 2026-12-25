@@ -45,9 +45,9 @@ set(ONNXRuntime_ROOT_DIR
 
 if(WIN32)
     # Windows: there is no pkg-config module for onnxruntime, and in a cross build pkg-config would leak the
-    # host's Linux installation (see build_tools/MANIFEST.md: host leakage guard). The headers (and, if present,
+    # host's Linux installation. The headers (and, if present,
     # the import library the loader's XRT_ONNXRUNTIME_LIBDIR hint uses) come from CMAKE_PREFIX_PATH -- e.g.
-    # build_tools/prefix/include/onnxruntime.
+    # <prefix>/include/onnxruntime.
     find_library(
         ONNXRuntime_LIBRARY
         NAMES onnxruntime

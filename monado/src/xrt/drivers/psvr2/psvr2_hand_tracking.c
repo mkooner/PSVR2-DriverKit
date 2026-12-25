@@ -814,6 +814,11 @@ struct ut_moment
 	bool ran[2];
 	bool wait[2]; //!< followed, and in no camera's picture or unsure now: that can be one picture
 	float unc[2];
+	/*!
+	 * Looks for a missing hand left in this picture, each as long as following both hands. While one is followed there's one: until
+	 * 2026-12-25 all that could be done was, up to 80 ms, and the pictures the followed hand moved in meanwhile were lost to it.
+	 */
+	int looks;
 };
 
 struct psvr2_hand_tracking
@@ -918,6 +923,7 @@ struct psvr2_hand_tracking
 	bool four_tried;                  //!< four_start has run; the cameras below stay as they are from then on (worker's lock)
 	bool ut_enabled;                  //!< UmeTrack's models are there and PSVR2_UMETRACK isn't 0; never changes
 	bool ut_shadow;                   //!< compute + log UmeTrack, keep delivering the profile's pose
+	bool ut_others_next;              //!< the next look for a missing hand is in the detector's other places
 	int ut_intra_op;                  //!< onnxruntime threads for the UmeTrack sessions
 	//! The four cameras' calibration + head-frame poses (set_all_cameras), under the worker's lock until four_start.
 	bool ut_cams_valid;
@@ -2254,7 +2260,7 @@ ut_off_line(const float lm[21][3], const float from[3], const float dir[3])
  * the detector's is often twice the real one, and from there UmeTrack refuses the hand itself.
  */
 static void
-ut_other_places(struct psvr2_hand_tracking *h, const struct psvr2_ht_ut_view views[4], int n_pairs, const struct xrt_pose *head_now, int hd, int64_t ts)
+ut_other_places(struct psvr2_hand_tracking *h, const struct psvr2_ht_ut_view views[4], int n_pairs, const struct xrt_pose *head_now, int hd, int64_t ts, int *looks)
 {
 	struct place
 	{
@@ -2297,7 +2303,8 @@ ut_other_places(struct psvr2_hand_tracking *h, const struct psvr2_ht_ut_view vie
 			n++;
 		}
 	}
-	for (int look = 0; look < UT_PLACE_LOOKS && n > 0; look++) {
+	for (int look = 0; look < UT_PLACE_LOOKS && n > 0 && *looks > 0; look++) {
+		(*looks)--;
 		int best = 0;
 		for (int i = 1; i < n; i++) {
 			best = places[i].score > places[best].score ? i : best;
@@ -2330,7 +2337,8 @@ ut_other_places(struct psvr2_hand_tracking *h, const struct psvr2_ht_ut_view vie
 		psvr2_ht_ut_which(h->ut, views, n_pairs * 2, seed, which);
 		float unc[2] = {ut_uncertainty(&which[0]), ut_uncertainty(&which[1])};
 		// One camera hardly knows how far a hand is: once more from where UmeTrack makes it out.
-		if (unc[hd] > UT_MAX_UNCERTAINTY && unc[hd] <= 2 * UT_MAX_UNCERTAINTY) {
+		if (*looks > 0 && unc[hd] > UT_MAX_UNCERTAINTY && unc[hd] <= 2 * UT_MAX_UNCERTAINTY) {
+			(*looks)--;
 			memcpy(seed, which[hd].landmarks, sizeof(seed));
 			psvr2_ht_ut_which(h->ut, views, n_pairs * 2, seed, which);
 			unc[0] = ut_uncertainty(&which[0]);
@@ -2709,12 +2717,27 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 	m->done[1] = m->done[1] || now[1];
 }
 
+static void
+ut_search_others(struct psvr2_hand_tracking *h, struct ut_moment *m)
+{
+	for (int hd = 0; hd < 2; hd++) {
+		if (!h->ut_hand[hd].tracked) {
+			ut_other_places(h, m->views, m->n_pairs, &m->head_now, hd, m->ns, &m->looks);
+		}
+	}
+}
+
 //! Looks for the missing hands, and whether a followed one is where and what it's taken for.
 static void
 ut_search(struct psvr2_hand_tracking *h, struct ut_moment *m)
 {
 	const int64_t ts = m->ns;
 	struct ut_stats *s = &h->ut_stats;
+	// With one look a picture the detector's surest find and its other places take turns.
+	const bool others = h->ut_others_next;
+	if (others) {
+		ut_search_others(h, m);
+	}
 	for (int k = 0; k < 4; k++) {
 		const int pair = k >> 1, place = k & 1;
 		float(*seen)[3] = m->seen_by[pair][place];
@@ -2740,6 +2763,9 @@ ut_search(struct psvr2_hand_tracking *h, struct ut_moment *m)
 			ut_let_go(h, pair, place, !u->tracked);
 			s->skipped_wrong++;
 			continue;
+		}
+		if (m->looks <= 0) {
+			continue; // in the next picture
 		}
 		if (astray) {
 			u->apart = 0; // looks again in 10 pictures
@@ -2770,10 +2796,12 @@ ut_search(struct psvr2_hand_tracking *h, struct ut_moment *m)
 				ut_put_at(v, seen, was_mm, from);
 			}
 		}
+		m->looks--;
 		psvr2_ht_ut_which(h->ut, m->views, m->n_pairs * 2, from, which);
 		float l = ut_uncertainty(&which[0]), r = ut_uncertainty(&which[1]);
 		// One camera hardly knows how far a hand is: once more from where UmeTrack makes it out.
-		if (fminf(l, r) > UT_MAX_UNCERTAINTY && fminf(l, r) <= 2 * UT_MAX_UNCERTAINTY) {
+		if (m->looks > 0 && fminf(l, r) > UT_MAX_UNCERTAINTY && fminf(l, r) <= 2 * UT_MAX_UNCERTAINTY) {
+			m->looks--;
 			float again[21][3];
 			memcpy(again, which[r < l ? 1 : 0].landmarks, sizeof(again));
 			psvr2_ht_ut_which(h->ut, m->views, m->n_pairs * 2, again, which);
@@ -2869,17 +2897,17 @@ ut_search(struct psvr2_hand_tracking *h, struct ut_moment *m)
 		s->by_known[hd] += by_known;
 		ut_pick_up(h, &m->head_now, hd, which[hd].landmarks, ts);
 	}
-	for (int hd = 0; hd < 2; hd++) {
-		if (!h->ut_hand[hd].tracked) {
-			ut_other_places(h, m->views, m->n_pairs, &m->head_now, hd, ts);
-		}
+	h->ut_others_next = m->looks <= 0 && !others;
+	if (!others) {
+		ut_search_others(h, m);
 	}
 	// One picture can take a hand for the other one, and following it as that never shows it: a few more looks after the pick-up.
 	for (int hd = 0; hd < 2; hd++) {
 		struct ut_hand *u = &h->ut_hand[hd], *o = &h->ut_hand[1 - hd];
-		if (!u->tracked || u->name_n >= UT_NAME_LOOKS || (u->name_wait += h->ut_step) < 3) {
+		if (!u->tracked || u->name_n >= UT_NAME_LOOKS || (u->name_wait += h->ut_step) < 3 || m->looks <= 0) {
 			continue;
 		}
+		m->looks--;
 		struct psvr2_ht_ut_hand_out which[2];
 		psvr2_ht_ut_which(h->ut, m->views, m->n_pairs * 2, u->lm, which);
 		u->name_wait = 0;
@@ -2932,6 +2960,7 @@ ut_look(struct psvr2_hand_tracking *h, int n_pairs)
 	bool now[2] = {h->ut_hand[0].tracked, h->ut_hand[1].tracked};
 	ut_follow(h, m, now);
 	s->followed_ns += os_monotonic_get_ns() - begin;
+	m->looks = h->ut_hand[0].tracked || h->ut_hand[1].tracked ? 1 : 100;
 	ut_search(h, m);
 	for (int hd = 0; hd < 2; hd++) {
 		now[hd] = !m->done[hd]; // found just now, or still missing

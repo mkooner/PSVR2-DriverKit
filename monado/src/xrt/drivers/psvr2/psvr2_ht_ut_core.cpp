@@ -400,6 +400,39 @@ warp_view_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_
 	}
 }
 
+float
+light_crop(float *img, int n)
+{
+	constexpr float usual = 60.0f, most = 8.0f;
+	int count[256] = {0}, all = 0;
+	for (int i = 0; i < n; i++) {
+		const int v = (int)(img[i] * 255.0f + 0.5f);
+		if (v > 0) { // not what's outside the picture
+			count[v < 255 ? v : 255]++;
+			all++;
+		}
+	}
+	if (all == 0) {
+		return 1.0f;
+	}
+	int middle = 0;
+	for (int below = 0; below * 2 <= all && middle < 255;) {
+		below += count[++middle];
+	}
+	const float by = fminf(fmaxf(usual / (float)middle, 1.0f), most);
+	for (int i = 0; i < n && by > 1.0f; i++) {
+		img[i] = fminf(img[i] * by, 1.0f);
+	}
+	return by;
+}
+
+void
+cut_out_hand(const Camera &src, const uint8_t *src_img, int src_stride, const Camera &dst, float *dst_img)
+{
+	warp_view_to_crop(src, src_img, src.width, src.height, src_stride, dst, dst_img, dst.width, dst.height);
+	(void)light_crop(dst_img, dst.width * dst.height);
+}
+
 // ------------------------------------------------------------------ Procrustes / Kabsch
 
 namespace {

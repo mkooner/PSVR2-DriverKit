@@ -23,19 +23,24 @@
  *   busy                      another one of these still runs, or is still switching back
  *   failed <words>            anything else, before something was switched
  *   closing <why>             asked, service, steamvr, watcher, broken: monado-service has to end now, then comes "on"
- *   hidden                    as before
+ *   trying                    hidden as before; now the driver is asked for the display. One of the next three follows
+ *   hidden                    as before, and the driver gave the display when it was asked as SteamVR asks for it
+ *   unchecked <why>           hidden, but that couldn't be tried
+ *   taken <why>               hidden, but the driver doesn't give the display: SteamVR would get no picture
  *   visible                   hiding it again didn't work
  *
  * A second process, the watcher, calls "on" if this one ends in any other way.
  *
  * The functions that NVIDIA doesn't publish are used as our own notes describe them (their numbers, arguments and answers);
  * the others are in NVIDIA's public nvapi.h, nvapi_lite_common.h and nvapi_interface.h. What the notes don't say is marked
- * "OPEN" here, with the choice made.
+ * "OPEN" here, with the choice made. Tested with a PS VR2 on an NVIDIA card, driver 621.01, on 2026-12-25: showing the
+ * headset and hiding it again both worked. No code of NVIDIA's or Valve's is in here.
  */
 
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <d3d11.h>
 #include <dxgi.h>
 #include <tlhelp32.h>
 
@@ -70,6 +75,7 @@
 #define WATCHER_LIMIT (20 * SECOND) /* for one call, then the watcher takes over */
 #define SERVICE_LIMIT (30 * SECOND) /* for monado-service to end before "on" */
 #define LOOK_EVERY (SECOND / 4)     /* at the running programs, while the headset is visible */
+#define TRIES 5                     /* SECOND apart: for the driver to have the display ready after "on" */
 #define BUSY_LIMIT (5 * SECOND)     /* for a watcher of the last time to end */
 #define POLL_MS 50                  /* the watcher's looks */
 #define BEAT_LIMIT (30 * SECOND / POLL_MS) /* looks without a sign of life, then the watcher takes over */
@@ -96,15 +102,21 @@ enum exit_code
 #define ID_ON 0x1AC2B1E7u  /* hides the headset from Windows */
 #define ID_OFF 0x7951E57Cu /* shows it */
 
+#define ID_MODES 0x79C3FE22u
+#define ID_TAKE 0xC4E4EFDAu /* the display for this program alone */
+#define ID_GIVE 0x2523CAB6u /* and back */
+
 #define KIND_ON 1u  /* the displays that are hidden */
 #define KIND_OFF 0u /* the displays that aren't */
 
 /* NvAPI_Status, nvapi_lite_common.h */
 #define NV_OK 0
+#define NV_INCOMPATIBLE_STRUCT_VERSION (-9)
 #define NV_INVALID_USER_PRIVILEGE (-137)
 #define NV_INSUFFICIENT_BUFFER (-174)
 #define NV_ACCESS_DENIED (-175)
 #define NV_LICENSE_CALLER_AUTHENTICATION_FAILED (-201)
+#define NV_HDCP_DISABLED (-208)
 #define NV_PRIV_SEC_VIOLATION (-211)
 #define NV_INCORRECT_VENDOR (-212)
 #define NV_NOT_PERMITTED (-240)
@@ -115,6 +127,9 @@ typedef int32_t(__cdecl *initialize_fn)(void);
 typedef int32_t(__cdecl *error_message_fn)(int32_t status, char text[64]);
 typedef int32_t(__cdecl *list_fn)(uint32_t maker, uint32_t *count, void *records, uint32_t kind);
 typedef int32_t(__cdecl *switch_fn)(uint32_t maker, uint32_t zero);
+typedef int32_t(__cdecl *modes_fn)(void *record, uint32_t *count, void *modes, uint32_t zero);
+typedef int32_t(__cdecl *take_fn)(uint32_t maker, IDXGIDevice *device, void *record);
+typedef int32_t(__cdecl *give_fn)(uint32_t maker, void *record);
 
 /* OPEN: what the 16 bytes mean. They are handed over zeroed, as the notes say, and only printed. */
 struct record
@@ -122,6 +137,14 @@ struct record
 	uint8_t bytes[16];
 };
 _Static_assert(sizeof(struct record) == 16, "16 bytes for each display");
+
+/* What a mode begins with. The version has the size in it: 48 bytes, older drivers have 32. */
+#define MODE_VERSION 0x20030u
+#define OLD_MODE_VERSION 0x10020u
+struct mode
+{
+	uint32_t version, width, height;
+};
 
 /* OPEN: The notes don't say what the count holds at the first call. Here: how many records there is room for. */
 #define FIRST_ROOM 16u
@@ -170,6 +193,7 @@ struct shared
 
 static struct shared *shared;
 static bool is_watcher;
+static bool trying;         /* the display, as SteamVR takes it. Nothing is switched any more */
 static bool switches_alone; /* typed in a window: "on" without a watcher, and the words go there */
 static HANDLE stop_event;
 static HANDLE finished_event;
@@ -337,7 +361,9 @@ guard_calls(void *unused)
 			continue;
 		}
 		say("STOP. NVIDIA's driver doesn't answer (%s).", call_name);
-		if (bad_end() == EXIT_LOOK) {
+		if (trying) {
+			tell("taken NVIDIA's driver doesn't answer");
+		} else if (bad_end() == EXIT_LOOK) {
 			say_undo();
 		} else {
 			tell("failed NVIDIA's driver doesn't answer");
@@ -351,7 +377,9 @@ on_crash(EXCEPTION_POINTERS *info)
 {
 	say("CRASH 0x%08lx (running call: %s).%s", info->ExceptionRecord->ExceptionCode, call_name,
 	    !is_watcher && is_switched() ? " The watcher switches back." : "");
-	if (bad_end() == EXIT_LOOK) {
+	if (trying) {
+		tell("taken the check crashed");
+	} else if (bad_end() == EXIT_LOOK) {
 		say_undo();
 	}
 	TerminateProcess(GetCurrentProcess(), bad_end());
@@ -738,6 +766,226 @@ find_list(void)
 
 
 /*
+ * After "on": can SteamVR have the display? "On" alone says nothing about that: on 2026-12-25 it answered well, and SteamVR got
+ * no picture until the PC was restarted. So the driver is asked for the display in the way SteamVR asks, and gets it back at once.
+ * No picture is set. OPEN: SteamVR also calls 0xAE9D975B, with 1 after it took the display and with 0 after it gave it back.
+ * What that does isn't known, so it isn't called.
+ */
+
+/* The driver wants to know the graphics device the pictures would come from. NULL: there is none. */
+static IDXGIDevice *
+make_device(void)
+{
+	IDXGIAdapter1 *adapter = NULL;
+#ifdef HEADSET_VISIBILITY_TEST
+	const D3D_DRIVER_TYPE type = D3D_DRIVER_TYPE_WARP; /* on no graphics card */
+#else
+	const D3D_DRIVER_TYPE type = D3D_DRIVER_TYPE_UNKNOWN; /* the adapter says it */
+	IDXGIFactory1 *factory;
+	if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&factory))) {
+		return NULL;
+	}
+	/* OPEN: with two NVIDIA cards, the first one, as in find_driver. */
+	for (UINT i = 0; IDXGIFactory1_EnumAdapters1(factory, i, &adapter) == S_OK; i++) {
+		DXGI_ADAPTER_DESC1 desc;
+		if (SUCCEEDED(IDXGIAdapter1_GetDesc1(adapter, &desc)) && desc.VendorId == 0x10DE) {
+			break;
+		}
+		IDXGIAdapter1_Release(adapter);
+		adapter = NULL;
+	}
+	IDXGIFactory1_Release(factory);
+	if (adapter == NULL) {
+		return NULL;
+	}
+#endif
+	ID3D11Device *device = NULL;
+	IDXGIDevice *dxgi = NULL;
+	const HRESULT result = D3D11CreateDevice((IDXGIAdapter *)adapter, type, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &device, NULL, NULL);
+	if (adapter != NULL) {
+		IDXGIAdapter1_Release(adapter);
+	}
+	if (FAILED(result)) {
+		say("No graphics device: 0x%08lx", result);
+		return NULL;
+	}
+	if (FAILED(ID3D11Device_QueryInterface(device, &IID_IDXGIDevice, (void **)&dxgi))) {
+		dxgi = NULL;
+	}
+	ID3D11Device_Release(device);
+	return dxgi;
+}
+
+/* All modes of one version. Returns the driver's status. */
+static int32_t
+look_for_mode(modes_fn modes, struct record *record, uint32_t count, uint32_t version, bool *found)
+{
+	const uint32_t size = version & 0xFFFFu;
+	uint8_t *all = calloc(count + SPARE, size);
+	if (all == NULL) {
+		return -1;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		((struct mode *)(all + i * size))->version = version;
+	}
+	uint32_t got = count;
+	begin_call("modes");
+	const int32_t status = modes(record->bytes, &got, all, 0);
+	end_call();
+	for (uint32_t i = 0; status == NV_OK && i < got && i < count; i++) {
+		const struct mode *mode = (const struct mode *)(all + i * size);
+		*found |= mode->width == 4000 && mode->height == 2040;
+	}
+	free(all);
+	return status;
+}
+
+enum attempt
+{
+	ATTEMPT_GOOD,
+	ATTEMPT_AGAIN, /* perhaps not ready yet */
+	ATTEMPT_OVER,  /* another one wouldn't change it */
+	ATTEMPT_UNTRIED,
+};
+
+static bool
+steamvr_runs(void)
+{
+	uint32_t running;
+	return find_programs(&running, false) && (running & PROGRAM_STEAMVR) != 0;
+}
+
+static enum attempt
+try_once(modes_fn modes, take_fn take, give_fn give, IDXGIDevice *device, char why[128])
+{
+	struct listing hidden;
+	if (!list_kind(KIND_ON, &hidden)) {
+		/* OPEN: this can also be the driver's way to say that the headset is off. */
+		strcpy_s(why, 128, "the driver doesn't list the headset");
+		return ATTEMPT_UNTRIED;
+	}
+	if (hidden.count == 0) {
+		free(hidden.records);
+		why[0] = '\0';
+		return ATTEMPT_AGAIN;
+	}
+	struct record record = hidden.records[0];
+	free(hidden.records);
+
+	uint32_t count = 0;
+	bool found = false;
+	begin_call("modes");
+	int32_t status = modes(record.bytes, &count, NULL, 0);
+	end_call();
+	if (status == NV_OK && count > 0 && count <= MOST_RECORDS) {
+		status = look_for_mode(modes, &record, count, MODE_VERSION, &found);
+		if (status == NV_INCOMPATIBLE_STRUCT_VERSION) {
+			status = look_for_mode(modes, &record, count, OLD_MODE_VERSION, &found);
+		}
+	}
+	say("Modes: %s, count %u, 4000x2040 %s", describe(status), count, found ? "is there" : "isn't there");
+	if (!found) {
+		strcpy_s(why, 128, status == NV_OK ? "no 4000x2040" : describe(status));
+		return is_refusal(status) ? ATTEMPT_OVER : ATTEMPT_AGAIN;
+	}
+
+	/* As late as possible: SteamVR takes the display itself. */
+	if (steamvr_runs()) {
+		strcpy_s(why, 128, "SteamVR was started");
+		return ATTEMPT_UNTRIED;
+	}
+	begin_call("take");
+	status = take(MAKER, device, record.bytes);
+	end_call();
+	say("Taking the display as SteamVR does: %s", describe(status));
+	if (status != NV_OK && status != NV_HDCP_DISABLED) { /* SteamVR goes on with that one too */
+		strcpy_s(why, 128, describe(status));
+		return is_refusal(status) ? ATTEMPT_OVER : ATTEMPT_AGAIN;
+	}
+	begin_call("give");
+	status = give(MAKER, record.bytes);
+	end_call();
+	say("Giving it back: %s", describe(status));
+	if (status != NV_OK) {
+		strcpy_s(why, 128, describe(status));
+		return ATTEMPT_OVER;
+	}
+	return ATTEMPT_GOOD;
+}
+
+/* Then the display isn't taken: Windows can end this program before it has given it back. */
+static bool
+is_shutting_down(void)
+{
+#ifdef HEADSET_VISIBILITY_TEST
+	wchar_t play[32] = L"";
+	GetEnvironmentVariableW(L"HV_STANDIN_PLAY", play, ARRAYSIZE(play));
+	if (wcscmp(play, L"shutdown") == 0) {
+		return true;
+	}
+#endif
+	return GetSystemMetrics(SM_SHUTTINGDOWN) != 0;
+}
+
+/* Tells the app how it went. */
+static void
+try_as_steamvr(void)
+{
+	nv.list = (list_fn)nv.query(ID_LIST);
+	const modes_fn modes = (modes_fn)nv.query(ID_MODES);
+	const take_fn take = (take_fn)nv.query(ID_TAKE);
+	const give_fn give = (give_fn)nv.query(ID_GIVE);
+	if (nv.list == NULL || modes == NULL || take == NULL || give == NULL) {
+		say("NVIDIA's driver doesn't have the functions to try whether SteamVR can have the display.");
+		tell("unchecked NVIDIA's driver doesn't have the function for it");
+		return;
+	}
+	if (is_shutting_down()) {
+		tell("unchecked Windows is shutting down");
+		return;
+	}
+	/* From here on the app knows what to say if this program is ended in the middle. */
+	tell("trying");
+	trying = true;
+	begin_call("the graphics device");
+	IDXGIDevice *device = make_device();
+	end_call();
+	if (device == NULL) {
+		trying = false;
+		tell("unchecked there is no graphics device for it");
+		return;
+	}
+
+	char why[128] = "";
+	enum attempt attempt = ATTEMPT_AGAIN;
+	for (int i = 0; attempt == ATTEMPT_AGAIN && i < TRIES; i++) {
+		if (i > 0) {
+			Sleep((DWORD)SECOND);
+		}
+		attempt = try_once(modes, take, give, device, why);
+	}
+	begin_call("the graphics device");
+	IDXGIDevice_Release(device);
+	end_call();
+	trying = false;
+
+	if (attempt == ATTEMPT_UNTRIED) {
+		say("Not tried: %s.", why);
+		tell("unchecked %s", why);
+	} else if (attempt == ATTEMPT_GOOD) {
+		say("SteamVR can have the display.");
+		tell("hidden");
+	} else if (why[0] == '\0') {
+		say("The driver lists no headset any more: it is off or unplugged.");
+		tell("unchecked the headset is off or unplugged");
+	} else {
+		say("STEAMVR WOULD GET NO PICTURE: the driver doesn't give the display (%s).", why);
+		tell("taken %s", why);
+	}
+}
+
+
+/*
  * The watcher: a second process of this program, without a window. It switches "on" again if the first one can't.
  */
 
@@ -1000,6 +1248,7 @@ command_hide(void)
 		return EXIT_LOOK;
 	}
 	say("\"On\": %s. The headset should be hidden from Windows again.", describe(status));
+	try_as_steamvr();
 	return EXIT_GOOD;
 }
 
@@ -1191,7 +1440,11 @@ command_hold(const wchar_t *log)
 		say_undo();
 		return EXIT_LOOK;
 	}
-	tell("hidden");
+	if (end == END_STEAMVR || service == SERVICE_STEAMVR) {
+		tell("unchecked SteamVR was started");
+	} else {
+		try_as_steamvr();
+	}
 	return EXIT_GOOD;
 }
 

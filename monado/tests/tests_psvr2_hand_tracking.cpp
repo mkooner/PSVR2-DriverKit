@@ -368,6 +368,9 @@ std::atomic<bool> g_lure{false}; //!< the detector takes the cup for the left ha
 std::atomic<bool> g_ut_there{true}, g_ut_starts{true};
 std::atomic<int> g_ut_late_hand{0};     // looks for a missing hand while the right one was still to be worked out
 std::atomic<int> g_ut_looks{0};         // looks for a missing hand
+std::atomic<int> g_ut_in_row{0};        // looks since the followed hands' last picture
+std::atomic<int> g_ut_most{0};          // the most of them
+std::atomic<float> g_ut_no{0.05f};      // how unsure one is where there's no hand; at half that it looks once more from there
 std::atomic<int> g_ut_look_ms{0};       // how long one takes
 const uint8_t *g_ut_done[2];            // the pictures each hand was worked out from last (UmeTrack's thread)
 std::atomic<int> g_ut_views{0};          // most pictures UmeTrack ever got at once
@@ -659,6 +662,7 @@ void
 psvr2_ht_ut_process(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, const psvr2_ht_ut_hand_in *in, int hands,
                     psvr2_ht_ut_hand_out *out)
 {
+	g_ut_in_row = 0;
 	g_ut_views = std::max<int>(g_ut_views, n);
 	g_ut_runs++;
 	os_nanosleep(g_ut_stall_ms.exchange(0) * (int64_t)U_TIME_1MS_IN_NS);
@@ -696,13 +700,14 @@ void
 psvr2_ht_ut_which(struct psvr2_ht_ut *, const psvr2_ht_ut_view *views, int n, const float seed[21][3], psvr2_ht_ut_hand_out out[2])
 {
 	g_ut_looks++;
+	g_ut_most = std::max((int)g_ut_most, (int)++g_ut_in_row);
 	g_ut_late_hand += g_ut_done[1] != nullptr && g_ut_done[1] != views[0].img;
 	os_nanosleep(g_ut_look_ms * (int64_t)U_TIME_1MS_IN_NS);
 	for (int h = 0; h < 2; h++) {
 		out[h] = {};
 		out[h].tracked = true;
 		const bool ok = from_pictures(views, n, seed, h, out[h].landmarks, out[h].views);
-		std::fill_n(out[h].unc, 21, ok ? 0.009f : 0.05f);
+		std::fill_n(out[h].unc, 21, ok ? 0.009f : (float)g_ut_no);
 		if (!ok) {
 			memcpy(out[h].landmarks, seed, sizeof(out[h].landmarks));
 		}
@@ -1650,6 +1655,45 @@ TEST_CASE("hand cut-outs: upright, and a point of the hand is in the same place 
 	}
 }
 
+TEST_CASE("hand cut-outs: a dark picture is brightened for UmeTrack, a bright one isn't touched")
+{
+	using namespace psvr2_ut;
+	Camera cam;
+	cam.width = cam.height = 640;
+	cam.fx = cam.fy = 349.21872f;
+	cam.cx = cam.cy = 319.5f;
+	cam.c2w = mat4_identity();
+	const Vec3 box[2] = {{-70, -70, 400}, {70, 70, 400}};
+	const CropCam cut = gen_crop_parameters(cam, box, 2, 96, 96, false, 0, 0.95f);
+	REQUIRE(cut.ok);
+	// A hand (the disc) in front of a room, and a small lamp: as dark as in the recording of 2026-12-25, and well lit.
+	auto look = [&](int room, int hand, int lamp, float out[3]) {
+		std::vector<uint8_t> picture(640 * 640);
+		for (int y = 0; y < 640; y++) {
+			for (int x = 0; x < 640; x++) {
+				const float r = std::hypot(x - 319.5f, y - 319.5f);
+				picture[y * 640 + x] = (uint8_t)(r < 35 ? hand : x > 360 && x < 366 ? lamp : room);
+			}
+		}
+		std::vector<float> small(96 * 96);
+		cut_out_hand(cam, picture.data(), 640, cut.cam, small.data());
+		out[0] = small[96 * 48 + 48] * 255;
+		out[1] = small[96 * 48 + 4] * 255;
+		out[2] = *std::max_element(small.begin(), small.end());
+	};
+	float dark[3], bright[3], black[3];
+	look(15, 28, 200, dark);
+	look(70, 140, 250, bright);
+	look(0, 0, 0, black);
+	std::printf("a hand of 28 before a room of 15: %.0f before %.0f; one of 140 before 70: %.0f before %.0f\n", dark[0], dark[1], bright[0], bright[1]);
+	CHECK(dark[0] - dark[1] > 25); // 13 in the picture
+	CHECK(dark[1] >= 30);
+	CHECK(dark[2] <= 1.0f);
+	CHECK(std::fabs(bright[0] - 140) < 0.5f);
+	CHECK(std::fabs(bright[1] - 70) < 0.5f);
+	CHECK(black[2] == 0.0f);
+}
+
 TEST_CASE("hand distance: found from two cameras' pictures, and not made up on plain skin")
 {
 	using namespace psvr2_ut;
@@ -2291,7 +2335,8 @@ TEST_CASE("hand tracking: a followed hand doesn't wait while the other one is lo
 	// The left one is gone, and looking for it takes long: the right one is always done first.
 	g_lure = true;
 	g_ut_look_ms = 12;
-	g_ut_late_hand = g_ut_looks = 0;
+	g_ut_no = 0.025f;
+	g_ut_late_hand = g_ut_looks = g_ut_most = 0;
 	Off other;
 	s.run(
 	    2.0,
@@ -2303,10 +2348,13 @@ TEST_CASE("hand tracking: a followed hand doesn't wait while the other one is lo
 	    },
 	    [&](double, Session::Shown, Session::Shown r) { other(r); });
 	g_lure = false;
+	g_ut_no = 0.05f;
 	g_ut_look_ms = 0;
-	std::printf("%d looks for a missing hand, %d of them before the one that was there was done\n", (int)g_ut_looks, (int)g_ut_late_hand);
+	std::printf("%d looks for a missing hand, at most %d in a picture, %d before the one that was there was done\n", (int)g_ut_looks, (int)g_ut_most,
+	            (int)g_ut_late_hand);
 	CHECK(g_ut_looks > 5);
 	CHECK(g_ut_late_hand == 0);
+	CHECK(g_ut_most == 1); // each keeps the followed hand from its next picture
 	CHECK(other.shown() == 1.0f);
 }
 

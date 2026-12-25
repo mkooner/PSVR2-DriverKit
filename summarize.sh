@@ -47,7 +47,7 @@ stage "10 Controller poses solved"      "Found pose for device|succeeded with|Tr
 
 # Per controller, from the tracker's 5 s reports: accepted poses per second, and the share of reports with any.
 awk '/Tracker report device [0-9]+:/ {d = $0; sub(/.*Tracker report device /, "", d); sub(/:.*/, "", d);
-	a = $NF + 0; n[d]++; sum[d] += a; if (a > 0) with[d]++}
+	a = $0; sub(/.*, accepted /, "", a); a += 0; n[d]++; sum[d] += a; if (a > 0) with[d]++}
 	END {for (d in n) printf "  device %s: %.0f poses/s accepted on average, poses in %d of %d reports (%.0f%%, 5 s each)\n",
 		d, sum[d] / (5 * n[d]), with[d], n[d], 100 * with[d] / n[d]}' "$LOG" | sort
 
@@ -179,7 +179,7 @@ echo
 echo "== Controller tracker (every 5 s: blobs, searches, poses found, rejected, accepted per controller)"
 if [ "$(count "Tracker report")" -gt 0 ]; then
 	echo "  totals over the run:"
-	grep -E "Tracker report device" "$LOG" | sed -E 's/.*Tracker report device ([0-9]+): searches ([0-9]+) found ([0-9]+), fast path ([0-9]+), refinement failed ([0-9]+), rejected by IMU up ([0-9]+) \/ gyro ([0-9]+), accepted ([0-9]+).*/\1 \2 \3 \4 \5 \6 \7 \8/' |
+	grep -E "Tracker report device" "$LOG" | sed -E 's/.*Tracker report device ([0-9]+): searches ([0-9]+) found ([0-9]+)[^,]*, fast path ([0-9]+), refinement failed ([0-9]+), rejected by IMU up ([0-9]+) \/ gyro ([0-9]+), accepted ([0-9]+).*/\1 \2 \3 \4 \5 \6 \7 \8/' |
 		awk '{s[$1]+=$2; f[$1]+=$3; p[$1]+=$4; r[$1]+=$5; u[$1]+=$6; g[$1]+=$7; a[$1]+=$8} END {for (d in s) printf "    device %s: searches %d found %d, fast path %d, refinement failed %d, rejected up %d / gyro %d, accepted %d\n", d, s[d], f[d], p[d], r[d], u[d], g[d], a[d]}' | sort
 	echo "  last reports:"
 	grep -E "Tracker report" "$LOG" | tail -6 | sed -E 's/^.*Tracker report/    Tracker report/' | cut -c1-200

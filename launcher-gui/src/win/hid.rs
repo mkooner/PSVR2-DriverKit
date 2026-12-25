@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn the_right_controller() {
-        let bt = r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0e46#a&299f1222&1a&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}".to_string();
+        let bt = r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0e46#a&1234abcd&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}".to_string();
         let usb = |p: &str| format!(r"\\?\hid#vid_054c&pid_{p}&mi_03#8&1&0&0000#{{4d1e55b2-f16f-11cf-88cb-001111000030}}");
         let all = [usb("0E46"), bt.clone(), usb("0CE6"), usb("0E45")];
         assert_eq!(pick(&all, "0E46"), Some((bt.into(), true)));
