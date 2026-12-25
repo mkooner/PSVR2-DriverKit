@@ -88,7 +88,7 @@ TEST_CASE("psvr2 head at the picture's time: a lying controller stays put while 
 		xrt_pose used;
 		REQUIRE(psvr2_head_at_get(&h, gyro.ff, picture, &used));
 		worst = std::max(worst, controller_off(head(picture), used));
-		worst_newest = std::max(worst_newest, controller_off(head(picture), h.pose[0]));
+		worst_newest = std::max(worst_newest, controller_off(head(picture), h.pose));
 		pictures++;
 	}
 	INFO("worst " << worst * 1000 << " mm, with the newest pose as it is " << worst_newest * 1000 << " mm");
@@ -130,6 +130,111 @@ TEST_CASE("psvr2 head at the picture's time: a jump of the headset's position is
 	psvr2_head_at_push(&h, kStart + 500 * kMs, &a);
 	REQUIRE(psvr2_head_at_get(&h, gyro.ff, kStart + 520 * kMs, &out));
 	CHECK(std::fabs(out.position.x) < 1e-5f);
+}
+
+TEST_CASE("psvr2 head at the picture's time: a small correction of the headset's position isn't a speed either", "[psvr2][head_at]")
+{
+	Gyro gyro;
+	const int64_t ahead = 26 * kMs;
+	const auto off = [&](const psvr2_head_at &h, int64_t newest, float x) {
+		xrt_pose out;
+		REQUIRE(psvr2_head_at_get(&h, gyro.ff, newest + ahead, &out));
+		return std::fabs(out.position.x - x) * 1000;
+	};
+	// The head lies still and the headset moves it by 12 mm at once: 18 mm too far before.
+	psvr2_head_at h = {};
+	xrt_pose p = XRT_POSE_IDENTITY;
+	for (int i = 0; i < 20; i++) {
+		p.position.x = i < 10 ? 0.0f : 0.012f;
+		psvr2_head_at_push(&h, kStart + i * kHeadStep, &p);
+		INFO("step " << i);
+		CHECK(off(h, kStart + i * kHeadStep, p.position.x) < 0.01f);
+	}
+	// The same while the head moves at 0.3 m/s: it goes on at its own speed.
+	h = {};
+	for (int i = 0; i < 20; i++) {
+		const auto at = [&](int64_t ts) { return 0.3f * (float)(ts - kStart) / 1e9f + (i < 10 ? 0.0f : 0.012f); };
+		const int64_t ts = kStart + i * kHeadStep;
+		p.position.x = at(ts);
+		psvr2_head_at_push(&h, ts, &p);
+		if (i > 0) {
+			INFO("moving, step " << i);
+			CHECK(off(h, ts, at(ts + ahead)) < 0.1f);
+		}
+	}
+}
+
+TEST_CASE("psvr2 head at the picture's time: a head that starts and stops is followed within three steps", "[psvr2][head_at]")
+{
+	Gyro gyro;
+	psvr2_head_at h = {};
+	xrt_pose p = XRT_POSE_IDENTITY, out;
+	for (int i = 0; i < 30; i++) { // 0.4 m/s from step 10 to step 20
+		p.position.x = 0.4f * (float)(std::clamp(i, 10, 20) - 10) * (float)kHeadStep / 1e9f;
+		psvr2_head_at_push(&h, kStart + i * kHeadStep, &p);
+		REQUIRE(psvr2_head_at_get(&h, gyro.ff, kStart + i * kHeadStep + 26 * kMs, &out));
+		const float ahead = (out.position.x - p.position.x) / 0.026f;
+		INFO("step " << i << ": " << ahead << " m/s");
+		if (i >= 13 && i <= 20) {
+			CHECK(std::fabs(ahead - 0.4f) < 0.001f);
+		} else if (i <= 10 || i >= 23) {
+			CHECK(std::fabs(ahead) < 0.001f);
+		}
+	}
+}
+
+/*
+ * The headset's positions (us, mm) of the recording of 2026-12-24 16:28 from 105.55 s on: the head lies still (the gyro turns
+ * at 1 deg/s) and the headset moves it by up to 93 mm in steps. A picture 26 ms after each is judged by the headset's own later
+ * answer for that time, against the newest pose as it is.
+ */
+TEST_CASE("psvr2 head at the picture's time: the headset correcting itself, as recorded", "[psvr2][head_at]")
+{
+	const struct
+	{
+		int64_t us;
+		float x, y, z;
+	} poses[] = {
+	    {0, 0.00f, 0.00f, 0.00f}, {16683, -0.14f, -2.59f, 0.40f}, {33307, -1.01f, -2.09f, 5.75f},
+	    {49990, -0.67f, 4.72f, 15.12f}, {66440, -1.13f, 2.59f, 16.49f}, {83123, -1.47f, 0.32f, 17.45f},
+	    {99967, -20.94f, 79.20f, -27.41f}, {116650, -21.03f, 78.37f, -27.35f}, {133208, -21.14f, 77.56f, -27.29f},
+	    {149891, -20.46f, 74.62f, -27.33f}, {166626, -20.56f, 73.98f, -27.33f}, {183309, -20.70f, 73.16f, -27.27f},
+	    {199964, -20.89f, 72.44f, -27.24f}, {216648, -21.25f, 72.70f, -27.44f}, {233340, -24.06f, 81.80f, -28.31f},
+	    {250023, -24.16f, 81.15f, -28.16f}, {266642, -27.55f, 96.24f, -33.10f}, {283325, -27.71f, 98.44f, -33.74f},
+	    {300031, -29.80f, 104.20f, -34.57f}, {316715, -29.82f, 103.98f, -34.43f}, {333382, -30.93f, 110.58f, -36.65f},
+	    {350066, -30.99f, 110.50f, -36.60f}, {366767, -32.87f, 114.89f, -37.83f}, {383450, -32.67f, 115.74f, -38.14f},
+	    {400097, -32.68f, 117.18f, -38.21f}, {416780, -32.75f, 117.23f, -38.15f}, {433468, -35.06f, 119.81f, -39.39f},
+	    {450151, -35.10f, 119.86f, -39.29f}, {466864, -35.17f, 119.87f, -39.18f}, {483547, -37.77f, 121.53f, -39.66f},
+	    {500217, -39.73f, 123.10f, -40.66f}, {516901, -39.70f, 123.22f, -40.51f}, {533569, -39.68f, 123.28f, -40.30f},
+	    {550252, -39.67f, 123.46f, -40.07f},
+	};
+	const int n = (int)(sizeof(poses) / sizeof(poses[0]));
+	const auto place = [&](int i) { return xrt_vec3{poses[i].x / 1000, poses[i].y / 1000, poses[i].z / 1000}; };
+	Gyro gyro;
+	psvr2_head_at h = {};
+	float worst = -1;
+	int pictures = 0;
+	for (int i = 0; i < n; i++) {
+		xrt_pose p = XRT_POSE_IDENTITY, out;
+		p.position = place(i);
+		psvr2_head_at_push(&h, kStart + poses[i].us * 1000, &p);
+		const int64_t us = poses[i].us + 26000;
+		int k = i;
+		while (k + 1 < n && poses[k + 1].us <= us) {
+			k++;
+		}
+		if (i == 0 || k + 1 >= n) {
+			continue;
+		}
+		const float u = (float)(us - poses[k].us) / (float)(poses[k + 1].us - poses[k].us);
+		const xrt_vec3 later = m_vec3_lerp(place(k), place(k + 1), u);
+		REQUIRE(psvr2_head_at_get(&h, gyro.ff, kStart + us * 1000, &out));
+		worst = std::max(worst, m_vec3_len(m_vec3_sub(out.position, later)) - m_vec3_len(m_vec3_sub(p.position, later)));
+		pictures++;
+	}
+	INFO("at worst " << worst * 1000 << " mm further off than the newest pose as it is (15 with the last step's speed)");
+	CHECK(pictures == 31);
+	CHECK(worst < 0.007f);
 }
 
 TEST_CASE("psvr2 head at the picture's time: gyro samples missing or with one time", "[psvr2][head_at]")

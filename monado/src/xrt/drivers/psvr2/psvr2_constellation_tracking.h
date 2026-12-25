@@ -94,7 +94,7 @@ struct psvr2_constellation_tracking_source
 	struct m_relation_history *history;
 
 #ifdef _WIN32
-	//! The last two of them, for pictures newer than both (under the headset's data_lock).
+	//! The newest of them and the last speeds, for pictures newer than it (under the headset's data_lock).
 	struct psvr2_head_at head_at;
 #endif
 };
