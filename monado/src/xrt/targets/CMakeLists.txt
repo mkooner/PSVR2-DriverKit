@@ -44,6 +44,11 @@ if(XRT_FEATURE_SERVICE AND XRT_FEATURE_OPENXR)
 	endif()
 endif()
 
+# The headset's display on NVIDIA cards, for monado-service.
+if(WIN32 AND XRT_FEATURE_SERVICE AND XRT_FEATURE_OPENXR)
+	add_subdirectory(headset_visibility)
+endif()
+
 if(XRT_FEATURE_RECOLOR_CAMERA)
 	add_subdirectory(recolor)
 endif()

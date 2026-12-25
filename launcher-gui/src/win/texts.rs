@@ -51,6 +51,33 @@ pub fn not_started(why: &str) -> String {
     format!("The app wasn't started. {why} Launch app, pressed again, starts it all the same: Monado OpenXR then tries the headset once more, which helps if it was off or unplugged.")
 }
 
+/// Start Monado OpenXR on an NVIDIA card: before monado-service starts.
+pub const SWITCHING: &str = "Switching the headset over to Monado OpenXR...";
+pub const NOT_LISTED: &str = "Monado OpenXR wasn't started: NVIDIA's driver let go of the headset, but Windows doesn't list its display. Turn the headset off and on, then press Start Monado OpenXR again.";
+/// After it.
+pub const HIDDEN_AGAIN: &str = "The headset is switched back: SteamVR can use it again.";
+pub const SERVICE_AND_HIDDEN: &str = "Monado OpenXR has ended by itself (see its log). The headset is switched back: SteamVR can use it again.";
+pub const HIDDEN_FOR_STEAMVR: &str = "SteamVR was started, so the headset was switched back for it, and Monado OpenXR ended.";
+pub const WATCHER_HIDES: &str = "The program that switches the headset ended unexpectedly, so Monado OpenXR ended too. The headset is being switched back; the headset log says whether that worked.";
+pub const STILL_SHOWN: &str = "The headset couldn't be switched back, so Windows can take it for another screen. Do this, one after the other, until that's gone: start SteamVR and close it again; pull the headset's cable; restart the PC.";
+
+/// Why the headset wasn't switched over: @p said is the line of headset-visibility.exe (headset_visibility.c).
+pub fn not_switched(said: &str) -> String {
+    let (what, rest) = said.split_once(' ').unwrap_or((said, ""));
+    let why = match what {
+        "refused" => format!("NVIDIA's driver refused to hand over the headset ({rest}). Nothing was changed. SteamVR with our driver still works."),
+        "error" => format!("NVIDIA's driver answered with an error ({rest}). Is the headset on, and plugged into the NVIDIA card?"),
+        "no-headset" => "the headset is off, or not plugged into the NVIDIA card. Turn it on, then press Start Monado OpenXR again.".into(),
+        "not-hidden" => "NVIDIA's driver says the headset isn't hidden, but Windows doesn't list its display. Turn the headset off and on, then try again.".into(),
+        "several" => "there is more than one Sony display on the NVIDIA card. Unplug the others, then try again.".into(),
+        "running" => format!("{rest} is running. Close it first."),
+        "busy" => "the headset is still being switched back from the last time. Try again in a moment.".into(),
+        _ if rest.is_empty() => "the program that switches the headset ended unexpectedly (see the headset log).".into(),
+        _ => sentence(rest),
+    };
+    format!("Monado OpenXR wasn't started: {why}")
+}
+
 /// Settings that only mean something on Linux, left out here (the user's decision, 2026-12-24): a layer and a switch of
 /// SteamVR for Linux, and WayVR, a program for Linux, with the models it shows.
 const LINUX_ONLY: [&str; 4] = ["LINUX_FIXES", "ASYNC", "WAYVR", "PSVR2_CONTROLLER_MODELS"];
@@ -58,6 +85,12 @@ const LINUX_ONLY: [&str; 4] = ["LINUX_FIXES", "ASYNC", "WAYVR", "PSVR2_CONTROLLE
 /// The settings on Windows, with help that fits it: how to get the feature, or what it is here.
 pub fn settings(mut all: Vec<Setting>) -> Vec<Setting> {
     all.retain(|s| !LINUX_ONLY.contains(&s.key.as_str()));
+    all.push(crate::toggle(
+        "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE",
+        "Picture through Windows",
+        "Off (default): Monado OpenXR sends its picture to the headset through the graphics card's driver. On: through Windows' own display functions, which needs Windows 11. Try it if Monado OpenXR runs but the headset stays dark. Used from the next Start Monado OpenXR.",
+        false,
+    ).monado());
     let hands = "Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.";
     for s in &mut all {
         let help = match (s.key.as_str(), s.target) {
@@ -110,7 +143,7 @@ mod tests {
     #[test]
     fn the_settings_windows_has() {
         let of = |t: Target, works: bool| -> Vec<String> { crate::default_settings().into_iter().filter(|s| s.target == t && without_effect(s).is_none() == works).map(|s| s.key).collect() };
-        assert_eq!(of(Target::Monado, true), ["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]);
+        assert_eq!(of(Target::Monado, true), ["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE"]);
         assert_eq!(of(Target::Monado, false), ["RECOLOR_CAMERA"]);
         assert_eq!(
             of(Target::SteamVR, true),

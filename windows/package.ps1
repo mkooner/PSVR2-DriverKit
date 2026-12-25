@@ -62,7 +62,7 @@ foreach ($p in $pkg, $zip) { if (Test-Path -LiteralPath $p) { throw "$p is there
 # (What the app looks for: launcher-gui/src/win/package.rs, whose test no_package_without_all_its_parts compares it with this. The
 # kit: windows\app-scripts.md.)
 $needed = [ordered]@{}
-foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\monado-ctl.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe',
+foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\headset-visibility.exe', 'bin\monado-ctl.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe',
     'steamvr-monado-psvr2\driver.vrdrivermanifest', 'steamvr-monado-psvr2\resources\driver.vrresources', 'steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll', 'steamvr-monado-psvr2\bin\win64\onnxruntime.dll') {
     $needed[$f] = Join-Path $InstallDir $f
 }
@@ -327,6 +327,7 @@ Add-Notice "$($crates.Count) Rust crates in PSVR2-DriverKit.exe" '' ((@($crates 
 $lines = @("PSVR2-DriverKit $Version for Windows: what is in it, and under which licence.", '',
     'libusb is under the LGPL 2.1 or later: it is a DLL of its own (bin\libusb-1.0.dll), which you may replace with your own build.',
     'Its source: https://github.com/libusb/libusb/releases',
+    'bin\headset-visibility.exe calls functions of NVIDIA''s driver that NVIDIA doesn''t publish: this package is for testing, not for publishing, until the licence questions about that are settled.',
     'Hand tracking also uses two models by Mercury, which are not in this package: the app downloads them when hand tracking is first used.', '')
 $lines += $notices | ForEach-Object { "$($_.What) $($_.Version)".Trim(); "    Licence: $($_.Licence)"; "    Text:    $($_.Files)" }
 Write-Text 'licenses\NOTICES.txt' (($lines -join "`r`n") + "`r`n")

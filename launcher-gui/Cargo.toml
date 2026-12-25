@@ -57,8 +57,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# There too: shortcuts are objects (COM), which windows-sys only has the bare tables of. For the Start menu entry.
+# There too: shortcuts are objects (COM), which windows-sys only has the bare tables of. For the Start menu entry, and for
+# Windows' list of displays.
 windows = { version = "0.62", features = [
+    "Devices_Display_Core",
+    "Foundation_Numerics",
     "Win32_Storage_EnhancedStorage",
     "Win32_Storage_FileSystem",
     "Win32_System_Com_StructuredStorage",
