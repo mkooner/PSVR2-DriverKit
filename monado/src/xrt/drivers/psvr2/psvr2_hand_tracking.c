@@ -594,7 +594,7 @@ struct ut_hand
 	int64_t sure_at_ns;    //!< then; 0: not since it was picked up, so there's nowhere to hold it
 	int64_t sure_mp_ns;    //!< the last of MediaPipe's pictures that counted for it
 	int64_t alone_ns;      //!< looked at for so long since then
-	int64_t unseen_ns;     //!< looked at for so long since MediaPipe or a second camera had it at all
+	int64_t unseen_ns;     //!< looked at for so long since MediaPipe, or two cameras where it can't tell, had it at all
 	int sure_n;            //!< MediaPipe's pictures on it while it's held
 	bool by_known;         //!< the next find is tried at the last known distance first
 	int name_wait, name_n; //!< pictures to the next look at which hand it is, and looks so far
@@ -654,9 +654,11 @@ struct ut_wrong
  */
 #define UT_WHOLE_POINTS 19
 /*!
- * One camera has the hand and MediaPipe hasn't seen it there for so long: it stays where it was last with two cameras or MediaPipe
- * having it, for UT_NOBODY_NS at most. From one camera UmeTrack is at its most certain when it follows nothing but its own guess:
- * in a headset run on 2026-12-25 hands that left the only camera's picture went on for 10 to 45 cm that way, and were shown there.
+ * MediaPipe hasn't seen the hand where UmeTrack has it for so long: it stays where MediaPipe last did, for UT_NOBODY_NS at most.
+ * UmeTrack is at its most certain when it follows nothing but its own guess, from one camera and from two: in the headset runs of
+ * 2026-12-25 hands went on for 10 to 45 cm that way, most of them with both cameras agreeing, and were shown there. The hands were
+ * found again 12 to 19 cm from where they had last been seen, and 29 to 48 cm from where they were shown. Two cameras count only
+ * while neither has the whole hand (UT_WHOLE_POINTS): there MediaPipe can't tell.
  * UmeTrack itself goes on: the hand may be back in the picture where it looks. A single picture of MediaPipe's, now and then, keeps
  * the hand but doesn't end that (UT_SEEN_NEEDED), or it would be pulled to and fro. Time without pictures doesn't count.
  */
@@ -736,7 +738,7 @@ struct ut_result
 	bool waiting;     //!< not found in the last pictures but still looked for where it was (ns)
 	int64_t start_ns; //!< picked up; shown once MediaPipe has seen a hand there since (ut_confirmed_ns)
 	float lm[21][3]; //!< room, mm
-	bool held;            //!< shown at held_lm: nothing but one camera says where it is now (UT_ALONE_NS)
+	bool held;            //!< shown at held_lm: only UmeTrack says where it is now (UT_ALONE_NS)
 	float held_lm[21][3]; //!< room, mm
 	unsigned cameras;     //!< it's from (bits)
 	int64_t ns;
@@ -2624,7 +2626,7 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 		const int64_t confirmed = h->ut_confirmed_ns[hd];
 		bool held = false;
 		if (m->out[hd].tracked && !h->ut_shadow) {
-			const bool two = m->out[hd].views[1] >= 0, says = confirmed >= u->start_ns && confirmed > u->sure_mp_ns;
+			const bool two = m->out[hd].views[1] >= 0 && u->partly, says = confirmed >= u->start_ns && confirmed > u->sure_mp_ns;
 			const int64_t more = ts - u->ns < 50 * U_TIME_1MS_IN_NS ? ts - u->ns : 50 * U_TIME_1MS_IN_NS;
 			u->sure_mp_ns = says ? confirmed : u->sure_mp_ns;
 			u->unseen_ns = two || says ? 0 : u->unseen_ns + more;
@@ -2641,7 +2643,7 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 		}
 		if (held && u->unseen_ns > UT_NOBODY_NS) {
 			// Also where MediaPipe isn't asked, as no camera has enough of the hand.
-			HT_DEBUG(h, "UmeTrack: %s hand dropped, one camera and nothing else had it", hd ? "right" : "left");
+			HT_DEBUG(h, "UmeTrack: %s hand dropped, nothing but UmeTrack had it", hd ? "right" : "left");
 			m->out[hd].tracked = m->wait[hd] = false;
 			u->known_start_ns = 0;
 			s->nobody[hd]++;
