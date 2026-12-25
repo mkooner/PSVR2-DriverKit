@@ -465,6 +465,9 @@ struct psvr2_hmd
 	/* Tracking state */
 	struct m_relation_history *slam_relation_history;
 	struct m_ff_vec3_f32 *ff_gyro;
+#ifdef _WIN32
+	struct m_ff_vec3_f32 *ff_accel; //!< for psvr2_head_at_windows.h
+#endif
 
 	//! Gyro + SLAM pose filter for the head pose (PSVR2_POSE_FILTER, on by default).
 	bool use_pose_filter;
