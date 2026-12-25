@@ -325,6 +325,25 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 			tests_psvr2_ht_umetrack_windows PRIVATE drv_includes aux_onnx aux_os aux_util aux_math aux_tracking
 								xrt-interfaces
 			)
+		# Not a test: how fast the picture network is, to run by hand (it has the net's source in it).
+		add_executable(psvr2_ht_ut_speed psvr2_ht_ut_speed_windows.cpp)
+		target_include_directories(psvr2_ht_ut_speed PRIVATE ${_ut_dir})
+		target_link_libraries(psvr2_ht_ut_speed PRIVATE aux_onnx aux_util xrt-interfaces)
+		# In a folder of its own, with the driver's onnxruntime.dll: from tests/ it gets Windows' own, too old for the model.
+		set_target_properties(
+			psvr2_ht_ut_speed PROPERTIES FOLDER monado_tests RUNTIME_OUTPUT_DIRECTORY
+						      "${CMAKE_CURRENT_BINARY_DIR}/ut_speed"
+			)
+		if(ONNXRuntime_LIBRARY)
+			get_filename_component(_ort_dll "${ONNXRuntime_LIBRARY}" DIRECTORY)
+			add_custom_command(
+				TARGET psvr2_ht_ut_speed
+				POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ort_dll}/onnxruntime.dll"
+					"$<TARGET_FILE_DIR:psvr2_ht_ut_speed>"
+				VERBATIM
+				)
+		endif()
 	endif()
 	# The hand tracker itself, with the test's own networks in place of UmeTrack's and Mercury's.
 	target_sources(
