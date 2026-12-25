@@ -10,8 +10,8 @@ How an OpenXR application finds Monado as its runtime on Windows. Two routes:
 The Monado Windows build **installs the manifest JSON but deliberately writes no
 registry keys** (`monado/CMakeLists.txt:43-49` — the `XRT_OPENXR_INSTALL_ACTIVE_RUNTIME`
 option sits inside `if(NOT WIN32 AND NOT ANDROID)`; the Windows branch of
-`monado/cmake/MonadoOpenXRRuntime.cmake:145-190` installs `openxr_monado-dev.json`
-next to the DLL with a relative `library_path`). Activation is therefore the user's
+`monado/cmake/MonadoOpenXRRuntime.cmake:145-190` installs `openxr_monado.json` into
+the install folder itself, with the relative `library_path` `bin\\openxr_monado.dll`). Activation is therefore the user's
 job — which is exactly what this doc and `openxr-runtime-activate.reg` are for
 (plan §C Class C item 2; plan §I Phase 3/9).
 
@@ -64,7 +64,7 @@ Location](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/specificat
 |---|---|
 | Key | `HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\OpenXR\1` |
 | Value | `ActiveRuntime` (REG_SZ) |
-| Value data | **full path** to the runtime's manifest JSON, e.g. `C:\psvr2-driverkit\install-win\bin\openxr_monado.json` |
+| Value data | **full path** to the runtime's manifest JSON, e.g. `C:\psvr2-driverkit\install-win\openxr_monado.json` |
 
 - **32-bit clients on 64-bit Windows** read a redirected view — the spec's note gives
   `HKEY_LOCAL_MACHINE\WOW6432Node\SOFTWARE\Khronos\OpenXR\1` for those
@@ -97,7 +97,7 @@ overwrites the value.
 **Option B — `reg add` by hand (elevated command prompt):**
 
 ```bat
-reg add "HKLM\SOFTWARE\Khronos\OpenXR\1" /v ActiveRuntime /t REG_SZ /d "C:\psvr2-driverkit\install-win\bin\openxr_monado.json" /f
+reg add "HKLM\SOFTWARE\Khronos\OpenXR\1" /v ActiveRuntime /t REG_SZ /d "C:\psvr2-driverkit\install-win\openxr_monado.json" /f
 ```
 
 **Reverting** (either option):

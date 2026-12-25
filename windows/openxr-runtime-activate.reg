@@ -15,7 +15,7 @@
 ;
 ;  BEFORE MERGING:
 ;    1. Edit the path below to where YOUR install tree put the manifest
-;       (e.g. C:\psvr2-driverkit\install-win\bin\openxr_monado.json).
+;       (e.g. C:\psvr2-driverkit\install-win\openxr_monado.json).
 ;       In .reg string values, backslashes must be doubled ("C:\\...").
 ;    2. Remember an elevated prompt is required to merge under HKLM.
 ;
@@ -41,8 +41,8 @@
 Windows Registry Editor Version 5.00
 
 [HKEY_LOCAL_MACHINE\SOFTWARE\Khronos\OpenXR\1]
-"ActiveRuntime"="C:\\REPLACE\\ME\\install-win\\bin\\openxr_monado.json"
+"ActiveRuntime"="C:\\REPLACE\\ME\\install-win\\openxr_monado.json"
 
 ; --- optional: same value in the 32-bit redirected view (uncomment if needed)
 ;[HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Khronos\OpenXR\1]
-;"ActiveRuntime"="C:\\REPLACE\\ME\\install-win\\bin\\openxr_monado.json"
+;"ActiveRuntime"="C:\\REPLACE\\ME\\install-win\\openxr_monado.json"
