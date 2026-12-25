@@ -19,10 +19,10 @@ pub struct State {
 
 pub type Shared = Arc<Mutex<State>>;
 
-/// The program, in the installed driver or a build of it.
+/// The program, beside monado-service.
 #[cfg(windows)]
 pub fn program(build: &str) -> PathBuf {
-    crate::win::first_file(Path::new(build), &[r"bin\psvr2-eye-calibration.exe", r"src\xrt\targets\steamvr_hand_view\psvr2-eye-calibration.exe"])
+    Path::new(build).join(r"bin\psvr2-eye-calibration.exe")
 }
 
 #[cfg(unix)]

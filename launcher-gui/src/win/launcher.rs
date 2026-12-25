@@ -4,7 +4,7 @@
 //! when its stdin is closed (older ones: on a key in their console); the active OpenXR runtime is the whole PC's and only an
 //! administrator can change it, so DriverKit only shows it and gives its own apps XR_RUNTIME_JSON.
 
-use super::{active_openxr_runtime, checks, files, first_file, package, press_key, processes_of, quiet, service_listens, shell, stamp, texts, tray};
+use super::{active_openxr_runtime, checks, files, package, press_key, processes_of, quiet, service_listens, shell, stamp, steamvr, texts, tray};
 use crate::{background, controllers_warning, copy_row, theme, Config, Launcher, Tab, Target};
 use eframe::egui;
 use std::fs;
@@ -70,40 +70,101 @@ pub fn end_with_windows() {
 }
 
 /// The log of the service started here, read as it grows: a service that couldn't set up the headset doesn't end, it waits
-/// for somebody who tries again, and looks as if it ran.
+/// for an app that connects, tries again then, and looks as if it ran.
 struct Watch {
     log: PathBuf,
     at: u64,
     /// The last error that says something.
     error: String,
-    /// Why nothing can be shown.
+    /// Why nothing can be shown, after the last try.
     trouble: Option<String>,
+    /// A try got nearly to its end, then.
+    nearly: Option<Instant>,
+    /// It has the headset, and keeps it: nothing more to look for.
+    works: bool,
+    /// Launch app has said what the trouble is.
+    told: bool,
     looked: Instant,
 }
 
-/// The line that says so (ipc_server_process.c), and those before it that only repeat that something failed.
+/// The line that says so (ipc_server_process.c), and those around it that only repeat that something failed.
 const NO_SYSTEM: &str = "xrt_instance_create_system failed";
-const NO_REASON: [&str; 1] = ["Failed to init compositor"];
+const NO_REASON: [&str; 2] = ["Failed to init compositor", "ipc_server_init_system_if_available_locked failed"];
+/// One of the last lines of every try that works (comp_vulkan.c), with or without a display; it has none that says "done".
+/// What still fails after it does so at once.
+const NEARLY: &str = "] Supported formats:";
+const AT_ONCE: Duration = Duration::from_millis(500);
+/// Before each new try, an app's.
+const CONNECTED: &str = "[client_connected] ";
 
 impl Watch {
     fn new(log: &Path) -> Watch {
-        Watch { log: log.into(), at: 0, error: String::new(), trouble: None, looked: Instant::now() }
+        Watch { log: log.into(), at: 0, error: String::new(), trouble: None, nearly: None, works: false, told: false, looked: Instant::now() }
     }
 
     fn look(&mut self) {
+        self.looked = Instant::now();
+        if self.works {
+            return;
+        }
+        self.read();
+        if self.nearly.is_some_and(|t| t.elapsed() >= AT_ONCE) {
+            (self.works, self.trouble) = (true, None);
+        }
+    }
+
+    fn read(&mut self) {
         let mut new = vec![];
         let read = fs::File::open(&self.log).and_then(|mut f| f.seek(SeekFrom::Start(self.at)).and_then(|_| f.take(1 << 20).read_to_end(&mut new)));
         let Some(end) = read.ok().and_then(|_| new.iter().rposition(|b| *b == b'\n')) else { return };
         self.at += end as u64 + 1;
         for line in String::from_utf8_lossy(&new[..end]).lines() {
+            if line.contains(NEARLY) {
+                self.nearly = Some(Instant::now());
+            } else if line.contains(CONNECTED) {
+                self.error.clear();
+            }
             let Some((_, said)) = line.split_once("ERROR [").and_then(|(_, l)| l.split_once("] ")) else { continue };
             if said.contains(NO_SYSTEM) {
                 let why = if self.error.is_empty() { said } else { &self.error };
                 self.trouble = Some(texts::no_picture(why));
+                self.nearly = None;
             } else if !NO_REASON.iter().any(|n| said.contains(n)) {
                 self.error = said.trim().into();
             }
         }
+    }
+
+    /// Launch app was pressed after a try that failed. Some: what to say instead of starting the app; only the first time, as
+    /// the service only tries again for an app.
+    fn instead(&mut self) -> Option<String> {
+        self.told = !self.told && self.trouble.is_some();
+        self.trouble.as_ref().filter(|_| self.told).map(|why| texts::not_started(why))
+    }
+}
+
+/// How long the first try may take. Longer: the app is started anyway, and finds out itself.
+const TRIES_WITHIN: Duration = Duration::from_secs(20);
+
+/// The service listens before it first tries to set up the headset: waits until that has worked. Err: why no app should be
+/// started.
+fn first_try(watch: &Mutex<Watch>, runs: &dyn Fn() -> bool, within: Duration) -> Result<(), String> {
+    let t0 = Instant::now();
+    loop {
+        {
+            let mut w = watch.lock().unwrap();
+            w.look();
+            if let Some(why) = w.instead() {
+                return Err(why);
+            }
+            if w.works || t0.elapsed() > within {
+                return Ok(());
+            }
+        }
+        if !runs() {
+            return Err("monado-service ended again (see its log).".into());
+        }
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -123,7 +184,7 @@ pub struct Work {
     pub result: Option<Result<String, String>>,
     /// It changes the driver's files: nothing is started meanwhile, and DriverKit doesn't quit.
     files: bool,
-    /// It may have changed which driver is in use, or this program: the window looks once.
+    /// It may have changed the driver, or this program: the window looks once.
     changed: bool,
     log: Option<fs::File>,
 }
@@ -196,6 +257,8 @@ pub struct State {
     pub checks: Arc<Mutex<(bool, Option<Vec<checks::Check>>)>>,
     /// Uninstall was pressed: asked once more.
     pub uninstall_asked: bool,
+    /// Register was pressed with these other PS VR2 drivers on SteamVR's list (their folders): asked about.
+    pub register_asked: Option<Vec<String>>,
     /// The install folder of the last uninstall: this app goes from it when it ends.
     pub removed: Option<PathBuf>,
     /// This program as it was at the start, to know when it was replaced.
@@ -206,19 +269,21 @@ pub struct State {
     /// monado-services that were asked to end and didn't.
     stuck: Arc<Mutex<Vec<u32>>>,
     /// What the service started here says of itself.
-    watch: Option<Watch>,
+    watch: Option<Arc<Mutex<Watch>>>,
+    /// Putting SteamVR's setup back, if the last session was cut off.
+    pub steamvr_back: steamvr::AtStart,
+    pub stop: steamvr::Stop,
     /// The PC's active OpenXR runtime, looked at every few seconds.
     runtime: Option<(Instant, Option<PathBuf>)>,
 }
 
 impl Config {
-    /// An installed driver (build-driver.ps1 -Install), or a build folder.
     pub fn manifest(&self) -> PathBuf {
-        first_file(Path::new(&self.monado_build), &["openxr_monado.json", "openxr_monado-dev.json", r"bin\openxr_monado.json"])
+        Path::new(&self.monado_build).join("openxr_monado.json")
     }
 
     fn service_program(&self) -> PathBuf {
-        first_file(Path::new(&self.monado_build), &[r"bin\monado-service.exe", r"src\xrt\targets\service\monado-service.exe"])
+        Path::new(&self.monado_build).join(r"bin\monado-service.exe")
     }
 }
 
@@ -237,20 +302,31 @@ impl Launcher {
         }
         self.app_launched();
         if !std::mem::replace(&mut self.win.looked_after, true) {
-            // What a crash left half done, before anything of it is used.
-            for dir in package::own().into_iter().chain([PathBuf::from(self.cfg.install_dir.trim())]) {
-                if let Some(said) = files::recover(&dir) {
-                    self.message = said;
+            // What a crash left half done, before anything of it is used. To another DriverKit's work it looks the same:
+            // only the one that runs does it, not one beside it (--screenshot can be).
+            if self.screenshot.is_none() && tray::the_one() {
+                for dir in package::own().into_iter().chain([PathBuf::from(self.cfg.install_dir.trim())]) {
+                    match files::recover(&dir) {
+                        Ok(None) => {}
+                        Ok(Some(said)) | Err(said) => self.message = said,
+                    }
+                    package::sweep(&dir);
                 }
+                self.win.steamvr_back.begin(self.script("launch-steamvr.ps1"));
             }
             if let Some(said) = package::DAMAGED.lock().unwrap().take() {
                 self.message = said;
             }
             self.win.app_hash = std::env::current_exe().ok().and_then(|e| package::hash_of(&e).ok());
         }
+        if let Some(said) = self.win.steamvr_back.said() {
+            self.message = said;
+        }
+        if let Some(said) = self.win.stop.said() {
+            self.message = said;
+        }
         if self.win.task.take_changed() {
             self.win.installed = None;
-            package::use_installed(&mut self.cfg);
             self.reg_cache = None;
             self.win.checks.lock().unwrap().1 = None;
             // This program has a newer one in its place: asked about, as after a compile on Linux.
@@ -269,9 +345,8 @@ impl Launcher {
         if self.service.is_none() {
             self.win.watch = None;
         }
-        let w = self.win.watch.as_mut()?;
-        if w.trouble.is_none() && w.looked.elapsed() > Duration::from_millis(500) {
-            w.looked = Instant::now();
+        let mut w = self.win.watch.as_ref()?.lock().unwrap();
+        if w.looked.elapsed() > Duration::from_millis(500) {
             w.look();
         }
         w.trouble.clone()
@@ -317,8 +392,10 @@ impl Launcher {
     pub fn no_steamvr(&self) -> Option<&'static str> {
         if crate::container_problems(&self.plugin()).is_err() {
             Some(texts::NO_STEAMVR)
-        } else if !self.script("launch-steamvr.ps1").is_file() || !self.script(r"tools\stop-steamvr.ps1").is_file() {
-            Some("The scripts that start and stop SteamVR are missing: repair the driver (Driver tab).")
+        } else if !self.script("launch-steamvr.ps1").is_file() {
+            Some(texts::NO_LAUNCH_SCRIPT)
+        } else if !self.script(r"tools\stop-steamvr.ps1").is_file() {
+            Some(texts::NO_STOP_SCRIPT)
         } else {
             None
         }
@@ -339,6 +416,10 @@ impl Launcher {
         }
         if self.quit_waits() {
             self.message = "The driver is being installed: start SteamVR when that's done.".into();
+            return;
+        }
+        if self.win.steamvr_back.busy() {
+            self.message = "SteamVR's setup from before the last session is being put back: start SteamVR in a moment.".into();
             return;
         }
         let script = self.script("launch-steamvr.ps1");
@@ -368,8 +449,8 @@ impl Launcher {
 
     /// The script that started it notices that SteamVR has ended, and cleans up.
     pub fn stop_steamvr(&mut self) {
-        let script = self.script(r"tools\stop-steamvr.ps1");
-        thread::spawn(move || powershell(&script).stdout(Stdio::null()).stderr(Stdio::null()).status());
+        let log = self.logs_dir().join("launcher-stop-steamvr.log");
+        self.win.stop.begin(&self.script(r"tools\stop-steamvr.ps1"), log, steamvr::runs);
         self.message = "Stopping SteamVR...".into();
     }
 
@@ -405,11 +486,11 @@ impl Launcher {
             self.message = "The driver is being installed: start Monado OpenXR when that's done.".into();
             return false;
         }
-        let bin = self.cfg.service_program();
-        if !bin.is_file() {
-            self.message = format!("No monado-service in {}: install the driver first (Driver tab), or set the Driver folder in Settings.", self.cfg.monado_build);
+        if let Some(what) = package::missing(Path::new(&self.cfg.monado_build), &package::OPENXR_PARTS) {
+            self.message = what;
             return false;
         }
+        let bin = self.cfg.service_program();
         let log = self.logs_dir().join(format!("monado-{}.log", stamp()));
         let Ok(f) = fs::File::create(&log) else {
             self.message = format!("Can't write {}", log.display());
@@ -433,7 +514,7 @@ impl Launcher {
             Ok(mut c) => {
                 let line = Lifeline::of(&mut c);
                 self.service = Some((c, line));
-                self.win.watch = Some(Watch::new(&log));
+                self.win.watch = Some(Arc::new(Mutex::new(Watch::new(&log))));
                 self.message = format!("monado-service starting (log {})", log.display());
                 let hands = self.cfg.settings.iter().any(|s| s.key == "PSVR2_HAND_TRACKING" && s.target == Target::Monado && s.enabled);
                 if let Some(w) = controllers_warning(status.left, status.right).filter(|_| !hands) {
@@ -528,8 +609,10 @@ impl Launcher {
         if self.win.launching.lock().unwrap().0 || !self.start_service() {
             return;
         }
-        if let Some(why) = self.no_picture() {
-            self.message = format!("The app wasn't started. {why}");
+        let failed = self.no_picture().is_some();
+        let watch = self.win.watch.clone();
+        if let Some(said) = watch.as_ref().and_then(|w| w.lock().unwrap().instead()) {
+            self.message = said;
             return;
         }
         *self.win.launching.lock().unwrap() = (true, None);
@@ -539,11 +622,11 @@ impl Launcher {
         self.message = format!("Waiting for monado-service, then {path}");
         thread::spawn(move || {
             // Not one that ended again at once.
-            let r = if wait_for_service(&|| pid.is_none_or(|p| !running(&program, &[p]).is_empty())) {
-                start_app(&path, &args, &manifest).map(|c| (c, path.clone())).map_err(|e| format!("Couldn't start {path}: {e}"))
-            } else {
-                Err("monado-service didn't come up (see its log).".into())
-            };
+            let runs = || pid.is_none_or(|p| !running(&program, &[p]).is_empty());
+            let up = if wait_for_service(&runs) { Ok(()) } else { Err("monado-service didn't come up (see its log).".to_string()) };
+            // After a try that failed, the app is what makes the service try again.
+            let ready = up.and_then(|_| watch.filter(|_| !failed).map_or(Ok(()), |w| first_try(&w, &runs, TRIES_WITHIN)));
+            let r = ready.and_then(|_| start_app(&path, &args, &manifest).map(|c| (c, path.clone())).map_err(|e| format!("Couldn't start {path}: {e}")));
             *state.lock().unwrap() = (false, Some(r));
         });
     }
@@ -581,7 +664,7 @@ impl Launcher {
     }
 }
 
-fn powershell(script: &Path) -> Command {
+pub fn powershell(script: &Path) -> Command {
     let mut cmd = Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"]).arg(script).stdin(Stdio::null());
     quiet(&mut cmd);
@@ -704,6 +787,10 @@ pub fn after_the_other(args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win::{
+        package::tests::Home,
+        tests::{LISTENS, PROFILE},
+    };
 
     fn folder(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("dk-win-{name}-{}", std::process::id()));
@@ -732,7 +819,7 @@ mod tests {
     /// Start and Stop SteamVR with stand-ins for the kit's scripts: what they get, and that nothing starts without them.
     #[test]
     fn steamvr_through_the_scripts() {
-        let _turn = crate::win::tests::PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
         let d = folder("steamvr kit");
         let before = std::env::var("LOCALAPPDATA").ok();
         std::env::set_var("LOCALAPPDATA", d.join("local"));
@@ -743,12 +830,19 @@ mod tests {
         assert!(l.steamvr.is_none());
         fs::create_dir_all(l.plugin().join(r"bin\win64")).unwrap();
         fs::write(l.plugin().join(r"bin\win64\driver_monado_psvr2.dll"), "").unwrap();
-        assert!(l.no_steamvr().unwrap().contains("scripts"));
+        assert_eq!(l.no_steamvr(), Some(texts::NO_STEAMVR));
+        fs::write(l.plugin().join("driver.vrdrivermanifest"), "{}").unwrap();
+        assert_eq!(l.no_steamvr(), Some(texts::NO_LAUNCH_SCRIPT));
         fs::create_dir_all(d.join(r"kit\tools")).unwrap();
         fs::write(d.join(r"kit\launch-steamvr.ps1"), "\"$env:MONADO_BUILD|$env:STEAM_ROOT|$env:ROOM_SETUP|$env:PSVR2_REFRESH_HZ|$env:PLAY_AREA\"\r\n$end = (Get-Date).AddSeconds(30)\r\nwhile (-not (Test-Path \"$PSScriptRoot\\stopped\") -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 50 }\r\n'cleaned up'\r\n").unwrap();
+        assert_eq!(l.no_steamvr(), Some(texts::NO_STOP_SCRIPT));
         fs::write(d.join(r"kit\tools\stop-steamvr.ps1"), "Set-Content \"$PSScriptRoot\\..\\stopped\" 1\r\n").unwrap();
         assert_eq!(l.no_steamvr(), None);
         l.status.lock().unwrap().service = false;
+        steamvr::tests::pretend(&l.win.steamvr_back, true);
+        l.start_steamvr_with(&[]);
+        assert!(l.steamvr.is_none() && l.message.contains("being put back"), "{}", l.message);
+        steamvr::tests::pretend(&l.win.steamvr_back, false);
         l.start_steamvr_with(&[("ROOM_SETUP", "1")]);
         assert!(l.steamvr.is_some(), "{}", l.message);
         l.stop_steamvr();
@@ -758,9 +852,8 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
             l.reap();
         }
-        let log = fs::read_dir(l.logs_dir()).unwrap().flatten().next().unwrap();
+        let log = fs::read_dir(l.logs_dir()).unwrap().flatten().find(|f| f.file_name().to_string_lossy().starts_with("launcher-steamvr-")).unwrap();
         let text = fs::read_to_string(log.path()).unwrap();
-        assert!(log.file_name().to_string_lossy().starts_with("launcher-steamvr-"));
         assert!(text.contains(&format!(r"{}|C:\my steam|1|89.91|2", d.display())) && text.contains("cleaned up"), "{text}");
         match before {
             Some(v) => std::env::set_var("LOCALAPPDATA", v),
@@ -769,17 +862,17 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    /// Both an installed driver and a build folder, the installed one first.
+    /// Only where the package has it, not in a build's folders.
     #[test]
     fn where_the_driver_is() {
         let d = folder("driver");
         let cfg = Config { monado_build: d.display().to_string(), ..Default::default() };
-        assert_eq!(cfg.service_program(), d.join(r"bin\monado-service.exe"));
-        for f in [r"src\xrt\targets\service\monado-service.exe", "openxr_monado-dev.json", r"bin\monado-service.exe", "openxr_monado.json"] {
+        for f in [r"src\xrt\targets\service\monado-service.exe", r"src\xrt\targets\steamvr_hand_view\psvr2-eye-calibration.exe", "openxr_monado-dev.json", r"bin\openxr_monado.json"] {
             fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
             fs::write(d.join(f), "").unwrap();
-            assert_eq!(if f.ends_with("exe") { cfg.service_program() } else { cfg.manifest() }, d.join(f));
         }
+        assert_eq!((cfg.service_program(), cfg.manifest()), (d.join(r"bin\monado-service.exe"), d.join("openxr_monado.json")));
+        assert_eq!(crate::eye_calibration::program(&cfg.monado_build), d.join(r"bin\psvr2-eye-calibration.exe"));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -832,6 +925,27 @@ mod tests {
         w.look();
         let said = w.trouble.clone().unwrap();
         assert!(said.contains("on Windows yet") && said.contains("Stop Monado OpenXR"), "{said}");
+        // An app connects, and it fails again, for another reason or for none.
+        add("[   20.100]  INFO [client_connected] Client 1 connected\n[   20.200] ERROR [psvr2_usb_start] Couldn't open the headset\n[   20.300] ERROR [ipc_server_init_system_if_available_locked] xrt_instance_create_system failed: XRT_ERROR_DEVICE_CREATION_FAILED\n[   20.300] ERROR [ipc_handle_instance_is_system_available] ipc_server_init_system_if_available_locked failed: XRT_ERROR_DEVICE_CREATION_FAILED\n");
+        w.look();
+        assert!(w.trouble.clone().unwrap().ends_with("Couldn't open the headset"));
+        add("[   30.100]  INFO [client_connected] Client 2 connected\n[   30.300] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n");
+        w.look();
+        assert!(w.trouble.clone().unwrap().contains("XRT_ERROR_VULKAN"));
+        // One that fails near its end isn't one that worked.
+        add("[   40.100]  INFO [comp_vulkan_formats_log] Supported formats:\n[   40.100] \tVK_FORMAT_R16G16B16A16_UNORM: true\n");
+        w.look();
+        add("[   40.200] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n");
+        thread::sleep(AT_ONCE);
+        w.look();
+        assert!(w.trouble.is_some() && !w.works);
+        // The headset was switched on: this one works, and the warning goes.
+        add("[   50.100]  INFO [client_connected] Client 4 connected\n[   52.100]  INFO [comp_vulkan_formats_log] Supported formats:\n");
+        w.look();
+        assert!(w.trouble.is_some(), "not sure yet");
+        thread::sleep(AT_ONCE);
+        w.look();
+        assert!(w.trouble.is_none() && w.works);
         // Another reason is said as it is, and without one the line itself.
         fs::write(&f, "[1] ERROR [psvr2_usb_start] Couldn't open the headset\n[1] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_DEVICE_CREATION_FAILED\n").unwrap();
         let mut w = Watch::new(&f);
@@ -844,11 +958,96 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    /// The service listens before it knows whether it can use the headset: the first Launch app waits for that, and says it.
+    /// Pressed again, it goes through, as only an app makes the service try again.
+    #[test]
+    fn the_first_app_waits_for_the_headset() {
+        let d = folder("first app");
+        let write = |name: &str, text: &'static str| {
+            let f = d.join(name);
+            fs::write(&f, "[    0.100]  INFO [ipc_server_main_common] starting up...\n").unwrap();
+            let f2 = f.clone();
+            let t = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                fs::OpenOptions::new().append(true).open(f2).unwrap().write_all(text.as_bytes()).unwrap();
+            });
+            (Mutex::new(Watch::new(&f)), t)
+        };
+        let long = Duration::from_secs(20);
+        let (bad, t) = write("bad.log", "[1] ERROR [a] Couldn't open the headset\n[1] ERROR [b] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n");
+        let said = first_try(&bad, &|| true, long).unwrap_err();
+        assert!(said.starts_with("The app wasn't started.") && said.contains("Couldn't open the headset") && said.contains("pressed again"), "{said}");
+        t.join().unwrap();
+        assert_eq!(bad.lock().unwrap().instead(), None, "pressed again");
+        assert!(bad.lock().unwrap().instead().is_some(), "and once more, if that failed too");
+        let (good, t) = write("good.log", "[2]  INFO [comp_vulkan_formats_log] Supported formats:\n");
+        assert_eq!(first_try(&good, &|| true, long), Ok(()));
+        assert!(good.lock().unwrap().works && good.lock().unwrap().instead().is_none());
+        t.join().unwrap();
+        // It ended, or never says anything.
+        let (silent, t) = write("silent.log", "");
+        assert!(first_try(&silent, &|| false, long).unwrap_err().contains("ended"));
+        assert_eq!(first_try(&silent, &|| true, Duration::from_millis(200)), Ok(()));
+        t.join().unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Launch app itself waits for that: with a service that listens and hasn't said yet how its first try went, nothing is
+    /// started, and nothing after it has failed.
+    #[test]
+    fn launch_app_waits_for_the_first_try() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = Home::new("launch");
+        let d = folder("launch app");
+        let (log, app, started) = (d.join("monado.log"), d.join("app.cmd"), d.join("started.txt"));
+        fs::write(&log, "[    0.100]  INFO [ipc_server_main_common] starting up...\n").unwrap();
+        fs::write(&app, "@echo off\r\necho yes>started.txt\r\n").unwrap();
+        let mut l = Launcher::new(background::Wake::default());
+        (l.cfg.monado_build, l.app_path) = (d.display().to_string(), app.display().to_string());
+        // Any program that goes on for a while, in the service's place.
+        let program = l.cfg.service_program();
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ping.exe"), &program).unwrap();
+        let mut c = quiet(Command::new(&program).args(["-n", "60", "127.0.0.1"])).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap();
+        let line = Lifeline::of(&mut c);
+        l.service = Some((c, line));
+        l.win.watch = Some(Arc::new(Mutex::new(Watch::new(&log))));
+        LISTENS.store(true, Ordering::SeqCst);
+        let press = |l: &mut Launcher| {
+            l.status.lock().unwrap().steamvr = false; // the user's may run
+            l.launch_app();
+            assert!(l.app_launching(), "{}", l.message);
+        };
+        let done = |l: &mut Launcher| {
+            let t0 = Instant::now();
+            while l.app_launching() {
+                assert!(t0.elapsed() < Duration::from_secs(40));
+                thread::sleep(Duration::from_millis(50));
+            }
+            l.app_launched();
+        };
+        press(&mut l);
+        thread::sleep(Duration::from_secs(1));
+        assert!(l.app_launching() && !started.exists(), "it didn't wait");
+        let failed = "[1] ERROR [a] Couldn't open the headset\n[1] ERROR [b] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n";
+        fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(failed.as_bytes()).unwrap();
+        done(&mut l);
+        assert!(l.app.is_none() && !started.exists() && l.message.starts_with("The app wasn't started."), "{}", l.message);
+        press(&mut l);
+        done(&mut l);
+        l.app.take().unwrap_or_else(|| panic!("{}", l.message)).wait().unwrap();
+        assert!(started.exists());
+        LISTENS.store(false, Ordering::SeqCst);
+        let (c, _) = l.service.as_mut().unwrap();
+        c.kill().unwrap();
+        c.wait().unwrap();
+        drop(l);
+        let _ = fs::remove_dir_all(&d);
+    }
+
     /// A real headset can be plugged in: with this, the prober asks the builder of the simulated one before ours, and takes it
-    /// (target_lists.c, p_create_system), so ours never opens anything. No window either. Not with controllers connected:
-    /// the app itself reads their battery.
+    /// (target_lists.c, p_create_system), so ours never opens anything. No window either.
     fn simulated() {
-        assert!(crate::win::hid::find("0E45").is_none() && crate::win::hid::find("0E46").is_none());
         std::env::set_var("SIMULATED_ENABLE", "true");
         std::env::set_var("XRT_COMPOSITOR_NULL", "true");
     }
@@ -868,6 +1067,7 @@ mod tests {
             let mut l = Launcher::new(crate::background::Wake::default());
             (l.cfg.monado_build, l.cfg.test_kit) = (build.clone(), d.display().to_string());
             assert!(l.start_service(), "{}", l.message);
+            assert!(!l.win.task.see(|w| w.running), "nothing is downloaded");
             let t0 = Instant::now();
             while !service_listens() {
                 assert!(t0.elapsed() < Duration::from_secs(60));
@@ -881,8 +1081,11 @@ mod tests {
             fs::write(Path::new(&d).join("pid"), l.service.as_ref().unwrap().0.id().to_string()).unwrap();
             std::process::abort();
         }
+        // The copy has this profile too: it gets this one's environment.
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = Home::new("never alone");
         assert!(!service_listens(), "someone's service runs");
-        let program = first_file(Path::new(&build), &[r"bin\monado-service.exe"]);
+        let program = Path::new(&build).join(r"bin\monado-service.exe");
         let log = |d: &Path| String::from_utf8_lossy(&fs::read(fs::read_dir(d.join("logs")).unwrap().flatten().next().unwrap().path()).unwrap()).to_string();
         let ended = |pid: u32, d: &Path| {
             let t0 = Instant::now();
@@ -920,10 +1123,13 @@ mod tests {
     fn a_real_service_and_app() {
         let build = std::env::var("DRIVERKIT_TEST_BUILD").unwrap();
         simulated();
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("real service");
         assert!(!service_listens(), "someone's service runs");
         let d = folder("service");
         let mut l = Launcher::new(crate::background::Wake::default());
         (l.cfg.monado_build, l.cfg.test_kit) = (build, d.display().to_string());
+        assert!(Path::new(&l.cfg.install_dir).starts_with(&h.1), "{}", l.cfg.install_dir);
         let program = l.cfg.service_program();
         let log = |l: &Launcher| {
             let f = fs::read_dir(l.logs_dir()).unwrap().flatten().map(|e| e.path()).max().unwrap();

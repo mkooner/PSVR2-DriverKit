@@ -5,8 +5,12 @@
 
 use crate::{Setting, Target};
 
-pub const NO_STEAMVR: &str = "Not on Windows yet: this needs our SteamVR driver, which is still being ported.";
-pub const NO_EYE_CALIBRATION: &str = "Not on Windows yet: the calibration program comes with our SteamVR driver, which is still being ported.";
+/// What isn't beside this app: package.ps1 puts it there, and it isn't looked for anywhere else. (package::missing says it of
+/// the rest.)
+pub const NO_STEAMVR: &str = r"Our SteamVR plugin isn't in DriverKit's folder, or not all of it: steamvr-monado-psvr2 needs driver.vrdrivermanifest and bin\win64\driver_monado_psvr2.dll. Unpack the whole package together.";
+pub const NO_LAUNCH_SCRIPT: &str = r"kit\launch-steamvr.ps1, which starts SteamVR, isn't in DriverKit's folder: unpack the whole package together.";
+pub const NO_STOP_SCRIPT: &str = r"kit\tools\stop-steamvr.ps1, which stops SteamVR, isn't in DriverKit's folder: unpack the whole package together.";
+pub const NO_EYE_CALIBRATION: &str = r"The calibration program, bin\psvr2-eye-calibration.exe, isn't in DriverKit's folder: unpack the whole package together.";
 pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that runs the AI model isn't ported.";
 
 /// Beside Start Monado OpenXR, before anybody presses it.
@@ -20,6 +24,11 @@ pub fn no_picture(why: &str) -> String {
     } else {
         format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {why}")
     }
+}
+
+/// Launch app, when the service couldn't set up the headset. Only an app that connects makes it try again.
+pub fn not_started(why: &str) -> String {
+    format!("The app wasn't started. {why} Launch app, pressed again, starts it all the same: Monado OpenXR then tries the headset once more, which helps if it was off or unplugged.")
 }
 
 /// Settings that only mean something on Linux, left out here (the user's decision, 2026-12-24): a layer and a switch of
@@ -69,7 +78,7 @@ mod tests {
     /// Nor do the files with Windows' own texts.
     #[test]
     fn no_text_of_ours_tells_to_compile() {
-        for (name, file) in [("tabs", include_str!("tabs.rs")), ("driver_tab", include_str!("driver_tab.rs")), ("launcher", include_str!("launcher.rs")), ("package", include_str!("package.rs")), ("checks", include_str!("checks.rs"))] {
+        for (name, file) in [("tabs", include_str!("tabs.rs")), ("driver_tab", include_str!("driver_tab.rs")), ("launcher", include_str!("launcher.rs")), ("package", include_str!("package.rs")), ("steamvr", include_str!("steamvr.rs")), ("checks", include_str!("checks.rs"))] {
             let code = file.split("#[cfg(test)]").next().unwrap();
             for l in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
                 assert!(!l.to_lowercase().contains("compile") || l.contains("Tab::Compile") || l.contains("fn compile_tab"), "{name}: {l}");

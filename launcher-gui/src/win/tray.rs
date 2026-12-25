@@ -121,6 +121,10 @@ pub static ASKED_TO_UNINSTALL: AtomicBool = AtomicBool::new(false);
 
 /// Asks a DriverKit that runs already to show its window. True: it will.
 pub fn show_running(pipe: &Path) -> bool {
+    show(pipe, ASKED_TO_UNINSTALL.load(Ordering::SeqCst))
+}
+
+fn show(pipe: &Path, uninstall: bool) -> bool {
     let Some(mut s) = call(pipe) else {
         return false;
     };
@@ -133,12 +137,12 @@ pub fn show_running(pipe: &Path) -> bool {
         }
     }
     let mut answer = [0u8; 2];
-    let word: &[u8; 5] = if ASKED_TO_UNINSTALL.load(Ordering::SeqCst) { b"gone\n" } else { b"show\n" };
+    let word: &[u8; 5] = if uninstall { b"gone\n" } else { b"show\n" };
     s.write_all(word).is_ok() && read_within(s.as_raw_handle(), &mut answer, Duration::from_secs(2)) && &answer == b"ok"
 }
 
-/// False: another DriverKit has it.
-fn listen(name: &Path, tx: Sender<Msg>, wake: Wake) -> bool {
+/// False: another DriverKit has it. @p asked: set when that one was started to uninstall.
+fn listen(name: &Path, tx: Sender<Msg>, wake: Wake, asked: &'static AtomicBool) -> bool {
     let Some(p) = Pipe::first(&name.to_string_lossy()) else {
         return false;
     };
@@ -149,7 +153,7 @@ fn listen(name: &Path, tx: Sender<Msg>, wake: Wake) -> bool {
         let mut b = [0u8; 5];
         if read_within(p.0, &mut b, Duration::from_secs(1)) && [b"show\n", b"gone\n"].contains(&&b) {
             if &b == b"gone\n" {
-                ASKED_TO_UNINSTALL.store(true, Ordering::SeqCst);
+                asked.store(true, Ordering::SeqCst);
             }
             let _ = tx.send(Msg::Show);
             wake.wake();
@@ -392,11 +396,23 @@ impl Drop for Background {
     }
 }
 
+/// Another DriverKit has the door.
+static SECOND: AtomicBool = AtomicBool::new(false);
+
+/// Whether this is the one DriverKit that runs: what only one may do goes by it.
+pub fn the_one() -> bool {
+    !SECOND.load(Ordering::SeqCst)
+}
+
+fn open_door(name: &Path, tx: Sender<Msg>, wake: Wake, asked: &'static AtomicBool) {
+    SECOND.store(!listen(name, tx, wake, asked), Ordering::SeqCst);
+}
+
 /// The icon and the door for another DriverKit. Works without either.
 pub fn start() -> Background {
     let (tx, rx) = channel();
     let wake = Wake::default();
-    listen(&socket_path(), tx.clone(), wake.clone());
+    open_door(&socket_path(), tx.clone(), wake.clone(), &ASKED_TO_UNINSTALL);
     let shown = Arc::new(AtomicBool::new(false));
     let text = Arc::new(std::sync::Mutex::new(summary(false, false, false).to_string()));
     let (made, window) = channel();
@@ -425,30 +441,42 @@ pub mod tests {
         }
     }
 
+    /// For look_after's tests. (Under PROFILE.)
+    pub fn second(yes: bool) {
+        SECOND.store(yes, Ordering::SeqCst);
+    }
+
     #[test]
     fn one_at_a_time() {
+        // Its own: the app's belongs to other tests at the same time.
+        static ASKED: AtomicBool = AtomicBool::new(false);
         let p = PathBuf::from(format!(r"\\.\pipe\psvr2-dk-test-{}", std::process::id()));
-        assert!(!show_running(&p));
+        assert!(!show(&p, false));
         let (tx, rx) = channel();
-        assert!(listen(&p, tx, Wake::default()));
-        assert!(show_running(&p));
+        assert!(listen(&p, tx, Wake::default(), &ASKED));
+        assert!(show(&p, false));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Msg::Show));
-        assert!(!ASKED_TO_UNINSTALL.load(Ordering::SeqCst));
-        ASKED_TO_UNINSTALL.store(true, Ordering::SeqCst); // the second one, started by Installed apps
-        assert!(show_running(&p));
+        assert!(!ASKED.load(Ordering::SeqCst));
+        assert!(show(&p, true)); // the second one, started by Installed apps
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(Msg::Show));
-        assert!(ASKED_TO_UNINSTALL.swap(false, Ordering::SeqCst));
+        assert!(ASKED.swap(false, Ordering::SeqCst));
         {
             let mut s = call(&p).unwrap(); // something else's words do nothing
             s.write_all(b"quit\n").unwrap();
             assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
         }
-        assert!(show_running(&p)); // and don't stop it
+        assert!(show(&p, false)); // and don't stop it
         let silent = call(&p).unwrap(); // nor does one that says nothing
-        assert!(show_running(&p));
+        assert!(show(&p, false));
         drop(silent);
         let (tx2, _rx2) = channel();
-        assert!(!listen(&p, tx2, Wake::default())); // a second one doesn't take it
-        assert!(show_running(&p));
+        assert!(!listen(&p, tx2, Wake::default(), &ASKED)); // a second one doesn't take it
+        assert!(show(&p, false));
+        // And knows that it's the second.
+        let _turn = crate::win::tests::PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        for (name, one) in [(p.clone(), false), (PathBuf::from(format!("{}-free", p.display())), true)] {
+            open_door(&name, channel().0, Wake::default(), &ASKED);
+            assert_eq!(the_one(), one);
+        }
     }
 }

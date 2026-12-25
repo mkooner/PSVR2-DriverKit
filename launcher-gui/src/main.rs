@@ -414,6 +414,10 @@ struct Config {
     /// Monado through it. Off by default; only with Xrizer found.
     #[serde(default)]
     use_xrizer: bool,
+    /// Driver tab: the PS VR2 drivers Register took off SteamVR's list (their folders). Only noted: nothing uses it yet.
+    #[cfg(windows)]
+    #[serde(default)]
+    replaced_drivers: Vec<String>,
     /// Settings format: 2 = async reprojection off by default (SteamVR's own choice); 3 = SteamVR render scale 170;
 /// 4 = smooth SLAM corrections on.
     #[serde(default)]
@@ -444,9 +448,9 @@ impl Default for Config {
         let settings = default_settings();
         Config {
             #[cfg(windows)]
-            test_kit: win::package::default_folder("kit"),
+            test_kit: win::package::own_folder("kit"),
             #[cfg(windows)]
-            monado_build: win::package::default_folder(""),
+            monado_build: win::package::own_folder(""),
             #[cfg(unix)]
             test_kit: format!("{install}/kit"),
             #[cfg(unix)]
@@ -465,6 +469,8 @@ impl Default for Config {
             told_background: false,
             xrizer_path: String::new(),
             use_xrizer: false,
+            #[cfg(windows)]
+            replaced_drivers: Vec::new(),
             version: CONFIG_VERSION,
         }
     }
@@ -590,7 +596,7 @@ fn load_config() -> Config {
     }
     cfg.version = CONFIG_VERSION;
     #[cfg(windows)]
-    win::package::use_installed(&mut cfg);
+    win::package::use_own_folder(&mut cfg);
     // The Compile Driver tab's build, if there is one: every launch from here uses it.
     #[cfg(unix)]
     if let Some((_, b)) = driver_env().into_iter().find(|(k, _)| k == "MONADO_BUILD") {
@@ -652,6 +658,8 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
         value_of("PSVR2_HAND_CAMERAS")
     );
     let path = config_dir().join("settings.conf");
+    #[cfg(windows)]
+    let text = win::steamvr::keep_by_hand(text, &path);
     if fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
         return Ok(());
     }
@@ -3391,6 +3399,7 @@ fn write_external_drivers(mut v: serde_json::Value, list: &[String]) -> Result<(
     replace_file(&file, &text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
+#[cfg(unix)]
 /// Sony's PS VR2 plugin, or another copy of ours: two PS VR2 headset drivers can't both be registered.
 fn is_psvr2_driver(path: &str) -> bool {
     path.contains("PlayStation VR2 App") || path.ends_with("steamvr-monado-psvr2") || path.ends_with("steamvr-monado-psvr2/")
@@ -3515,6 +3524,7 @@ fn container_problems(plugin: &Path) -> Result<Vec<String>, String> {
     Ok(missing)
 }
 
+#[cfg(unix)]
 /// Registered: our plugin in SteamVR's driver list (Steam starts SteamVR with it, as with Sony's). The PS VR2
 /// entries it takes out (two drivers can't both run the headset) are named in the message, not saved.
 fn register_driver(plugin: &Path) -> Result<String, String> {
@@ -4041,7 +4051,7 @@ impl Launcher {
         self.scale_to_monado = false;
         live.sending = true;
         #[cfg(windows)]
-        let ctl = win::first_file(Path::new(&self.cfg.monado_build), &[r"bin\monado-ctl.exe", r"src\xrt\targets\ctl\monado-ctl.exe"]);
+        let ctl = Path::new(&self.cfg.monado_build).join(r"bin\monado-ctl.exe");
         #[cfg(unix)]
         let ctl = Path::new(&self.cfg.monado_build).join("src/xrt/targets/ctl/monado-ctl");
         let (percent, state, ctx) = (self.cfg.render_scale, self.live_scale.clone(), ctx.clone());
@@ -4057,6 +4067,8 @@ impl Launcher {
         if !self.modes_to_steamvr || steamvr {
             return;
         }
+        #[cfg(windows)]
+        let Some(_turn) = win::steamvr::turn(&win::steamvr::runs) else { return };
         self.modes_to_steamvr = false;
         let file = steamvr_settings_file(&self.cfg.steam_root);
         if file.exists() {

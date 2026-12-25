@@ -18,8 +18,15 @@ starting with `ERROR` or `  [!!]` and exits with something other than 0.
 
 ### Where
 
-The **kit** is `<install folder>\kit` (`PSVR2_KIT` in `driver.env`, "Launch scripts and logs" in Settings). `package.ps1`
-fills it; the paths in it are Linux's:
+**The app uses the driver in the folder it is in itself**, and no other (the user's decision, 2026-12-24): there have to be
+`bin\monado-service.exe`, `openxr_monado.json`, `steamvr-monado-psvr2\` (with `driver.vrdrivermanifest` and
+`bin\win64\driver_monado_psvr2.dll`) and `kit\`, as `package.ps1` lays them out. So an unpacked zip works without installing,
+and an installed copy uses its own files. What `driver.env` or older settings name doesn't count for it, and it doesn't look in a
+build's folders. If something isn't there, it says which file, and that the whole package has to be unpacked together. A
+`PSVR2-DriverKit.exe` straight from `cargo build` has nothing beside it: put it into an install folder to use it.
+
+The **kit** is `kit\` beside the app; the app's logs are in its `logs\`. (A script that is started in a terminal takes its own
+folder for the kit, and the driver from `MONADO_BUILD` or `driver.env`.) `package.ps1` fills it; the paths in it are Linux's:
 
 | In the kit | From the repository |
 |---|---|
@@ -39,16 +46,31 @@ another folder than `windows\`).
 | Script | When | Arguments | Environment, on top of the app's | Output | The app relies on |
 |---|---|---|---|---|---|
 | `kit\launch-steamvr.ps1` | Start SteamVR | none | every SteamVR line of section 3 as `KEY=value`; `MONADO_BUILD`; `STEAM_ROOT` and `STEAMVR_DIR` if set in Settings | `kit\logs\launcher-steamvr-<yyyyMMdd-HHmmss>.log` | it runs as long as SteamVR does, then takes the registration back, summarizes and exits |
+| the same | the app's start, and before Uninstall, if a session was cut off: there is an `openvrpaths.vrpath.psvr2-driverkit-session` (or `.copy`), and SteamVR is closed | `-Restore` | none | its last `[!!]` line is shown | exit 0 and the record gone: all is back; 3: SteamVR or another start runs, tried again every 30 s until the app ends; else it couldn't. A damaged record gets the name `<record>.unreadable-<yyyyMMdd-HHmmss>`, later `.dealt-with-...`: while there is an `.unreadable-` one, the app shows the steps by hand at every start, and Uninstall shows them before anything goes |
 | the same | Set Custom Play Area (legacy), SteamVR closed | none | also `ROOM_SETUP=1` | the same | Room Setup opens once SteamVR is up |
-| `kit\tools\stop-steamvr.ps1` | Stop SteamVR | none | none (`STOP_WAIT`, `TERM_WAIT` are for a terminal) | not kept | exit 0: SteamVR is closed; 1: it couldn't be |
+| `kit\tools\stop-steamvr.ps1` | Stop SteamVR | none | none (`STOP_WAIT`, `TERM_WAIT` are for a terminal) | `kit\logs\launcher-stop-steamvr.log`, only the last time's | it can take 5 minutes: the Launcher tab says meanwhile that it waits, with the last line. Exit 0: this user's SteamVR is closed (if one still runs, the app says that it's another user's); else it isn't, and the last `[!!]` line is shown |
 | `kit\tools\vrlaunch.exe` | Set Custom Play Area (legacy), SteamVR running | `openvr.tool.steamvr_room_setup` | none | not kept | |
 
 **One difference from Linux:** there the app stops SteamVR with Ctrl+C's signal to `launch-steamvr.sh`, which stops SteamVR
 and cleans up. A script without a window can't be sent that on Windows. So Stop SteamVR always runs `stop-steamvr.ps1`, and
 `launch-steamvr.ps1` has to notice by itself that SteamVR has ended (however that happened) and then do its cleaning up.
 
-Not started by the app, for a terminal only: `launch-openxr.ps1`, `run-test.ps1`, `summarize.ps1`, `launch-steamvr.ps1
--Restore`. The app starts and stops monado-service, its OpenXR apps and the eye calibration itself. `install-deps.sh`,
+When the app itself writes the headset modes into SteamVR's settings, it first waits until no such record is there, and holds
+the scripts' two locks (`openvrpaths.vrpath.psvr2-driverkit-session.running` and `.lock`, `src/win/steamvr.rs`) meanwhile.
+Register, Unregister, Turn on PS VR2 features and Undo hold them too; while they can't, they change nothing and say so.
+
+**Register** asks first when another PS VR2 driver is on SteamVR's list: Sony's (PSVR2 Toolkit is in its folder), or another copy
+of ours (the user's decision, 2026-12-24). It names each with its folder; "Unregister it and register ours" takes them off the
+list and deletes nothing, Cancel changes nothing. With that yes the list is read again, in the same turn as it's written: with a
+driver on it that wasn't shown, it asks again. They're known by folder, whatever its spelling, or by the name in
+`driver.vrdrivermanifest` (`playstation_vr2`, `monado_psvr2`); other add-ons stay and aren't mentioned. What was taken off is noted in
+`settings.json` (`replaced_drivers`), and nothing uses that yet: Unregister only takes our driver off.
+A start of SteamVR by the scripts doesn't undo it: it puts the list back as it was before that start, which is after Register, and
+until a cut-off session is put back Register waits. Only with a damaged record (`.unreadable-`) the next start may take our driver off
+again, if the copy of the list from before that session hasn't got it (`Repair-Lost` in `openvr_paths.ps1`): so Register refuses
+then, and says what to do.
+
+Not started by the app, for a terminal only: `launch-openxr.ps1`, `run-test.ps1`, `summarize.ps1`. The app starts and stops monado-service, its OpenXR apps and the eye calibration itself. `install-deps.sh`,
 `install-recolor.sh` and `build-driver.sh` get no counterpart in the app: the Driver tab does what applies (section 4).
 
 ### Files both sides use
@@ -58,9 +80,9 @@ All in `%LOCALAPPDATA%\PSVR2-DriverKit\` unless a path is given. Text, UTF-8 wit
 | File | Written by | Read by | Contents |
 |---|---|---|---|
 | `settings.json` | app | app | the app's own settings; scripts leave it alone |
-| `settings.conf` | app, on every save | SteamVR plugin, `launch-steamvr.ps1` | `KEY=value`: `HAND_TRACKING`, `LEGACY_CONTROLLER`, `CAMERA_HALF`, `CAMERA`, `DIRECT_MODE`, `CAMERA_RECALIBRATE`, `RECOLOR`, `THEATER_GAMEPAD` (0 or 1, except the second and fourth), `PSVR2_HAND_RATE` (60 or 30), `PSVR2_HAND_CAMERAS` (4 or 2) |
+| `settings.conf` | app, on every save | SteamVR plugin, `launch-steamvr.ps1` | `KEY=value`: `HAND_TRACKING`, `LEGACY_CONTROLLER`, `CAMERA_HALF`, `CAMERA`, `DIRECT_MODE`, `CAMERA_RECALIBRATE`, `RECOLOR`, `THEATER_GAMEPAD` (0 or 1, except the second and fourth), `PSVR2_HAND_RATE` (60 or 30), `PSVR2_HAND_CAMERAS` (4 or 2). Saving keeps a `STEAMVR_INTERNAL=` line written by hand, and no other |
 | `driver-settings.env` | `launch-steamvr.ps1` before each start (as `write_kept_settings` in the .sh); the app changes only `PSVR2_REFRESH_HZ` and `XRT_COMPOSITOR_SCALE_PERCENTAGE` in it | SteamVR plugin | `KEY=value` |
-| `driver.env` | app, on install | scripts, app | `KEY="value"`, below |
+| `driver.env` | app, on install | scripts started in a terminal; the app only says on the Driver tab when it names another folder than its own | `KEY="value"`, below |
 | `steamvr.vrsettings.before-psvr2` | app | app | backup for Undo |
 | `<kit>\logs\` | both | user, `summarize.ps1` | names as on Linux: `launcher-steamvr-*`, `steamvr-*`, `monado-*` |
 | `%LOCALAPPDATA%\monado\app_render_sizes.json` | app | monado-service | `docs/per-app-render-size.md` |
@@ -96,7 +118,7 @@ script must not hand the file to something that reads backslashes as escapes.
 | SteamVR, monado-service running | `pgrep` | list of processes | works |
 | Settings, their folder | `~/.config/PSVR2-DriverKit` | `%LOCALAPPDATA%\PSVR2-DriverKit` | works |
 | Start, stop monado-service | process, `SIGINT`; ends with DriverKit when its stdin closes | the same way: its stdin is closed, also by Windows when DriverKit crashes, and at log-off. A service from before 2026-12-25 gets a key press | works with the simulated headset |
-| monado-service that can't use the headset | in its log | in its log; the app also says it, and doesn't start apps with it | **with a real PS VR2 that is always so on Windows now: decision J** |
+| monado-service that can't use the headset | in its log | in its log; the app also says it. Launch app waits for the service's first try, and doesn't start the app if that failed; pressed again it does, as only an app makes the service try again. The warning goes once a try worked. Both are read from the log's INFO lines: with `XRT_LOG` set quieter than `info`, every Launch app waits its full 20 s for nothing (a try that failed is still noticed), and the warning stays | **with a real PS VR2 that is always so on Windows now: decision J** |
 | Launch, stop an OpenXR app | `XR_RUNTIME_JSON`, `SIGTERM` | the same variable; its window is closed, or Ctrl+Break if it has none | works |
 | An app's arguments | split as a shell does | handed over as typed | works |
 | Monado as the active OpenXR runtime while it runs | `~/.config/openxr/1/active_runtime.json` | for all users, in the registry, administrators only: shown, not changed | decision A |
@@ -111,10 +133,10 @@ script must not hand the file to something that reads backslashes as escapes.
 | Compile Driver tab | `build-driver.sh`, `install-deps.sh`, `install-recolor.sh` | **Driver** tab, section 4 | works |
 | Start, stop SteamVR; Room Setup (legacy) | `launch-steamvr.sh`, `stop-steamvr.sh`, `vrlaunch` | the same with `.ps1` (section 1) | SteamVR |
 | Set Default, Set Custom Play Area | `chaperone_info.vrchap` | the same file | SteamVR |
-| Register, Unregister | `openvrpaths.vrpath` | the same file in `%LOCALAPPDATA%\openvr` | SteamVR |
+| Register, Unregister | `openvrpaths.vrpath`; other PS VR2 drivers are taken off without asking | the same file in `%LOCALAPPDATA%\openvr`; Register asks first (section 1) | SteamVR |
 | PS VR2 features, Undo | `steamvr.vrsettings` | the same file | SteamVR |
-| Headset modes into SteamVR's settings | `steamvr.vrsettings` | the same; not touched before our plugin is there, as Sony's driver uses that file now | SteamVR |
-| Eye calibration | `psvr2-eye-calibration` | the same program; it is built with the SteamVR part (`steamvr_hand_view`) and uses Linux functions | SteamVR |
+| Headset modes into SteamVR's settings | `steamvr.vrsettings` | the same; not touched before our plugin is beside the app, as Sony's driver uses that file now | SteamVR |
+| Eye calibration | `psvr2-eye-calibration` | the same program, `bin\psvr2-eye-calibration.exe`, built with the SteamVR part. Stopped with Ctrl+Break, which it takes as it does Ctrl+C | SteamVR; not tried with a headset yet |
 | `--status`, `--check`, `--screenshot`, `--background` | | the same; the tab is `driver` | works |
 | Xrizer | `bin/linux64/vrclient.so`, OpenVR's runtime list | shown as not available yet | decision B |
 
@@ -175,7 +197,8 @@ headset is for the hardware session.
 | Setting | Windows |
 |---|---|
 | Keep running when the window is closed | works |
-| Launch scripts and logs; Driver; Steam; SteamVR (folders) | works; the first two follow an install |
+| Steam; SteamVR (folders) | works |
+| Launch scripts and logs; Driver (folders) | not on Windows: always the app's own folder. Old values in `settings.json` are ignored, and overwritten with that folder at the next save |
 | Install location | works; `%LOCALAPPDATA%\Programs\PSVR2-DriverKit` by default |
 | Hand tracking, recolor and version to compile | not used: nothing is compiled |
 | Use Xrizer | decision B |
@@ -190,11 +213,11 @@ is the latest. The app is built with the C++ runtime inside, so that it starts, 
 
 | In the tab | What it does |
 |---|---|
-| Install, Install this version | checks the package the app came in, copies it to the install location, checks each copy, removes files only the old version had, puts the models in place, writes `driver.env` |
+| Install, Install this version | checks the package the app came in, copies it to the install location, checks each copy, removes files only the old version had, puts the models in place, writes `driver.env`. The app that did it goes on with the driver in its own folder: the installed one is used by the installed app (Start menu) |
 | Use it where it is | the same without copying |
 | Repair, Check files | the same again: only missing or changed files are written. An app running from the install folder has no second copy, so it only checks; its zip repairs |
 | Install from a zip | a downloaded package |
-| Uninstall (also from Installed apps) | says how many files and from where, asks, then removes what `package.json` lists, the models this app put in place (`models-put-by-driverkit.txt` beside the settings; the same model from before stays), `driver.env`, the Start menu entry and the line in Installed apps; settings, logs and other files stay. Refused while our driver is registered with SteamVR |
+| Uninstall (also from Installed apps) | says how many files and from where, asks, then removes what `package.json` lists, the models this app put in place (`models-put-by-driverkit.txt` beside the settings; the same model from before stays), `driver.env`, the Start menu entry and the line in Installed apps; settings, logs and other files stay. This app and `package.json` go last: cut off before that, it can be done again. Refused while our driver is registered with SteamVR, and while SteamVR's setup from before our driver can't be put back (section 1) |
 | Check for Updates, Update | `windows-release.json`, then the zip, both from GitHub's latest release over https, checked by size and SHA-256 before anything is replaced |
 | What Windows needs | below |
 | Hand tracking models | downloads Mercury's two (no licence stated, so not in the package) from the addresses and with the hashes in `build-driver.sh` |
@@ -206,7 +229,11 @@ changes nothing. The log is `install.log` beside the settings.
 **Whose files:** installing, repairing, updating and uninstalling only write over or delete files `package.json` names, only
 remove folders that are empty and ours, and don't follow links. It refuses a folder with other files, and a file of the user's
 that has a name of ours. **All or nothing:** new files are put in `.psvr2-driverkit-work-*` beside the old ones and checked, then swapped;
-if that is interrupted, the next start puts the old ones back or finishes. Meanwhile Start Monado and Quit wait.
+if that is interrupted, the next start puts the old ones back or finishes. Its list has every file's SHA-256: a file that is
+another by then, because a package was unpacked there by hand, stays. A second DriverKit, such as one with `--screenshot`,
+leaves all that to the one that runs. What comes after the files (models, `driver.env`, Start
+menu, Installed apps) is done as far as it goes, and the app says what is missing. Meanwhile Start Monado and Quit wait.
+Leftovers of a crash (`*.part` downloads, `unpacked-*` folders) are deleted at the next start, by the names the app gave them.
 
 | Check | How, without opening anything | What to do |
 |---|---|---|
@@ -305,7 +332,8 @@ Recommended: 1; the variable can be set in a terminal.
 
 ## 6. Tests
 
-`cargo test` in `launcher-gui`, with `LOCALAPPDATA`, `APPDATA`, `TEMP` and `USERPROFILE` pointed at an empty folder. Three run
+`cargo test` in `launcher-gui`, with `LOCALAPPDATA`, `APPDATA`, `TEMP` and `USERPROFILE` pointed at an empty folder. Tests that
+start the app's main part have a profile of their own anyway, and see no headset, controllers or SteamVR. Three run
 only when asked for: `DRIVERKIT_TEST_BUILD=<package>` (and `DRIVERKIT_TEST_APP`, `DRIVERKIT_TEST_ARGS`) with
 `a_real_service_and_app -- --ignored` and `the_service_never_stays_alone -- --ignored`: start and end monado-service with
 Monado's simulated headset (no window, and a real headset that is plugged in isn't opened); and
