@@ -102,6 +102,12 @@ if(XRT_FEATURE_WINDOW_PEEK)
 endif()
 if(WIN32)
 	target_sources(comp_main PRIVATE comp_window_mswin.c)
+	if(XRT_HAVE_WINRT)
+		target_sources(
+			comp_main PRIVATE comp_window_direct_mswin.c comp_mswin_headset.cpp comp_mswin_headset.h
+			)
+		target_link_libraries(comp_main PRIVATE runtimeobject)
+	endif()
 endif()
 if(VK_USE_PLATFORM_DISPLAY_KHR)
 	target_sources(comp_main PRIVATE comp_window_vk_display.c)

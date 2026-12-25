@@ -37,6 +37,19 @@ comp_window_direct_init_swapchain(
 
 #endif
 
+#ifdef XRT_HAVE_WINRT
+
+struct mswin_headset_display;
+
+/*!
+ * Takes @p headset, found with mswin_headset_find, for this process and sets it as the target's display. Logs why if it
+ * can't.
+ */
+bool
+comp_window_direct_mswin_take(struct comp_target_swapchain *cts, const struct mswin_headset_display *headset);
+
+#endif
+
 
 #ifdef __cplusplus
 }
