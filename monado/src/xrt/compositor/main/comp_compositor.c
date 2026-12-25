@@ -841,6 +841,9 @@ const struct comp_target_factory *ctfs[] = {
 #ifdef XRT_OS_ANDROID
     &comp_target_factory_android,
 #endif
+#ifdef XRT_HAVE_WINRT
+    &comp_target_factory_direct_mswin,
+#endif
 #ifdef XRT_OS_WINDOWS
     &comp_target_factory_mswin,
 #endif
@@ -957,6 +960,11 @@ select_target_factory_by_detecting(struct comp_compositor *c, const struct comp_
 static bool
 is_headset_display(const struct comp_target_factory *ctf)
 {
+#ifdef XRT_HAVE_WINRT
+	if (ctf == &comp_target_factory_direct_mswin) {
+		return true;
+	}
+#endif
 	return strcmp(ctf->identifier, "direct_wayland") == 0 || strcmp(ctf->identifier, "x11_direct") == 0;
 }
 
@@ -1016,9 +1024,19 @@ compositor_init_window_pre_vulkan(struct comp_compositor *c, const struct comp_t
 	}
 
 	if (c->xdev->name == XRT_DEVICE_PSVR2) {
+#ifdef XRT_OS_WINDOWS
+#ifndef XRT_HAVE_WINRT
+		COMP_ERROR(c, "This build can't use the PS VR2's own display: it was made without XRT_HAVE_WINRT.");
+#endif
+		// Otherwise comp_window_direct_mswin.c has said why.
+		COMP_ERROR(c, "No picture in the PS VR2 itself. Possible without it: XRT_COMPOSITOR_FORCE_MSWIN=true shows "
+		              "the picture in a window on the monitor while the headset stays dark, "
+		              "XRT_COMPOSITOR_NULL=true runs everything without a picture.");
+#else
 		COMP_ERROR(c, "The PS VR2's display wasn't found, or something else uses it. Check that the headset is on and its "
 		              "DisplayPort cable is plugged into the graphics card, that SteamVR is closed, and that your desktop "
 		              "doesn't use the headset as a monitor (display settings).");
+#endif
 		return false;
 	}
 
