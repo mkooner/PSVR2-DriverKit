@@ -74,7 +74,7 @@ param (
     # exported dependencies).
     [switch] $VcpkgExported,
 
-    # build_tools-style prefix root (include/, lib/). Optional; see header.
+    # A prefix with the dependencies already built (include/, lib/). Optional; see header.
     [string] $PrefixPath = "",
 
     # VS2022 install path. Default: auto-detect via vswhere.
@@ -142,8 +142,8 @@ function Enter-VsDevShellAuto {
 # ----------------------------------------------------------------------------
 # 2. ONNX Runtime — release zip, SHA-256 pinned (install-recolor.sh convention:
 #    every download is version-pinned + hash-checked; install-recolor.sh:23-25
-#    pins the Linux 1.32.0 tarball, build_tools/MANIFEST.md pins this Windows
-#    zip at the same version).
+#    pins the Linux 1.32.0 tarball, this script the Windows zip at the same
+#    version).
 #
 #    Build-time need is HEADERS ONLY: FindONNXRuntime.cmake is headers-only and
 #    aux_onnx LoadLibrary's onnxruntime.dll at runtime (monado/cmake/
@@ -153,14 +153,14 @@ function Enter-VsDevShellAuto {
 # ----------------------------------------------------------------------------
 $ORT_VERSION = "1.32.0"
 $ORT_URL = "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/onnxruntime-win-x64-$ORT_VERSION.zip"
-$ORT_SHA256 = "aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127"  # build_tools/MANIFEST.md
+$ORT_SHA256 = "aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127"
 
 function Get-OnnxRuntime {
     param([string] $CacheDir, [string] $Version)
 
     $zipPath = Join-Path $CacheDir "onnxruntime-win-x64-$Version.zip"
-    # The zip ships a top-level onnxruntime-win-x64-<ver>/ folder (verified
-    # against the copy in build_tools/src/, 2026-12-23): headers FLAT under
+    # The zip ships a top-level onnxruntime-win-x64-<ver>/ folder (looked
+    # at 2026-12-23): headers FLAT under
     # include/, binaries under lib/.
     $root = Join-Path $CacheDir "onnxruntime-win-x64-$Version"
     $headerProbe = Join-Path $root "include\onnxruntime_cxx_api.h"
@@ -192,7 +192,7 @@ function Get-OnnxRuntime {
     Expand-Archive -Path $zipPath -DestinationPath $CacheDir -Force
 
     if (-not (Test-Path $headerProbe)) {
-        throw "Extraction produced an unexpected layout: $headerProbe missing (zip layout changed upstream? MANIFEST.md finding 9 documents the 1.32.0 layout)."
+        throw "Extraction produced an unexpected layout: $headerProbe missing (has the zip another layout now?)."
     }
     return $root
 }
@@ -290,7 +290,7 @@ if (-not $SkipOrt) {
 }
 
 # --- Configure ----------------------------------------------------------------
-# Flag set = supplement §6.5 step 3 (the proven CI recipe + the fork's driver
+# Flag set: upstream Monado's CI recipe for Windows (monado_build.ps1) + the fork's driver
 # flags). Every flag's purpose:
 $cmakeArgs = @(
     "-S", $MonadoSrc,
@@ -298,20 +298,19 @@ $cmakeArgs = @(
     "-G", "Ninja",                                   # winbuild.html recommends Ninja (bundled with VS)
     "-DCMAKE_BUILD_TYPE=RelWithDebInfo",             # CI's config (monado_build.ps1)
     "-DCMAKE_INSTALL_PREFIX=$InstallDir",
-    "-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF",          # CI sets ON; the fork's driver has known MSVC friction (plan R3) — don't fail the build on warnings yet
+    "-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF",          # CI sets ON; the fork's driver has known MSVC friction — don't fail the build on warnings yet
 
-    # --- dependencies: vcpkg toolchain and/or build_tools-style prefix ---
+    # --- dependencies: vcpkg toolchain and/or a prefix ---
     # (either, both, or neither = plain system find_package)
     # vcpkg manifest mode: vcpkg.json drives dependency install (winbuild.html).
     "-DXRT_FEATURE_STEAMVR_PLUGIN=OFF",              # -SteamVRPlugin turns it on, below
-    "-DXRT_FEATURE_SLAM=OFF",                        # tracking-first path (supplement §6.5 step 3 recipe)
-    "-DXRT_BUILD_DRIVER_PSVR2=ON",                   # the headset driver (gate opened for Windows by T2's
+    "-DXRT_FEATURE_SLAM=OFF",                        # tracking-first path (as in the CI recipe)
+    "-DXRT_BUILD_DRIVER_PSVR2=ON",                   # the headset driver (gate opened for Windows by the
                                                      # disjunction, monado/CMakeLists.txt:383,385)
     "-DXRT_BUILD_DRIVER_PSSENSE=ON",                 # the Sense controller driver (same gate, :385)
     # ---------------------------------------------------------------------
-    # HAND TRACKING (Phase 7) — FLAG CONFIRMED against task-14-report.md
-    # (2026-12-23; T14 provisioned OpenCV 5.1.0 and proved the gate chain in a
-    # scratch configure: XRT_HAVE_OPENCV -> XRT_MODULE_MERCURY_HANDTRACKING
+    # HAND TRACKING — with OpenCV 5.1.0 the chain of gates was seen to
+    # resolve (2026-12-23, a configure of its own: XRT_HAVE_OPENCV -> XRT_MODULE_MERCURY_HANDTRACKING
     # -> XRT_BUILD_DRIVER_HANDTRACKING all resolved ON; CMakeLists.txt:293,374).
     # On Windows, OpenCV discovery via vcpkg (or -PrefixPath) must succeed for
     # this flag to configure. NOTE: if OpenCV discovery FAILS, this explicit
@@ -320,10 +319,10 @@ $cmakeArgs = @(
     # degrade). -VcpkgRoot brings OpenCV (psvr2-windows feature, below); an
     # exported tree or a prefix has to contain it.
     # ---------------------------------------------------------------------
-    "-DXRT_BUILD_DRIVER_HANDTRACKING=ON",            # confirmed vs task-14-report.md (T14)
+    "-DXRT_BUILD_DRIVER_HANDTRACKING=ON",
     "-DXRT_FEATURE_SERVICE=ON",                      # out-of-process monado-service.exe (winbuild.html)
     "-DXRT_FEATURE_OPENXR=ON",                       # the OpenXR runtime DLL + manifest
-    # HIGHGUI=OFF is a supported provisioning choice (supplement §6.2/§6.5):
+    # HIGHGUI=OFF is a supported provisioning choice:
     # source-verified 2026-12-23 — t_calibration.cpp's putText call comes from
     # imgproc (built in both configs); the highgui-gated sources are only the
     # t_debug_hsv_* trio (tracking/CMakeLists.txt:47-50), and t_calibration.cpp
@@ -336,7 +335,7 @@ $cmakeArgs = @(
 if ($SteamVRPlugin) {
     $cmakeArgs = $cmakeArgs | Where-Object { $_ -notlike "*XRT_FEATURE_STEAMVR_PLUGIN=OFF*" }
     $cmakeArgs += "-DXRT_FEATURE_STEAMVR_PLUGIN=ON"
-    Write-Host "== SteamVR plugin: ON (Phase 10)"
+    Write-Host "== SteamVR plugin: ON"
 }
 
 if ($VcpkgRoot -ne "") {
@@ -347,7 +346,7 @@ if ($VcpkgRoot -ne "") {
     $cmakeArgs += @(
         "-DCMAKE_TOOLCHAIN_FILE=$toolchain",
         # CI mechanism: app-local-deploy vcpkg runtime DLLs next to the exes
-        # (supplement §6.2; monado_build.ps1 passes the same). Not onnxruntime.dll,
+        # (monado_build.ps1 passes the same). Not onnxruntime.dll,
         # which nothing links to: the install step below copies that.
         "-DX_VCPKG_APPLOCAL_DEPS_INSTALL=ON"
     )
@@ -371,7 +370,7 @@ if ($PrefixPath -ne "") {
 if ($ortRoot -ne $null) {
     # FindONNXRuntime's WIN32 branch searches ONNXRuntime_ROOT_DIR with
     # include/... suffixes; the zip's flat include/ layout matches
-    # (monado/cmake/FindONNXRuntime.cmake; MANIFEST.md finding 9). Finding the
+    # (monado/cmake/FindONNXRuntime.cmake). Finding the
     # lib/ tree also defines XRT_ONNXRUNTIME_LIBDIR — the runtime loader's
     # second-chance path (onnx_wrapper.cpp Windows branch).
     $cmakeArgs += "-DONNXRuntime_ROOT_DIR=$ortRoot"
@@ -473,4 +472,4 @@ Write-Host "   - Runtime activation:  windows\setup-openxr.md  (XR_RUNTIME_JSON 
 Write-Host "   - Deployment layout:   windows\deploy-layout.md (which DLLs go where)"
 Write-Host "   - Headset binding:     windows\winusb-binding.md (before real hardware)"
 Write-Host "   - Smoke test:          run monado-service.exe with no headset attached"
-Write-Host "                          (plan §I Phase 3: 'service up, no devices')."
+Write-Host "                          (it should come up and find no devices)."

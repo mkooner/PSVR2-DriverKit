@@ -41,18 +41,17 @@ Plus, **not** side-by-side (user data, not program files):
 
 The model directory is the driver's own Windows lookup path:
 `u_file_get_hand_tracking_models_dir` under `%LOCALAPPDATA%`
-(`monado/src/xrt/auxiliary/util/u_file.c`, Windows branch — T3's seam; the Linux side
+(`monado/src/xrt/auxiliary/util/u_file.c`, Windows branch; the Linux side
 uses the `$XDG_DATA_HOME` counterpart, which `build-driver.sh` fills the same way).
-`build-driver.ps1`'s model-deployment step fills it. **Note the brief's shorthand
-"model dirs side by side" is corrected here to the driver's actual lookup path** —
-placing `.onnx` files next to the exe would not be found.
+`build-driver.ps1`'s model-deployment step fills it. **That is the only place the
+driver looks:** placing `.onnx` files next to the exe would not be found.
 
 ## Where each file comes from
 
 | File | Source | Notes |
 |---|---|---|
 | `monado-service.exe`, `openxr_monado.dll`, manifest | Monado build tree → `cmake --build build --target install` | The Windows install branch of `monado/cmake/MonadoOpenXRRuntime.cmake:145-170` installs the manifest into the install folder itself, and the runtime target **and** `$<TARGET_RUNTIME_DLLS:${target}>` (the runtime DLLs CMake knows about) into `CMAKE_INSTALL_BINDIR` — the comment there notes this is preferred over `RUNTIME_DEPENDENCY_SETS`, which tends to drag in system DLLs. |
-| `onnxruntime.dll` (+ `_providers_shared.dll`) | ONNX Runtime **release zip** `onnxruntime-win-x64-1.32.0.zip` → `lib\` | URL + SHA-256 pinned in `build_tools/MANIFEST.md` (`aaa1d04f…d127`) and in `windows/build-driver.ps1`; same 1.32.0 version as the Linux pin in `install-recolor.sh:23-25`. Headers are all the build needs (`FindONNXRuntime.cmake` is headers-only); the DLL is a pure runtime artifact. vcpkg's `onnxruntime` port is the alternative route (source build; supplement §6.2). |
+| `onnxruntime.dll` (+ `_providers_shared.dll`) | ONNX Runtime **release zip** `onnxruntime-win-x64-1.32.0.zip` → `lib\` | URL + SHA-256 pinned in `windows/build-driver.ps1` (`aaa1d04f…d127`); same 1.32.0 version as the Linux pin in `install-recolor.sh:23-25`. Headers are all the build needs (`FindONNXRuntime.cmake` is headers-only); the DLL is a pure runtime artifact. vcpkg's `onnxruntime` port is the alternative route (source build). |
 | `vulkan-1.dll` | Vulkan loader: vcpkg's `vulkan-loader`, put into `bin\` by the install | Windows usually has one from the graphics driver as well. The copy in `bin\` comes first in the search order (below), so an old one there would shadow a newer one in Windows. Which one the service loads wasn't looked at. |
 | `*.onnx` models | Mercury: downloaded by `build-driver.ps1` (SHA-pinned mirrors); MediaPipe/UmeTrack: repo's `models/` | `build-driver.sh:442-473` is the Linux counterpart of the same deployment. |
 
@@ -64,7 +63,7 @@ placing `.onnx` files next to the exe would not be found.
    That is why `onnxruntime.dll` belongs next to `monado-service.exe`: the loader's
    Windows branch tries the plain name `"onnxruntime.dll"` first, then falls back to
    `XRT_ONNXRUNTIME_LIBDIR` (the folder CMake found the import lib in —
-   `onnx_wrapper.cpp` Windows branch, T3's seam). Side-by-side ⇒ the first path
+   `onnx_wrapper.cpp` Windows branch). Side-by-side ⇒ the first path
    always works, even if `%PATH%` is wrong.
 2. **The manifest's `library_path` is relative** (`bin\\openxr_monado.dll`, from the
    manifest's own folder), so `openxr_monado.json` stays in the install folder and
@@ -72,8 +71,7 @@ placing `.onnx` files next to the exe would not be found.
    loading. (Manifest `library_path` semantics:
    [Khronos loader spec](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/specification/loader/runtime.adoc#runtime-manifest-file-format).)
 3. **vcpkg app-local deployment:** with `-DX_VCPKG_APPLOCAL_DEPS_INSTALL=ON` (what
-   `build-driver.ps1` passes in vcpkg mode, and what upstream CI uses — supplement
-   §6.2), vcpkg's runtime DLLs are deployed next to the exes. **Not
+   `build-driver.ps1` passes in vcpkg mode, and what upstream CI uses), vcpkg's runtime DLLs are deployed next to the exes. **Not
    `onnxruntime.dll`:** it is loaded at run time and nothing links to it, so
    `build-driver.ps1 -Install` copies it into `bin\`. Programs started from the build
    tree need their own copy beside them: Windows 11 has an older `onnxruntime.dll`
@@ -105,10 +103,9 @@ placing `.onnx` files next to the exe would not be found.
 ## Sources
 
 - `monado/cmake/MonadoOpenXRRuntime.cmake:145-170` (Windows install: manifest at the top, target + `$<TARGET_RUNTIME_DLLS>` into BINDIR; the RUNTIME_DEPENDENCY_SETS comment).
-- `monado/src/xrt/auxiliary/util/u_file.c` (Windows model-dir branch, `%LOCALAPPDATA%`); commit `b89a154` (T3 seams: onnx loader + model dir).
-- `build_tools/MANIFEST.md` (ORT win zip URL/SHA; prefix layout; Vulkan loader in `prefix/bin`).
+- `monado/src/xrt/auxiliary/util/u_file.c` (Windows model-dir branch, `%LOCALAPPDATA%`).
+- `windows/build-driver.ps1` (ORT win zip URL/SHA).
 - `install-recolor.sh:23-25` (the SHA-pin convention this follows; Linux 1.32.0 pin).
 - [Khronos loader spec — manifest format](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/specification/loader/runtime.adoc#runtime-manifest-file-format) (`library_path` semantics).
 - [Microsoft — Dynamic-Link-Library Search Order](https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order) (app-dir-first).
 - [Monado winbuild.html](https://monado.pages.freedesktop.org/monado/winbuild.html) (Vulkan SDK dependency; service model).
-- Supplement §6.2 (vcpkg app-local deps; ORT routes), plan §I Phase 3/7/9/10.

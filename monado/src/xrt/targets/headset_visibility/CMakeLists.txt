@@ -5,7 +5,7 @@
 # Not for publishing until the licence questions are settled: see the source.
 add_executable(headset-visibility headset_visibility.c)
 target_compile_definitions(headset-visibility PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(headset-visibility PRIVATE dxgi dxguid user32)
+target_link_libraries(headset-visibility PRIVATE d3d11 dxgi dxguid user32)
 install(TARGETS headset-visibility RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 # The same with a stand-in for NVIDIA's library, for the app's tests (launcher-gui/src/win/headset.rs). Never installed.
@@ -14,8 +14,9 @@ if(BUILD_TESTING)
 	target_compile_definitions(
 		headset-visibility-test PRIVATE HEADSET_VISIBILITY_TEST UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
 		)
-	target_link_libraries(headset-visibility-test PRIVATE user32)
+	target_link_libraries(headset-visibility-test PRIVATE d3d11 dxguid user32)
 	add_library(headset-stand-in MODULE stand_in.c)
 	set_target_properties(headset-stand-in PROPERTIES PREFIX "")
 	target_compile_definitions(headset-stand-in PRIVATE _CRT_SECURE_NO_WARNINGS)
+	target_link_libraries(headset-stand-in PRIVATE dxguid)
 endif()

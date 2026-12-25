@@ -105,6 +105,31 @@ typedef enum mswin_headset_result (*mswin_headset_find_fn)(struct mswin_headset_
 void
 mswin_headset_replace_find(mswin_headset_find_fn find);
 
+enum mswin_headset_output
+{
+	//! Read back from Windows: no picture goes to the display any more.
+	MSWIN_HEADSET_OUTPUT_OFF,
+
+	//! Windows doesn't list the display any more, so there was nothing to switch off.
+	MSWIN_HEADSET_OUTPUT_GONE,
+
+	//! It may still be on. The log says why.
+	MSWIN_HEADSET_OUTPUT_UNKNOWN,
+};
+
+/*!
+ * Switches off the graphics card's output to @p headset and reads back whether it is off. For after the display was given
+ * back: nothing says that this alone ends the picture. Touches no other display.
+ */
+enum mswin_headset_output
+mswin_headset_switch_off(const struct mswin_headset_display *headset);
+
+typedef enum mswin_headset_output (*mswin_headset_switch_off_fn)(const struct mswin_headset_display *headset);
+
+//! For tests: mswin_headset_switch_off calls @p switch_off instead. NULL: the real one again.
+void
+mswin_headset_replace_switch_off(mswin_headset_switch_off_fn switch_off);
+
 #ifdef __cplusplus
 }
 #endif

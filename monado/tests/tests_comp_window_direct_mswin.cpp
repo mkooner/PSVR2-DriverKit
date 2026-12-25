@@ -321,6 +321,24 @@ TEST_CASE("giving the display back")
 		CHECK(fake_run_target(&driver));
 		CHECK(driver.chosen_mode == 2);
 		CHECK(driver.release_calls == 1);
+		// Else SteamVR can't take it afterwards.
+		CHECK(driver.switch_off_calls == 1);
+		CHECK(log.has("output is off"));
+	}
+	SECTION("its output stays on: says so")
+	{
+		driver.output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+		CHECK(fake_run_target(&driver));
+		CHECK(driver.switch_off_calls == 1);
+		CHECK(log.has("may still be on"));
+		CHECK_FALSE(log.has("output is off"));
+	}
+	SECTION("the headset was turned off meanwhile")
+	{
+		driver.output = MSWIN_HEADSET_OUTPUT_GONE;
+		CHECK(fake_run_target(&driver));
+		CHECK(driver.switch_off_calls == 1);
+		CHECK_FALSE(log.has("may still be on"));
 	}
 	SECTION("no display plane")
 	{
@@ -348,9 +366,11 @@ TEST_CASE("giving the display back")
 		driver.busy = -1;
 		CHECK_FALSE(fake_run_target(&driver));
 		CHECK(driver.release_calls == 0);
+		CHECK(driver.switch_off_calls == 0);
 	}
 	CHECK(driver.surfaces_alive == 0);
 	CHECK_FALSE(driver.released_wrongly);
+	CHECK_FALSE(driver.switched_off_wrongly);
 }
 
 namespace {

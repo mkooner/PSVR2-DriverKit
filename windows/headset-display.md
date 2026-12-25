@@ -1,6 +1,8 @@
 # The PS VR2's display for monado-service on Windows
 
-**State, 2026-12-24: a proposal. On the real PC only an earlier version's `status` and `show` have been run. What this version's `apply` and `undo` write and remove is tested only on a stand-in registry key (`windows/tests/headset-display.tests.ps1`). Nobody has shown that it works for the PS VR2.**
+**State, 2026-12-25: solved for NVIDIA without the change on this page.** The DriverKit app has NVIDIA's driver show the headset to Windows before it starts monado-service, and hide it again after that has ended (`bin\headset-visibility.exe`; `driverkit-app.md`, section 2). A game (Wind Waker VR) was shown that way in a real PS VR2 at 4000x2040, at 90 and at 120 Hz, on an RTX 5080 with driver 621.01. It takes no registry change, no administrator and no restart. **Open:** the first start of SteamVR after that, a quarter of an hour later, couldn't get the headset's display ("Failed to create direct mode display!" in SteamVR's log), although NVIDIA's driver had answered that hiding it again went well. Why isn't known yet. If the app says that the display is hidden again, press Stop Monado OpenXR, then Start Monado OpenXR.
+
+**What follows up to "Looked at and dropped" is the earlier proposal, kept for the record. On the real PC only an earlier version's `status` and `show` have been run. What this version's `apply` and `undo` write and remove is tested only on a stand-in registry key (`windows/tests/headset-display.tests.ps1`). Nobody has shown that it works for the PS VR2.**
 
 ## The problem
 
@@ -32,13 +34,13 @@ All three blocks are written, because NVIDIA's driver is said to ignore an overr
 
 C and D are told apart by NVIDIA's public `NvAPI_DISP_GetEdidData`: `status` shows the maker in the EDID that is "actively used by the driver", which decides, and what kind the driver says that is; also the one read from the headset and the one from the registry. The answer of the older `NvAPI_GPU_GetEDID` is shown for comparison only, because NVIDIA doesn't say which EDID that is. Until the PC has been restarted since `apply`, C and D are only "so far". It also says when SteamVR last took the display, from SteamVR's own log, and whether that was after the last `undo`.
 
-Every `status`, `apply` and `undo` is written to `C:\psvr2-build\headset-display`. `status`, `show` and `apply` save the headset's complete EDID there too. That holds the headset's serial number and doesn't belong in the repository.
+Every `status`, `apply` and `undo` is written to `%LOCALAPPDATA%\PSVR2-DriverKit\headset-display` (`-OutDir` takes another folder). `status`, `show` and `apply` save the headset's complete EDID there too. That holds the headset's serial number and doesn't belong in the repository.
 
 **A restart also starts a waiting disk repair**, which can take long. `apply` and `undo` warn if there is one.
 
 By hand: go through the keys that the note lists, the last one first. Delete each `EDID_OVERRIDE`. Delete any other key only if it is empty, without values and without keys below it: otherwise Windows uses that entry by now, and it stays. Then delete `HKLM\SOFTWARE\PSVR2DriverKit`, and turn the headset off and on.
 
-On the test PC the only `SNYC207` entry (`1&8713bca&0&UID0`) dates from when Windows' basic display driver was in use. It hangs on that driver, not on the RTX 5080, and an override belongs to one entry, so alone it is very likely to do nothing. `-NewEntry` therefore also makes the entry for the NVIDIA output (`5&1012a81&0&UID45317`), which Windows normally makes itself. `undo` removes that entry too, unless Windows has started to use it: then only the override goes and an ordinary entry stays.
+On the test PC the only `SNYC207` entry (`...&UID0`) dates from when Windows' basic display driver was in use. It hangs on that driver, not on the RTX 5080, and an override belongs to one entry, so alone it is very likely to do nothing. `-NewEntry` therefore also makes the entry for the NVIDIA output (`...&UID<number of the output>`), which Windows normally makes itself. `undo` removes that entry too, unless Windows has started to use it: then only the override goes and an ordinary entry stays.
 
 **The price:** while it is set, SteamVR is expected not to find the headset's display, with any driver. It lasts until `undo`, also over a restart, and has to stay set for monado-service to show a picture. So every switch between the two needs administrator rights and the headset off and on, perhaps also a restart of the PC. That SteamVR finds the headset again after `undo` is expected, not tested. After the tests it is undone, whatever they show; setting it again is the user's decision.
 
@@ -55,7 +57,7 @@ On the test PC the only `SNYC207` entry (`1&8713bca&0&UID0`) dates from when Win
 
 ## Open questions, in the order to check them
 
-1. Does the driver read an override under `SNYC207` for a headset that it hides? While it does, Windows has no entry for that output at all. (`NVD0000\5&1012a81&0&UID45317` isn't one for the headset: it existed for 38 seconds on 2026-11-20 and is NVIDIA's stand-in, "NV-Failsafe", for a monitor whose EDID can't be read.) In Oasis' case the driver goes on using the override once the headset is hidden, but there Windows had made the entry before.
+1. Does the driver read an override under `SNYC207` for a headset that it hides? While it does, Windows has no entry for that output at all. (The entry under `NVD0000` for the same output isn't one for the headset: it existed for 38 seconds on 2026-11-20 and is NVIDIA's stand-in, "NV-Failsafe", for a monitor whose EDID can't be read.) In Oasis' case the driver goes on using the override once the headset is hidden, but there Windows had made the entry before.
 2. Is turning the headset off and on enough, or does it take a restart of the PC?
 3. Does Windows then list it as a headset? Microsoft says that an override can't make a display a headset; here the mark is already in the headset's own EDID.
 4. Does Vulkan then give the display and a plane for it? NVIDIA's driver, loaded alone (32.0.16.2101), has `VK_KHR_display`, `VK_EXT_direct_mode_display` and `VK_NV_acquire_winrt_display`, which users had reported [missing in older ones](https://forums.developer.nvidia.com/t/vulkan-the-vk-khr-display-instance-extension-is-missing-in-516-40-windows-drivers/218053). It lists 0 displays and 0 planes while the headset is hidden.

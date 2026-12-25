@@ -8,10 +8,23 @@ listed under "What has run on Windows".
 
 **Graphics cards.** Windows: only NVIDIA graphics cards are supported for now. The code for AMD and Intel is in, but has never
 run on such a card; testers are welcome (see "Testing on an AMD or Intel card").
-For NVIDIA this means SteamVR with our driver, and since 2026-12-25 also our own service (`monado-service`, OpenXR without
-SteamVR), started from the DriverKit app: 4000x2040 at 90 and 120 Hz. NVIDIA's driver hides the headset's display from Windows; the
-app switches that off for as long as the service runs. Open: on the test PC SteamVR couldn't get the headset's display afterwards,
-although NVIDIA's driver had answered that it's hidden again.
+On an NVIDIA card both ways have shown a game in the headset: SteamVR with our driver, and our own service (`monado-service`,
+OpenXR without SteamVR), started from the DriverKit app. NVIDIA's driver hides the headset's display from Windows; the app
+switches it over for the service and back afterwards (`headset-display.md`).
+
+## Using the zip
+
+`PSVR2-DriverKit-<version>-windows-x64.zip` has the app, both ways into VR and the models; nothing has to be compiled.
+
+1. Windows needs Sony's WinUSB driver for the headset, which the PlayStation VR2 App from Steam brings, and both Sense
+   controllers paired in its Bluetooth settings (`controller-pairing.md`). The app's Driver tab says what is missing.
+2. Unpack everything together into one folder: the app only uses the driver beside it.
+3. Open `PSVR2-DriverKit.exe`.
+4. Press Start SteamVR. Our driver is used for that session even if Sony's is installed, and the list of drivers is put back
+   afterwards.
+5. Only to start SteamVR from Steam: press Register our driver once, in the Driver tab. It asks before it takes Sony's off
+   SteamVR's list.
+6. OpenXR apps without SteamVR: close SteamVR, press Start Monado OpenXR, then Launch app.
 
 ## Contents
 
@@ -44,7 +57,7 @@ although NVIDIA's driver had answered that it's hidden again.
 |---|---|---|
 | `setup-openxr.md` | Making Monado the OpenXR runtime: `XR_RUNTIME_JSON` for one program (recommended for testing), or the registry for all | First OpenXR program on `monado-service` |
 | `openxr-runtime-activate.reg` | The registry entry for all programs. **Note the old value first:** the file replaces it and doesn't keep it. How to put it back is in the file and in `setup-openxr.md` | Only after `setup-openxr.md`'s caveats |
-| `headset-display.md` | `monado-service.exe` has code to show its picture on the headset's own display, but NVIDIA's driver hides that display from Windows. The page explains why, the registry change that may help, its price and how to undo it | No picture in the headset; before `headset-display.ps1 apply` |
+| `headset-display.md` | How `monado-service.exe` gets the headset's own display, which NVIDIA's driver hides from Windows: the DriverKit app switches it over. Also a registry change that was proposed before that, its price and how to undo it, and the way for AMD and Intel | No picture in the headset; before `headset-display.ps1 apply` |
 | `testing-amd-intel.md` | For people with an AMD or Intel card: how to try `monado-service` from the app, and what to send. Also in the package's `kit` folder | Testing on such a card |
 | `headset-display.ps1` | `show` and `status` only look; `apply` and `undo` make and remove that change (administrator). Never applied on a real PC yet | Only after reading `headset-display.md` |
 | `tests/headset-display.tests.ps1` | Tests what `apply` and `undo` write and remove, on a stand-in registry key | After a change to the script |
@@ -88,7 +101,8 @@ Without `-SteamVRPlugin` you get `monado-service.exe` only.
 
 ## What has run on Windows
 
-One PC, Windows 11, NVIDIA graphics card (RTX 5080). As of 2026-12-24.
+One PC, Windows 11, NVIDIA graphics card (RTX 5080). As of 2026-12-24; the two lines about `monado-service.exe` and its picture
+on NVIDIA as of 2026-12-25.
 
 | Part | Has run | Not yet |
 |---|---|---|
@@ -99,8 +113,8 @@ One PC, Windows 11, NVIDIA graphics card (RTX 5080). As of 2026-12-24.
 | Controllers | paired over Bluetooth, both answer and vibrate; a game played with both in SteamVR | the session's own test together with the headset (`d2`) |
 | `hardware-session.ps1` | `check`, `controllers`, `d1` with the real devices | `d3a`, `d4`, `d2`, `d3b` with somebody wearing the headset |
 | SteamVR plugin | picture in the headset, a game with both controllers, hand tracking, see-through (Room View) | the newest build with the headset on: newer hand tracking, newest rule for the head's position. Open: with Room View on, controllers and dashboard seem to move with the head (`steamvr-plugin.md`) |
-| `monado-service.exe` | OpenXR programs with simulated devices; with the real headset only without a picture in it | a picture in the headset. `XRT_COMPOSITOR_FORCE_MSWIN=true` (a window on the monitor, the headset stays dark) with the headset |
-| Its picture on the headset's own display, NVIDIA | tests with a stand-in graphics driver | with a real headset: NVIDIA's driver hides the display. `headset-display.ps1`: only `show` and `status` have run on the real PC |
+| `monado-service.exe` | OpenXR programs with simulated devices; a game (Wind Waker VR) in the real headset, started from the app | `XRT_COMPOSITOR_FORCE_MSWIN=true` (a window on the monitor, the headset stays dark) with the headset |
+| Its picture on the headset's own display, NVIDIA | in a real headset, with driver 621.01: 4000x2040, at 90 and at 120 Hz, about two minutes each. The app had switched the headset over, and back afterwards | SteamVR after it: its next start couldn't get the display, cause not known yet (`headset-display.md`); longer sessions; other NVIDIA cards and driver versions; the service started without the app, which has to have the display shown to Windows first. `headset-display.ps1`: only `show` and `status` have run on the real PC |
 | Its picture on the headset's own display, AMD and Intel (needs Windows 11) | its tests pass, with stand-ins for the display. On this PC's RX 480 (too old for the PS VR2) the pictures went from Vulkan to Direct3D with the right colours, off screen | everything with a headset, on any AMD or Intel card |
 | `headset-display.ps1` in its newer form, which names the result (A to D) | its 185 tests, on a stand-in registry key | `apply` and `undo` on the real PC |
 | `XR_RUNTIME_JSON` | yes | the registry entry (`openxr-runtime-activate.reg`) |
