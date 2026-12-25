@@ -38,8 +38,10 @@ folder for the kit, and the driver from `MONADO_BUILD` or `driver.env`.) `packag
 | `README.md`, `ROOM.md` | the same |
 | `logs\` | made by the app and the scripts |
 
-`package.ps1` takes what is there and lists what is missing, so scripts can arrive one by one (`-ScriptsDir` takes them from
-another folder than `windows\`).
+`package.ps1` makes no package unless all of this is there, the SteamVR plugin, the models and the app too, and names what is
+missing (`-Check` only looks; `-ScriptsDir` takes the scripts from another folder than `windows\`). The exceptions are the five
+`.exe` in `tools\` and `bin\monado-ctl.exe`: nothing builds them for Windows yet, so it only names them. Without `vrlaunch.exe`
+the app can't open Room Setup while SteamVR runs, and says to open it from SteamVR.
 
 ### What the app starts
 
@@ -57,14 +59,16 @@ and cleans up. A script without a window can't be sent that on Windows. So Stop 
 
 When the app itself writes the headset modes into SteamVR's settings, it first waits until no such record is there, and holds
 the scripts' two locks (`openvrpaths.vrpath.psvr2-driverkit-session.running` and `.lock`, `src/win/steamvr.rs`) meanwhile.
-Register, Unregister, Turn on PS VR2 features and Undo hold them too; while they can't, they change nothing and say so.
+Register, Unregister, Turn on PS VR2 features and Undo hold them too; while they can't, they change nothing and say why: SteamVR
+runs, or its setup is being put back.
 
 **Register** asks first when another PS VR2 driver is on SteamVR's list: Sony's (PSVR2 Toolkit is in its folder), or another copy
 of ours (the user's decision, 2026-12-24). It names each with its folder; "Unregister it and register ours" takes them off the
 list and deletes nothing, Cancel changes nothing. With that yes the list is read again, in the same turn as it's written: with a
 driver on it that wasn't shown, it asks again. They're known by folder, whatever its spelling, or by the name in
 `driver.vrdrivermanifest` (`playstation_vr2`, `monado_psvr2`); other add-ons stay and aren't mentioned. What was taken off is noted in
-`settings.json` (`replaced_drivers`), and nothing uses that yet: Unregister only takes our driver off.
+`settings.json` (`replaced_drivers`), and nothing uses that yet: Unregister only takes our driver off, every copy of it, known in
+the same way. It reads the list again afterwards and says so if ours is still on it.
 A start of SteamVR by the scripts doesn't undo it: it puts the list back as it was before that start, which is after Register, and
 until a cut-off session is put back Register waits. Only with a damaged record (`.unreadable-`) the next start may take our driver off
 again, if the copy of the list from before that session hasn't got it (`Repair-Lost` in `openvr_paths.ps1`): so Register refuses
@@ -227,8 +231,8 @@ Nothing in it needs an administrator. In the registry it only writes its own lin
 changes nothing. The log is `install.log` beside the settings.
 
 **Whose files:** installing, repairing, updating and uninstalling only write over or delete files `package.json` names, only
-remove folders that are empty and ours, and don't follow links. It refuses a folder with other files, and a file of the user's
-that has a name of ours. **All or nothing:** new files are put in `.psvr2-driverkit-work-*` beside the old ones and checked, then swapped;
+remove folders that are empty and ours, and don't follow links. It refuses a folder with other files (what Uninstall leaves while
+the app still runs from there isn't one), and a file of the user's that has a name of ours. **All or nothing:** new files are put in `.psvr2-driverkit-work-*` beside the old ones and checked, then swapped;
 if that is interrupted, the next start puts the old ones back or finishes. Its list has every file's SHA-256: a file that is
 another by then, because a package was unpacked there by hand, stays. A second DriverKit, such as one with `--screenshot`,
 leaves all that to the one that runs. What comes after the files (models, `driver.env`, Start

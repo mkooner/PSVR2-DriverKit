@@ -10,9 +10,10 @@ Makes in -OutDir:
   PSVR2-DriverKit-<version>-windows-x64.zip    the same
   windows-release.json                         what the app's Check for Updates reads: version, zip, size, SHA-256
 
--InstallDir is what build-driver.ps1 -Install made. Stops rather than leave something out that has to be there: a DLL
-without a known licence, a library without its licence's text, a model, a runtime library. It also stops when a file still has
-the builder's user name or folders in it. Doesn't overwrite or delete anything: the package folder must be new.
+-InstallDir is what build-driver.ps1 -SteamVRPlugin -Install made. Without the SteamVR plugin, the scripts, the app or a model it
+makes no package, and names all that is missing before it begins; -Check only looks at that. It also stops at a DLL without a
+known licence, a library without its licence's text, a runtime library that isn't there, and when a file still has the
+builder's user name or folders in it. Doesn't overwrite or delete anything: the package folder must be new.
 
 The app's icon and version are linked in here, not by a build script: Linux builds the same crate, and so doesn't change. An
 app built with plain cargo has neither.
@@ -26,14 +27,16 @@ param(
     [Parameter(Mandatory = $true)] [string] $OutDir,
     # A PSVR2-DriverKit.exe this script made before, for the same version. Default: built here, with cargo.
     [string] $App = '',
-    # The folder with the app's scripts (launch-steamvr.ps1, ...).
-    [string] $ScriptsDir = $PSScriptRoot,
+    # The folder with the app's scripts (launch-steamvr.ps1, ...). Default: this script's.
+    [string] $ScriptsDir = '',
     # cargo's target folder for that build.
     [string] $CargoTarget = '',
     [int] $Jobs = 0,
     # Of the build in -InstallDir. Default: this repository's HEAD.
     [string] $Commit = '',
-    [string] $Date = ''
+    [string] $Date = '',
+    # Only says whether all is there that a package needs: makes nothing.
+    [switch] $Check
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -46,14 +49,49 @@ if ($Version -notmatch '^\d+(\.\d+){1,2}(-[0-9A-Za-z.]+)?$') { throw "-Version t
 $InstallDir = (Resolve-Path -LiteralPath $InstallDir).ProviderPath
 $VcpkgInstalled = (Resolve-Path -LiteralPath $VcpkgInstalled).ProviderPath
 $OrtDir = (Resolve-Path -LiteralPath $OrtDir).ProviderPath
-foreach ($need in 'bin\monado-service.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'openxr_monado.json') {
-    if (-not (Test-Path -LiteralPath (Join-Path $InstallDir $need))) { throw "$need isn't in ${InstallDir}: is it from build-driver.ps1 -Install?" }
-}
+# (Not in param(): with -File, PowerShell 5.1 has no $PSScriptRoot there yet.)
+if ($ScriptsDir -eq '') { $ScriptsDir = $PSScriptRoot }
+$ScriptsDir = (Resolve-Path -LiteralPath $ScriptsDir).ProviderPath
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 $name = "PSVR2-DriverKit-$Version-windows-x64"
 $pkg = Join-Path $OutDir $name
 $zip = "$pkg.zip"
 foreach ($p in $pkg, $zip) { if (Test-Path -LiteralPath $p) { throw "$p is there already: pick another -OutDir, or remove it yourself." } }
+
+# ---- what has to be in the app's folder, and where it comes from: all that the app, its scripts and the driver look for there ----
+# (What the app looks for: launcher-gui/src/win/package.rs, whose test no_package_without_all_its_parts compares it with this. The
+# kit: windows\app-scripts.md.)
+$needed = [ordered]@{}
+foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe',
+    'steamvr-monado-psvr2\driver.vrdrivermanifest', 'steamvr-monado-psvr2\resources\driver.vrresources', 'steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll', 'steamvr-monado-psvr2\bin\win64\onnxruntime.dll') {
+    $needed[$f] = Join-Path $InstallDir $f
+}
+foreach ($f in 'NOTICE', 'canned_gesture_classifier.onnx', 'gesture_embedder.onnx', 'hand_landmarks_detector.onnx') { $needed["models\mediapipe\$f"] = Join-Path $repo "models\mediapipe\$f" }
+foreach ($f in 'NOTICE', 'LICENSE', 'backbone.onnx', 'fusion_multiv.onnx', 'fusion_singlev.onnx', 'regressor_k.onnx', 'regressor_u.onnx', 'skeleton_encoder.onnx', 'skinning_reference.onnx', 'temporal_step.onnx') {
+    $needed["models\umetrack\$f"] = Join-Path $repo "models\umetrack\$f"
+}
+foreach ($f in 'launch-steamvr.ps1', 'launch-openxr.ps1', 'run-test.ps1', 'summarize.ps1') { $needed["kit\$f"] = Join-Path $ScriptsDir $f }
+foreach ($f in 'driverkit-common.ps1', 'send-console.ps1', 'openvr_paths.ps1', 'stop-steamvr.ps1', 'cpusample.ps1', 'gesture_prompts_windows.py') { $needed["kit\tools\$f"] = Join-Path $ScriptsDir $f }
+$needed['kit\tools\gesture_prompts.py'] = Join-Path $repo 'tools\gesture_prompts.py'
+foreach ($f in 'steamvr_timeline.py', 'steamvr_frame_shift.py', 'steamvr_probe.py') { $needed["kit\analysis\$f"] = Join-Path $repo "analysis\$f" }
+foreach ($f in 'README.md', 'ROOM.md') { $needed["kit\$f"] = Join-Path $repo $f }
+if ($App -ne '') { $needed['PSVR2-DriverKit.exe'] = $App } # else it's built here
+# Looked for as well, but nothing builds these for Windows yet: the app and the scripts do without, and say so. They go in once
+# the install folder has them.
+$notYet = [ordered]@{ 'bin\monado-ctl.exe' = Join-Path $InstallDir 'bin\monado-ctl.exe' }
+foreach ($f in 'vrlaunch', 'vrframetiming', 'vrposelog', 'vrposeprobe', 'vrhandlog') { $notYet["kit\tools\$f.exe"] = Join-Path $InstallDir "kit\tools\$f.exe" }
+
+$missing = @($needed.Keys | Where-Object { -not (Test-Path -LiteralPath $needed[$_] -PathType Leaf) })
+$later = @($notYet.Keys | Where-Object { -not (Test-Path -LiteralPath $notYet[$_] -PathType Leaf) })
+if ($missing.Count) {
+    foreach ($k in $missing) { Write-Host "   missing: $k (from $($needed[$k]))" }
+    throw "No package was made: $($missing.Count) of its $($needed.Count) parts aren't there, named above. The driver's are from build-driver.ps1 -SteamVRPlugin -Install."
+}
+if ($Check) {
+    Write-Host "== All $($needed.Count) parts are there$(if ($App -eq '') { '; the app would be built' })"
+    if ($later.Count) { Write-Host "   not built for Windows yet: $($later -join ', ')" }
+    return
+}
 if ($Commit -eq '') {
     $Commit = (& git -C $repo rev-parse HEAD); if ($LASTEXITCODE -ne 0) { throw 'git failed: pass -Commit and -Date.' }
     $Date = (& git -C $repo log -1 --format=%cI $Commit)
@@ -86,9 +124,7 @@ $crt = Get-ChildItem -Path (Join-Path $vs 'VC\Redist\MSVC\*\x64\Microsoft.VC*.CR
 if (-not $crt) { throw "Visual C++'s libraries (VC\Redist) weren't found in $vs." }
 $crtNames = 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'concrt140.dll'
 foreach ($n in $crtNames) { Copy-To (Join-Path $crt.FullName $n) "bin\$n" }
-if (Test-Path -LiteralPath (Join-Path $pkg 'steamvr-monado-psvr2\bin\win64')) {
-    foreach ($n in $crtNames) { Copy-To (Join-Path $crt.FullName $n) "steamvr-monado-psvr2\bin\win64\$n" }
-}
+foreach ($n in $crtNames) { Copy-To (Join-Path $crt.FullName $n) "steamvr-monado-psvr2\bin\win64\$n" }
 $crtVersion = $crt.Parent.Parent.Name
 
 # ---- the app ----
@@ -148,17 +184,8 @@ foreach ($m in 'mediapipe', 'umetrack') {
 }
 
 # ---- the kit (windows\driverkit-app.md, section 1; windows\app-scripts.md) ----
-$ScriptsDir = (Resolve-Path -LiteralPath $ScriptsDir).ProviderPath
-$kit = [ordered]@{}
-foreach ($s in 'launch-steamvr', 'launch-openxr', 'run-test', 'summarize') { $kit["$s.ps1"] = Join-Path $ScriptsDir "$s.ps1" }
-foreach ($s in 'driverkit-common.ps1', 'send-console.ps1', 'openvr_paths.ps1', 'stop-steamvr.ps1', 'cpusample.ps1', 'gesture_prompts_windows.py') { $kit["tools\$s"] = Join-Path $ScriptsDir $s }
-$kit['tools\gesture_prompts.py'] = Join-Path $repo 'tools\gesture_prompts.py'
-foreach ($s in 'steamvr_timeline.py', 'steamvr_frame_shift.py', 'steamvr_probe.py') { $kit["analysis\$s"] = Join-Path $repo "analysis\$s" }
-foreach ($s in 'README.md', 'ROOM.md') { $kit[$s] = Join-Path $repo $s }
-# Built from tools\*.cpp, into the install folder.
-foreach ($s in 'vrlaunch', 'vrframetiming', 'vrposelog', 'vrposeprobe', 'vrhandlog') { $kit["tools\$s.exe"] = Join-Path $InstallDir "kit\tools\$s.exe" }
-$missing = @($kit.Keys | Where-Object { -not (Test-Path -LiteralPath $kit[$_]) })
-foreach ($k in $kit.Keys) { if ($missing -notcontains $k) { Copy-To $kit[$k] "kit\$k" } }
+foreach ($k in $needed.Keys) { if ($k -like 'kit\*') { Copy-To $needed[$k] $k } }
+foreach ($k in $notYet.Keys) { if ($k -like 'kit\*' -and $later -notcontains $k) { Copy-To $notYet[$k] $k } }
 
 # ---- licences ----
 Write-Host '== Licences'
@@ -344,6 +371,11 @@ foreach ($f in Get-ChildItem -LiteralPath $pkg -Recurse -File) {
 }
 if ($left.Count) { throw "The builder's name or folders are still in:`r`n$($left -join "`r`n")" }
 
+# ---- once more, in the package itself ----
+$expected = @($needed.Keys) + 'PSVR2-DriverKit.exe' + @($crtNames | ForEach-Object { "bin\$_"; "steamvr-monado-psvr2\bin\win64\$_" })
+$lost = @($expected | Select-Object -Unique | Where-Object { -not (Test-Path -LiteralPath (Join-Path $pkg $_) -PathType Leaf) })
+if ($lost.Count) { throw "The package has no $($lost -join ', '), which has to be in it." }
+
 # ---- the list of files ----
 Write-Host '== Hashes'
 $files = @(Get-ChildItem -LiteralPath $pkg -Recurse -File | Sort-Object FullName | ForEach-Object {
@@ -359,6 +391,5 @@ $release = [ordered]@{ version = $Version; file = "$name.zip"; size = (Get-Item 
 
 $size = ($files | ForEach-Object { $_.size } | Measure-Object -Sum).Sum
 Write-Host ("== Done: {0} files, {1:N0} MB, zip {2:N0} MB: {3}" -f $files.Count, ($size / 1MB), ($release.size / 1MB), $zip)
-if (-not (Test-Path -LiteralPath (Join-Path $pkg 'steamvr-monado-psvr2'))) { Write-Host '   without the SteamVR driver: it is not in the install folder' }
-if ($missing.Count) { Write-Host "   not in the kit yet: $($missing -join ', ')" }
+if ($later.Count) { Write-Host "   not in it, as nothing builds them for Windows yet: $($later -join ', ')" }
 Write-Host '   not signed: Windows will warn when it is started (windows\driverkit-app.md)'

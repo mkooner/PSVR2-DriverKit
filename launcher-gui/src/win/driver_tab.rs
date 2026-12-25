@@ -6,7 +6,7 @@
 use super::{checks, launcher::Task, package, same_path, steamvr, texts};
 use crate::{
     apply_psvr2_settings, config_dir, default_install_dir, external_drivers, psvr2_settings_on, save_config, steamvr_settings_file, theme, undo_psvr2_settings,
-    unregister_driver, Launcher, PickFor, Status, PSVR2_STEAMVR_SETTINGS,
+    Launcher, PickFor, Status, PSVR2_STEAMVR_SETTINGS,
 };
 use eframe::egui;
 use std::fs;
@@ -294,8 +294,7 @@ impl Launcher {
         theme::section(ui, "Register with SteamVR", |ui| {
             let plugin = self.registrable_plugin();
             let list = external_drivers().map(|(_, l)| l).unwrap_or_default();
-            let bare = |p: &str| p.trim_end_matches(['/', '\\']).to_string();
-            let ours = list.iter().any(|p| bare(p).ends_with("steamvr-monado-psvr2"));
+            let ours = list.iter().any(|p| steamvr::is_a_copy_of_ours(p));
             let current = plugin.as_ref().is_some_and(|plugin| list.iter().any(|p| same_path(p, plugin)));
             let others = steamvr::others(&list, plugin.as_deref().unwrap_or(Path::new("")));
             let copy = others.iter().any(|p| steamvr::is_a_copy_of_ours(p));
@@ -318,7 +317,7 @@ impl Launcher {
                     self.register(plugin.as_deref().unwrap_or(Path::new("")), &[]);
                 }
                 if ui.add_enabled(!steamvr && ours, egui::Button::new("Unregister")).on_disabled_hover_text(if steamvr { "Close SteamVR first." } else { "Our driver isn't registered." }).clicked() {
-                    self.message = steamvr::in_turn(&steamvr::runs, || unregister_driver().unwrap_or_else(|e| format!("Couldn't unregister: {e}")));
+                    self.message = steamvr::in_turn(&steamvr::runs, steamvr::unregister);
                 }
             });
             if let Some(shown) = self.win.register_asked.clone() {
@@ -388,7 +387,7 @@ impl Launcher {
                 }
                 if ui
                     .add_enabled(!steamvr && backup.exists(), egui::Button::new("Undo"))
-                    .on_hover_text("Puts SteamVR's settings back from the backup made when the features were turned on.")
+                    .on_hover_text(texts::UNDO)
                     .on_disabled_hover_text(if steamvr { closed } else { "Nothing to undo." })
                     .clicked()
                 {
@@ -528,6 +527,39 @@ pub mod tests {
         press(&mut l, steamvr::YES);
         assert_eq!(external_drivers().unwrap().1, [ours]);
         assert_eq!(l.cfg.replaced_drivers, [sony, old], "each once");
+    }
+
+    /// The button is there for an entry of ours in another spelling too, and takes it off.
+    #[test]
+    fn unregister_in_another_spelling() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = Home::new("spelling");
+        let (ctx, mut l) = (screen(), Launcher::new(background::Wake::default()));
+        for ours in [r"C:\DK\STEAMVR-MONADO-PSVR2", r"C:\dk\steamvr-monado-psvr2\"] {
+            steamvr::tests::listed(&[ours, r"C:\other\driver"]);
+            click(&ctx, "Unregister", &mut |ui| l.register_section(ui, false));
+            assert_eq!(external_drivers().unwrap().1, [r"C:\other\driver"], "{ours}: {}", l.message);
+        }
+    }
+
+    /// The pointer on Undo: it says what is lost with it.
+    #[test]
+    fn undo_says_what_is_lost() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = Home::new("undo");
+        let (ctx, mut l) = (screen(), Launcher::new(background::Wake::default()));
+        fs::create_dir_all(config_dir()).unwrap();
+        fs::write(config_dir().join("steamvr.vrsettings.before-psvr2"), "{}").unwrap();
+        ctx.all_styles_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let mut part = |ui: &mut egui::Ui| l.features_section(ui, false);
+        draw(&ctx, vec![], &mut part);
+        let at = draw(&ctx, vec![], &mut part).into_iter().find(|(t, _)| t == "Undo").expect("no Undo there").1;
+        let mut seen = draw(&ctx, vec![egui::Event::PointerMoved(at)], &mut part);
+        // It has to rest there for a few pictures.
+        for _ in 0..30 {
+            seen = draw(&ctx, vec![], &mut part);
+        }
+        assert!(seen.iter().any(|(t, _)| t.contains("changed in SteamVR's settings since then is lost")), "{seen:?}");
     }
 
     /// What isn't beside this app, and that scripts in a terminal use another driver, a line each; neither when all is well.
