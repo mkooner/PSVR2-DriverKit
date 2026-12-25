@@ -42,6 +42,19 @@ if(XRT_HAVE_VULKAN)
 		tests_render_pipeline_cache
 		)
 endif()
+if(WIN32
+   AND XRT_HAVE_VULKAN
+   AND XRT_MODULE_COMPOSITOR_MAIN
+   AND XRT_BUILD_DRIVER_SIMULATED
+	)
+	list(APPEND tests tests_comp_window_select)
+endif()
+if(XRT_HAVE_WINRT
+   AND XRT_HAVE_VULKAN
+   AND XRT_MODULE_COMPOSITOR_MAIN
+	)
+	list(APPEND tests tests_comp_window_direct_mswin)
+endif()
 if(XRT_FEATURE_OPENXR)
 	list(APPEND tests tests_input_transform tests_binding_registry)
 endif()
@@ -617,6 +630,28 @@ if(XRT_HAVE_VULKAN)
 		tests_render_pipeline_cache SYSTEM PRIVATE ${_aux_shaders_binary_dir}
 		)
 	add_dependencies(tests_render_pipeline_cache aux_shaders render_shader_specialization)
+endif()
+
+if(TARGET tests_comp_window_direct_mswin)
+	target_sources(tests_comp_window_direct_mswin PRIVATE comp_window_direct_fake.c comp_window_direct_fake.h)
+	target_include_directories(
+		tests_comp_window_direct_mswin PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor
+		)
+	target_link_libraries(
+		tests_comp_window_direct_mswin PRIVATE comp_main comp_util aux_vk aux_render xrt-interfaces
+		)
+endif()
+
+if(TARGET tests_comp_window_select)
+	target_include_directories(
+		tests_comp_window_select PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor ${PROJECT_SOURCE_DIR}/src/xrt/drivers
+		)
+	target_link_libraries(tests_comp_window_select PRIVATE comp_main comp_util aux_vk drv_simulated xrt-interfaces)
+	# A setting is read once per process: the same test again, with it.
+	add_test(NAME tests_comp_window_select_forced COMMAND tests_comp_window_select --success)
+	set_tests_properties(
+		tests_comp_window_select_forced PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN=true"
+		)
 endif()
 
 if(XRT_FEATURE_OPENXR)

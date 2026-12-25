@@ -25,6 +25,9 @@ driver binding, build orchestration, runtime activation, and deployment layout
 | `controller-pairing.md` | Pairing the Sense controllers in Windows Settings, connected versus only paired, troubleshooting | Phase 6, before the controllers are used |
 | `hardware-session.md` | The hardware session D1-D4 in plain words: what you do, how long it takes, what is written to the devices, how to stop | Before the session |
 | `hardware-session.ps1` | Runs that session, one stage per step, and judges each plan criterion from the logs and recordings | Phases 4-7, with the devices |
+| `headset-display.md` | **Proposal, not applied:** letting Windows see the PS VR2's display on an NVIDIA card, for a picture from `monado-service` without SteamVR; the exact change, its price, how to undo it, AMD and Intel | Before `headset-display.ps1` |
+| `headset-display.ps1` | Shows, sets and takes back that change (`status`, `show`, `apply`, `undo`) | `status` and `show` any time, they change nothing; `apply` only after reading `headset-display.md` |
+| `tests/headset-display.tests.ps1` | Tests of that script on a stand-in registry key; needs no headset, touches no real entry | After changing the script |
 | `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
 | `steamvr-plugin.md` | The SteamVR plugin: what is off on Windows and why, its settings, files and tests | Building or testing the plugin (Phase 10) |
 

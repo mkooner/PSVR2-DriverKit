@@ -195,15 +195,67 @@ comp_window_mswin_flush(struct comp_target *ct)
 	//! @todo
 }
 
+//! XRT_COMPOSITOR_FORCE_MSWIN, as opposed to a window because there is nothing else.
+static bool
+comp_window_mswin_is_asked_for(struct comp_window_mswin *cwm)
+{
+	const char *identifier = cwm->base.base.c->settings.target_identifier;
+
+	return identifier != NULL && strcmp(identifier, comp_target_factory_mswin.identifier) == 0;
+}
+
+/*!
+ * From the size of the picture to the place of the whole window: in the middle of the main monitor, made smaller in
+ * proportion if it doesn't fit there.
+ */
+static void
+comp_window_mswin_fit_to_monitor(RECT *rc)
+{
+	LONG width = rc->right - rc->left;
+	LONG height = rc->bottom - rc->top;
+
+	RECT border = {0, 0, 0, 0};
+	AdjustWindowRectEx(&border, WS_OVERLAPPEDWINDOW, FALSE, 0);
+	const LONG border_width = border.right - border.left;
+	const LONG border_height = border.bottom - border.top;
+
+	RECT area = {0, 0, width + border_width, height + border_height};
+	SystemParametersInfoW(SPI_GETWORKAREA, 0, &area, 0);
+	const LONG max_width = area.right - area.left - border_width;
+	const LONG max_height = area.bottom - area.top - border_height;
+
+	if (width > max_width) {
+		height = MulDiv(height, max_width, width);
+		width = max_width;
+	}
+	if (height > max_height) {
+		width = MulDiv(width, max_height, height);
+		height = max_height;
+	}
+
+	rc->left = area.left + (max_width - width) / 2;
+	rc->top = area.top + (max_height - height) / 2;
+	rc->right = rc->left + width + border_width;
+	rc->bottom = rc->top + height + border_height;
+}
+
 static void
 comp_window_mswin_window_loop(struct comp_window_mswin *cwm)
 {
 	struct comp_target *ct = &cwm->base.base;
 	RECT rc = {0, 0, (LONG)(ct->width), (LONG)ct->height};
+	int x = CW_USEDEFAULT;
+	int y = CW_USEDEFAULT;
+
+	if (comp_window_mswin_is_asked_for(cwm)) {
+		comp_window_mswin_fit_to_monitor(&rc);
+		x = rc.left;
+		y = rc.top;
+	}
 
 	COMP_INFO(ct->c, "Creating window");
 	cwm->window =
-	    CreateWindowExW(0, szWindowClass, L"Monado (Windowed)", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+	    CreateWindowExW(0, szWindowClass, L"Monado (Windowed)", WS_OVERLAPPEDWINDOW, x, y, //
 	                    rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, cwm->instance, NULL);
 	if (cwm->window == NULL) {
 		COMP_ERROR_GETLASTERROR(ct->c, "Failed to create window: %s", "Failed to create window");
@@ -332,6 +384,11 @@ comp_window_mswin_init(struct comp_target *ct)
 
 	ct->width = 1280;
 	ct->height = 720;
+
+	if (comp_window_mswin_is_asked_for(cwm)) {
+		ct->width = ct->c->settings.preferred.width;
+		ct->height = ct->c->settings.preferred.height;
+	}
 
 	if (os_thread_helper_start(&cwm->oth, comp_window_mswin_thread_func, cwm) != 0) {
 		COMP_ERROR(ct->c, "Failed to start Windows window message thread");
