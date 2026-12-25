@@ -5,6 +5,9 @@
 // crash (2026-11-18 19:34: SIGSEGV in its Mono runtime 3 s in).
 // Build: g++ -O2 -o vrlaunch vrlaunch.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrlaunch [--no-home] [app key]   (default openvr.tool.steamvr_room_setup; SteamVR must be running)
+#ifdef _WIN32
+#include "vr_windows.hpp"
+#endif
 #include "openvr.h"
 #include <chrono>
 #include <cstdio>

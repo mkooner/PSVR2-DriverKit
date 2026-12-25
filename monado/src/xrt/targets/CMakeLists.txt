@@ -32,7 +32,7 @@ if(XRT_MODULE_MONADO_GUI)
 	add_subdirectory(gui)
 endif()
 
-if(XRT_FEATURE_SERVICE AND NOT WIN32)
+if(XRT_FEATURE_SERVICE)
 	add_subdirectory(ctl)
 endif()
 

@@ -3549,6 +3549,7 @@ fn register_driver(plugin: &Path) -> Result<String, String> {
     })
 }
 
+#[cfg(unix)]
 /// Unregister: our plugin out of SteamVR's list, the PS VR2 driver it replaced (Sony's) back.
 fn unregister_driver() -> Result<String, String> {
     let (v, list) = external_drivers()?;
@@ -3928,7 +3929,7 @@ struct LiveScale {
     done: Option<Result<u32, String>>,
 }
 
-/// The driver for Windows has no monado-ctl yet: said so. With one, as on Linux.
+/// As below; it says so if monado-ctl.exe is missing.
 #[cfg(windows)]
 fn send_render_scale(ctl: &Path, percent: u32, tries: u32) -> Result<(), String> {
     win::launcher::send_render_scale(ctl, percent, tries)
