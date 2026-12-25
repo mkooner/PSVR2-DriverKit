@@ -76,6 +76,8 @@ struct Watch {
     at: u64,
     /// The last error that says something.
     error: String,
+    /// In this try it said that it can't use the headset's display.
+    dark: bool,
     /// Why nothing can be shown, after the last try.
     trouble: Option<String>,
     /// A try got nearly to its end, then.
@@ -90,6 +92,8 @@ struct Watch {
 /// The line that says so (ipc_server_process.c), and those around it that only repeat that something failed.
 const NO_SYSTEM: &str = "xrt_instance_create_system failed";
 const NO_REASON: [&str; 2] = ["Failed to init compositor", "ipc_server_init_system_if_available_locked failed"];
+/// What the driver says after the reason why it can't use the headset's display (comp_compositor.c), with advice for a terminal.
+const NO_PICTURE: &str = "No picture in the PS VR2 itself";
 /// One of the last lines of every try that works (comp_vulkan.c), with or without a display; it has none that says "done".
 /// What still fails after it does so at once.
 const NEARLY: &str = "] Supported formats:";
@@ -99,7 +103,7 @@ const CONNECTED: &str = "[client_connected] ";
 
 impl Watch {
     fn new(log: &Path) -> Watch {
-        Watch { log: log.into(), at: 0, error: String::new(), trouble: None, nearly: None, works: false, told: false, looked: Instant::now() }
+        Watch { log: log.into(), at: 0, error: String::new(), dark: false, trouble: None, nearly: None, works: false, told: false, looked: Instant::now() }
     }
 
     fn look(&mut self) {
@@ -123,12 +127,15 @@ impl Watch {
                 self.nearly = Some(Instant::now());
             } else if line.contains(CONNECTED) {
                 self.error.clear();
+                self.dark = false;
             }
             let Some((_, said)) = line.split_once("ERROR [").and_then(|(_, l)| l.split_once("] ")) else { continue };
             if said.contains(NO_SYSTEM) {
                 let why = if self.error.is_empty() { said } else { &self.error };
-                self.trouble = Some(texts::no_picture(why));
+                self.trouble = Some(if self.dark { texts::no_picture(&self.error) } else { texts::no_headset(why) });
                 self.nearly = None;
+            } else if said.contains(NO_PICTURE) {
+                self.dark = true;
             } else if !NO_REASON.iter().any(|n| said.contains(n)) {
                 self.error = said.trim().into();
             }
@@ -1032,7 +1039,69 @@ pub mod tests {
         assert_eq!(start_after(Path::new(r"C:\not there\x.exe")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
-    /// Lines of the first try on the real headset (2026-12-24, D1), in pieces as they arrive.
+    /// The errors in a source file of the driver, as the log has them (but for what is filled in).
+    fn errors_in(code: &str) -> Vec<String> {
+        let one = |call: &str| {
+            let (mut said, mut depth, mut text, mut chars) = (String::new(), 1, false, call.chars());
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => text = !text,
+                    '\\' if text => said.extend(chars.next()),
+                    _ if text => said.push(c),
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            said
+        };
+        code.split("COMP_ERROR(").skip(1).map(one).collect()
+    }
+
+    /// The driver's own words, from its source, for a headset without a picture: the app says the reason, not the advice for a
+    /// terminal behind it.
+    #[test]
+    fn the_drivers_words_for_no_picture() {
+        let main = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\monado\src\xrt\compositor\main");
+        let d = folder("driver's words");
+        let advice = |code: &str| errors_in(code).into_iter().find(|e| e.contains("XRT_COMPOSITOR_FORCE_MSWIN=true"));
+        let general = advice(&fs::read_to_string(main.join("comp_compositor.c")).unwrap()).unwrap();
+        let mut looked_at = 0;
+        for f in fs::read_dir(&main).unwrap().flatten().map(|e| e.path()) {
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            // One way to the display, or two.
+            if !name.starts_with("comp_window_direct_mswin") || !name.ends_with(".c") {
+                continue;
+            }
+            let code = fs::read_to_string(&f).unwrap();
+            let of = |case: &str| code.split_once(case).map(|(_, rest)| errors_in(rest).remove(0));
+            let (Some(hidden), Some(not_found)) = (of("case MSWIN_HEADSET_HIDDEN:"), of("case MSWIN_HEADSET_NOT_FOUND:")) else { continue };
+            looked_at += 1;
+            let after = advice(&code).unwrap_or_else(|| general.clone());
+            let says = |why: &str| {
+                let log = d.join("monado.log");
+                let why = if why.is_empty() { String::new() } else { format!("[1] ERROR [a] {why}\n") };
+                fs::write(&log, format!("{why}[1] ERROR [b] {after}\n[1] ERROR [c] Failed to init compositor 0\n[1] ERROR [x] {NO_SYSTEM}: XRT_ERROR_VULKAN\n")).unwrap();
+                let mut w = Watch::new(&log);
+                w.look();
+                let said = w.trouble.unwrap();
+                assert!(said.starts_with("Monado OpenXR can't show a picture in the PS VR2: ") && said.contains("Stop Monado OpenXR") && !said.contains("XRT_"), "{name}: {said}");
+                said
+            };
+            let said = says(&hidden);
+            assert!(said.contains("NVIDIA's driver keeps") && said.contains("Nothing is wrong with your headset") && !said.contains(".md"), "{name}: {said}");
+            let said = says(&not_found);
+            assert!(said.contains(&not_found) && not_found.contains("cable") && !said.contains("Nothing is wrong"), "{name}: {said}");
+            says("");
+        }
+        assert!(looked_at > 0, "the driver says it somewhere else now");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Lines of a try on the real headset, in pieces as they arrive.
     #[test]
     fn a_service_without_a_picture_is_noticed() {
         let d = folder("watch");
@@ -1040,19 +1109,20 @@ pub mod tests {
         let mut w = Watch::new(&f);
         w.look(); // not there yet
         let add = |t: &str| fs::OpenOptions::new().create(true).append(true).open(&f).unwrap().write_all(t.as_bytes()).unwrap();
-        add("[    0.146] DEBUG [comp_main_create_system_compositor] Doing init 00000281D01FD540\n[    0.146] ERROR [compositor_init_window_pre_vulkan] The PS VR2's display wasn't found, or something");
+        add("[    0.146] DEBUG [comp_main_create_system_compositor] Doing init 00000281D01FD540\n[    0.146] ERROR [comp_window_direct_mswin_init] The PS VR2 is connected, but NVIDIA's driver keeps its disp");
         w.look();
-        add(" else uses it. Check that the headset is on.\n[    0.146] ERROR [comp_main_create_system_compositor] Failed to init compositor 00000281D01FD540\n");
+        add("lay from Windows, so this service can't take it.\n[    0.146] ERROR [compositor_init_window_pre_vulkan] No picture in the PS VR2 itself. Possible without it: XRT_COMPOSITOR_NULL=true\n[    0.146] ERROR [comp_main_create_system_compositor] Failed to init compositor 00000281D01FD540\n");
         w.look();
         assert_eq!(w.trouble, None);
         add("[    1.308] ERROR [ipc_server_init_system_if_available_locked] xrt_instance_create_system failed: XRT_ERROR_VULKAN [ipc_server_process.c:872]\n[    1.308] ERROR [ipc_server_main_common] ipc_server_init_system_if_available_locked failed: XRT_ERROR_VULKAN [ipc_server_process.c:1210]\n");
         w.look();
         let said = w.trouble.clone().unwrap();
-        assert!(said.contains("on Windows yet") && said.contains("Stop Monado OpenXR"), "{said}");
+        assert!(said.contains("NVIDIA's driver keeps the headset's display") && said.contains("Stop Monado OpenXR") && !said.contains("XRT_"), "{said}");
         // An app connects, and it fails again, for another reason or for none.
         add("[   20.100]  INFO [client_connected] Client 1 connected\n[   20.200] ERROR [psvr2_usb_start] Couldn't open the headset\n[   20.300] ERROR [ipc_server_init_system_if_available_locked] xrt_instance_create_system failed: XRT_ERROR_DEVICE_CREATION_FAILED\n[   20.300] ERROR [ipc_handle_instance_is_system_available] ipc_server_init_system_if_available_locked failed: XRT_ERROR_DEVICE_CREATION_FAILED\n");
         w.look();
-        assert!(w.trouble.clone().unwrap().ends_with("Couldn't open the headset"));
+        let said = w.trouble.clone().unwrap();
+        assert!(said.ends_with("Couldn't open the headset") && !said.contains("picture"), "{said}");
         add("[   30.100]  INFO [client_connected] Client 2 connected\n[   30.300] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n");
         w.look();
         assert!(w.trouble.clone().unwrap().contains("XRT_ERROR_VULKAN"));

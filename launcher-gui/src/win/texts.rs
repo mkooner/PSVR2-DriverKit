@@ -19,14 +19,24 @@ pub const UNDO: &str = "Puts SteamVR's whole settings file back as it was before
 /// Beside Start Monado OpenXR, before anybody presses it.
 pub const NO_PICTURE_YET: &str = "On Windows it can't show a picture in the PS VR2 yet: the headset stays dark.";
 
-/// monado-service couldn't set up the headset, and said @p why. Its advice for the display (cable, desktop) is for Linux: on
-/// Windows it can't use the headset's display at all yet (is_headset_display in comp_compositor.c).
+/// The driver's words for a display that NVIDIA's driver hides (comp_window_direct_mswin.c).
+const HIDDEN: &str = "NVIDIA's driver keeps its display from Windows";
+
+/// monado-service can't use the headset's display, and said @p why (nothing: it didn't). A test compares this with the driver.
 pub fn no_picture(why: &str) -> String {
-    if why.contains("PS VR2's display wasn't found") {
-        "Monado OpenXR can't show a picture in the PS VR2 on Windows yet: it has no way to use the headset's display there. Nothing is wrong with your headset or its cable. OpenXR apps won't start with it; press Stop Monado OpenXR.".into()
+    let why = if why.contains(HIDDEN) {
+        "NVIDIA's driver keeps the headset's display from Windows. Nothing is wrong with your headset or its cable."
+    } else if why.is_empty() {
+        "it can't use the headset's display."
     } else {
-        format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {why}")
-    }
+        why
+    };
+    format!("Monado OpenXR can't show a picture in the PS VR2: {why} OpenXR apps won't start with it; press Stop Monado OpenXR.")
+}
+
+/// monado-service couldn't set up the headset for another reason, @p why.
+pub fn no_headset(why: &str) -> String {
+    format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {why}")
 }
 
 /// Launch app, when the service couldn't set up the headset. Only an app that connects makes it try again.
