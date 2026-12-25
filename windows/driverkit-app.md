@@ -354,7 +354,8 @@ Monado's simulated headset (no window, and a real headset that is plugged in isn
 the simulated headset) and `the_openvr_tools_without_steamvr -- --ignored`, which with `DRIVERKIT_TEST_STEAMVR=<SteamVR's folder>`
 also shows that they never start it (SteamVR closed; about a minute).
 
-On 2026-12-24, at `ba98e52`: 107 passed; the three of these that were there then have to be run by themselves.
+On 2026-12-24, at `21edd76`: 116 passed. Of the five that have to be run by themselves, `a_real_service_takes_a_render_size` and
+`the_openvr_tools_without_steamvr` passed with a driver built from the same source.
 
 `DRIVERKIT_UPDATES` makes Check for Updates look in a folder or at a server on this PC.
 

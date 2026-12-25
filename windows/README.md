@@ -104,8 +104,8 @@ One PC, Windows 11, NVIDIA graphics card (RTX 5080). As of 2026-12-24.
 | `XR_RUNTIME_JSON` | yes | the registry entry (`openxr-runtime-activate.reg`) |
 | `launch-steamvr.ps1` | real SteamVR sessions, from a developer's copy of an earlier version; Sony's driver was back afterwards | the version here with the real SteamVR; SteamVR's own restart button; Ctrl+C early in the start; started by the installed app |
 | The other scripts | with stand-ins (`tests/test-app-scripts.ps1`) | with the real SteamVR and headset |
-| DriverKit app | runs; 107 tests pass, without a headset | with the real SteamVR; installing, uninstalling and shortcuts on the real user folders |
-| The OpenVR tools (`kit\tools\vr*.exe`) and `monado-ctl.exe` | nothing: written, not built yet | everything |
+| DriverKit app | runs; 116 tests pass, without a headset | with the real SteamVR; installing, uninstalling and shortcuts on the real user folders |
+| The OpenVR tools (`kit\tools\vr*.exe`) and `monado-ctl.exe` | built; without SteamVR, or with SteamVR not running, each tool says so, ends and starts nothing; `monado-ctl` changes the render size of a running service with the simulated headset | the tools with a running SteamVR; `monado-ctl` with the headset |
 | `package.ps1` | an earlier version made a package of 176 MB | the version here |
 
 Where `setup-openxr.md` says **EXPERIMENT**, this table is newer.
