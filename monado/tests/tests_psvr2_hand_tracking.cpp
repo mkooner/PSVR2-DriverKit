@@ -416,7 +416,7 @@ from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int
 					used[n_used++] = k;
 				}
 			}
-			return true;
+			return n_used > 0;
 		}
 	}
 	std::vector<std::pair<V, V>> lines;
@@ -606,6 +606,7 @@ mercury_look(Mercury *m, xrt_frame *right)
  */
 
 std::vector<enum psvr2_camera_want> g_wants;
+std::atomic<enum psvr2_camera_want> g_want{PSVR2_CAMERA_WANT_NONE}; //!< the last one
 
 xrt_result_t
 head_pose(xrt_device *, xrt_input_name, int64_t t, xrt_space_relation *out)
@@ -626,7 +627,9 @@ void
 psvr2_camera_want(xrt_device *, psvr2_camera_user user, enum psvr2_camera_want want)
 {
 	REQUIRE(user == PSVR2_CAMERA_HANDS);
+	std::lock_guard<std::mutex> l(g_lock);
 	g_wants.push_back(want);
+	g_want = want;
 }
 
 struct psvr2_ht_ut
@@ -875,6 +878,14 @@ struct Session
 	xrt_device *head = nullptr, *ht = nullptr;
 	std::vector<uint8_t> small, full;
 	bool room_shown = false; //!< the headset sends the bottom pair at full size
+	/*!
+	 * The headset sends what's asked for, and nothing for @p switch_s at each change. Else all four, or the bottom pair at full size
+	 * while the room is shown, whatever is asked for.
+	 */
+	bool obeys = false;
+	double switch_s = 0.35;
+	bool sends_full = true;
+	int64_t none_until = 0;
 	int no_top = 0;
 
 	explicit Session(bool umetrack, bool views_known = true)
@@ -1033,8 +1044,16 @@ struct Session
 				std::lock_guard<std::mutex> l(g_lock);
 				move(s);
 			}
-			for (int pair = 0; pair < (room_shown ? 1 : 2); pair++) {
-				if (room_shown) {
+			const bool asked_full = room_shown || g_want != PSVR2_CAMERA_WANT_ALL;
+			if (obeys && asked_full != sends_full && none_until == 0) {
+				none_until = t + (int64_t)(switch_s * 1e9);
+			} else if (none_until != 0 && t >= none_until) {
+				none_until = 0;
+				sends_full = asked_full;
+			}
+			const bool as_full = obeys ? sends_full : room_shown;
+			for (int pair = 0; pair < (none_until != 0 ? 0 : as_full ? 1 : 2); pair++) {
+				if (as_full) {
 					push_full(t);
 					continue;
 				}
@@ -1092,11 +1111,15 @@ struct Session
 		psvr2_hand_tracking_push_transfer(ht, full.data(), full.size(), t);
 	}
 
-	//! Nothing but all four cameras was ever asked for.
+	//! Nothing but the bottom pair at full size was ever asked for; without UmeTrack, all four cameras since that's known.
 	static bool
-	always_four()
+	steady(bool umetrack)
 	{
-		return !g_wants.empty() && std::all_of(g_wants.begin(), g_wants.end(), [](enum psvr2_camera_want w) { return w == PSVR2_CAMERA_WANT_ALL; });
+		std::lock_guard<std::mutex> l(g_lock);
+		const size_t first = umetrack || g_wants.size() < 2 ? 0 : 1;
+		return !g_wants.empty() && std::all_of(g_wants.begin() + first, g_wants.end(), [&](enum psvr2_camera_want w) {
+			return w == (umetrack ? PSVR2_CAMERA_WANT_BOTTOM : PSVR2_CAMERA_WANT_ALL);
+		});
 	}
 };
 
@@ -1137,7 +1160,7 @@ both(V l, V r)
 
 } // namespace
 
-TEST_CASE("hand tracking: all four cameras, whatever is seen and whatever follows the hands")
+TEST_CASE("hand tracking: goes by all four cameras' pictures when they come, and asks for no others in front")
 {
 	const bool umetrack = GENERATE(true, false);
 	const bool known = GENERATE(true, false);
@@ -1152,8 +1175,8 @@ TEST_CASE("hand tracking: all four cameras, whatever is seen and whatever follow
 		g_hand[0].there = t < 0.8 || t > 1.4;
 		g_hand[1].there = t < 1.1 || t > 1.4;
 	});
-	CHECK(Session::always_four());
-	CHECK(g_wants.size() == 1);
+	CHECK(Session::steady(umetrack));
+	CHECK(g_wants.size() <= (umetrack ? 1 : 2));
 	if (umetrack && known) {
 		// The top pictures are tilted: how much their cut-outs are to be turned for an upright hand. It's Meta's camera_angle.
 		CHECK(std::fabs(g_ut_angle[0]) < 1.0f);
@@ -1215,7 +1238,7 @@ TEST_CASE("hand tracking: still hands stay where they are while the head moves")
 		std::printf("%s, %s: left off by %.1f mm (95%% %.1f, most %.1f), right %.1f (%.1f, %.1f)\n", umetrack ? "UmeTrack" : "Mercury alone",
 		            w.what, off[0].part(0.5), off[0].part(0.95), off[0].part(1), off[1].part(0.5), off[1].part(0.95), off[1].part(1));
 	}
-	CHECK(Session::always_four());
+	CHECK(Session::steady(g_ut_starts));
 }
 
 TEST_CASE("hand tracking: moving hands are followed while the head is still")
@@ -1254,7 +1277,7 @@ TEST_CASE("hand tracking: fast hands, each its own way")
 		CHECK(off[h].shown() > 0.97f);
 		CHECK(off[h].part(0.95) < 100.0f); // 65 ms at that speed
 	}
-	CHECK(Session::always_four());
+	CHECK(Session::steady(g_ut_starts));
 }
 
 TEST_CASE("hand tracking: close to the headset, and behind the head and back")
@@ -1298,7 +1321,7 @@ TEST_CASE("hand tracking: close to the headset, and behind the head and back")
 	CHECK(after.part(0.95) < 10.0f);
 	CHECK(other.shown() == 1.0f);
 	CHECK(other.part(0.95) < 8.0f);
-	CHECK(Session::always_four());
+	CHECK(Session::steady(g_ut_starts));
 }
 
 TEST_CASE("hand tracking: each camera by itself finds a hand and puts it in its place")
@@ -1340,7 +1363,7 @@ TEST_CASE("hand tracking: each camera by itself finds a hand and puts it in its 
 			CHECK(off.part(0.95) < 8.0f);
 			s.run(0.7, [&](double) { g_hand[0].there = g_hand[1].there = false; });
 		}
-		CHECK(Session::always_four());
+		CHECK(Session::steady(g_ut_starts));
 	}
 }
 
@@ -1368,7 +1391,7 @@ TEST_CASE("hand tracking: a hand stays while any camera still has it")
 		CHECK(off[h].shown() > 0.97f);
 		CHECK(off[h].part(1) < 10.0f); // no jump from one camera to the next
 	}
-	CHECK(Session::always_four());
+	CHECK(Session::steady(g_ut_starts));
 }
 
 TEST_CASE("hand tracking: gone from every camera and back somewhere else")
@@ -1403,7 +1426,7 @@ TEST_CASE("hand tracking: gone from every camera and back somewhere else")
 	CHECK(after.part(0.95) < 8.0f);
 	CHECK(other.shown() == 1.0f); // the other hand never minded
 	CHECK(other.part(0.95) < 8.0f);
-	CHECK(Session::always_four());
+	CHECK(Session::steady(g_ut_starts));
 }
 
 TEST_CASE("hand tracking: left stays left and right stays right with crossing arms")
@@ -1494,7 +1517,7 @@ TEST_CASE("hand tracking: goes on with the bottom pair while the room is shown, 
 	if (umetrack) {
 		CHECK((g_ut_with & 8) != 0); // the top right camera's picture again
 	}
-	CHECK(Session::always_four()); // hand tracking's own wish never changes: the headset driver decides who comes first
+	CHECK(Session::steady(g_ut_starts)); // hand tracking's own wish doesn't change: the headset driver decides who comes first
 }
 
 TEST_CASE("hand tracking: with 2 cameras picked the bottom pair is asked for, and hands are followed in it")
@@ -1509,7 +1532,7 @@ TEST_CASE("hand tracking: with 2 cameras picked the bottom pair is asked for, an
 	unsetenv("PSVR2_HAND_CAMERAS");
 	REQUIRE(!g_wants.empty());
 	CHECK(std::all_of(g_wants.begin(), g_wants.end(),
-	                  [&](enum psvr2_camera_want w) { return w == (two ? PSVR2_CAMERA_WANT_BOTTOM : PSVR2_CAMERA_WANT_ALL); }));
+	                  [&](enum psvr2_camera_want w) { return w == PSVR2_CAMERA_WANT_BOTTOM || !(two || umetrack); }));
 	s.room_shown = two; // what the headset sends then
 	Off off[2];
 	s.run(
@@ -2109,9 +2132,67 @@ TEST_CASE("hand tracking: a hand only one camera has is followed, and again once
 	CHECK(moving.shown() > 0.97f);
 	CHECK(after.shown() == 1.0f);
 	CHECK(after.part(0.95) < 25.0f);
-	if (!blind) {
-		CHECK(moving.part(0.95) < 25.0f);
-	}
+	CHECK(moving.part(blind ? 1 : 0.95) < (blind ? 130.0f : 25.0f)); // held, it can't be further off than the movement is wide
+}
+
+TEST_CASE("hand tracking: a hand only one camera has isn't pulled to and fro by a reading of MediaPipe's now and then")
+{
+	Session s(true);
+	s.run(1.0, [](double) {
+		both(kLeft, kRight);
+		g_hand[0].cameras = 1;
+	});
+	Off left;
+	float travel = 0;
+	V last = {};
+	bool any = false;
+	s.run(
+	    1.3, // not much longer: seen that seldom it's dropped (UT_NOBODY_NS), and that's right
+	    [&](double t) {
+		    both({kLeft.x + 0.06f * sinf(6.0f * (float)t), kLeft.y, kLeft.z}, kRight);
+		    g_hand[0].cameras = 1;
+		    g_blind = fmod(t, 0.4) > 0.02 ? 1u : 0u;
+	    },
+	    [&](double t, Session::Shown l, Session::Shown) {
+		    left(l);
+		    if (t > 0.35 && l.there) {
+			    travel += any ? 1000 * m_vec3_len(m_vec3_sub(l.palm, last)) : 0.0f;
+			    last = l.palm;
+			    any = true;
+		    }
+	    });
+	g_blind = 0;
+	std::printf("one camera, MediaPipe now and then: shown %.0f%%, went %.0f mm\n", 100 * left.shown(), travel);
+	CHECK(left.shown() > 0.98f);
+	CHECK(travel < 25.0f);
+}
+
+TEST_CASE("hand tracking: a hand only one camera has goes on after a moment without pictures")
+{
+	// A change of cameras is 0.25 to 0.5 s without any: that's no time in which nothing else saw the hand.
+	Session s(true);
+	Off after;
+	double stalled = -1;
+	s.run(
+	    2.6,
+	    [&](double t) {
+		    both({kLeft.x + 0.10f * (float)std::clamp(t - 1.5, 0.0, 1.0), kLeft.y, kLeft.z}, kRight);
+		    g_hand[0].cameras = 1;
+		    g_blind = t > 1.5 ? 1u : 0u;
+		    if (t > 1.5 && stalled < 0) {
+			    stalled = t;
+			    g_ut_stall_ms = 250;
+		    }
+	    },
+	    [&](double t, Session::Shown l, Session::Shown) {
+		    if (stalled > 0 && t > stalled + 0.30 && t < stalled + 0.36) {
+			    after(l);
+		    }
+	    });
+	g_blind = 0;
+	std::printf("one camera, 0.25 s without pictures: shown %.0f%%, off by %.1f mm\n", 100 * after.shown(), after.part(1));
+	CHECK(after.shown() == 1.0f);
+	CHECK(after.part(1) < 15.0f);
 }
 
 TEST_CASE("hand tracking: while UmeTrack is late the detector's hand doesn't stand in for its hand")
@@ -2202,4 +2283,100 @@ TEST_CASE("hand tracking: every picture is looked at, or 30 a second when asked,
 	CHECK(right.shown() == 1.0f);
 	CHECK(left.part(0.95) < 15.0f);
 	CHECK(right.part(0.95) < 15.0f);
+}
+
+namespace {
+
+constexpr V kUpSide = {-0.38f, 1.76f, -0.22f}; //!< only the top left camera has it
+constexpr V kLow = {0.12f, 1.24f, -0.22f};     //!< only the full-size pictures have it
+
+//! From @p a to @p b between the seconds @p from and @p to.
+V
+going(V a, V b, double t, double from, double to)
+{
+	const float k = (float)std::clamp((t - from) / (to - from), 0.0, 1.0);
+	return m_vec3_add(a, m_vec3_mul_scalar(m_vec3_sub(b, a), k));
+}
+
+} // namespace
+
+TEST_CASE("hand tracking: a hand the small pictures would cut off stays, in the full-size ones")
+{
+	Session s(true);
+	s.obeys = true;
+	Off off;
+	s.run(
+	    3.0, [](double t) { both(kLeft, going(kRight, kLow, t, 1.0, 1.5)); },
+	    [&](double t, Session::Shown, Session::Shown r) {
+		    if (t > 0.8) {
+			    off(r);
+		    }
+	    });
+	CHECK(off.shown() > 0.99f);
+	CHECK(off.part(0.95) < 40.0f); // on its way it's a moment behind
+	CHECK(Session::steady(true));
+}
+
+TEST_CASE("hand tracking: a hand that goes up and to the side gets the top cameras, and the other one goes on at once")
+{
+	Session s(true);
+	s.obeys = true;
+	s.switch_s = 0.45;
+	double asked_all = 0, asked_back = 0, other_gone = 0, back_at = 0;
+	Off up, other;
+	s.run(
+	    5.5, [](double t) { both(t < 3.0 ? going(kLeft, kUpSide, t, 1.0, 1.4) : going(kUpSide, kLeft, t, 3.0, 3.4), kRight); },
+	    [&](double t, Session::Shown l, Session::Shown r) {
+		    const bool all = g_want == PSVR2_CAMERA_WANT_ALL;
+		    asked_all = all && asked_all == 0 ? t : asked_all;
+		    asked_back = !all && asked_all != 0 && asked_back == 0 ? t : asked_back;
+		    if (t > 0.8 && t < 3.0 && !r.there) {
+			    other_gone = other_gone == 0 ? t : other_gone;
+			    back_at = t;
+		    }
+		    if (t > 2.6 && t < 3.0) {
+			    up(l), other(r);
+		    }
+	    });
+	INFO("all four asked for at " << asked_all << " s, the pair at " << asked_back << " s; the other hand away from " << other_gone << " to " << back_at);
+	CHECK(asked_all > 1.1);
+	CHECK(asked_all < 1.65);
+	CHECK(up.shown() == 1.0f);
+	CHECK(up.part(0.95) < 12.0f);
+	CHECK(other.shown() == 1.0f);
+	CHECK(other.part(0.95) < 12.0f);
+	CHECK(back_at < asked_all + 0.45 + 0.12); // it isn't looked for anew
+	CHECK(asked_back > 3.7); // 0.7 s after it's back in the full-size pictures' reach
+	CHECK(asked_back < 4.4);
+}
+
+TEST_CASE("hand tracking: the top cameras stay off when the other hand would be lost by it, with 2 cameras picked, and for a hand gone in front")
+{
+	const int why = GENERATE(0, 1, 2);
+	CAPTURE(why);
+	if (why == 1) {
+		setenv("PSVR2_HAND_CAMERAS", "2", 1);
+	}
+	Session s(true);
+	unsetenv("PSVR2_HAND_CAMERAS");
+	s.obeys = true;
+	s.run(3.0, [&](double t) {
+		both(why == 2 ? kLeft : going(kLeft, kUpSide, t, 1.0, 1.4), why == 0 ? kLow : kRight);
+		g_hand[0].there = why != 2 || t < 1.0;
+	});
+	CHECK(Session::steady(true));
+}
+
+TEST_CASE("hand tracking: switched off and on again it starts with the full-size pair")
+{
+	Session s(true);
+	s.obeys = true;
+	s.run(2.5, [](double t) { both(going(kLeft, kUpSide, t, 1.0, 1.4), kRight); });
+	CHECK(g_want == PSVR2_CAMERA_WANT_ALL);
+	psvr2_hand_tracking_set_active(s.ht, false);
+	CHECK(g_want == PSVR2_CAMERA_WANT_NONE);
+	s.run(0.3, [](double) { both(kUpSide, kRight); }); // pictures still on their way ask for nothing
+	CHECK(g_want == PSVR2_CAMERA_WANT_NONE);
+	psvr2_hand_tracking_set_active(s.ht, true);
+	CHECK(g_want == PSVR2_CAMERA_WANT_BOTTOM);
 }

@@ -131,6 +131,55 @@ TEST_CASE("Hand prediction: another camera's distance isn't a movement")
 	CHECK(std::abs(end - std::abs(jump)) < 6.0f);
 }
 
+TEST_CASE("Hand prediction: cameras that change with every result don't keep a stopping hand going, or a starting one behind")
+{
+	const float v = 1000; // mm/s
+	const auto where = [&](float t) { return v * std::clamp(t - 0.3f, 0.0f, 0.4f); };
+	float over[2] = {0, 0}, behind[2] = {0, 0};
+	for (int k = 0; k < 2; k++) {
+		const auto odd = [](float t) { return (int)std::lround(t / 0.017f) % 2 != 0; };
+		play([&](float t) { return at(where(t) + (k == 1 && odd(t) ? 20.0f : 0.0f)); }, 17 * kMs, 1.2f,
+		     [&](float t, const Points &h) {
+			     over[k] = std::max(over[k], h.p[0][0] - 0.4f * v);
+			     behind[k] = t > 0.5f && t < 0.7f ? std::max(behind[k], where(t) - h.p[0][0]) : behind[k];
+		     },
+		     [&](float t) { return k == 1 && odd(t) ? 1u : 3u; });
+	}
+	INFO("past the end by " << over[0] << " mm, with changing cameras " << over[1] << "; behind by " << behind[0] << " and " << behind[1]);
+	CHECK(over[1] < over[0] + 20.0f + 10.0f); // the other cameras' place is 20 mm further
+	CHECK(behind[1] < behind[0] + 10.0f);
+}
+
+TEST_CASE("Hand prediction: a hand that is held, and one that no longer is, comes over without a jump and doesn't run on")
+{
+	const float back = GENERATE(-60.0f, -250.0f); // mm, the last sure place from where it is
+	const bool other_shape = GENERATE(false, true);
+	CAPTURE(back, other_shape);
+	Points last = {};
+	float step = 0, held_off = 0, end_off = 0;
+	bool any = false;
+	const float v = 600;
+	const auto is_held = [](float t) { return t > 0.5f && t < 1.0f; };
+	const float stop = v * 0.5f + back;
+	play([&](float t) { return is_held(t) ? at(stop, other_shape ? 12.0f : 10.0f) : at(v * std::min(t, 0.5f)); }, 17 * kMs, 1.8f,
+	     [&](float t, const Points &h) {
+		     for (int i = 0; i < PSVR2_HT_PREDICT_POINTS && any; i++) {
+			     step = std::max(step, std::abs(h.p[i][0] - last.p[i][0]));
+		     }
+		     last = h;
+		     any = true;
+		     if (t > 0.95f && t < 1.0f) {
+			     held_off = std::max(held_off, std::abs(h.p[20][0] - at(stop, other_shape ? 12.0f : 10.0f).p[20][0]));
+		     }
+		     end_off = std::abs(h.p[0][0] - v * 0.5f);
+	     },
+	     [&](float t) { return is_held(t) ? 0u : 1u; });
+	INFO("at most " << step << " mm in 1 ms; " << held_off << " mm from the held place, then " << end_off);
+	CHECK(step < 0.7f + (std::abs(back) + 50.0f) / 100.0f);
+	CHECK(held_off < 10.0f);
+	CHECK(end_off < 5.0f);
+}
+
 TEST_CASE("Hand prediction: with nothing new the hand stops")
 {
 	const float v = 1000;
@@ -180,5 +229,38 @@ TEST_CASE("Hand prediction: goes with the room when that is corrected")
 		CHECK(std::abs(after.p[i][0] - (before.p[i][2] + 100)) < 0.05f);
 		CHECK(std::abs(after.p[i][1] - before.p[i][1]) < 0.05f);
 		CHECK(std::abs(after.p[i][2] + before.p[i][0]) < 0.05f);
+	}
+}
+
+TEST_CASE("Hand prediction: a room correction while other cameras' place or a held one comes in")
+{
+	const unsigned to = GENERATE(1u, 0u);
+	CAPTURE(to);
+	const float s = std::sqrt(0.5f);
+	const xrt_pose move = {{0, s, 0, s}, {0.1f, 0, 0}};
+	psvr2_ht_predict p = play([](float t) { return at(500 * t); }, 17 * kMs, 0.5f, [](float, const Points &) {});
+	int64_t ts = p.ns + 17 * kMs;
+	Points h = at(p.place[0][0] + 50, 11);
+	psvr2_ht_predict_push(&p, h.p, to, ts, ts + kAge);
+	psvr2_ht_predict q = p;
+	psvr2_ht_predict_move(&q, &move);
+	// Goes on in the corrected room as it would have in the old one, also back with the cameras of before.
+	for (int k = 0; k < 6; k++) {
+		Points a, b;
+		REQUIRE(psvr2_ht_predict_get(&p, ts + kAge + 5 * kMs, a.p));
+		REQUIRE(psvr2_ht_predict_get(&q, ts + kAge + 5 * kMs, b.p));
+		for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
+			CHECK(std::abs(b.p[i][0] - (a.p[i][2] + 100)) < 0.1f);
+			CHECK(std::abs(b.p[i][2] + a.p[i][0]) < 0.1f);
+		}
+		ts += 17 * kMs;
+		h = at(h.p[0][0] + 8, 10);
+		Points turned;
+		for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
+			turned.p[i][0] = h.p[i][2] + 100, turned.p[i][1] = h.p[i][1], turned.p[i][2] = -h.p[i][0];
+		}
+		const unsigned from = k % 2 == 0 ? 3u : to;
+		psvr2_ht_predict_push(&p, h.p, from, ts, ts + kAge);
+		psvr2_ht_predict_push(&q, turned.p, from, ts, ts + kAge);
 	}
 }

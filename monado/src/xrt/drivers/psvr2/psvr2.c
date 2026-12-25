@@ -3446,7 +3446,7 @@ psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psv
 		           room && hands == PSVR2_CAMERA_WANT_ALL ? "the bottom pair at full size, for passthrough: hands have no top cameras"
 		           : room                                 ? "the bottom pair at full size, for passthrough"
 		           : hands == PSVR2_CAMERA_WANT_ALL       ? "all four cameras, for hand tracking"
-		           : hands == PSVR2_CAMERA_WANT_BOTTOM    ? "the bottom pair at full size, for hand tracking with 2 cameras"
+		           : hands == PSVR2_CAMERA_WANT_BOTTOM    ? "the bottom pair at full size, for hand tracking"
 		           : mode == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4 ? "the bottom pair at full size, for SteamVR's camera"
 		                                                  : "back to the default");
 		if (hmd->camera_enable) {
