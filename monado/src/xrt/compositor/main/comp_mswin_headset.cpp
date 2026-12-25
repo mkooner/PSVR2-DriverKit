@@ -107,48 +107,31 @@ list_displays()
 	return displays;
 }
 
-/*!
- * Takes the display once more, with nothing on it, and asks Windows what it has afterwards. Microsoft doesn't say that giving a
- * display back ends its picture, so only what is read back counts.
- */
 mswin_headset_output
 switch_off(const mswin_headset_display &headset)
 {
 	namespace core = display::Core;
 
 	const auto manager = core::DisplayManager::Create(core::DisplayManagerOptions::None);
-	const auto targets = winrt::single_threaded_vector<core::DisplayTarget>();
+	core::DisplayTarget found{nullptr};
 	for (const auto &target : manager.GetCurrentTargets()) {
 		mswin_headset_display d;
 		// By its EDID too: nothing else may be switched off, whatever is on that output by now.
-		if (targets.Size() == 0 && describe(target, d) && d.target_id == headset.target_id &&
+		if (found == nullptr && describe(target, d) && d.target_id == headset.target_id &&
 		    memcmp(d.adapter_luid, headset.adapter_luid, sizeof(d.adapter_luid)) == 0 &&
 		    is_ps_vr2(d.edid, d.edid_size)) {
-			targets.Append(target);
+			found = target;
 		}
 	}
-	if (targets.Size() == 0) {
+	if (found == nullptr) {
 		manager.Close();
 		return MSWIN_HEADSET_OUTPUT_GONE;
 	}
 
-	mswin_headset_output output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
-	const auto taken = manager.TryAcquireTargetsAndCreateEmptyState(targets);
-	if (taken.ErrorCode() != core::DisplayManagerResult::Success) {
-		U_LOG_W("The PS VR2's display can't be switched off: taking it gave %d (0x%08x)", (int)taken.ErrorCode(),
-		        (unsigned)(int32_t)taken.ExtendedErrorCode());
-	} else {
-		const auto applied = taken.State().TryApply(core::DisplayStateApplyOptions::None);
-		const auto now = manager.TryAcquireTargetsAndReadCurrentState(targets);
-		const bool read = now.ErrorCode() == core::DisplayManagerResult::Success;
-		if (read && now.State().GetPathForTarget(targets.GetAt(0)) == nullptr) {
-			output = MSWIN_HEADSET_OUTPUT_OFF;
-		} else {
-			U_LOG_W("Switching off the PS VR2's display gave %d (0x%08x), and Windows %s", (int)applied.Status(),
-			        (unsigned)(int32_t)applied.ExtendedErrorCode(),
-			        read ? "still has a picture on it" : "doesn't say what is on it");
-		}
-		manager.ReleaseTarget(targets.GetAt(0));
+	bool took = false;
+	const mswin_headset_output output = mswin_headset_switch_off_with(manager, found, took);
+	if (took) {
+		manager.ReleaseTarget(found);
 	}
 	manager.Close();
 	return output;
@@ -512,6 +495,38 @@ extern "C" void
 mswin_headset_replace_switch_off(mswin_headset_switch_off_fn switch_off)
 {
 	replaced_switch_off = switch_off;
+}
+
+/*!
+ * Takes the display once more, with nothing on it, and asks Windows what it has afterwards. Microsoft doesn't say that giving a
+ * display back ends its picture, so only what is read back counts.
+ */
+enum mswin_headset_output
+mswin_headset_switch_off_with(const display::Core::DisplayManager &manager,
+                              const display::Core::DisplayTarget &target,
+                              bool &out_took)
+{
+	namespace core = display::Core;
+
+	const auto targets = winrt::single_threaded_vector<core::DisplayTarget>();
+	targets.Append(target);
+	const auto taken = manager.TryAcquireTargetsAndCreateEmptyState(targets);
+	out_took = taken.ErrorCode() == core::DisplayManagerResult::Success;
+	if (!out_took) {
+		U_LOG_W("The PS VR2's display can't be switched off: taking it gave %d (0x%08x)", (int)taken.ErrorCode(),
+		        (unsigned)(int32_t)taken.ExtendedErrorCode());
+		return MSWIN_HEADSET_OUTPUT_UNKNOWN;
+	}
+	const auto applied = taken.State().TryApply(core::DisplayStateApplyOptions::None);
+	const auto now = manager.TryAcquireTargetsAndReadCurrentState(targets);
+	const bool read = now.ErrorCode() == core::DisplayManagerResult::Success;
+	if (read && now.State().GetPathForTarget(target) == nullptr) {
+		return MSWIN_HEADSET_OUTPUT_OFF;
+	}
+	U_LOG_W("Switching off the PS VR2's display gave %d (0x%08x), and Windows %s", (int)applied.Status(),
+	        (unsigned)(int32_t)applied.ExtendedErrorCode(),
+	        read ? "still has a picture on it" : "doesn't say what is on it");
+	return MSWIN_HEADSET_OUTPUT_UNKNOWN;
 }
 
 extern "C" enum mswin_headset_output

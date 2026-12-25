@@ -145,6 +145,14 @@ struct mswin_scanout
 	bool (*get_copy_time)(struct mswin_scanout *s, int64_t *out_copy_ns);
 
 	/*!
+	 * Ends the picture on the display, and reads back from Windows whether it is off. For right before release: nothing
+	 * says that giving a display back ends its picture. Shows nothing any more after that, until it is taken again.
+	 *
+	 * @return MSWIN_HEADSET_OUTPUT_UNKNOWN also if the display isn't taken: then mswin_headset_switch_off can still do it.
+	 */
+	enum mswin_headset_output (*switch_off)(struct mswin_scanout *s);
+
+	/*!
 	 * Gives the display back. Safe at any time, also twice. The shared textures stay.
 	 *
 	 * @return false if Windows answered with an error, which is in mswin_scanout::detail.

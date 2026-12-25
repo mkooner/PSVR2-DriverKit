@@ -40,6 +40,8 @@ struct core_fake
 	uint8_t mark;
 	//! Windows answers with an error when the display is given back.
 	bool release_fails;
+	//! What Windows has on the display once it was to be switched off: while it is taken, and after it was given back.
+	enum mswin_headset_output output, output_afterwards;
 	//! The compositor's headset isn't a PS VR2.
 	bool other_headset;
 

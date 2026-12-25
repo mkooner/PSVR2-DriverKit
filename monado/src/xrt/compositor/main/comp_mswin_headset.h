@@ -132,4 +132,22 @@ mswin_headset_replace_switch_off(mswin_headset_switch_off_fn switch_off);
 
 #ifdef __cplusplus
 }
+
+namespace winrt::Windows::Devices::Display::Core {
+struct DisplayManager;
+struct DisplayTarget;
+} // namespace winrt::Windows::Devices::Display::Core
+
+/*!
+ * What mswin_headset_switch_off does, for a @p manager that has the display already: another one wouldn't get it. Doesn't give
+ * it back. Throws winrt::hresult_error.
+ *
+ * @param target        The PS VR2's and no other, the caller has seen to that.
+ * @param[out] out_took Whether @p manager has the display afterwards.
+ * @return MSWIN_HEADSET_OUTPUT_OFF or MSWIN_HEADSET_OUTPUT_UNKNOWN.
+ */
+enum mswin_headset_output
+mswin_headset_switch_off_with(const winrt::Windows::Devices::Display::Core::DisplayManager &manager,
+                              const winrt::Windows::Devices::Display::Core::DisplayTarget &target,
+                              bool &out_took);
 #endif
