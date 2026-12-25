@@ -425,14 +425,7 @@ pub fn uninstall(dir: &Path, told: &[PathBuf], task: &Task) -> Result<String, St
     if let Some(steps) = steamvr::by_hand(&new) {
         return Err(format!("Nothing was removed yet. {steps} Then press Uninstall again."));
     }
-    // As Unregister finds it, however the list spells it. By its text, if it can't be read as a list.
-    let registered = match external_drivers() {
-        Ok((_, list)) => list.iter().any(|p| steamvr::is_a_copy_of_ours(p)),
-        Err(_) => fs::read_to_string(openvrpaths_file()).is_ok_and(|t| t.to_lowercase().contains("steamvr-monado-psvr2")),
-    };
-    if registered {
-        return Err("Our driver is still registered with SteamVR: press Unregister first (below).".into());
-    }
+    not_registered()?;
     task.say(&format!("Removing PSVR2-DriverKit {} from {}", p.title(), dir.display()));
     let last = |f: &&str| [MANIFEST, APP].iter().any(|l| f.eq_ignore_ascii_case(l));
     let paths = || p.files.iter().map(|f| f.path.as_str());
@@ -753,6 +746,30 @@ pub fn sweep(dir: &Path) {
             let _ = fs::remove_file(e.path());
         }
     }
+}
+
+/// Err: our driver, whichever copy, is on SteamVR's list, or it can't be told. As Unregister finds it, however the list spells it.
+fn not_registered() -> Result<(), String> {
+    let file = openvrpaths_file();
+    let text = match fs::read_to_string(&file) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Nothing was removed: SteamVR's list of drivers can't be read, so it isn't known whether our driver is on it. {}: {e}", file.display())),
+    };
+    match external_drivers() {
+        Ok((_, list)) => {
+            let ours: Vec<String> = list.into_iter().filter(|p| steamvr::is_a_copy_of_ours(p)).collect();
+            if !ours.is_empty() {
+                return Err(format!("Our driver is still registered with SteamVR, in {}: press Unregister first (below).", ours.join(" and ")));
+            }
+        }
+        // Unregister can't change that one either.
+        Err(e) if text.to_lowercase().contains("steamvr-monado-psvr2") => {
+            return Err(format!("Nothing was removed: SteamVR's list of drivers is damaged, and our driver is still named in it. Close SteamVR and repair {} in a text editor, without our driver's line (steamvr-monado-psvr2), then press Uninstall again. What is wrong with it: {e}", file.display()));
+        }
+        Err(_) => {}
+    }
+    Ok(())
 }
 
 fn is_number(text: &str) -> bool {
@@ -1417,12 +1434,24 @@ pub mod tests {
         for ours in [r"C:\DK\STEAMVR-MONADO-PSVR2", r"C:\dk\SteamVR-Monado-PSVR2\", "C:/dk/steamvr-monado-psvr2/", by_name.as_str()] {
             steamvr::tests::listed(&[r"C:\other\driver", ours]);
             let said = uninstall(&to, &task);
-            assert!(said.as_ref().is_err_and(|e| e.contains("Unregister")), "{ours}: {said:?}");
+            assert!(said.as_ref().is_err_and(|e| e.contains("press Unregister") && e.contains(&format!("in {ours}:")) && !e.contains(r"C:\other")), "{ours}: {said:?}");
             assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty(), "{ours}: something is gone");
         }
-        // Not a list: by its text.
-        fs::write(openvrpaths_file(), r#"{"external_drivers":["C:\\DK\\SteamVR-Monado-PSVR2""#).unwrap();
-        assert!(uninstall(&to, &task).unwrap_err().contains("Unregister"));
+        // One that can't be read, or is damaged: said as that, with the file, as Unregister can't help there.
+        let file = openvrpaths_file();
+        let refused = |why: &str| {
+            let said = uninstall(&to, &task).unwrap_err();
+            assert!(said.contains(why) && said.contains(&file.display().to_string()) && !said.contains("press Unregister"), "{why}: {said}");
+            assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty(), "{why}: something is gone");
+        };
+        fs::write(&file, r#"{"external_drivers":["C:\\DK\\SteamVR-Monado-PSVR2""#).unwrap();
+        refused("is damaged");
+        fs::write(&file, [0xff, 0xfe, b'{', 0, b'}', 0]).unwrap(); // not UTF-8
+        refused("can't be read");
+        steamvr::tests::listed(&[]);
+        let in_use = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(&file).unwrap();
+        refused("can't be read");
+        drop(in_use);
         steamvr::tests::listed(&[r"C:\other\driver", r"D:\Steam\steamapps\common\PlayStation VR2 App\SteamVR_Plug-In"]);
         uninstall(&to, &task).unwrap();
         assert!(!to.join(MANIFEST).exists());
