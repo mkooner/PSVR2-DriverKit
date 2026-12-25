@@ -19,10 +19,35 @@
 //! About a second of all four cameras (120 transfers/s): the disk can take a moment.
 #define RECORDER_SLOTS 128
 
+#ifdef XRT_OS_WINDOWS
+#include <io.h>
+
+/*
+ * Windows keeps written data in memory and writes it out later. A recording (60 to 100 MB/s) can pile up gigabytes there,
+ * then everybody's writes wait: very likely how SteamVR ended on 2026-12-25, which it does when a line of its log takes 11 s.
+ * So the drive gets it every 4 MB, and half a second behind ends the recording: a short pause passes, 11 s are far.
+ */
+static int
+flush_to_drive(FILE *file)
+{
+	return fflush(file) != 0 || _commit(_fileno(file)) != 0 ? -1 : 0;
+}
+
+struct psvr2_camera_recorder_drive psvr2_camera_recorder_drive = {
+    .write = fwrite,
+    .flush = flush_to_drive,
+    .flush_bytes = 4 * 1024 * 1024,
+    .max_behind_ns = 500 * (int64_t)U_TIME_1MS_IN_NS,
+};
+#else
+struct psvr2_camera_recorder_drive psvr2_camera_recorder_drive = {.write = fwrite};
+#endif
+
 struct recorder_slot
 {
 	bool full;
 	int64_t host_ns;
+	int64_t queued_ns;
 	uint32_t length;
 	uint32_t dropped_before;
 	bool noted;
@@ -47,7 +72,8 @@ struct psvr2_camera_recorder
 	uint32_t write_index; // next slot the USB thread fills
 	uint32_t read_index;  // next slot the writer writes
 	uint32_t dropped;     // dropped since the last accepted transfer
-	bool failed; //!< writer thread
+	bool over;            // the writer has ended the recording: the drive
+	size_t unflushed;     //!< writer thread
 	uint64_t written;
 	uint64_t dropped_total;
 };
@@ -81,10 +107,45 @@ write_note(struct psvr2_camera_recorder *rec, const struct recorder_slot *slot)
 	fputc('\n', rec->notes);
 }
 
+//! False if the drive didn't take it.
+static bool
+write_transfer(struct psvr2_camera_recorder *rec, const struct recorder_slot *slot)
+{
+	const struct psvr2_camera_recorder_drive *drive = &psvr2_camera_recorder_drive;
+	uint64_t host = (uint64_t)slot->host_ns;
+	if (drive->write(&host, sizeof(host), 1, rec->file) != 1 ||
+	    drive->write(&slot->length, sizeof(slot->length), 1, rec->file) != 1 ||
+	    drive->write(&slot->dropped_before, sizeof(slot->dropped_before), 1, rec->file) != 1 ||
+	    drive->write(slot->data, 1, slot->length, rec->file) != slot->length) {
+		return false;
+	}
+	rec->unflushed += 16 + slot->length;
+	if (drive->flush != NULL && rec->unflushed >= drive->flush_bytes) {
+		rec->unflushed = 0;
+		return drive->flush(rec->file) == 0;
+	}
+	return true;
+}
+
+static void
+close_files(struct psvr2_camera_recorder *rec)
+{
+	if (rec->file != NULL) {
+		fclose(rec->file);
+		rec->file = NULL;
+	}
+	if (rec->notes != NULL) {
+		fclose(rec->notes);
+		rec->notes = NULL;
+	}
+}
+
 static void *
 recorder_thread(void *ptr)
 {
 	struct psvr2_camera_recorder *rec = (struct psvr2_camera_recorder *)ptr;
+	const int64_t max_behind_ns = psvr2_camera_recorder_drive.max_behind_ns;
+	const char *why = NULL;
 	os_thread_name_self("PSVR2 cam rec");
 	os_thread_helper_lock(&rec->thread);
 	for (;;) {
@@ -98,25 +159,34 @@ recorder_thread(void *ptr)
 		}
 		os_thread_helper_unlock(&rec->thread);
 
-		uint64_t host = (uint64_t)slot->host_ns;
-		fwrite(&host, sizeof(host), 1, rec->file);
-		fwrite(&slot->length, sizeof(slot->length), 1, rec->file);
-		fwrite(&slot->dropped_before, sizeof(slot->dropped_before), 1, rec->file);
-		const bool ok = fwrite(slot->data, 1, slot->length, rec->file) == slot->length;
-		if (!ok && !rec->failed) {
-			rec->failed = true;
-			U_LOG_E("Camera recording: the disk doesn't take it (full?)");
-		}
-		if (slot->noted) {
+		const bool ok = write_transfer(rec, slot);
+		if (ok && slot->noted) {
 			write_note(rec, slot);
 		}
+		const int64_t behind_ns = os_monotonic_get_ns() - slot->queued_ns;
 
 		os_thread_helper_lock(&rec->thread);
 		slot->full = false;
 		rec->read_index = (rec->read_index + 1) % RECORDER_SLOTS;
-		rec->written++;
+		if (!ok) {
+			why = "the drive doesn't take it (full?)";
+		} else {
+			rec->written++;
+			if (max_behind_ns > 0 && (behind_ns > max_behind_ns || rec->dropped > 0)) {
+				why = "the drive is too far behind";
+			}
+		}
+		if (why != NULL) {
+			rec->over = true; // what's still waiting isn't written
+			break;
+		}
 	}
 	os_thread_helper_unlock(&rec->thread);
+	if (why != NULL) {
+		// Here and not in the USB thread, and only now that the drive answers again: SteamVR's log waits for the drive too.
+		close_files(rec);
+		U_LOG_E("Camera recording: stopped, %s; the %" PRIu64 " transfers before that are in the file", why, rec->written);
+	}
 	return NULL;
 }
 
@@ -170,6 +240,12 @@ psvr2_camera_recorder_push(struct psvr2_camera_recorder *rec,
 	if (rec == NULL || length > rec->max_bytes || rec->ended) {
 		return;
 	}
+	os_thread_helper_lock(&rec->thread);
+	rec->ended = rec->over;
+	os_thread_helper_unlock(&rec->thread);
+	if (rec->ended) {
+		return;
+	}
 	if (rec->first_ns == 0) {
 		rec->first_ns = host_ns;
 		U_LOG_I("Camera recording: the first transfer");
@@ -197,6 +273,7 @@ psvr2_camera_recorder_push(struct psvr2_camera_recorder *rec,
 	memcpy(slot->data, data, length);
 	slot->length = (uint32_t)length;
 	slot->host_ns = host_ns;
+	slot->queued_ns = os_monotonic_get_ns();
 	slot->noted = note != NULL;
 	if (note != NULL) {
 		slot->note = *note;
@@ -230,11 +307,8 @@ psvr2_camera_recorder_destroy(struct psvr2_camera_recorder **rec_ptr)
 	if (rec->file != NULL) {
 		U_LOG_I("Camera recording closed: %llu transfers written, %llu dropped (writer behind)",
 		        (unsigned long long)rec->written, (unsigned long long)rec->dropped_total);
-		fclose(rec->file);
 	}
-	if (rec->notes != NULL) {
-		fclose(rec->notes);
-	}
+	close_files(rec);
 	free(rec->notes_path);
 	for (int i = 0; i < RECORDER_SLOTS; i++) {
 		free(rec->slots[i].data);
