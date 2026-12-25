@@ -64,6 +64,82 @@ On the test PC the only `SNYC207` entry (`1&8713bca&0&UID0`) dates from when Win
 | Private interface | LiquidVR Direct-to-Display: [only for headset makers](https://github.com/GPUOpen-LibrariesAndSDKs/LiquidVR) | only with Intel's cooperation, says Oasis' developer |
 | An EDID override | "AMD does not allow EDID overrides", [the same developer in 2025](https://www.uploadvr.com/oasis-steamvr-driver-revives-windows-mr-headsets-on-windows-11/) | unknown |
 
-Taking the display through Vulkan is NVIDIA's own extension (`VK_NV_acquire_winrt_display`); the RX 480's driver in the test PC (31.0.12027.9001) doesn't have it, nor `VK_KHR_display`. For AMD and Intel the way is therefore Windows' own `Windows.Devices.Display.Core` ([Microsoft's sample](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/DisplayCoreCustomCompositor/cpp/DisplayCoreCustomCompositor.cpp)), new code, if their drivers show the headset to Windows. That is the first thing to look at on such a PC: `headset-display.ps1 status` prints Windows' list on any card.
+Taking the display through Vulkan is NVIDIA's own extension (`VK_NV_acquire_winrt_display`); the RX 480's driver in the test PC (31.0.12027.9001) doesn't have it, nor `VK_KHR_display`. For AMD and Intel the way is therefore Windows' own `Windows.Devices.Display.Core` ([Microsoft's sample](https://github.com/microsoft/Windows-classic-samples/blob/main/Samples/DisplayCoreCustomCompositor/cpp/DisplayCoreCustomCompositor.cpp)), if their drivers show the headset to Windows. That is the first thing to look at on such a PC: `headset-display.ps1 status` prints Windows' list on any card. The code for it is described in the next section.
 
 The RX 480 in the test PC is older than Sony's list, so it can't stand in for a supported AMD card.
+
+## Direct mode for AMD and Intel (written, never run with a PS VR2)
+
+**State, 2026-12-24: written from Microsoft's and Khronos' public documentation. Not built and not tested yet. Nobody has seen a PS VR2 in Windows' list on an AMD or Intel card; if it isn't there, none of this can work.**
+
+It needs **Windows 11**: the calls that say whether and when a picture was shown ([TryExecuteTask](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.core.displaytaskpool.tryexecutetask), [SetSignal](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.core.displaytask.setsignal)) aren't in Windows 10. monado-service asks for them by name when it starts. On Windows 10 this way says that it needs Windows 11; the others are the same as before.
+
+### How it works
+
+1. Windows gives monado-service the headset's display and nobody else's: only one with the PS VR2's EDID, on the output of the card where it was found, that Windows marks as a headset or as not for the desktop. That is looked at again right before it is taken, each time. Any other display is refused without asking Windows for it.
+2. Vulkan renders into two textures that it shares with Direct3D 11, on the graphics card that the headset is plugged into. That card is chosen without a setting, unless `XRT_COMPOSITOR_FORCE_GPU_INDEX` names one.
+3. The card copies each picture into one of Windows' two surfaces for the display. Windows shows it at the next refresh and reports that, which is what the timing of the next picture goes by.
+
+Mode: 4000x2040 at the rate that the headset is set to (90 or 120 Hz), otherwise the fastest at full size. A smaller or interlaced mode is never used, also not with `XRT_COMPOSITOR_DESIRED_MODE`: the log says so and another mode is chosen. If the display lists none at full size, there is no picture. Format: 10 bits per colour, otherwise 8. Ordinary SDR colours; what goes over the cable is Windows' choice and is in the log.
+
+What happens when something goes wrong:
+
+| What | What the service does |
+|---|---|
+| The headset turns its display off | Keeps the display and goes on, as long as Windows says that it is only off. The log says "off" and "on again" |
+| Windows' displays change and it takes no more pictures for this one | Takes the display again, with all checks and in the same mode, up to 5 times. After 500 pictures the count starts again |
+| The display is unplugged | Looks for it for about a second, then gives up |
+| A picture isn't shown within a second | Waits for it up to 3 seconds in all, if Windows and the card report nothing wrong. Then gives up |
+| Another program has the display, or Windows uses it for the desktop | Gives up |
+| The graphics driver is reset | Gives up with the next picture, or after 10 pictures in a row that couldn't be made |
+
+Giving up means: the log says why, the display is given back, and the service keeps running without a picture. The picture only comes back after monado-service is started again. The service notices all of this only while it makes pictures, which it doesn't do without an app; at its end the display is given back in any case.
+
+If the log says "Compositor probably missed frame" again and again, the copies may make the pictures late. `U_PACING_COMP_MIN_TIME_MS` (3 without a setting) is the time in milliseconds that is kept free for making a picture, but never less than a fifth of the time between two pictures. A higher number starts each picture earlier, for a little more delay.
+
+Not used: Windows' own message that a display was lost (`DisplayManager.PathsFailedOrInvalidated`). The service sees it from the next picture instead.
+
+Known limit of the way through Vulkan (NVIDIA): the wait for the next free image has no time limit. If the driver never gives one and reports no error, the service hangs there and keeps the display until it is ended.
+
+**Why a copy:** Microsoft documents Windows' surfaces for Direct3D only, and Khronos doesn't list them among what Vulkan can take. Calculated, not measured: a picture has 4000 x 2040 x 4 bytes = 32.6 MB, read once and written once.
+
+| | 90 Hz | 120 Hz |
+|---|---|---|
+| Memory traffic | 5.9 GB/s | 7.8 GB/s |
+| RX 5500 XT (224 GB/s), 0.29 ms per copy at best | 2.6 % of the time per picture | 3.5 % |
+| RX 6500 XT (144 GB/s), 0.45 ms per copy at best | 4.1 % | 5.4 % |
+
+The real copy takes longer than that, because no card reaches its full memory speed. With `XRT_COMPOSITOR_LOG=debug` the card's own measurement is in the log, one line for 500 pictures.
+
+### Which way is used
+
+| Setting | Where the picture goes |
+|---|---|
+| none | The headset's display. Through Windows (this section) if Windows lists the headset and its card's Vulkan driver has no `VK_NV_acquire_winrt_display`; in all other cases through Vulkan, as before |
+| `XRT_COMPOSITOR_FORCE_MSWIN_DIRECT=true` | Only through Vulkan (NVIDIA) |
+| `XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE=true` | Only through Windows, on any card |
+| `XRT_COMPOSITOR_FORCE_MSWIN=true` | Only a window on the monitor. It wins over the two above |
+
+Each setting switches the other ways off. If the chosen way fails, the log says why, and no other is tried.
+
+### What is shown and what isn't
+
+- By tests, once they have been run: the choice of card, mode and format, the messages, the order of the calls, what happens when the display is off or lost, and that everything is given back. They use stand-ins for Windows and for the Vulkan driver (`monado/tests/tests_comp_window_direct_mswin_core.cpp`).
+- Only by a supported card with a PS VR2: that the driver shows the headset to Windows at all, that Windows gives the display, that its modes are offered, that the driver takes the shared textures and the shared fence, that a picture appears with the right colours, and that the timing is right. The tests can't show any of it. The same is true for taking the display again and for a reset of the driver: what Windows really reports then is only known from its documentation.
+
+### Check list for a PC with an RX 5500 XT or later, or an Intel card
+
+None of these steps has been run on such a PC. Windows 11, SteamVR closed, the headset on and plugged into that card.
+
+1. `headset-display.ps1 status`, once with the headset on and once with it off. The part for NVIDIA's driver says that this is for NVIDIA cards only, which is right here. What counts is "Windows' own list of displays": with the headset on there has to be one line more, ending in "(HeadMounted)" or "(SpecialPurpose)". No such line ends the test: please report the card and the driver version. "(Standard)" means that Windows takes it for a monitor, and monado-service won't use it.
+2. In PowerShell, in the folder with `monado-service.exe`: `$env:XRT_COMPOSITOR_LOG='debug'; $env:XRT_COMPOSITOR_PRINT_MODES='true'; .\monado-service.exe`
+3. In the log: "Took the PS VR2's display through Windows: 4000x2040@..." with the rate that the headset is set to. The listed modes should have both 90 and 120 Hz.
+4. No "can't share a Direct3D fence" in the log. With it, it still works, but slower.
+5. Start an OpenXR app for a minute. The picture should be in the headset, upright, with ordinary colours, without tearing or stutter. The monitors must stay as they were.
+6. The line "Copying to the PS VR2's display, on the graphics card": compare it with the table above.
+7. Take the headset off until its display turns off, then put it on again. The picture should come back. The log says either "display is off" and "on again", or "taking it again" and "Took the PS VR2's display again". A third outcome is possible: the headset leaves Windows' list for more than about a second, the log says that the display is gone, and the picture only comes back after monado-service is started again. Please note which of the three it was.
+8. End monado-service: "Gave the PS VR2's display back". Start it again, and the picture should come back.
+9. The same at the other refresh rate.
+10. Last, with an app running, pull the headset's cable: after about a second the log should say that the display is gone and "Gave the PS VR2's display back", and the service must not crash.
+
+Please report the whole log, the card, the driver version and the Windows version.

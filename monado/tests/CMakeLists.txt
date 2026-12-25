@@ -53,7 +53,7 @@ if(XRT_HAVE_WINRT
    AND XRT_HAVE_VULKAN
    AND XRT_MODULE_COMPOSITOR_MAIN
 	)
-	list(APPEND tests tests_comp_window_direct_mswin)
+	list(APPEND tests tests_comp_window_direct_mswin tests_comp_window_direct_mswin_core)
 endif()
 if(XRT_FEATURE_OPENXR)
 	list(APPEND tests tests_input_transform tests_binding_registry)
@@ -642,6 +642,18 @@ if(TARGET tests_comp_window_direct_mswin)
 		)
 endif()
 
+if(TARGET tests_comp_window_direct_mswin_core)
+	target_sources(
+		tests_comp_window_direct_mswin_core PRIVATE comp_window_direct_core_fake.c comp_window_direct_core_fake.h
+		)
+	target_include_directories(
+		tests_comp_window_direct_mswin_core PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor
+		)
+	target_link_libraries(
+		tests_comp_window_direct_mswin_core PRIVATE comp_main comp_util aux_vk aux_render xrt-interfaces
+		)
+endif()
+
 if(TARGET tests_comp_window_select)
 	target_include_directories(
 		tests_comp_window_select PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor ${PROJECT_SOURCE_DIR}/src/xrt/drivers
@@ -652,6 +664,17 @@ if(TARGET tests_comp_window_select)
 	set_tests_properties(
 		tests_comp_window_select_forced PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN=true"
 		)
+	if(XRT_HAVE_WINRT)
+		add_test(NAME tests_comp_window_select_direct COMMAND tests_comp_window_select --success)
+		set_tests_properties(
+			tests_comp_window_select_direct PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT=true"
+			)
+		add_test(NAME tests_comp_window_select_direct_core COMMAND tests_comp_window_select --success)
+		set_tests_properties(
+			tests_comp_window_select_direct_core
+			PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE=true"
+			)
+	endif()
 endif()
 
 if(XRT_FEATURE_OPENXR)
