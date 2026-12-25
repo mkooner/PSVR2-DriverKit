@@ -5,6 +5,10 @@ The app is `launcher-gui/`. On Linux nothing about it changes; everything here i
 
 Checked on 2026-12-24 on Windows 11 with Rust 1.99, without a headset: Monado's simulated one, and Khronos' hello_xr.
 
+Windows: only NVIDIA graphics cards are supported for now. The code for AMD and Intel is in, but has never run on such a card;
+testers are welcome. "Supported" is about SteamVR with our driver, which has shown a picture in the headset on an NVIDIA card;
+our own service (Start Monado OpenXR) hasn't shown one there yet on any card (section 5, J). What a tester can check: `README.md`.
+
 Status words: **works** (done, tested without a headset), **SteamVR** (done in the app; our SteamVR plugin
 runs on Windows, but this hasn't been tried from the app with the real SteamVR yet), **driver** (the app does its part, the
 driver's part is Linux only so far), **none** (nothing like it
@@ -12,7 +16,7 @@ on Windows; the user decides).
 
 ## 1. Interface: what the app expects from the scripts
 
-For the scripts' branch (`windows-port/app-scripts`). Started as
+The scripts themselves are described in `app-scripts.md`. The app starts them as
 `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <script> <arguments>`, without a window, stdin
 closed, stdout and stderr together in the log named here. A script that can't do its job says why in its last line
 starting with `ERROR` or `  [!!]` and exits with something other than 0.
@@ -161,18 +165,18 @@ On Linux they reach the driver as environment variables of what the app starts, 
 | Render size per eye | `XRT_COMPOSITOR_SCALE_PERCENTAGE` | `driver-settings.env` | same |
 | Async reprojection | `ASYNC` | script: `OVRN_ASYNC`, `enableLinuxVulkanAsync` | left out |
 | SteamVRLinuxFixes layer | `LINUX_FIXES` | script: `OVRN_LINUX_FIXES` | left out |
-| Default play area | `PLAY_AREA` | script: `OVRD_PLAY_AREA_SIZE` | same, needs `launch-steamvr.ps1` to pass it on |
+| Default play area | `PLAY_AREA` | script: `OVRD_PLAY_AREA_SIZE` | same |
 | Legacy games' controllers | `OVRN_LEGACY_CONTROLLER` | plugin; `LEGACY_CONTROLLER` in `settings.conf` | same |
 | Gamepad for flat games | `OVRN_THEATER_GAMEPAD` | plugin; `THEATER_GAMEPAD`; also `/dev/shm/psvr2-sense-gamepad` for the udev rule | shown as not available yet; decision C |
 | Lighter camera picture | `OVRN_CAMERA_HALF` | plugin; `CAMERA_HALF` | same |
 | Headset cameras in SteamVR | `OVRN_CAMERA_MODE` | plugin; `CAMERA` | same |
 | Start WayVR | `WAYVR` | script | left out |
 | Direct mode | `OVRN_DIRECT_MODE` | plugin; `DIRECT_MODE` | shown as not available yet; decision C |
-| Record controller dataset | `RECORD_DATASET` | script: recording variables, into `kit\logs` | same, needs the script |
-| Record headset SLAM | `RECORD_SLAM` | script: `PSVR2_RECORD_SLAM_RAW` | same, needs the script |
-| Record camera images | `RECORD_CAMERA` | script: `PSVR2_RECORD_CAMERA`, `PSVR2_RECORD_CAMERA_HZ` | same, needs the script |
+| Record controller dataset | `RECORD_DATASET` | script: recording variables, into `kit\logs` | same |
+| Record headset SLAM | `RECORD_SLAM` | script: `PSVR2_RECORD_SLAM_RAW` | same |
+| Record camera images | `RECORD_CAMERA` | script: `PSVR2_RECORD_CAMERA`, `PSVR2_RECORD_CAMERA_HZ` | same |
 | Hand tracking | `PSVR2_HAND_TRACKING` | plugin; `HAND_TRACKING` | same |
-| Hand tracking: rate, cameras (two dropdowns in its row) | `PSVR2_HAND_RATE`, `PSVR2_HAND_CAMERAS` | plugin (`apply_hand_modes`); the same names in `settings.conf` | same; `launch-steamvr.ps1` has to leave both out of `driver-settings.env`, as the `.sh` does |
+| Hand tracking: rate, cameras (two dropdowns in its row) | `PSVR2_HAND_RATE`, `PSVR2_HAND_CAMERAS` | plugin (`apply_hand_modes`); the same names in `settings.conf` | same; `launch-steamvr.ps1` leaves both out of `driver-settings.env`, as the `.sh` does |
 | Recolor camera | `RECOLOR_CAMERA` | plugin; `RECOLOR`; the `psvr2-recolor` program | shown as not available yet; decision C |
 | Recalibrate cameras | `T_CONSTELLATION_HEAD_CALIB_RECALIBRATE` | plugin; `CAMERA_RECALIBRATE` | same |
 
@@ -242,7 +246,7 @@ Leftovers of a crash (`*.part` downloads, `unpacked-*` folders) are deleted at t
 |---|---|---|
 | Headset driver | the driver Windows has on the seven interfaces we open is WinUSB; also with the headset unplugged | PlayStation VR2 App from Steam (2580190) |
 | Visual C++ libraries | beside the driver, else in Windows | Repair, or Microsoft's installer |
-| Graphics driver | Windows' own Vulkan loader lists a graphics card | new graphics driver |
+| Graphics driver | Windows' own Vulkan loader lists a graphics card | new graphics driver. If none of the listed cards is from NVIDIA, a note says that they aren't supported yet; it stops neither Install nor Start |
 | Controllers | Bluetooth is on, both are paired | Windows' Bluetooth settings |
 
 ### Against `build-driver.sh`
@@ -254,8 +258,8 @@ Leftovers of a crash (`*.part` downloads, `unpacked-*` folders) are deleted at t
 | kit, OpenVR tools (`vr*.cpp`) | `package.ps1`; `build-driver.ps1` builds the five tools the app and its scripts start |
 | a new DriverKit app, then asks to reload | in the package; the app asks to reload |
 | OpenXR layer (`tools/xr_layer`: passthrough for games on SteamVR, frame log) | missing. A layer is found through the registry (`HKCU` is enough) or `XR_API_LAYER_PATH` |
-| Sony's render models and icons from the PlayStation VR2 App | belongs to the SteamVR part |
-| loads the driver once as a test | missing |
+| Sony's render models and icons from the PlayStation VR2 App | `launch-steamvr.ps1` links them from an installed PlayStation VR2 App at each start (junctions) |
+| loads the driver once as a test | `launch-steamvr.ps1` does it before each start; if a library is missing or the driver's start-up fails, SteamVR isn't started |
 | menu entry | the Driver tab's install |
 
 `build-driver.ps1` writes none of `driver.env`, kit or app, always builds hand tracking, and never recolor. It stays for
@@ -326,12 +330,12 @@ Recommended: 1; not done yet.
 needs SteamVR, as on Linux; an app, SteamVR included, only comes in when it's launched on Monado's OpenXR. It isn't the "Direct
 mode" of the settings, which is the SteamVR plugin's and stays as it is.
 
-With a real PS VR2 monado-service gives up after a second for now: it only shows pictures on the headset's own display
-(`is_headset_display` in `comp_compositor.c`). The code for that on NVIDIA cards is in the driver
-(`comp_window_direct_mswin.c`), but NVIDIA's driver hides the headset's display from Windows, so there is still no picture;
-`headset-display.md` has a change that may help, not tried yet. The app says beside the button that there is no picture, and
-after the start the driver's reason (`no_picture` in `texts.rs`; a test compares it with the driver's words). `NO_PICTURE_YET`
-goes once there is a picture. Open:
+monado-service only shows pictures on the headset's own display, and hasn't shown one in a real PS VR2 yet. On NVIDIA cards
+(`comp_window_direct_mswin.c`) NVIDIA's driver hides that display from Windows, so the service gives up after a second;
+`headset-display.md` has a change that may help, not tried yet. The code for AMD and Intel (`comp_window_direct_mswin_core.c`) is
+compiled and its tests pass, but it has never run on such a card. If there is no picture, the app says so after the start, with
+the driver's reason (`no_picture` in `texts.rs`; a test feeds it every reason in the driver's source, with the lines that follow
+it there). It leaves out what is meant for a terminal. Before the start it claims nothing. Open:
 1. Leave it at that.
 2. Also a "Test without a picture" that starts the service with `XRT_COMPOSITOR_NULL=true`: tracking, controllers and the log
    work, the headset stays dark. For finding faults, not for playing.

@@ -19,6 +19,7 @@
 #    3. Configures the Monado fork (monado/): PSVR2, PSSENSE and hand tracking
 #       ON, SLAM OFF. The SteamVR plugin is OFF unless -SteamVRPlugin is given.
 #       With it come the OpenVR tools the app and its scripts start (tools\vr*.cpp).
+#       The builder's own folders are kept out of the programs.
 #    4. Builds. -RunTests also builds and runs the tests, -Install installs and
 #       puts ONNX Runtime next to monado-service.exe.
 #    5. Puts the hand tracking models into
