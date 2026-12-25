@@ -165,7 +165,7 @@ enum pssense_adaptive_trigger_mode
 	TRIGGER_FEEDBACK_MODE_LIMITED_FEEDBACK = 0x11,
 	TRIGGER_FEEDBACK_MODE_LIMITED_WEAPON = 0x12,
 
-	// official ones found through reverse engineering
+	// official ones
 	TRIGGER_FEEDBACK_MODE_FEEDBACK = 0x21,
 	TRIGGER_FEEDBACK_MODE_SLOPE_FEEDBACK = 0x22, // aka Bow
 	TRIGGER_FEEDBACK_MODE_WEAPON = 0x25,
