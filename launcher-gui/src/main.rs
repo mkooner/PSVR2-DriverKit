@@ -403,10 +403,7 @@ struct Config {
     #[serde(default)]
     compile_ref: String,
     /// Closing the window leaves DriverKit running (tray icon, or start it again to get the window back).
-    /// On Windows only for who asks for it: there closing the window ends the app. By another name, as every file saved
-    /// before has it on without anybody having chosen it.
-    #[cfg_attr(windows, serde(default, rename = "keep_running_without_window"))]
-    #[cfg_attr(unix, serde(default = "default_true"))]
+    #[serde(default = "default_true")]
     keep_running: bool,
     /// The user was told how to get the window back where there is no tray.
     #[serde(default)]
@@ -470,7 +467,7 @@ impl Default for Config {
             compile_hand_tracking: true,
             compile_recolor: false,
             compile_ref: String::new(),
-            keep_running: cfg!(unix),
+            keep_running: true,
             told_background: false,
             xrizer_path: String::new(),
             use_xrizer: false,
