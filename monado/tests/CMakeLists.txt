@@ -53,7 +53,7 @@ if(XRT_HAVE_WINRT
    AND XRT_HAVE_VULKAN
    AND XRT_MODULE_COMPOSITOR_MAIN
 	)
-	list(APPEND tests tests_comp_window_direct_mswin)
+	list(APPEND tests tests_comp_window_direct_mswin tests_comp_window_direct_mswin_core)
 endif()
 if(XRT_FEATURE_OPENXR)
 	list(APPEND tests tests_input_transform tests_binding_registry)
@@ -114,7 +114,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	list(APPEND tests tests_psvr2_slam_carry)
 	list(APPEND tests tests_psvr2_pose_filter)
 	if(WIN32)
-		list(APPEND tests tests_psvr2_head_at_windows)
+		list(APPEND tests tests_psvr2_head_at_windows tests_psvr2_tracking_source_windows)
 	endif()
 	list(APPEND tests tests_psvr2_start_watch)
 	list(APPEND tests tests_psvr2_camera_recorder)
@@ -306,6 +306,19 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	if(WIN32)
 		target_include_directories(tests_psvr2_head_at_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 		target_link_libraries(tests_psvr2_head_at_windows PRIVATE aux_math xrt-interfaces)
+		target_sources(
+			tests_psvr2_tracking_source_windows
+			PRIVATE psvr2_tracking_source_windows.c
+				${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_constellation_tracking.c
+			)
+		target_include_directories(
+			tests_psvr2_tracking_source_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2
+								    ${LIBUSB1_INCLUDE_DIRS}
+			)
+		target_link_libraries(
+			tests_psvr2_tracking_source_windows PRIVATE xrt-interfaces aux_tracking aux_math aux_util aux_os
+								    tracking-includes
+			)
 	endif()
 endif()
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
@@ -642,6 +655,18 @@ if(TARGET tests_comp_window_direct_mswin)
 		)
 endif()
 
+if(TARGET tests_comp_window_direct_mswin_core)
+	target_sources(
+		tests_comp_window_direct_mswin_core PRIVATE comp_window_direct_core_fake.c comp_window_direct_core_fake.h
+		)
+	target_include_directories(
+		tests_comp_window_direct_mswin_core PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor
+		)
+	target_link_libraries(
+		tests_comp_window_direct_mswin_core PRIVATE comp_main comp_util aux_vk aux_render xrt-interfaces
+		)
+endif()
+
 if(TARGET tests_comp_window_select)
 	target_include_directories(
 		tests_comp_window_select PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor ${PROJECT_SOURCE_DIR}/src/xrt/drivers
@@ -652,6 +677,17 @@ if(TARGET tests_comp_window_select)
 	set_tests_properties(
 		tests_comp_window_select_forced PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN=true"
 		)
+	if(XRT_HAVE_WINRT)
+		add_test(NAME tests_comp_window_select_direct COMMAND tests_comp_window_select --success)
+		set_tests_properties(
+			tests_comp_window_select_direct PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT=true"
+			)
+		add_test(NAME tests_comp_window_select_direct_core COMMAND tests_comp_window_select --success)
+		set_tests_properties(
+			tests_comp_window_select_direct_core
+			PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE=true"
+			)
+	endif()
 endif()
 
 if(XRT_FEATURE_OPENXR)

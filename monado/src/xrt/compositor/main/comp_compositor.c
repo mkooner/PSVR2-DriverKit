@@ -843,6 +843,8 @@ const struct comp_target_factory *ctfs[] = {
 #endif
 #ifdef XRT_HAVE_WINRT
     &comp_target_factory_direct_mswin,
+    // Comes before the one above only where its detect says that the one above has no chance.
+    &comp_target_factory_direct_mswin_core,
 #endif
 #ifdef XRT_OS_WINDOWS
     &comp_target_factory_mswin,
