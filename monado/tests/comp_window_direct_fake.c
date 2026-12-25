@@ -9,14 +9,22 @@
 
 #include "main/comp_window_direct.h"
 
+#include "os/os_time.h"
 #include "util/u_misc.h"
+#include "util/u_pacing.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FAKE_DISPLAY ((VkDisplayKHR)(uintptr_t)0x100)
 #define FAKE_SURFACE ((VkSurfaceKHR)(uintptr_t)0x300)
 #define FAKE_GPU(I) ((VkPhysicalDevice)(uintptr_t)(0x400 + (I)))
 #define FAKE_MODE(I) ((VkDisplayModeKHR)(uintptr_t)(0x200 + (I)))
+#define FAKE_SWAPCHAIN ((VkSwapchainKHR)(uintptr_t)0x500)
+#define FAKE_IMAGE(I) ((VkImage)(uintptr_t)(0x600 + (I)))
+#define FAKE_VIEW(I) ((VkImageView)(uintptr_t)(0x700 + (I)))
+#define FAKE_SEMAPHORE(I) ((VkSemaphore)(uintptr_t)(0x800 + (I)))
 
 //! The functions get no pointer of ours. One test at a time.
 static struct fake_driver *drv;
@@ -77,7 +85,8 @@ static VKAPI_ATTR VkResult VKAPI_CALL
 release_display(VkPhysicalDevice gpu, VkDisplayKHR display)
 {
 	drv->release_calls++;
-	drv->released_wrongly = drv->released_wrongly || display != FAKE_DISPLAY || drv->surfaces_alive != 0;
+	drv->released_wrongly = drv->released_wrongly || display != FAKE_DISPLAY || drv->surfaces_alive != 0 ||
+	                        drv->swapchains_alive != 0;
 	return VK_SUCCESS;
 }
 
@@ -150,6 +159,64 @@ destroy_surface(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCal
 	drv->surfaces_alive--;
 }
 
+//! One call for a picture, in which the graphics card can be lost.
+static VkResult
+picture_call(const char *name, enum fake_lost here)
+{
+	const size_t used = strlen(drv->events);
+	snprintf(drv->events + used, sizeof(drv->events) - used, "%s ", name);
+	drv->is_lost = drv->is_lost || (here != FAKE_LOST_NEVER && drv->lost_at == here);
+	return drv->is_lost ? VK_ERROR_DEVICE_LOST : VK_SUCCESS;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+acquire_image(VkDevice device,
+              VkSwapchainKHR swapchain,
+              uint64_t timeout,
+              VkSemaphore semaphore,
+              VkFence fence,
+              uint32_t *index)
+{
+	const VkResult ret = picture_call("acquire", FAKE_LOST_AT_ACQUIRE);
+	if (ret == VK_SUCCESS) {
+		*index = 1;
+	}
+	return ret;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+queue_submit(VkQueue queue, uint32_t count, const VkSubmitInfo *infos, VkFence fence)
+{
+	const VkResult ret = picture_call("submit", FAKE_LOST_AT_SUBMIT);
+	return ret == VK_SUCCESS && drv->submit_fails ? VK_ERROR_OUT_OF_DEVICE_MEMORY : ret;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+queue_present(VkQueue queue, const VkPresentInfoKHR *info)
+{
+	return picture_call("present", FAKE_LOST_AT_PRESENT);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL
+queue_wait_idle(VkQueue queue)
+{
+	return picture_call("idle", FAKE_LOST_NEVER);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+destroy_swapchain(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks *allocator)
+{
+	drv->swapchains_alive--;
+}
+
+static VKAPI_ATTR void VKAPI_CALL
+destroy_view(VkDevice device, VkImageView view, const VkAllocationCallbacks *allocator)
+{}
+
+static VKAPI_ATTR void VKAPI_CALL
+destroy_semaphore(VkDevice device, VkSemaphore semaphore, const VkAllocationCallbacks *allocator)
+{}
+
 //! A compositor with a target, with only what the two calls use.
 struct fake
 {
@@ -172,6 +239,10 @@ fake_begin(struct fake_driver *driver)
 	driver->surfaces_alive = 0;
 	driver->release_calls = 0;
 	driver->released_wrongly = false;
+	driver->events[0] = '\0';
+	driver->is_lost = false;
+	driver->swapchains_alive = 0;
+	driver->drew_into_nothing = false;
 
 	struct fake *f = U_TYPED_CALLOC(struct fake);
 	f->c = U_TYPED_CALLOC(struct comp_compositor);
@@ -240,4 +311,115 @@ fake_run_target(struct fake_driver *driver)
 	ct->destroy(ct);
 	fake_end(f);
 	return ok;
+}
+
+//! From fake_open_target to fake_close_target.
+static struct fake *opened;
+static struct comp_target *target;
+static int32_t acquired;
+
+bool
+fake_open_target(struct fake_driver *driver)
+{
+	opened = fake_begin(driver);
+	acquired = -1;
+
+	struct vk_bundle *vk = &opened->c->base.vk;
+	vk->main_queue = &vk->queues[0];
+	os_mutex_init(&vk->main_queue->mutex);
+	vk->vkAcquireNextImageKHR = acquire_image;
+	vk->vkQueueSubmit = queue_submit;
+	vk->vkQueuePresentKHR = queue_present;
+	vk->vkQueueWaitIdle = queue_wait_idle;
+	vk->vkDestroySwapchainKHR = destroy_swapchain;
+	vk->vkDestroyImageView = destroy_view;
+	vk->vkDestroySemaphore = destroy_semaphore;
+
+	target = comp_window_direct_mswin_create(opened->c);
+	if (!comp_target_init_post_vulkan(target, 4000, 2040)) {
+		return false;
+	}
+
+	// What comp_target_swapchain_create_images leaves, without its many questions about the surface.
+	struct comp_target_swapchain *cts = (struct comp_target_swapchain *)target;
+	cts->swapchain.handle = FAKE_SWAPCHAIN;
+	driver->swapchains_alive++;
+	target->image_count = 3;
+	target->images = U_TYPED_ARRAY_CALLOC(struct comp_target_image, target->image_count);
+	for (uint32_t i = 0; i < target->image_count; i++) {
+		target->images[i].handle = FAKE_IMAGE(i);
+		target->images[i].view = FAKE_VIEW(i);
+	}
+	target->semaphores.present_complete = FAKE_SEMAPHORE(0);
+	target->semaphores.render_complete = FAKE_SEMAPHORE(1);
+	return u_pc_fake_create(opened->c->frame_interval_ns, os_monotonic_get_ns(), &cts->upc) == XRT_SUCCESS;
+}
+
+static void
+acquire(void)
+{
+	// renderer_acquire_swapchain_image: without a ready target there is no image, after an error it goes on with one.
+	if (comp_target_check_ready(target)) {
+		uint32_t index = 0;
+		(void)comp_target_acquire(target, &index);
+		acquired = (int32_t)index;
+	}
+}
+
+bool
+fake_draw(void)
+{
+	struct vk_bundle *vk = &opened->c->base.vk;
+
+	int64_t frame_id = 0, wake_up_ns = 0, present_ns = 0, slop_ns = 0, display_ns = 0;
+	comp_target_update_timings(target);
+	comp_target_calc_frame_pacing(target, &frame_id, &wake_up_ns, &present_ns, &slop_ns, &display_ns);
+	comp_target_mark_wake_up(target, frame_id, os_monotonic_get_ns());
+
+	comp_target_mark_begin(target, frame_id, os_monotonic_get_ns());
+	if (!comp_target_check_ready(target)) {
+		comp_target_mark_submit_begin(target, frame_id, os_monotonic_get_ns());
+		comp_target_mark_submit_end(target, frame_id, os_monotonic_get_ns());
+		return false;
+	}
+
+	comp_target_flush(target);
+	comp_target_update_timings(target);
+	if (acquired < 0) {
+		acquire();
+	}
+	comp_target_update_timings(target);
+
+	if (acquired < 0 || target->images == NULL || target->images[acquired].view == VK_NULL_HANDLE) {
+		drv->drew_into_nothing = true;
+		return true;
+	}
+	comp_target_mark_submit_begin(target, frame_id, os_monotonic_get_ns());
+	const VkSubmitInfo info = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO};
+	const VkResult submitted = vk->vkQueueSubmit(vk->main_queue->queue, 1, &info, VK_NULL_HANDLE);
+	comp_target_mark_submit_end(target, frame_id, os_monotonic_get_ns());
+	if (submitted != VK_SUCCESS) {
+		// Keeps its image and tries again with the next picture.
+		return true;
+	}
+
+	const VkResult presented = comp_target_present(target, vk->main_queue, (uint32_t)acquired, (uint64_t)frame_id,
+	                                               present_ns, slop_ns);
+	acquired = -1;
+	(void)vk->vkQueueWaitIdle(vk->main_queue->queue);
+	if (presented == VK_SUCCESS) {
+		acquire();
+	}
+	comp_target_update_timings(target);
+	return true;
+}
+
+void
+fake_close_target(void)
+{
+	target->destroy(target);
+	target = NULL;
+	os_mutex_destroy(&opened->c->base.vk.main_queue->mutex);
+	fake_end(opened);
+	opened = NULL;
 }

@@ -29,6 +29,8 @@ DEBUG_GET_ONCE_BOOL_OPTION(force_xcb, "XRT_COMPOSITOR_FORCE_XCB", false)
 DEBUG_GET_ONCE_BOOL_OPTION(force_wayland, "XRT_COMPOSITOR_FORCE_WAYLAND", false)
 #ifdef XRT_OS_WINDOWS
 DEBUG_GET_ONCE_BOOL_OPTION(force_mswin, "XRT_COMPOSITOR_FORCE_MSWIN", false)
+DEBUG_GET_ONCE_BOOL_OPTION(force_mswin_direct, "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT", false)
+DEBUG_GET_ONCE_BOOL_OPTION(force_mswin_direct_core, "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE", false)
 #endif
 DEBUG_GET_ONCE_BOOL_OPTION(force_debug_image, "XRT_COMPOSITOR_FORCE_DEBUG_IMAGE", false)
 DEBUG_GET_ONCE_NUM_OPTION(force_gpu_index, "XRT_COMPOSITOR_FORCE_GPU_INDEX", -1)
@@ -213,6 +215,13 @@ comp_settings_init(struct comp_settings *s, struct xrt_device *xdev)
 	}
 
 #ifdef XRT_OS_WINDOWS
+	// The headset's own display, so its full size.
+	if (debug_get_bool_option_force_mswin_direct()) {
+		s->target_identifier = "direct_mswin";
+	}
+	if (debug_get_bool_option_force_mswin_direct_core()) {
+		s->target_identifier = "direct_mswin_core";
+	}
 	if (debug_get_bool_option_force_mswin()) {
 		s->target_identifier = "mswin";
 

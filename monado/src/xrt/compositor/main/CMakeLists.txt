@@ -103,10 +103,30 @@ endif()
 if(WIN32)
 	target_sources(comp_main PRIVATE comp_window_mswin.c)
 	if(XRT_HAVE_WINRT)
+		# comp_mswin_scanout.cpp is written against Windows 11's functions, and asks for them when it runs.
+		include(CheckCXXSymbolExists)
+		check_cxx_symbol_exists(NTDDI_WIN10_CO "sdkddkver.h" XRT_WINDOWS_SDK_HAS_22000)
+		if(NOT XRT_WINDOWS_SDK_HAS_22000)
+			# So that the next run looks again, with a newer SDK.
+			unset(XRT_WINDOWS_SDK_HAS_22000 CACHE)
+			message(
+				FATAL_ERROR
+					"XRT_HAVE_WINRT needs the Windows SDK 10.0.22000 or newer: older ones don't have the functions for "
+					"the PS VR2's display on AMD and Intel cards. Install a newer one with the Visual Studio Installer, "
+					"or turn XRT_HAVE_WINRT off: then there is no direct mode on Windows."
+				)
+		endif()
 		target_sources(
-			comp_main PRIVATE comp_window_direct_mswin.c comp_mswin_headset.cpp comp_mswin_headset.h
+			comp_main
+			PRIVATE
+				comp_window_direct_mswin.c
+				comp_window_direct_mswin_core.c
+				comp_mswin_headset.cpp
+				comp_mswin_headset.h
+				comp_mswin_scanout.cpp
+				comp_mswin_scanout.h
 			)
-		target_link_libraries(comp_main PRIVATE runtimeobject)
+		target_link_libraries(comp_main PRIVATE runtimeobject d3d11 dxgi)
 	endif()
 endif()
 if(VK_USE_PLATFORM_DISPLAY_KHR)
