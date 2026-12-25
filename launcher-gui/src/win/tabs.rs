@@ -148,9 +148,6 @@ impl Launcher {
         theme::section(ui, "OpenXR with Monado", |ui| {
             theme::note(ui, "Runs Monado's own OpenXR service instead of SteamVR, for OpenXR apps.");
             let trouble = self.no_picture();
-            if trouble.is_none() {
-                why_not(ui, Some(texts::NO_PICTURE_YET));
-            }
             ui.horizontal(|ui| {
                 if ui.add_enabled(!service, theme::primary("Start Monado OpenXR")).clicked() {
                     self.start_service();

@@ -16,21 +16,23 @@ pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that run
 /// On Undo of the PS VR2 features: undo_psvr2_settings puts the whole file back.
 pub const UNDO: &str = "Puts SteamVR's whole settings file back as it was before the features were turned on here. Whatever changed in SteamVR's settings since then is lost.";
 
-/// Beside Start Monado OpenXR, before anybody presses it.
-pub const NO_PICTURE_YET: &str = "On Windows it can't show a picture in the PS VR2 yet: the headset stays dark.";
-
 /// The driver's words for a display that NVIDIA's driver hides (comp_window_direct_mswin.c).
 const HIDDEN: &str = "NVIDIA's driver keeps its display from Windows";
 
 /// monado-service can't use the headset's display, and said @p why (nothing: it didn't). A test compares this with the driver.
+/// Its variables for a terminal (XRT_...) and pages that aren't in the package are left out.
 pub fn no_picture(why: &str) -> String {
-    let why = if why.contains(HIDDEN) {
-        "NVIDIA's driver keeps the headset's display from Windows. Nothing is wrong with your headset or its cable."
-    } else if why.is_empty() {
-        "it can't use the headset's display."
+    let mut why: String = if why.contains(HIDDEN) {
+        "NVIDIA's driver keeps the headset's display from Windows. Nothing is wrong with your headset or its cable.".into()
     } else {
-        why
+        why.split_inclusive(". ").filter(|s| !s.contains("XRT_") && !s.contains("windows/")).collect::<String>().trim().to_string()
     };
+    if why.is_empty() {
+        why = "it can't use the headset's display".into();
+    }
+    if !why.ends_with(['.', '!', '?']) {
+        why.push('.');
+    }
     format!("Monado OpenXR can't show a picture in the PS VR2: {why} OpenXR apps won't start with it; press Stop Monado OpenXR.")
 }
 
