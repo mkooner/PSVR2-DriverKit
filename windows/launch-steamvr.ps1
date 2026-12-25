@@ -179,6 +179,12 @@ if (Test-On 'RECORD_RELOC') {
     $env:PSVR2_RECORD_RELOC = "$DkLogs\reloc-$stamp.pv2c"; $env:OVRN_PLAYSPACE_TRACE = '1'
     Say "  RECORD_RELOC=1: RelocPre transfers to $env:PSVR2_RECORD_RELOC, head poses in the driver's log"
 }
+# Also with a file named record-room in the logs: an ordinary start from the app then records it.
+if (Test-Path -LiteralPath "$DkLogs\record-room") { $env:RECORD_ROOM = '1' }
+if (Test-On 'RECORD_ROOM') {
+    $env:PSVR2_RECORD_ROOM = "$DkLogs\room-$stamp.pv2r"
+    Say "  RECORD_ROOM=1: one minute of the room pictures, tracking state and motion sensors to $env:PSVR2_RECORD_ROOM (about 130 MB)"
+}
 if (Test-On 'HAND_TRACKING') { $env:PSVR2_HAND_TRACKING = '1'; Say '  HAND_TRACKING=1: bottom camera hand tracking on (Sense controllers off to use hands)' }
 if ((Get-Var 'MEDIAPIPE_HANDS' '1') -eq '0') { $env:MERCURY_MEDIAPIPE = '0'; $env:MERCURY_MEDIAPIPE_GESTURES = '0'; Say '  MEDIAPIPE_HANDS=0: Mercury''s own finger model and joint gestures' }
 if (Test-On 'GESTURE_DEBUG') { $env:OVRN_GESTURE_DEBUG = '1' }
@@ -242,7 +248,7 @@ try {
 
 # Recordings and debug logs are for this session only: with any of them SteamVR is started directly, with this
 # environment. Otherwise through Steam, where the driver finds its settings in driver-settings.env.
-$direct = @(foreach ($v in 'RECORD_SLAM', 'RECORD_RELOC', 'RECORD_CAMERA', 'RECORD_HANDS', 'RECORD_IMAGES', 'RECORD_DATASET', 'TRACKING', 'POSELOG', 'JITTER_CHECK', 'GESTURE_DEBUG', 'ROOM_SETUP', 'STEAMVR_DIRECT') { if (Test-On $v) { "$v=1" } })
+$direct = @(foreach ($v in 'RECORD_SLAM', 'RECORD_RELOC', 'RECORD_ROOM', 'RECORD_CAMERA', 'RECORD_HANDS', 'RECORD_IMAGES', 'RECORD_DATASET', 'TRACKING', 'POSELOG', 'JITTER_CHECK', 'GESTURE_DEBUG', 'ROOM_SETUP', 'STEAMVR_DIRECT') { if (Test-On $v) { "$v=1" } })
 if ($level -ne 'info') { $direct += "LOG_LEVEL=$level" }
 if ($env:FUSION_LOG) { $direct += "FUSION_LOG=$env:FUSION_LOG" }
 # The driver writes its log into this folder itself, however SteamVR is started: Windows gives us none of its output.

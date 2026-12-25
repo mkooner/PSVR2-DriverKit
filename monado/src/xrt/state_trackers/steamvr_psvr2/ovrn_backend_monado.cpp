@@ -1617,6 +1617,15 @@ public:
 #ifdef OVRN_HAVE_ROOM_RECOGNITION
 		ovrd_room_transform rfs;
 		if (m_room.take_map_save(&rfs)) {
+#ifdef XRT_BUILD_DRIVER_PSVR2
+			if (m_head != NULL && m_head->name == XRT_DEVICE_PSVR2) {
+				// The map is in the headset's own position, with its slide (startRoomRecognition).
+				const struct xrt_vec3 added = psvr2_get_room_correction(m_head);
+				rfs.translation.x -= added.x;
+				rfs.translation.y -= added.y;
+				rfs.translation.z -= added.z;
+			}
+#endif
 			std::lock_guard<std::mutex> lock(m_recogMutex);
 			if (m_recog) {
 				m_recog->save(rfs);
@@ -1655,10 +1664,21 @@ public:
 			m_relation_chain_push_pose_if_not_identity(&chain, &d->tracking_origin->initial_offset);
 			m_relation_chain_resolve(&chain, &r);
 			*out = r.pose;
+			// The packets' pose is the headset's own, with its slide: compared with the head pose as it was with it.
+			const struct xrt_vec3 added = psvr2_get_room_correction(d);
+			out->position.x -= added.x;
+			out->position.y -= added.y;
+			out->position.z -= added.z;
 			return true;
 		};
 		auto done = [this](const ovrd_room_transform &T, const std::string &summary) {
-			m_room.playspace_recognised(T, summary);
+			// And the room goes to the head pose as everything else has it, without the slide.
+			ovrd_room_transform placed = T;
+			const struct xrt_vec3 added = psvr2_get_room_correction(m_head);
+			placed.translation.x += added.x;
+			placed.translation.y += added.y;
+			placed.translation.z += added.z;
+			m_room.playspace_recognised(placed, summary);
 		};
 		{
 			std::lock_guard<std::mutex> lock(m_recogMutex);

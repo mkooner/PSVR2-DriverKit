@@ -59,6 +59,7 @@ extern "C" {
 #include "psvr2_camera_users.h"
 #include "psvr2_blobwatch.h"
 #include "psvr2_pose_filter.h"
+#include "psvr2_room_hold.h"
 
 #include <tracking/t_tracking.h>
 
@@ -319,6 +320,23 @@ struct psvr2_hmd
 	struct psvr2_camera_recorder *slam_recorder;
 	//! PSVR2_RECORD_RELOC: every RelocPre (interface 9) transfer, or NULL.
 	struct psvr2_camera_recorder *reloc_recorder;
+	/*
+	 * The slide of the headset's own tracking, taken out from its room pictures (psvr2_room_hold.h). The USB thread leaves
+	 * the newest picture, the thread compares it; NULL room_hold: off.
+	 */
+	struct psvr2_room_hold *room_hold;
+	struct os_thread_helper room_hold_thread;
+	struct room_hold_picture *room_hold_new, *room_hold_work; //!< swapped under the thread's lock
+	bool room_hold_have;
+	struct psvr2_room_correction room_correction; //!< under data_lock, as the next three
+	bool room_hold_reset_due;                     //!< the head position is a new one
+	timepoint_ns room_hold_since, room_hold_last; //!< headset clock: positions without a gap since, the latest
+	bool room_hold_said;                          //!< these only on its thread, for the log
+	int64_t room_hold_report_ns;
+	uint32_t room_hold_looks, room_hold_measured, room_hold_agree;
+	//! PSVR2_RECORD_ROOM, or NULL.
+	struct psvr2_room_record *room_record;
+
 	//! RelocPre transfers received this session (USB thread), for the log.
 	uint64_t reloc_count;
 	/*!
