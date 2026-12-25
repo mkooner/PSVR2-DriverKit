@@ -11,6 +11,7 @@ install on 2026-12-24, and `monado-service.exe` runs from it.
 ├── openxr_monado.json          the runtime manifest (registry/env points HERE)
 ├── bin\
 │   ├── monado-service.exe      the runtime service (out-of-process; winbuild.html)
+│   ├── headset-visibility.exe  shows the headset's display to Windows on NVIDIA cards (the app starts it)
 │   ├── openxr_monado.dll       the OpenXR runtime library (what apps load)
 │   ├── onnxruntime.dll         ONNX Runtime 1.32.0 (hand tracking; loaded at runtime)
 │   ├── onnxruntime_providers_shared.dll   (comes with it)

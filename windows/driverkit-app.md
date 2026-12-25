@@ -24,7 +24,7 @@ starting with `ERROR` or `  [!!]` and exits with something other than 0.
 ### Where
 
 **The app uses the driver in the folder it is in itself**, and no other (the user's decision, 2026-12-24): there have to be
-`bin\monado-service.exe`, `openxr_monado.json`, `steamvr-monado-psvr2\` (with `driver.vrdrivermanifest` and
+`bin\monado-service.exe`, `bin\headset-visibility.exe`, `openxr_monado.json`, `steamvr-monado-psvr2\` (with `driver.vrdrivermanifest` and
 `bin\win64\driver_monado_psvr2.dll`) and `kit\`, as `package.ps1` lays them out. So an unpacked zip works without installing,
 and an installed copy uses its own files. What `driver.env` or older settings name doesn't count for it, and it doesn't look in a
 build's folders. If something isn't there, it says which file, and that the whole package has to be unpacked together. A
@@ -126,6 +126,7 @@ script must not hand the file to something that reads backslashes as escapes.
 | Settings, their folder | `~/.config/PSVR2-DriverKit` | `%LOCALAPPDATA%\PSVR2-DriverKit` | works |
 | Start, stop monado-service | process, `SIGINT`; ends with DriverKit when its stdin closes | the same way: its stdin is closed, also by Windows when DriverKit crashes, and at log-off. A service from before 2026-12-25 gets a key press | works with the simulated headset |
 | monado-service that can't use the headset | in its log | in its log; the app also says it. Launch app waits for the service's first try, and doesn't start the app if that failed; pressed again it does, as only an app makes the service try again. The warning goes once a try worked. Both are read from the log's INFO lines: with `XRT_LOG` set quieter than `info`, every Launch app waits its full 20 s for nothing (a try that failed is still noticed), and the warning stays | **with a real PS VR2 that is always so on Windows now: decision J** |
+| The headset's display on an NVIDIA card | nothing to do | `bin\headset-visibility.exe` shows it to Windows before monado-service starts, and hides it again when that has ended, also after a crash of any of them (`headset.rs`, `headset_visibility.c`). Its log is `headset-<time>.log` beside the service's. It calls functions NVIDIA doesn't publish: **not for publishing until the licence questions are settled** | works with stand-ins for the driver and the service; never run on a real one yet |
 | Launch, stop an OpenXR app | `XR_RUNTIME_JSON`, `SIGTERM` | the same variable; its window is closed, or Ctrl+Break if it has none | works |
 | An app's arguments | split as a shell does | handed over as typed | works |
 | Monado as the active OpenXR runtime while it runs | `~/.config/openxr/1/active_runtime.json` | for all users, in the registry, administrators only: shown, not changed | decision A |
