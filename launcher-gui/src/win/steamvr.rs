@@ -186,11 +186,16 @@ pub fn turn(steamvr_runs: &dyn Fn() -> bool) -> Option<Turn> {
 pub const NOT_NOW: &str = "SteamVR's setup is being put back, try again in a moment.";
 const RUNS: &str = "Nothing was changed: SteamVR runs now. Close it, then try again.";
 
+/// Why [`turn`] gave none.
+fn not_now(steamvr_runs: &dyn Fn() -> bool) -> &'static str {
+    if steamvr_runs() { RUNS } else { NOT_NOW }
+}
+
 /// What @p f, which changes SteamVR's files, has to say; it's done in the app's turn, or not at all now.
 pub fn in_turn(steamvr_runs: &dyn Fn() -> bool, f: impl FnOnce() -> String) -> String {
     match turn(steamvr_runs) {
         Some(_turn) => f(),
-        None => NOT_NOW.into(),
+        None => not_now(steamvr_runs).into(),
     }
 }
 
@@ -324,7 +329,7 @@ pub enum Registered {
 /// user has seen and said yes to.
 pub fn register(plugin: &Path, shown: &[String], steamvr_runs: &dyn Fn() -> bool) -> Registered {
     let Some(_turn) = turn(steamvr_runs) else {
-        return Registered::No(if steamvr_runs() { RUNS } else { NOT_NOW }.into());
+        return Registered::No(not_now(steamvr_runs).into());
     };
     if let Err(e) = container_problems(plugin) {
         return Registered::No(format!("Not registered: {e}."));
@@ -357,6 +362,33 @@ pub fn register(plugin: &Path, shown: &[String], steamvr_runs: &dyn Fn() -> bool
         said += &format!(" {problem}");
     }
     Registered::Done(said, off)
+}
+
+/*
+ * Unregister.
+ */
+
+/// Takes our driver off SteamVR's list, in the app's turn: every copy of it, however the list spells it. What it has to say.
+pub fn unregister() -> String {
+    take_off(&write_external_drivers)
+}
+
+fn take_off(write: &dyn Fn(serde_json::Value, &[String]) -> Result<(), String>) -> String {
+    let done = || -> Result<String, String> {
+        let (v, list) = external_drivers()?;
+        let (ours, others): (Vec<String>, Vec<String>) = list.into_iter().partition(|p| is_a_copy_of_ours(p));
+        if ours.is_empty() {
+            return Ok("Nothing was changed: our driver isn't on SteamVR's list.".into());
+        }
+        write(v, &others)?;
+        // Read again: what counts is what SteamVR finds there.
+        let still: Vec<String> = external_drivers()?.1.into_iter().filter(|p| is_a_copy_of_ours(p)).collect();
+        if !still.is_empty() {
+            return Err(format!("our driver is still on SteamVR's list: {}. Another program may have written the list just now. Close SteamVR, then press Unregister again", still.join(", ")));
+        }
+        Ok("Our driver unregistered from SteamVR (the other drivers on the list are left as they are).".into())
+    };
+    done().unwrap_or_else(|e| format!("Couldn't unregister: {e}."))
 }
 
 /// As Enter-Lock in driverkit-common.ps1: the file is there, and nobody else's, as long as it's open.
@@ -519,6 +551,44 @@ pub mod tests {
         assert_eq!(list, [other, ours.as_str()]);
         assert_eq!(v["log"][0], "kept");
         assert_eq!(fs::read_to_string(Path::new(&sony).join("driver.dll")).unwrap(), "theirs");
+    }
+
+    /// However the list spells ours; and it isn't said to be done when it isn't.
+    #[test]
+    fn unregister_however_its_spelled() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("unregister");
+        let by_name = h.1.join("my copy");
+        fs::create_dir_all(&by_name).unwrap();
+        fs::write(by_name.join("driver.vrdrivermanifest"), r#"{"name": "monado_psvr2"}"#).unwrap();
+        let by_name = by_name.display().to_string();
+        let (sony, other) = (r"D:\Steam\steamapps\common\PlayStation VR2 App\SteamVR_Plug-In", r"C:\steamvr-monado-psvr2\other");
+        for ours in [r"C:\dk\steamvr-monado-psvr2", r"C:\dk\steamvr-monado-psvr2\", r"c:\DK\SteamVR-Monado-PSVR2", "C:/dk/steamvr-monado-psvr2/", by_name.as_str()] {
+            listed(&[sony, ours, other]);
+            let said = unregister();
+            assert_eq!(external_drivers().unwrap().1, [sony, other], "{ours}");
+            assert!(said.starts_with("Our driver unregistered"), "{said}");
+            listed(&[sony, ours]);
+            let said = take_off(&|_, _| Ok(()));
+            assert!(said.contains("still on SteamVR's list") && said.contains(ours) && !said.contains(sony), "{said}");
+        }
+        listed(&[sony, other]);
+        assert!(unregister().contains("isn't on SteamVR's list"));
+        assert_eq!(external_drivers().unwrap().1, [sony, other]);
+    }
+
+    /// Whoever wants to change SteamVR's files is told what to wait for: SteamVR, or the putting back.
+    #[test]
+    fn it_says_why_not_now() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = Home::new("why not");
+        listed(&[]);
+        let says = |runs: bool| in_turn(&|| runs, || "done".into());
+        assert_eq!((says(false).as_str(), says(true).as_str()), ("done", RUNS));
+        let record = leave_a_record();
+        assert_eq!((says(false).as_str(), says(true).as_str()), (NOT_NOW, RUNS));
+        fs::remove_file(record).unwrap();
+        assert_eq!(says(false), "done");
     }
 
     pub fn pretend(a: &AtStart, busy: bool) {

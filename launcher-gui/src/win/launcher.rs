@@ -76,6 +76,8 @@ struct Watch {
     at: u64,
     /// The last error that says something.
     error: String,
+    /// In this try it gave up the headset's display: the error before that is the reason, and stays it.
+    dark: bool,
     /// Why nothing can be shown, after the last try.
     trouble: Option<String>,
     /// A try got nearly to its end, then.
@@ -90,6 +92,12 @@ struct Watch {
 /// The line that says so (ipc_server_process.c), and those around it that only repeat that something failed.
 const NO_SYSTEM: &str = "xrt_instance_create_system failed";
 const NO_REASON: [&str; 2] = ["Failed to init compositor", "ipc_server_init_system_if_available_locked failed"];
+/// What the driver says after the reason why it can't use the headset's display (comp_compositor.c): advice for a terminal, or
+/// only that it failed.
+fn gave_up(said: &str) -> bool {
+    let one_was_asked_for = said.starts_with("Failed to init ") && said.trim_end().ends_with(" backend!");
+    said.contains("No picture in the PS VR2 itself") || said.contains("Window init_swapchain failed!") || one_was_asked_for
+}
 /// One of the last lines of every try that works (comp_vulkan.c), with or without a display; it has none that says "done".
 /// What still fails after it does so at once.
 const NEARLY: &str = "] Supported formats:";
@@ -99,7 +107,7 @@ const CONNECTED: &str = "[client_connected] ";
 
 impl Watch {
     fn new(log: &Path) -> Watch {
-        Watch { log: log.into(), at: 0, error: String::new(), trouble: None, nearly: None, works: false, told: false, looked: Instant::now() }
+        Watch { log: log.into(), at: 0, error: String::new(), dark: false, trouble: None, nearly: None, works: false, told: false, looked: Instant::now() }
     }
 
     fn look(&mut self) {
@@ -123,13 +131,16 @@ impl Watch {
                 self.nearly = Some(Instant::now());
             } else if line.contains(CONNECTED) {
                 self.error.clear();
+                self.dark = false;
             }
             let Some((_, said)) = line.split_once("ERROR [").and_then(|(_, l)| l.split_once("] ")) else { continue };
             if said.contains(NO_SYSTEM) {
                 let why = if self.error.is_empty() { said } else { &self.error };
-                self.trouble = Some(texts::no_picture(why));
+                self.trouble = Some(if self.dark { texts::no_picture(&self.error) } else { texts::no_headset(why) });
                 self.nearly = None;
-            } else if !NO_REASON.iter().any(|n| said.contains(n)) {
+            } else if gave_up(said) {
+                self.dark = true;
+            } else if !self.dark && !NO_REASON.iter().any(|n| said.contains(n)) {
                 self.error = said.trim().into();
             }
         }
@@ -671,11 +682,11 @@ pub fn powershell(script: &Path) -> Command {
     cmd
 }
 
-/// As on Linux (main.rs), but the driver for Windows has no monado-ctl yet.
+/// As on Linux (main.rs).
 pub fn send_render_scale(ctl: &Path, percent: u32, tries: u32) -> Result<(), String> {
     let restart = "Restart Monado to use the new render size";
     if !ctl.exists() {
-        return Err(format!("{restart}: on Windows it can't be changed yet while Monado runs."));
+        return Err(format!("{restart}: {}, which tells a running Monado, isn't there. Unpack the whole package together.", ctl.display()));
     }
     for n in 1..=tries {
         let out = quiet(Command::new(ctl).args(["--render-scale", &percent.to_string()])).stdin(Stdio::null()).output().map_err(|e| format!("{restart} ({e})."))?;
@@ -785,10 +796,11 @@ pub fn after_the_other(args: &[String]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::win::{
         package::tests::Home,
+        process_ids,
         tests::{LISTENS, PROFILE},
     };
 
@@ -812,8 +824,133 @@ mod tests {
         assert_eq!(fs::read_to_string(&got).unwrap().trim(), "--render-scale 70");
         assert_eq!(send_render_scale(&ctl("refused", "exit 1"), 70, 3).unwrap_err(), "Restart Monado to use the new render size.");
         assert!(send_render_scale(&ctl("never", "exit 255"), 70, 2).is_err());
-        assert!(send_render_scale(&dir.join("monado-ctl.exe"), 70, 20).unwrap_err().contains("on Windows it can't be changed yet"));
+        assert!(send_render_scale(&dir.join("monado-ctl.exe"), 70, 20).unwrap_err().contains("Unpack the whole package together"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What the app and its scripts start from kit\tools (build-driver.ps1 builds them from tools\*.cpp).
+    pub const OPENVR_TOOLS: [&str; 5] = ["vrlaunch", "vrframetiming", "vrposelog", "vrposeprobe", "vrhandlog"];
+
+    /// Each of them, from an install folder or a package (DRIVERKIT_TEST_BUILD): without SteamVR it says so and ends, and never
+    /// starts it. With DRIVERKIT_TEST_STEAMVR (SteamVR's folder) also with SteamVR there but not running.
+    #[test]
+    #[ignore = "needs a compiled driver"]
+    fn the_openvr_tools_without_steamvr() {
+        let tools = Path::new(&std::env::var("DRIVERKIT_TEST_BUILD").unwrap()).join(r"kit\tools");
+        let steamvr_programs = || ["vrserver", "vrmonitor", "vrstartup"].map(process_ids).concat();
+        let d = folder("openvr tools é");
+        let start = |tool: &str, args: &[&str], registry: Option<&Path>| {
+            let mut cmd = Command::new(tools.join(tool).with_extension("exe"));
+            cmd.args(args).current_dir(&d).env("LOCALAPPDATA", d.join("local"));
+            for v in ["STEAMVR_DIR", "VR_PATHREG_OVERRIDE", "VR_OVERRIDE"] {
+                cmd.env_remove(v);
+            }
+            if let Some(f) = registry {
+                cmd.env("VR_PATHREG_OVERRIDE", f);
+            }
+            quiet(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap_or_else(|e| panic!("{tool}: {e}"))
+        };
+        let end = |tool: &str, c: Child| {
+            let o = c.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&o.stderr).to_string();
+            println!("{tool}: {:?}, {}", o.status.code(), said.trim());
+            assert_eq!(o.status.code(), Some(1), "{tool}: {said}");
+            said
+        };
+        let args = |tool: &str| if tool == "vrlaunch" { vec!["openvr.tool.steamvr_room_setup"] } else { vec!["1", "out.csv"] };
+        for t in OPENVR_TOOLS {
+            // (vrlaunch goes on without: it has an app of its own to open.)
+            assert!(t == "vrlaunch" || end(t, start(t, &[], None)).contains("usage: "), "{t}");
+            assert!(end(t, start(t, &args(t), None)).contains("is SteamVR installed?"), "{t}");
+        }
+        if let Ok(steamvr) = std::env::var("DRIVERKIT_TEST_STEAMVR") {
+            // With one running they'd connect to it: that is someone's session.
+            assert!(steamvr_programs().is_empty(), "SteamVR runs: not now");
+            let registry = d.join("openvrpaths.vrpath");
+            let list = serde_json::json!({"version": 1, "runtime": [steamvr], "config": [d.join("config")], "log": [d.join("logs")], "external_drivers": []});
+            fs::write(&registry, list.to_string()).unwrap();
+            // Side by side: two of them wait a minute for it.
+            let all = OPENVR_TOOLS.map(|t| (t, start(t, &args(t), Some(registry.as_path()))));
+            for (t, c) in all {
+                let said = end(t, c);
+                assert!(said.contains("SteamVR isn't running or refused") || said.contains("VR_Init failed: "), "{t}: {said}");
+            }
+            assert!(steamvr_programs().is_empty(), "they started SteamVR");
+        } else {
+            println!("NOT RUN: with SteamVR installed but not running. For that set DRIVERKIT_TEST_STEAMVR to SteamVR's folder.");
+        }
+        assert!(!d.join("out.csv").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// monado-ctl of a real driver (DRIVERKIT_TEST_BUILD): a new render size for a running monado-service, as the app sends it, and
+    /// its other options. As a_real_service_and_app.
+    #[test]
+    #[ignore = "needs a compiled driver"]
+    fn a_real_service_takes_a_render_size() {
+        let build = std::env::var("DRIVERKIT_TEST_BUILD").unwrap();
+        simulated();
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = Home::new("render size");
+        assert!(!service_listens(), "someone's service runs");
+        let d = folder("render size");
+        let ctl = Path::new(&build).join(r"bin\monado-ctl.exe");
+        // Its exit code, and all it says.
+        let run = |args: &[&str]| {
+            let o = quiet(Command::new(&ctl).args(args)).stdin(Stdio::null()).output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            println!("{args:?}: {:?}\n{said}", o.status.code());
+            (o.status.code(), said)
+        };
+        // No service: not reached, which the app tries again after, and none is started by it.
+        assert_eq!(run(&["--render-scale", "70"]).0, Some(-1));
+        assert!(send_render_scale(&ctl, 70, 2).is_err());
+        assert!(process_ids(crate::win::SERVICE).is_empty(), "it started a service");
+
+        let mut l = Launcher::new(crate::background::Wake::default());
+        (l.cfg.monado_build, l.cfg.test_kit) = (build, d.display().to_string());
+        assert!(l.start_service(), "{}", l.message);
+        // As soon as it's started: the app's tries last until it listens.
+        assert_eq!(send_render_scale(&ctl, 70, 20), Ok(()));
+        let size = |args: &[&str]| {
+            let (code, said) = run(args);
+            assert_eq!(code, Some(0), "{said}");
+            let size = said.split_once("from now on: ").and_then(|(_, s)| s.split_once(" per eye")).unwrap_or_else(|| panic!("no size: {said}")).0;
+            let (w, h) = size.split_once('x').unwrap();
+            (w.parse::<u32>().unwrap(), h.parse::<u32>().unwrap())
+        };
+        let (small, big) = (size(&["--render-scale", "50"]), size(&["--render-scale=100"]));
+        assert!(small.0.abs_diff(big.0 / 2) <= 1 && small.1.abs_diff(big.1 / 2) <= 1, "{small:?} {big:?}");
+        let answers: [(&[&str], i32, &str); 9] = [
+            (&[], 0, "Devices:"),
+            (&["-c"], 0, ""),
+            (&["--render-scale", "5"], 1, "50 to 200 percent"),
+            (&["--render-scale"], 1, "unknown"),
+            (&["--nonsense"], 1, "unknown"),
+            (&["-x"], 1, "`-x' unknown"),
+            (&["-p"], 1, "`-p' unknown"),
+            (&["-p", "99"], 1, "active client to 99."),
+            (&["-p99"], 1, "active client to 99."),
+        ];
+        for (args, code, says) in answers {
+            let (got, said) = run(args);
+            assert!(got == Some(code) && said.contains(says), "{args:?}: {got:?} {said}");
+        }
+        assert!(service_runs());
+        let (program, pid) = (l.cfg.service_program(), l.service.as_ref().unwrap().0.id());
+        l.stop_service();
+        let t0 = Instant::now();
+        while !running(&program, &[pid]).is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(60));
+            l.reap();
+            thread::sleep(Duration::from_millis(100));
+        }
+        let log = fs::read_dir(l.logs_dir()).unwrap().flatten().next().unwrap().path();
+        let log = String::from_utf8_lossy(&fs::read(log).unwrap()).to_string();
+        assert!(log.contains("Server exiting: '0'"), "{log}");
+        was_simulated(&log);
+        drop(l);
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// Start and Stop SteamVR with stand-ins for the kit's scripts: what they get, and that nothing starts without them.
@@ -908,7 +1045,106 @@ mod tests {
         assert_eq!(start_after(Path::new(r"C:\not there\x.exe")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
-    /// Lines of the first try on the real headset (2026-12-24, D1), in pieces as they arrive.
+    /// The errors in a source file of the driver, as the log has them (but for what is filled in).
+    fn errors_in(code: &str) -> Vec<String> {
+        let one = |call: &str| {
+            let (mut said, mut depth, mut text, mut chars) = (String::new(), 1, false, call.chars());
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => text = !text,
+                    '\\' if text => said.extend(chars.next()),
+                    _ if text => said.push(c),
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            said
+        };
+        code.split("COMP_ERROR(").skip(1).map(one).collect()
+    }
+
+    /// The driver's own words, from its source, for a headset without a picture: every reason it can give at the start, with the
+    /// lines that follow it there, in their order. The app says the reason, not what comes after it.
+    #[test]
+    fn the_drivers_words_for_no_picture() {
+        let main = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\monado\src\xrt\compositor\main");
+        let source = |name: &str| fs::read_to_string(main.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")).replace("\r\n", "\n");
+        // A function of a source file: from its name to the brace that ends it.
+        let function = |code: &str, name: &str| {
+            let start = format!("\n{name}(");
+            // (Not where it's only declared.)
+            let body = code.split(start.as_str()).skip(1).find(|rest| rest.find('{') < rest.find(';'));
+            body.and_then(|rest| rest.split_once("\n}\n")).unwrap_or_else(|| panic!("the driver has no {name} any more")).0.to_string()
+        };
+        let compositor = source("comp_compositor.c");
+        let line = |function_name: &str, has: &str| errors_in(&function(&compositor, function_name)).into_iter().find(|e| e.contains(has)).unwrap_or_else(|| panic!("{function_name} doesn't say {has} any more"));
+        let advice = line("compositor_init_window_pre_vulkan", "XRT_COMPOSITOR_FORCE_MSWIN=true");
+        let asked_for = line("compositor_init_window_pre_vulkan", "backend!").replace("%s", "direct");
+        let swapchain = line("compositor_init_swapchain", "init_swapchain");
+        let mut others: Vec<String> = fs::read_dir(&main).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with("comp_window_direct_mswin") && n.ends_with(".c")).collect();
+        others.sort();
+        assert_eq!(others, ["comp_window_direct_mswin.c", "comp_window_direct_mswin_core.c"], "the driver has another way to the display: it belongs in this test");
+
+        let (nvidia, all) = (source(&others[0]), source(&others[1]));
+        let own_advice = errors_in(&function(&all, "log_no_picture")).remove(0);
+        let reasons = |code: &str, names: &[&str]| -> Vec<String> { names.iter().flat_map(|n| errors_in(&function(code, n))).collect() };
+        // Before there is Vulkan: another way isn't looked for (or one was asked for). After: no picture for its display.
+        let before = |own: Option<&String>| [&advice, &asked_for].map(|then| own.into_iter().chain([then]).cloned().collect::<Vec<String>>());
+        let after = |own: Option<&String>| own.into_iter().chain([&swapchain]).cloned().collect::<Vec<String>>();
+        let mut tries: Vec<(String, Vec<String>)> = vec![];
+        for why in reasons(&nvidia, &["comp_window_direct_mswin_init"]) {
+            tries.extend(before(None).map(|then| (why.clone(), then)));
+        }
+        for why in reasons(&nvidia, &["log_other_gpu", "comp_window_direct_mswin_take", "comp_window_direct_mswin_init_swapchain"]) {
+            tries.push((why, after(None)));
+        }
+        for why in reasons(&all, &["core_init_pre_vulkan", "log_why"]) {
+            tries.extend(before(Some(&own_advice)).map(|then| (why.clone(), then)));
+        }
+        for why in reasons(&all, &["log_why", "check_gpu"]) {
+            tries.push((why, after(Some(&own_advice))));
+        }
+        for why in reasons(&all, &["core_init_post_vulkan"]) {
+            tries.push((why, after(None)));
+        }
+        for known in ["NVIDIA's driver keeps", "as a monitor of the desktop", "needs Windows 11", "Remote Desktop", "vkAcquireWinrtDisplayNV", "no display plane", "create surface"] {
+            assert!(tries.iter().any(|(why, _)| why.contains(known)), "the driver doesn't say it any more: {known}");
+        }
+
+        let d = folder("driver's words");
+        let log = d.join("monado.log");
+        let says = |why: &str, then: &[String]| {
+            let mut lines = vec!["The display mode 9 that was asked for can't be used, there are 2. Choosing one."];
+            lines.push(why);
+            lines.extend(then.iter().map(String::as_str));
+            lines.extend(["Something that fails while it ends", "Failed to init compositor 0", "xrt_instance_create_system failed: XRT_ERROR_VULKAN"]);
+            fs::write(&log, lines.iter().map(|l| format!("[    0.146] ERROR [f] {l}\n")).collect::<String>()).unwrap();
+            let mut w = Watch::new(&log);
+            w.look();
+            w.trouble.unwrap()
+        };
+        for (why, then) in &tries {
+            let said = says(why, then);
+            assert!(said.starts_with("Monado OpenXR can't show a picture in the PS VR2: ") && said.ends_with("press Stop Monado OpenXR."), "{said}");
+            assert!(said.contains(". OpenXR apps won't start") && !said.contains(".."), "{said}");
+            for not in ["XRT_", ".md", "init_swapchain", "backend!", "while it ends", "Choosing one"] {
+                assert!(!said.contains(not), "{not}: {said}");
+            }
+            let hidden = why.contains("NVIDIA's driver keeps");
+            assert_eq!(said.contains("Nothing is wrong with your headset"), hidden, "{said}");
+            // Up to what is filled in, its first sentence.
+            let start = why.split('%').next().unwrap().split(". ").next().unwrap();
+            assert!(hidden || said.contains(start), "{start}: {said}");
+        }
+        assert!(texts::no_picture("").contains("it can't use the headset's display."));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Lines of a try on the real headset, in pieces as they arrive.
     #[test]
     fn a_service_without_a_picture_is_noticed() {
         let d = folder("watch");
@@ -916,19 +1152,20 @@ mod tests {
         let mut w = Watch::new(&f);
         w.look(); // not there yet
         let add = |t: &str| fs::OpenOptions::new().create(true).append(true).open(&f).unwrap().write_all(t.as_bytes()).unwrap();
-        add("[    0.146] DEBUG [comp_main_create_system_compositor] Doing init 00000281D01FD540\n[    0.146] ERROR [compositor_init_window_pre_vulkan] The PS VR2's display wasn't found, or something");
+        add("[    0.146] DEBUG [comp_main_create_system_compositor] Doing init 00000281D01FD540\n[    0.146] ERROR [comp_window_direct_mswin_init] The PS VR2 is connected, but NVIDIA's driver keeps its disp");
         w.look();
-        add(" else uses it. Check that the headset is on.\n[    0.146] ERROR [comp_main_create_system_compositor] Failed to init compositor 00000281D01FD540\n");
+        add("lay from Windows, so this service can't take it.\n[    0.146] ERROR [compositor_init_window_pre_vulkan] No picture in the PS VR2 itself. Possible without it: XRT_COMPOSITOR_NULL=true\n[    0.146] ERROR [comp_main_create_system_compositor] Failed to init compositor 00000281D01FD540\n");
         w.look();
         assert_eq!(w.trouble, None);
         add("[    1.308] ERROR [ipc_server_init_system_if_available_locked] xrt_instance_create_system failed: XRT_ERROR_VULKAN [ipc_server_process.c:872]\n[    1.308] ERROR [ipc_server_main_common] ipc_server_init_system_if_available_locked failed: XRT_ERROR_VULKAN [ipc_server_process.c:1210]\n");
         w.look();
         let said = w.trouble.clone().unwrap();
-        assert!(said.contains("on Windows yet") && said.contains("Stop Monado OpenXR"), "{said}");
+        assert!(said.contains("NVIDIA's driver keeps the headset's display") && said.contains("Stop Monado OpenXR") && !said.contains("XRT_"), "{said}");
         // An app connects, and it fails again, for another reason or for none.
         add("[   20.100]  INFO [client_connected] Client 1 connected\n[   20.200] ERROR [psvr2_usb_start] Couldn't open the headset\n[   20.300] ERROR [ipc_server_init_system_if_available_locked] xrt_instance_create_system failed: XRT_ERROR_DEVICE_CREATION_FAILED\n[   20.300] ERROR [ipc_handle_instance_is_system_available] ipc_server_init_system_if_available_locked failed: XRT_ERROR_DEVICE_CREATION_FAILED\n");
         w.look();
-        assert!(w.trouble.clone().unwrap().ends_with("Couldn't open the headset"));
+        let said = w.trouble.clone().unwrap();
+        assert!(said.ends_with("Couldn't open the headset") && !said.contains("picture"), "{said}");
         add("[   30.100]  INFO [client_connected] Client 2 connected\n[   30.300] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n");
         w.look();
         assert!(w.trouble.clone().unwrap().contains("XRT_ERROR_VULKAN"));

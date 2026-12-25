@@ -385,6 +385,13 @@ pub fn recover(dir: &Path) -> Result<Option<String>, String> {
     Ok(said)
 }
 
+/// Whether there is nothing in @p dir but our work folders: Uninstall leaves one while a program from there, such as this one,
+/// still runs.
+pub fn only_work(dir: &Path) -> bool {
+    let ours: Vec<PathBuf> = begun(dir).into_iter().map(|w| w.work).collect();
+    fs::read_dir(dir).is_ok_and(|mut d| d.all(|e| e.is_ok_and(|e| ours.contains(&e.path()))))
+}
+
 /// Work folders that a crash left without a list: before it was there, or when all else was deleted already.
 fn sweep(dir: &Path) {
     for work in work_folders(dir).into_iter().filter(|w| !w.join(JOURNAL).exists()) {

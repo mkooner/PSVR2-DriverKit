@@ -259,6 +259,17 @@ TEST_CASE("threads: one that is through its start works while Windows' loader is
 	CHECK(early.load());
 }
 
+TEST_CASE("paths: which ones say by themselves where they are")
+{
+	using xrt::auxiliary::os::is_full_path;
+	for (const char *s : {"C:\\Steam\\SteamVR", "d:/SteamVR", "C:\\", "\\\\server\\share\\SteamVR", "//server/share"}) {
+		CHECK(is_full_path(s));
+	}
+	for (const char *s : {"", "C:", "C:SteamVR", "SteamVR", ".\\SteamVR", "..\\SteamVR", "\\SteamVR", "/SteamVR"}) {
+		CHECK_FALSE(is_full_path(s));
+	}
+}
+
 TEST_CASE("paths: a user name with letters outside ASCII, from the environment and from SteamVR's UTF-8 files")
 {
 	if (GetACP() != 1252) {
