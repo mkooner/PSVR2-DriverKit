@@ -5,8 +5,9 @@ The app is `launcher-gui/`. On Linux nothing about it changes; everything here i
 
 Checked on 2026-12-24 on Windows 11 with Rust 1.99, without a headset: Monado's simulated one, and Khronos' hello_xr.
 
-Status words: **works** (done, tested without a headset), **SteamVR** (done or prepared in the app, works once our SteamVR
-plugin runs on Windows), **driver** (the app does its part, the driver's part is Linux only so far), **none** (nothing like it
+Status words: **works** (done, tested without a headset), **SteamVR** (done in the app; our SteamVR plugin
+runs on Windows, but this hasn't been tried from the app with the real SteamVR yet), **driver** (the app does its part, the
+driver's part is Linux only so far), **none** (nothing like it
 on Windows; the user decides).
 
 ## 1. Interface: what the app expects from the scripts
@@ -90,7 +91,7 @@ All in `%LOCALAPPDATA%\PSVR2-DriverKit\` unless a path is given. Text, UTF-8 wit
 | `%LOCALAPPDATA%\monado\app_render_sizes.json` | app | monado-service | `docs/per-app-render-size.md` |
 | `%LOCALAPPDATA%\monado\psvr2-eye-calibration.txt` | eye calibration | driver | |
 | `%LOCALAPPDATA%\monado\hand-tracking-models\` | app | driver | the models |
-| `%LOCALAPPDATA%\openvr\openvrpaths.vrpath` | SteamVR; app (Register), `openvr_paths.py` | all | `$VR_PATHREG_OVERRIDE` goes before it |
+| `%LOCALAPPDATA%\openvr\openvrpaths.vrpath` | SteamVR; app (Register), `openvr_paths.ps1` | all | `$VR_PATHREG_OVERRIDE` goes before it |
 
 `driver.env` on Windows:
 
@@ -152,7 +153,7 @@ On Linux they reach the driver as environment variables of what the app starts, 
 `settings.conf` and `driver-settings.env`, so that a start from Steam has them. On Windows it's the same, in
 `%LOCALAPPDATA%\PSVR2-DriverKit`.
 
-### SteamVR (all wait for the plugin)
+### SteamVR (the plugin runs; not tried from the app yet)
 
 | Setting | Variable from the app | What carries it on | Windows |
 |---|---|---|---|
@@ -292,12 +293,13 @@ Recommended: 2. Steam's OpenXR games need it, and it happens only when asked for
 3. Wait for Xrizer. Recommended: decide after the SteamVR plugin works, as those games then run on SteamVR; if still wanted, 2.
 
 **C. Gamepad, Direct mode, Recolor:** shown as not available yet. Each needs work in the driver first: a virtual gamepad on
-Windows needs a driver of its own; Direct mode the plugin; Recolor a port of `psvr2-recolor` (plan R6). Recommended: decide
-once the plugin runs.
+Windows needs a driver of its own; Direct mode needs work in the plugin, which on Windows leaves the display to SteamVR; Recolor
+a port of `psvr2-recolor` (plan R6). The plugin runs now, so this can be decided: `steamvr-plugin.md` says what each would take.
 
 **D. Installer.** 1. The zip with this app, as made now; its Driver tab makes the Start menu entry and the line in Installed
-apps. 2. An installer (Inno Setup or MSI) around it. 3. MSIX. Recommended: 1 for testers, 2 for a public release. MSIX keeps programs in a
-closed-off folder, which doesn't suit a driver other programs load.
+apps. 2. An installer (Inno Setup or MSI) around it. 3. MSIX. MSIX keeps programs in a closed-off folder, which
+doesn't suit a driver other programs load. Decided by the user on 2026-12-24: 1 for now, 2 before a public release. The
+installer has to install the driver, let the user choose the folder, and register the driver.
 
 **E. Signing.** Unsigned, SmartScreen warns at the first start of every new version. 1. Unsigned, with a line in the README.
 2. Microsoft's Trusted Signing, about 10 dollars a month, for eligible people and companies; check that you are. 3. A
@@ -318,29 +320,37 @@ app's OpenXR name they work). Recommended: do it.
 
 **I. Also Linux-shaped, found on the way; nothing was removed:** installing the OpenXR layer (section 4). It gives games on
 SteamVR the passthrough. 1. Port `xr_layer.c` and let the installer register it for the user (`HKCU`). 2. Leave it out.
-Recommended: 1, with the SteamVR part.
+Recommended: 1; not done yet.
 
 **J. "Start Monado OpenXR" with a real headset.** Decided by the user on 2026-12-24: monado-service works on its own and never
 needs SteamVR, as on Linux; an app, SteamVR included, only comes in when it's launched on Monado's OpenXR. It isn't the "Direct
 mode" of the settings, which is the SteamVR plugin's and stays as it is.
 
 With a real PS VR2 monado-service gives up after a second for now: it only shows pictures on the headset's own display
-(`is_headset_display` in `comp_compositor.c`), and has no way to it on Windows yet. The app says so beside the button, and again
-with the driver's reason once it's started. That way is being written on a branch of its own; nothing in the app counts on it.
-Once it's there, `NO_PICTURE_YET` and `no_picture` in `texts.rs` have to go or change. Open:
+(`is_headset_display` in `comp_compositor.c`). The code for that on NVIDIA cards is in the driver
+(`comp_window_direct_mswin.c`), but NVIDIA's driver hides the headset's display from Windows, so there is still no picture;
+`headset-display.md` has a change that may help, not tried yet. The app says beside the button that there is no picture, and
+after the start the driver's reason (`no_picture` in `texts.rs`; a test compares it with the driver's words). `NO_PICTURE_YET`
+goes once there is a picture. Open:
 1. Leave it at that.
 2. Also a "Test without a picture" that starts the service with `XRT_COMPOSITOR_NULL=true`: tracking, controllers and the log
    work, the headset stays dark. For finding faults, not for playing.
-Recommended: 1; the variable can be set in a terminal.
+3. A window on the monitor (`XRT_COMPOSITOR_FORCE_MSWIN=true`): the headset stays dark. Not tried with the headset.
+Recommended: 1; the variables can be set in a terminal.
 
 ## 6. Tests
 
 `cargo test` in `launcher-gui`, with `LOCALAPPDATA`, `APPDATA`, `TEMP` and `USERPROFILE` pointed at an empty folder. Tests that
-start the app's main part have a profile of their own anyway, and see no headset, controllers or SteamVR. Three run
+start the app's main part have a profile of their own anyway, and see no headset, controllers or SteamVR. Five run
 only when asked for: `DRIVERKIT_TEST_BUILD=<package>` (and `DRIVERKIT_TEST_APP`, `DRIVERKIT_TEST_ARGS`) with
 `a_real_service_and_app -- --ignored` and `the_service_never_stays_alone -- --ignored`: start and end monado-service with
 Monado's simulated headset (no window, and a real headset that is plugged in isn't opened); and
-`DRIVERKIT_TEST_PACKAGES=<folder with windows-release.json>` with `a_real_package -- --ignored`.
+`DRIVERKIT_TEST_PACKAGES=<folder with windows-release.json>` with `a_real_package -- --ignored`. The other two take
+`DRIVERKIT_TEST_BUILD` as well, a package or an install folder: `a_real_service_takes_a_render_size -- --ignored` (`monado-ctl` and
+the simulated headset) and `the_openvr_tools_without_steamvr -- --ignored`, which with `DRIVERKIT_TEST_STEAMVR=<SteamVR's folder>`
+also shows that they never start it (SteamVR closed; about a minute).
+
+On 2026-12-24, at `ba98e52`: 107 passed; the three of these that were there then have to be run by themselves.
 
 `DRIVERKIT_UPDATES` makes Check for Updates look in a folder or at a server on this PC.
 
@@ -356,7 +366,7 @@ only been shown there, not on the real folders:
 | `settings.json`, `settings.conf`, `driver.env`, `install.log` | in `%LOCALAPPDATA%\PSVR2-DriverKit`; scripts started from a normal terminal read them |
 | Hand tracking models | in `%LOCALAPPDATA%\monado\hand-tracking-models`; monado-service started from a normal terminal finds them |
 | Repair, update, and uninstall: a file of one's own stays, everything of ours goes, the app itself too once closed | in Explorer and Settings |
-| Register and Unregister (`%LOCALAPPDATA%\openvr`), PS VR2 features and Undo (Steam's folder) | with the SteamVR part |
+| Register and Unregister (`%LOCALAPPDATA%\openvr`), PS VR2 features and Undo (Steam's folder) | possible now, not done yet: from an installed package, with the real SteamVR closed |
 | Log off with the service running | it ends cleanly (last lines of its log); only shown with the messages Windows sends |
 
 Linux: the app is only marked with `cfg(unix)` and `cfg(windows)`. To check that it stays the same there, on any PC:
