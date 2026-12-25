@@ -10,6 +10,9 @@
 //
 // Build: g++ -O2 -o vrposelog vrposelog.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrposelog seconds out.csv
+#ifdef _WIN32
+#include "vr_windows.hpp"
+#endif
 #include "openvr.h"
 
 #include <chrono>

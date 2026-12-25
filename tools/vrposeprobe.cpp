@@ -6,6 +6,9 @@
 // head's real motion it matches, i.e. how far ahead SteamVR really predicted, and whether that jumps or drifts.
 // Build: g++ -O2 -o vrposeprobe vrposeprobe.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api -Wl,-rpath,$STEAMVR/bin/linux64
 // Usage: vrposeprobe seconds out.csv   (SteamVR running; Ctrl+C ends it)
+#ifdef _WIN32
+#include "vr_windows.hpp"
+#endif
 #include "openvr.h"
 #include <atomic>
 #include <chrono>
