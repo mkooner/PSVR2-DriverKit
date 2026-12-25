@@ -24,7 +24,7 @@
 namespace ovrn::share {
 
 constexpr uint32_t kMagic = 0x48325650;
-constexpr uint32_t kVersion = 3;
+constexpr uint32_t kVersion = 5;
 constexpr int kJoints = 26; //!< OpenXR's hand joints
 
 struct Hand
@@ -33,6 +33,7 @@ struct Hand
 	uint32_t valid = 0;    //!< a bit a joint
 	int64_t seen_ns = 0;   //!< the tracker's time of the joints (monotonic)
 	int64_t stored_ns = 0; //!< when the driver stored them (monotonic)
+	int64_t at_ns = 0;     //!< the moment they're for: when they're seen (monotonic)
 	float pos[kJoints][3] = {};
 	float ray_pos[3] = {}; //!< the dashboard laser
 	float ray_dir[3] = {}; //!< all 0: none
@@ -40,6 +41,8 @@ struct Hand
 	uint32_t click_down = 0; //!< the dashboard's click
 	uint32_t pinch_down = 0; //!< the pinch (the trigger)
 	uint32_t lock_down = 0;  //!< the dashboard's pointer is asked to stay
+	uint32_t held = 0;       //!< not seen now: the tracker's last hand, kept for a moment
+	uint32_t unused = 0;
 };
 constexpr size_t kWords = sizeof(Hand) / 4;
 static_assert(sizeof(Hand) % 4 == 0);

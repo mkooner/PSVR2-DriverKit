@@ -8,6 +8,7 @@
 
 #include "catch_amalgamated.hpp"
 
+#include <sys/stat.h>
 #include <unistd.h>
 
 using namespace ovrn;
@@ -71,6 +72,49 @@ TEST_CASE("kept settings: next to settings.conf in DriverKit's config folder")
 	setenv("XDG_CONFIG_HOME", "/cfg", 1);
 	CHECK(driverkit_kept_settings_path() == "/cfg/PSVR2-DriverKit/driver-settings.env");
 	CHECK(driverkit_settings_path() == "/cfg/PSVR2-DriverKit/settings.conf");
+	if (old != nullptr) {
+		setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
+	} else {
+		unsetenv("XDG_CONFIG_HOME");
+	}
+}
+
+TEST_CASE("hand tracking modes: from settings.conf, and a start's own value wins")
+{
+	const char *old = getenv("XDG_CONFIG_HOME");
+	const std::string saved = old != nullptr ? old : "";
+	char dir[] = "/tmp/ovrn-rate-XXXXXX";
+	REQUIRE(mkdtemp(dir) != nullptr);
+	const std::string kit = std::string(dir) + "/PSVR2-DriverKit", file = kit + "/settings.conf";
+	REQUIRE(mkdir(kit.c_str(), 0700) == 0);
+	setenv("XDG_CONFIG_HOME", dir, 1);
+	auto applied = [&](const char *line) {
+		FILE *f = fopen(file.c_str(), "w");
+		REQUIRE(f != nullptr);
+		fprintf(f, "HAND_TRACKING=1\n%s\n", line);
+		fclose(f);
+		return apply_hand_modes();
+	};
+	auto is = [](const char *key, const char *value) { return getenv(key) != nullptr && std::string(getenv(key)) == value; };
+	unsetenv("PSVR2_HAND_RATE");
+	unsetenv("PSVR2_HAND_CAMERAS");
+	CHECK(applied("").empty());
+	CHECK(applied("PSVR2_HAND_RATE=\nPSVR2_HAND_CAMERAS=").empty());
+	CHECK(applied("PSVR2_HAND_RATE=7\nPSVR2_HAND_CAMERAS=3").empty());
+	CHECK(getenv("PSVR2_HAND_RATE") == nullptr);
+	CHECK(getenv("PSVR2_HAND_CAMERAS") == nullptr);
+	CHECK(applied("PSVR2_HAND_RATE=30\nPSVR2_HAND_CAMERAS=4") == "PSVR2_HAND_RATE=30 PSVR2_HAND_CAMERAS=4");
+	CHECK(is("PSVR2_HAND_RATE", "30"));
+	CHECK(is("PSVR2_HAND_CAMERAS", "4"));
+	unsetenv("PSVR2_HAND_CAMERAS");
+	CHECK(applied("PSVR2_HAND_RATE=60\nPSVR2_HAND_CAMERAS=2") == "PSVR2_HAND_CAMERAS=2"); // the environment's 30 stays
+	CHECK(is("PSVR2_HAND_RATE", "30"));
+	CHECK(is("PSVR2_HAND_CAMERAS", "2"));
+	unsetenv("PSVR2_HAND_RATE");
+	unsetenv("PSVR2_HAND_CAMERAS");
+	unlink(file.c_str());
+	rmdir(kit.c_str());
+	rmdir(dir);
 	if (old != nullptr) {
 		setenv("XDG_CONFIG_HOME", saved.c_str(), 1);
 	} else {

@@ -124,6 +124,7 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_psvr2_ht_fit_trust)
 	list(APPEND tests tests_psvr2_ht_hold)
 	list(APPEND tests tests_psvr2_top_turn)
+	list(APPEND tests tests_psvr2_ht_ut_net)
 	list(APPEND tests tests_psvr2_hand_tracking)
 endif()
 
@@ -293,6 +294,8 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(tests_psvr2_ht_hold PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	target_sources(tests_psvr2_top_turn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_top_turn.c)
 	target_include_directories(tests_psvr2_top_turn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers)
+	target_sources(tests_psvr2_ht_ut_net PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_ht_ut_net.cpp)
+	target_include_directories(tests_psvr2_ht_ut_net PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	# The hand tracker itself, with the test's own networks in place of UmeTrack's and Mercury's.
 	target_sources(
 		tests_psvr2_hand_tracking

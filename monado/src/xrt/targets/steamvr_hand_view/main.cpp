@@ -388,7 +388,8 @@ run(const std::string &config_path, const std::string &profile)
 		vr::TrackedDevicePose_t head;
 		const float hz = std::max(30.0f, sys->GetFloatTrackedDeviceProperty(0, vr::Prop_DisplayFrequency_Float));
 		// The picture is on the panel from the next refresh on.
-		sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 1.5f / hz, &head, 1);
+		const float seen_in = 1.5f / hz;
+		sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, seen_in, &head, 1);
 		const bool dashboard = over->IsDashboardVisible();
 		const bool off = !config.shownWith(dashboard);
 		const uint32_t laser = dashboard ? over->GetPrimaryDashboardDevice() : share::kNoDevice;
@@ -427,12 +428,13 @@ run(const std::string &config_path, const std::string &profile)
 			}
 			uint32_t valid = s.joints.valid;
 			if (tracked) {
-				s.even.add(s.joints.stored_ns, valid, joints);
-				s.even.get(now, valid, joints);
+				// The hands for the same moment as the head.
+				s.even.add(s.joints.at_ns, valid, joints);
+				s.even.get(now + (int64_t)(seen_in * 1e9f), valid, joints);
 			} else {
 				s.even.lost();
 			}
-			bool show = s.track.update(now, tracked, valid, joints, config.track) && head.bPoseIsValid &&
+			bool show = s.track.update(now, tracked, s.joints.held != 0, valid, joints, config.track) && head.bPoseIsValid &&
 			            config.show[h] && !off;
 			Bone b[kBones];
 			Square sq;

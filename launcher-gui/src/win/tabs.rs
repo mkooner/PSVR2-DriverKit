@@ -4,7 +4,7 @@
 //! and explained, not left out.
 
 use super::{launcher::powershell_env, texts};
-use crate::{app_settings, choices, config_path, copy_row, detect_steam, save_config, theme, Config, Kind, Launcher, PickFor, Status, Target};
+use crate::{app_settings, choices, config_path, copy_row, detect_steam, dropdown, save_config, theme, Config, Kind, Launcher, PickFor, Setting, Status, Target, HAND_MODES};
 use eframe::egui;
 use std::time::Instant;
 
@@ -12,6 +12,61 @@ fn why_not(ui: &mut egui::Ui, why: Option<&str>) {
     if let Some(why) = why {
         ui.label(egui::RichText::new(why).font(theme::bold(13.0)).color(theme::SLATE));
     }
+}
+
+/// One runtime's settings, a row each: main.rs's, with what Windows doesn't have yet switched off and saying why.
+fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], target: Target) {
+    egui::Grid::new(title).num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+        let passthrough = settings.iter().any(|s| s.key == "PSVR2_PASSTHROUGH" && s.enabled);
+        let (mut modes, rows): (Vec<_>, Vec<_>) =
+            settings.iter_mut().filter(|s| s.target == target).partition(|s| HAND_MODES.contains(&s.key.as_str()));
+        for s in rows {
+            let (list, none) = (choices(&s.key), texts::without_effect(s));
+            let hint = format!("{}\n\n{}", s.help, s.key);
+            if list.is_some() {
+                // A dropdown: always one of the list, nothing to switch off.
+                s.enabled = true;
+                ui.label(&s.label).on_hover_text(hint);
+            } else {
+                if none.is_some() {
+                    s.enabled = false;
+                }
+                ui.add_enabled(none.is_none(), egui::Checkbox::new(&mut s.enabled, &s.label)).on_hover_text(hint).on_disabled_hover_text(none.unwrap_or_default());
+            }
+            match &mut s.kind {
+                Kind::Value { value } if list.is_some() => {
+                    let list = list.unwrap_or(&[]);
+                    ui.add_enabled_ui(passthrough, |ui| dropdown(ui, &s.key, value, list));
+                }
+                Kind::Value { value } => {
+                    ui.add_enabled(s.enabled, egui::TextEdit::singleline(value).desired_width(220.0));
+                }
+                Kind::Toggle { .. } if s.key == "PSVR2_HAND_TRACKING" => {
+                    ui.vertical(|ui| {
+                        for m in &mut modes {
+                            let hint = format!("{}\n\n{}", m.help, m.key);
+                            let (key, list) = (m.key.clone(), choices(&m.key).unwrap_or(&[]));
+                            m.enabled = true;
+                            if let Kind::Value { value } = &mut m.kind {
+                                ui.add_enabled_ui(s.enabled, |ui| dropdown(ui, &key, value, list)).response.on_hover_text(hint);
+                            }
+                        }
+                    });
+                }
+                Kind::Toggle { on, off } => {
+                    let v = if s.enabled { on.as_str() } else { off.as_str() };
+                    ui.label(egui::RichText::new(if v.is_empty() { format!("{} unset", s.key) } else { format!("{}={}", s.key, v) }).monospace().size(12.0).color(theme::SLATE));
+                }
+            }
+            ui.vertical(|ui| {
+                if let Some(why) = none {
+                    ui.add(egui::Label::new(egui::RichText::new(why).strong().size(12.0)).wrap());
+                }
+                ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
+            });
+            ui.end_row();
+        }
+    });
 }
 
 impl Launcher {
@@ -91,6 +146,9 @@ impl Launcher {
         theme::section(ui, "OpenXR with Monado", |ui| {
             theme::note(ui, "Runs Monado's own OpenXR service instead of SteamVR, for OpenXR apps.");
             let trouble = self.no_picture();
+            if trouble.is_none() {
+                why_not(ui, Some(texts::NO_PICTURE_YET));
+            }
             ui.horizontal(|ui| {
                 if ui.add_enabled(!service, theme::primary("Start Monado OpenXR")).clicked() {
                     self.start_service();
@@ -182,53 +240,7 @@ impl Launcher {
                 if target == Target::SteamVR && no_steamvr.is_some() {
                     why_not(ui, Some("Saved now, used once our SteamVR driver is there for Windows."));
                 }
-                egui::Grid::new(title).num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
-                    let passthrough = self.cfg.settings.iter().any(|s| s.key == "PSVR2_PASSTHROUGH" && s.enabled);
-                    for s in self.cfg.settings.iter_mut().filter(|s| s.target == target) {
-                        let (list, none) = (choices(&s.key), texts::without_effect(s));
-                        let hint = format!("{}\n\n{}", s.help, s.key);
-                        if list.is_some() {
-                            // A dropdown: always one of the list, nothing to switch off.
-                            s.enabled = true;
-                            ui.label(&s.label).on_hover_text(hint);
-                        } else {
-                            if none.is_some() {
-                                s.enabled = false;
-                            }
-                            ui.add_enabled(none.is_none(), egui::Checkbox::new(&mut s.enabled, &s.label)).on_hover_text(hint).on_disabled_hover_text(none.unwrap_or_default());
-                        }
-                        match &mut s.kind {
-                            Kind::Value { value } if list.is_some() => {
-                                let list = list.unwrap_or(&[]);
-                                if !list.iter().any(|(v, _)| v == value) {
-                                    *value = list[0].0.to_string();
-                                }
-                                let name = list.iter().find(|(v, _)| v == value).map_or("", |(_, n)| *n);
-                                ui.add_enabled_ui(passthrough, |ui| {
-                                    egui::ComboBox::from_id_salt(&s.key).selected_text(name).width(220.0).show_ui(ui, |ui| {
-                                        for (v, n) in list {
-                                            ui.selectable_value(value, v.to_string(), *n);
-                                        }
-                                    });
-                                });
-                            }
-                            Kind::Value { value } => {
-                                ui.add_enabled(s.enabled, egui::TextEdit::singleline(value).desired_width(220.0));
-                            }
-                            Kind::Toggle { on, off } => {
-                                let v = if s.enabled { on.as_str() } else { off.as_str() };
-                                ui.label(egui::RichText::new(if v.is_empty() { format!("{} unset", s.key) } else { format!("{}={}", s.key, v) }).monospace().size(12.0).color(theme::SLATE));
-                            }
-                        }
-                        ui.vertical(|ui| {
-                            if let Some(why) = none {
-                                ui.add(egui::Label::new(egui::RichText::new(why).strong().size(12.0)).wrap());
-                            }
-                            ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
-                        });
-                        ui.end_row();
-                    }
-                });
+                settings_rows(ui, title, &mut self.cfg.settings, target);
                 ui.add_space(4.0);
                 theme::note(ui, "Environment these settings give (for a PowerShell window):");
                 copy_row(ui, &self.cfg.env(target).iter().map(|(k, v)| powershell_env(k, v)).collect::<Vec<_>>().join("; "));
@@ -260,6 +272,92 @@ impl Launcher {
         if on && super::package::mercury_missing() {
             self.win.task.start("Getting the hand tracking models", false, super::package::get_mercury);
             self.message += ". Hand tracking needs two more models, which are downloaded now (Driver tab).";
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config_dir, load_config};
+    use std::fs;
+
+    /// main.rs's hand_modes_picked_on_the_page for Windows' page and folder: the two dropdowns in the hand tracking row, one
+    /// runtime's picks saved for that one alone, in its environment and in the file SteamVR's driver reads.
+    #[test]
+    fn hand_modes_picked_on_the_page() {
+        let _turn = crate::win::tests::PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let before = std::env::var("LOCALAPPDATA").ok();
+        let dir = std::env::temp_dir().join(format!("dk-hands-{}", std::process::id()));
+        std::env::set_var("LOCALAPPDATA", &dir);
+        assert!(config_path().starts_with(&dir));
+        let mut old = Config::default();
+        old.settings.retain(|s| !HAND_MODES.contains(&s.key.as_str()));
+        save_config(&old).unwrap();
+
+        for target in [Target::SteamVR, Target::Monado] {
+            let mut cfg = load_config();
+            let ctx = egui::Context::default();
+            // One picture of the page: every text on it and where that is.
+            let draw = |cfg: &mut Config, events: Vec<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 4000.0))),
+                    events,
+                    ..Default::default()
+                };
+                #[allow(deprecated)]
+                let out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| settings_rows(ui, "page", &mut cfg.settings, target));
+                });
+                fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+                    match s {
+                        egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos + t.galley.size() / 2.0)),
+                        egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                        _ => {}
+                    }
+                }
+                let mut all = Vec::new();
+                out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+                all
+            };
+            let click = |cfg: &mut Config, text: &str| {
+                draw(cfg, vec![]);
+                let at = draw(cfg, vec![]).iter().rev().find(|(t, _)| t == text).unwrap_or_else(|| panic!("no {text} on the page")).1;
+                let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+                draw(cfg, vec![egui::Event::PointerMoved(at)]);
+                draw(cfg, vec![button(true)]);
+                draw(cfg, vec![button(false)]);
+                draw(cfg, vec![])
+            };
+            // Off: the dropdowns are there and can't be opened.
+            let hands = |cfg: &mut Config, on| cfg.settings.iter_mut().filter(|s| s.key == "PSVR2_HAND_TRACKING").for_each(|s| s.enabled = on);
+            hands(&mut cfg, false);
+            assert!(!click(&mut cfg, "60 fps tracking").iter().any(|(t, _)| t == "30 fps tracking"));
+            hands(&mut cfg, true);
+            let page = click(&mut cfg, "60 fps tracking");
+            assert!(!page.iter().any(|(t, _)| t.contains("PSVR2_HAND_") || t == "Hand tracking rate" || t == "Hand tracking cameras"));
+            let row = |t: &str| page.iter().find(|(x, _)| x == t).unwrap().1;
+            assert!((row("Hand tracking").y - row("4 cameras").y).abs() < 60.0, "in the hand tracking row");
+            click(&mut cfg, "30 fps tracking");
+            click(&mut cfg, "4 cameras");
+            let page = click(&mut cfg, "2 cameras");
+            assert!(page.iter().any(|(t, _)| t == "30 fps tracking") && page.iter().any(|(t, _)| t == "2 cameras"));
+
+            save_config(&cfg).unwrap();
+            let again = load_config();
+            for t in [Target::SteamVR, Target::Monado] {
+                let env = again.env(t);
+                let picked = t == target || target == Target::Monado; // SteamVR's were saved in the round before
+                let is = |k: &str, v: &str| env.iter().any(|(key, value)| key == k && value == v);
+                assert!(is("PSVR2_HAND_RATE", if picked { "30" } else { "60" }) && is("PSVR2_HAND_CAMERAS", if picked { "2" } else { "4" }));
+            }
+            let file = fs::read_to_string(config_dir().join("settings.conf")).unwrap();
+            assert!(file.lines().any(|l| l == "PSVR2_HAND_RATE=30") && file.lines().any(|l| l == "PSVR2_HAND_CAMERAS=2"));
+        }
+        let _ = fs::remove_dir_all(&dir);
+        match before {
+            Some(v) => std::env::set_var("LOCALAPPDATA", v),
+            None => std::env::remove_var("LOCALAPPDATA"),
         }
     }
 }

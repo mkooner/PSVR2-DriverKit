@@ -130,7 +130,7 @@ impl Launcher {
             if self.win.uninstall_asked {
                 if let Some(p) = &installed {
                     ui.label(format!(
-                        "Remove the {} files of version {} from {}, the driver's hand tracking models, and the entries in the Start menu and Installed apps? Your settings, logs and other files there stay.",
+                        "Remove the {} files of version {} from {}, the hand tracking models DriverKit put in place, and the entries in the Start menu and Installed apps? Your settings, logs and other files there stay.",
                         p.files.len(),
                         p.title(),
                         to.display()

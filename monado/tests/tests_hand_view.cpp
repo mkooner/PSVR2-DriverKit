@@ -369,7 +369,7 @@ TEST_CASE("a tracked hand is shown where it is, at any rate, with no lag")
 		const Pose p = restPose(false);
 		for (int i = 0; i < 40; i++) {
 			const Pose q = moved(p, {0.01f * i, 0, 0});
-			REQUIRE(t.update((1000 + i * step) * ms, true, kAll, q.p, c));
+			REQUIRE(t.update((1000 + i * step) * ms, true, false, kAll, q.p, c));
 			CHECK(furthest(t.shown, q) < 1e-5f);
 		}
 		CHECK(t.opacity == (40 * step > 150 ? 1.0f : t.opacity));
@@ -383,19 +383,19 @@ TEST_CASE("a lost hand stays still, fades, goes; one found again comes back with
 	Track t(false);
 	int64_t now = 1000 * ms;
 	for (int i = 0; i < 50; i++, now += 10 * ms) {
-		t.update(now, true, kAll, p.p, c);
+		t.update(now, true, false, kAll, p.p, c);
 	}
 	REQUIRE(t.opacity == 1);
 	// 100 ms lost, then back 5 cm away.
 	for (int i = 0; i < 10; i++, now += 10 * ms) {
-		REQUIRE(t.update(now, false, 0, p.p, c));
+		REQUIRE(t.update(now, false, false, 0, p.p, c));
 		CHECK(furthest(t.shown, p) < 1e-6f);
 		CHECK(t.opacity == 1);
 	}
 	const Pose q = moved(p, {0.05f, 0, 0});
 	Pose before = t.shown;
 	for (int i = 0; i < 20; i++, now += 10 * ms) {
-		t.update(now, true, kAll, q.p, c);
+		t.update(now, true, false, kAll, q.p, c);
 		CHECK(furthest(t.shown, before) < 0.012f);
 		before = t.shown;
 	}
@@ -403,12 +403,12 @@ TEST_CASE("a lost hand stays still, fades, goes; one found again comes back with
 	// Lost for good.
 	bool shown = true;
 	for (int i = 0; i < 50; i++, now += 10 * ms) {
-		shown = t.update(now, false, 0, p.p, c);
+		shown = t.update(now, false, false, 0, p.p, c);
 	}
 	CHECK_FALSE(shown);
 	// Somewhere else entirely: there at once, fading in.
 	const Pose far = moved(p, {0.6f, 0, 0});
-	t.update(now, true, kAll, far.p, c);
+	t.update(now, true, false, kAll, far.p, c);
 	CHECK(furthest(t.shown, far) < 1e-5f);
 	CHECK(t.opacity < 0.2f);
 }
@@ -420,11 +420,11 @@ TEST_CASE("back far away while still shown: not dragged across the room")
 	Track t(true);
 	int64_t now = 1000 * ms;
 	for (int i = 0; i < 30; i++, now += 10 * ms) {
-		t.update(now, true, kAll, p.p, c);
+		t.update(now, true, false, kAll, p.p, c);
 	}
-	t.update(now, false, 0, p.p, c);
+	t.update(now, false, false, 0, p.p, c);
 	now += 10 * ms;
-	t.update(now, true, kAll, far.p, c);
+	t.update(now, true, false, kAll, far.p, c);
 	CHECK(furthest(t.shown, far) < 1e-5f);
 	CHECK(t.opacity < 0.2f);
 }
@@ -436,7 +436,7 @@ TEST_CASE("a joint that's missing stays with the hand; without the knuckles ther
 		const Pose p = demoPose(left, some, {}, {});
 		TrackConfig c;
 		Track t(left);
-		t.update(1000 * ms, true, kAll, p.p, c);
+		t.update(1000 * ms, true, false, kAll, p.p, c);
 		const M3 r = turn({0, 1, 0}, 0.9f);
 		Pose q;
 		for (int i = 0; i < kJoints; i++) {
@@ -445,7 +445,7 @@ TEST_CASE("a joint that's missing stays with the hand; without the knuckles ther
 		Pose given = q;
 		given.p[10] = {9, 9, 9};
 		given.p[14] = {NAN, 0, 0};
-		REQUIRE(t.update(1010 * ms, true, kAll & ~(1u << 10), given.p, c));
+		REQUIRE(t.update(1010 * ms, true, false, kAll & ~(1u << 10), given.p, c));
 		CHECK(furthest(t.shown, q) < 1e-4f);
 
 		// From the first frame on: the rest hand's, on the palm's own side.
@@ -453,12 +453,12 @@ TEST_CASE("a joint that's missing stays with the hand; without the knuckles ther
 		const Pose rest = restPose(left);
 		given = rest;
 		given.p[10] = {9, 9, 9};
-		REQUIRE(fresh.update(1000 * ms, true, kAll & ~(1u << 10), given.p, c));
+		REQUIRE(fresh.update(1000 * ms, true, false, kAll & ~(1u << 10), given.p, c));
 		CHECK(furthest(fresh.shown, rest) < 1e-4f);
 
 		Track none(left);
-		CHECK_FALSE(none.update(1000 * ms, true, kAll & ~(1u << 12), p.p, c));
-		CHECK_FALSE(none.update(1010 * ms, true, 0, p.p, c));
+		CHECK_FALSE(none.update(1000 * ms, true, false, kAll & ~(1u << 12), p.p, c));
+		CHECK_FALSE(none.update(1010 * ms, true, false, 0, p.p, c));
 	}
 }
 
@@ -473,10 +473,10 @@ TEST_CASE("smoothing goes by time, scale is about the wrist")
 		Track t(false);
 		int64_t now = 1000 * ms;
 		for (int i = 0; i < 100; i++, now += 10 * ms) {
-			t.update(now, true, kAll, p.p, c);
+			t.update(now, true, false, kAll, p.p, c);
 		}
 		for (int e = 0; e < 40; e += step, now += step * ms) {
-			t.update(now - 10 * ms + step * ms, true, kAll, q.p, c);
+			t.update(now - 10 * ms + step * ms, true, false, kAll, q.p, c);
 		}
 		at[n++] = t.shown.p[1].x;
 	}
@@ -485,7 +485,7 @@ TEST_CASE("smoothing goes by time, scale is about the wrist")
 	c = {};
 	c.scale = 1.5f;
 	Track t(false);
-	t.update(1000 * ms, true, kAll, q.p, c);
+	t.update(1000 * ms, true, false, kAll, q.p, c);
 	CHECK(len(t.shown.p[1] - q.p[1]) < 1e-6f);
 	CHECK(std::fabs(len(t.shown.p[10] - q.p[1]) - 1.5f * len(q.p[10] - q.p[1])) < 1e-5f);
 }
