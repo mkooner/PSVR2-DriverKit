@@ -1,6 +1,8 @@
 # The PS VR2's display for monado-service on Windows
 
-**State, 2026-12-24: a proposal. On the real PC only an earlier version's `status` and `show` have been run. What this version's `apply` and `undo` write and remove is tested only on a stand-in registry key (`windows/tests/headset-display.tests.ps1`). Nobody has shown that it works for the PS VR2.**
+**State, 2026-12-25: solved for NVIDIA without the change on this page.** The DriverKit app has NVIDIA's driver show the headset to Windows before it starts monado-service, and hide it again after that has ended (`bin\headset-visibility.exe`; `driverkit-app.md`, section 2). A game (Wind Waker VR) was shown that way in a real PS VR2 at 4000x2040, at 90 and at 120 Hz, on an RTX 5080 with driver 621.01. It takes no registry change, no administrator and no restart. **Open:** the first start of SteamVR after that, a quarter of an hour later, couldn't get the headset's display ("Failed to create direct mode display!" in SteamVR's log), although NVIDIA's driver had answered that hiding it again went well. Why isn't known yet. If the app says that the display is hidden again, press Stop Monado OpenXR, then Start Monado OpenXR.
+
+**What follows up to "Looked at and dropped" is the earlier proposal, kept for the record. On the real PC only an earlier version's `status` and `show` have been run. What this version's `apply` and `undo` write and remove is tested only on a stand-in registry key (`windows/tests/headset-display.tests.ps1`). Nobody has shown that it works for the PS VR2.**
 
 ## The problem
 

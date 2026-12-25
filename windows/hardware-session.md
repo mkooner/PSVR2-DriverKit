@@ -68,7 +68,7 @@ long a write takes, and does the report rate setting survive switching the contr
 ## 2. The headset: `-Stage headset`
 
 Plug the headset in and switch it on. The headset's screens stay dark in all of this: the script runs `monado-service`
-without a picture. A picture in the headset comes through the SteamVR plugin for now (`steamvr-plugin.md`).
+without a picture. For a picture in the headset, start SteamVR or Monado OpenXR from the DriverKit app (`driverkit-app.md`).
 A window may open on the monitor in D2.
 
 | Step | What you do |
