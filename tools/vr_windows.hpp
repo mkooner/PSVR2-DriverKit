@@ -61,6 +61,10 @@ library()
 {
 	static void *const dll = [] {
 		for (const std::string &folder : steamvr_folders()) {
+			// Never a DLL from the folder that the tool happens to be started in.
+			if (!xrt::auxiliary::os::is_full_path(folder)) {
+				continue;
+			}
 			if (void *so = dlopen((folder + "/bin/win64/openvr_api.dll").c_str(), RTLD_NOW | RTLD_LOCAL)) {
 				return so;
 			}
