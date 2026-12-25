@@ -3,6 +3,9 @@
 /*!
  * @file
  * @brief  Windows: UmeTrack's start when the driver can't calculate the picture network itself.
+ *
+ * With files that aren't models at all: what is shown is that the start ends with an error and not the program, and that
+ * onnxruntime was asked. Not that onnxruntime then does the work: that takes the real models, which tests don't have.
  */
 #include "xrt/xrt_windows.h"
 
@@ -26,7 +29,7 @@ keep_log(const char *, int, const char *, enum u_logging_level, const char *form
 	*static_cast<std::string *>(data) += std::string(line) + "\n";
 }
 
-TEST_CASE("UmeTrack: a picture network the driver can't do goes to onnxruntime, and a broken one ends the start, not the program")
+TEST_CASE("UmeTrack: models that are broken end the start, not the program, after onnxruntime was asked too")
 {
 	char temp[MAX_PATH] = "";
 	REQUIRE(GetTempPathA(sizeof(temp), temp) != 0);
