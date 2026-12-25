@@ -184,7 +184,7 @@ Other ways, not used:
 | `OVRN_LEGACY_CONTROLLER`, `OVRN_CAMERA_MODE`, `OVRN_CAMERA_HALF`, `SONY_PROPS`, `COLOR_CORRECTION` | passed on | plugin |
 | `T_CONSTELLATION_HEAD_CALIB_RECALIBRATE`, other `T_*`, `PSVR2_*`, `PSSENSE_*` | passed on | now; plugin for SteamVR |
 | `POSE_FILTER`, `SMOOTH_CORRECTION` | done | now; plugin for SteamVR |
-| `RECORD_SLAM`, `RECORD_RELOC`, `RECORD_CAMERA`(`_HZ`), `RECORD_HANDS`(`_SECONDS`), `RECORD_IMAGES`, `RECORD_DATASET`, `TRACKING` | file names as on Linux; SteamVR is started directly | plugin |
+| `RECORD_SLAM`, `RECORD_RELOC`, `RECORD_ROOM` (also with a file `record-room` in the logs), `RECORD_CAMERA`(`_HZ`), `RECORD_HANDS`(`_SECONDS`), `RECORD_IMAGES`, `RECORD_DATASET`, `TRACKING` | file names as on Linux; SteamVR is started directly | plugin |
 | `LOG_LEVEL`, `FUSION_LOG` | done | plugin |
 | `POSELOG`, `HANDLOG`, `JITTER_CHECK`, `GAME`, `GAME_PROCESS`, `FRAME_LOG`, `GESTURE_PROMPTS`(`_SET`) | done; a tool that isn't in the kit is named | plugin |
 | `CONTROLLERS_OFF` | disconnects the Sense controllers through Windows' Bluetooth | not tried on real controllers |

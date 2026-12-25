@@ -256,6 +256,10 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		psvr2/psvr2_constellation_tracking.c
 		psvr2/psvr2_pose_filter.c
 		psvr2/psvr2_pose_filter.h
+		psvr2/psvr2_room_hold.cpp
+		psvr2/psvr2_room_hold.h
+		psvr2/psvr2_room_record.c
+		psvr2/psvr2_room_record.h
 		psvr2/psvr2_camera_recorder.c
 		psvr2/psvr2_camera_recorder.h
 		psvr2/psvr2_basalt.h
