@@ -441,11 +441,8 @@ psvr2_ht_ut_create(const char *models_dir, int intra_op, int log_level)
 			if (i == STAGE_BACKBONE) {
 				std::string why;
 				ut->net = PictureNet::load(path, k_crop, 72 * 6 * 6, why);
-#ifdef _WIN32
-				if (ut->net) // NULL (this processor or file isn't one it can do): onnxruntime does it, below
-#endif
-				ut->net_round = ut->net->round(2 * k_max_view);
 				if (ut->net) {
+					ut->net_round = ut->net->round(2 * k_max_view);
 					int channels, of;
 					ut->net->left_out(channels, of);
 					U_LOG_I("UmeTrack: the picture network is calculated by the driver, %d of %d channels do nothing and are left out",
