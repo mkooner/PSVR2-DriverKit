@@ -90,11 +90,13 @@ impl Launcher {
                 if ui.add_enabled(ready && !steamvr, theme::primary("Start SteamVR")).clicked() {
                     self.start_steamvr();
                 }
-                if ui.add_enabled(ready && steamvr, egui::Button::new("Stop SteamVR")).clicked() {
+                let stopping = self.win.stop.waits().is_some();
+                if ui.add_enabled(ready && steamvr && !stopping, egui::Button::new("Stop SteamVR")).clicked() {
                     self.stop_steamvr();
                 }
                 ui.label(egui::RichText::new(state).color(if st.steamvr { theme::LIT } else { theme::SLATE }).font(theme::bold(14.0)));
             });
+            self.stop_line(ui, steamvr);
             ui.horizontal(|ui| {
                 if ui.button("Detect Steam").on_hover_text("Find Steam's and SteamVR's install folders.").clicked() {
                     let (root, vr, note) = detect_steam();
@@ -209,6 +211,18 @@ impl Launcher {
         });
     }
 
+    /// How Stop SteamVR gets on, and why it couldn't, as long as SteamVR runs.
+    pub fn stop_line(&self, ui: &mut egui::Ui, steamvr: bool) {
+        if let Some(text) = self.win.stop.waits() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.label(text);
+            });
+        } else if let Some(why) = self.win.stop.trouble().filter(|_| steamvr) {
+            ui.colored_label(theme::FAULT, why);
+        }
+    }
+
     pub fn settings_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         theme::section(ui, "Window", |ui| {
             ui.checkbox(&mut self.cfg.keep_running, "Keep running when the window is closed").on_hover_text(
@@ -219,8 +233,6 @@ impl Launcher {
             let w = (ui.available_width() - 200.0).max(240.0);
             egui::Grid::new("paths").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
                 for (label, hint, folder) in [
-                    ("Launch scripts and logs", "", &mut self.cfg.test_kit),
-                    ("Driver", "", &mut self.cfg.monado_build),
                     ("Steam", "found by Detect Steam", &mut self.cfg.steam_root),
                     ("SteamVR", "default", &mut self.cfg.steamvr_dir),
                 ] {
@@ -229,6 +241,7 @@ impl Launcher {
                     ui.end_row();
                 }
             });
+            theme::note(ui, &format!(r"The driver is the one in DriverKit's own folder, {}; logs are in kit\logs there.", self.cfg.monado_build));
         });
         let no_steamvr = self.no_steamvr();
         for (target, title, what) in [
@@ -237,8 +250,8 @@ impl Launcher {
         ] {
             theme::section(ui, title, |ui| {
                 theme::note(ui, what);
-                if target == Target::SteamVR && no_steamvr.is_some() {
-                    why_not(ui, Some("Saved now, used once our SteamVR driver is there for Windows."));
+                if let Some(why) = no_steamvr.filter(|_| target == Target::SteamVR) {
+                    why_not(ui, Some(&format!("Saved now, used once SteamVR can be started from here. {why}")));
                 }
                 settings_rows(ui, title, &mut self.cfg.settings, target);
                 ui.add_space(4.0);
@@ -279,8 +292,29 @@ impl Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::win::driver_tab::tests::{draw, screen};
     use crate::{config_dir, load_config};
     use std::fs;
+
+    /// The driver's folder isn't a setting: it's this app's own. The page says what isn't in it.
+    #[test]
+    fn no_folder_to_pick_for_the_driver() {
+        let _turn = crate::win::tests::PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = crate::win::package::tests::Home::new("settings page");
+        let (ctx, mut l) = (screen(), Launcher::new(crate::background::Wake::default()));
+        let own = h.1.join("own").display().to_string();
+        (l.cfg.monado_build, l.cfg.test_kit) = (own.clone(), h.1.join("own").join("kit").display().to_string());
+        l.cfg.steamvr_dir = h.1.join("no SteamVR").display().to_string();
+        let mut part = |ui: &mut egui::Ui| l.settings_tab(ui, &Status::default());
+        draw(&ctx, vec![], &mut part);
+        let page = draw(&ctx, vec![], &mut part);
+        assert!(page.iter().any(|(t, _)| t == "Steam") && page.iter().any(|(t, _)| t == "SteamVR"));
+        assert!(!page.iter().any(|(t, _)| t == "Driver" || t == "Launch scripts and logs"));
+        for says in [own.as_str(), "driver_monado_psvr2.dll", "psvr2-eye-calibration.exe"] {
+            assert!(page.iter().any(|(t, _)| t.contains(says)), "{says}");
+        }
+        assert!(!page.iter().any(|(t, _)| t.contains("still being ported")));
+    }
 
     /// main.rs's hand_modes_picked_on_the_page for Windows' page and folder: the two dropdowns in the hand tracking row, one
     /// runtime's picks saved for that one alone, in its environment and in the file SteamVR's driver reads.

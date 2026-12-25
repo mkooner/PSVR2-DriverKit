@@ -4,7 +4,7 @@
 //! SHA-256. Installing copies it into place, or uses it where it is; everything is checked before it's used. Nothing here
 //! needs an administrator.
 
-use super::{files, launcher::Task, shell, local_app_data, quiet, replace_file, SERVICE};
+use super::{files, launcher::Task, local_app_data, quiet, replace_file, same_path, shell, steamvr, SERVICE};
 use crate::{config_dir, driver_env, openvrpaths_file, version_key, CheckResult, Config};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -95,10 +95,42 @@ impl Package {
     }
 }
 
+/// The folder this program is in. The driver it uses is the one beside it, as package.ps1 lays it out, and no other: not one
+/// an install wrote down, nor one from the settings (the user's decision, 2026-12-24).
+fn app_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
 /// The package this program itself came in.
 pub fn own() -> Option<PathBuf> {
-    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    Package::read(&dir).ok().map(|_| dir)
+    app_dir().filter(|dir| Package::read(dir).is_ok())
+}
+
+/// @p sub in this program's folder; "": that folder.
+pub fn own_folder(sub: &str) -> String {
+    app_dir().map(|d| if sub.is_empty() { d } else { d.join(sub) }.display().to_string()).unwrap_or_default()
+}
+
+/// Whatever folders the settings name (from before, or another copy's).
+pub fn use_own_folder(cfg: &mut Config) {
+    (cfg.monado_build, cfg.test_kit) = (own_folder(""), own_folder("kit"));
+}
+
+/// What has to be beside this program for OpenXR apps, and for SteamVR.
+pub const OPENXR_PARTS: [&str; 2] = [r"bin\monado-service.exe", "openxr_monado.json"];
+pub const STEAMVR_PARTS: [&str; 4] =
+    [r"steamvr-monado-psvr2\driver.vrdrivermanifest", r"steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll", r"kit\launch-steamvr.ps1", r"kit\tools\stop-steamvr.ps1"];
+
+/// Which of @p parts aren't in @p dir, and what to do about it. None: all are there.
+pub fn missing(dir: &Path, parts: &[&str]) -> Option<String> {
+    let gone: Vec<&str> = parts.iter().copied().filter(|p| !dir.join(p).is_file()).collect();
+    (!gone.is_empty()).then(|| format!("DriverKit's folder, {}, has no {}: unpack the whole package together, and start DriverKit from there.", dir.display(), gone.join(", ")))
+}
+
+/// Scripts started in a terminal use the driver the last install wrote down. Some: that isn't the one in @p mine.
+pub fn for_a_terminal(mine: &Path) -> Option<String> {
+    let (_, theirs) = driver_env().into_iter().find(|(k, _)| k == "MONADO_BUILD")?;
+    (!same_path(&theirs, mine)).then(|| format!("Scripts started from a terminal use the installed driver, in {theirs}; this DriverKit uses the one in its own folder, {}.", mine.display()))
 }
 
 /// SHA-256 of a file, in hexadecimal.
@@ -132,24 +164,6 @@ pub fn hash_of(file: &Path) -> std::io::Result<String> {
  * Installing.
  */
 
-/// The driver used now: what the last install recorded, if it's still there.
-pub fn use_installed(cfg: &mut Config) {
-    let env = driver_env();
-    let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
-    if let Some(b) = get("MONADO_BUILD").filter(|b| Path::new(b).join(r"bin\monado-service.exe").is_file()) {
-        cfg.monado_build = b;
-        if let Some(kit) = get("PSVR2_KIT") {
-            cfg.test_kit = kit;
-        }
-    }
-}
-
-/// A folder of the driver before any install was recorded: of the package this program is in, else of the usual place.
-pub fn default_folder(sub: &str) -> String {
-    let root = own().unwrap_or_else(|| PathBuf::from(crate::default_install_dir()));
-    if sub.is_empty() { root } else { root.join(sub) }.display().to_string()
-}
-
 /// A folder to install into: ours, new or empty.
 fn may_install(dir: &Path) -> Result<(), String> {
     if !dir.is_absolute() {
@@ -166,6 +180,16 @@ fn may_install(dir: &Path) -> Result<(), String> {
         return Err(format!("{} has other files in it: pick an empty or new folder.", dir.display()));
     }
     Ok(())
+}
+
+/// may_install, after taking back what a crash left there: files of ours that no list names yet would look like someone's.
+fn make_ready(dir: &Path, task: &Task) -> Result<(), String> {
+    if dir.is_absolute() {
+        if let Some(said) = files::recover(dir)? {
+            task.say(&said);
+        }
+    }
+    may_install(dir)
 }
 
 /// A new file of our own beside @p file: nobody else's can be written over.
@@ -212,32 +236,41 @@ fn remember_put(name: &str) -> std::io::Result<()> {
 }
 
 /// A model where the driver looks for it, from @p src (which goes, if @p take). Another file of that name is kept, unless it's
-/// one we put there before (@p ours: its hash then).
+/// one we put there before (@p ours: its hash then). Err: what was there is there again, and nothing else of ours.
 fn put_model(src: &Path, take: bool, file: &Path, sha256: &str, ours: Option<&str>) -> Result<(), String> {
-    let put = || -> std::io::Result<()> {
-        let tmp = if take { src.to_path_buf() } else { beside(file)? };
+    let put = |tmp: &Path| -> std::io::Result<()> {
         if !take {
-            fs::copy(src, &tmp)?;
+            fs::copy(src, tmp)?;
         }
-        if !hash_of(&tmp)?.eq_ignore_ascii_case(sha256) {
-            let _ = fs::remove_file(&tmp);
+        if !hash_of(tmp)?.eq_ignore_ascii_case(sha256) {
             return Err(std::io::Error::other("it didn't arrive as it was"));
         }
-        if file.exists() && !hash_of(file).is_ok_and(|h| ours.is_some_and(|o| h.eq_ignore_ascii_case(o))) && !kept(file).exists() {
-            fs::rename(file, kept(file))?;
-        } else if file.exists() && kept(file).exists() && !hash_of(file).is_ok_and(|h| ours.is_some_and(|o| h.eq_ignore_ascii_case(o))) {
-            let _ = fs::remove_file(&tmp);
+        let another = file.exists() && !hash_of(file).is_ok_and(|h| ours.is_some_and(|o| h.eq_ignore_ascii_case(o)));
+        if another && kept(file).exists() {
             return Err(std::io::Error::other("another file has its name, and one is kept beside it already: move them away"));
         }
-        remember_put(&file.file_name().unwrap_or_default().to_string_lossy())?; // first: cut off here, its hash says it isn't there yet
-        fs::rename(&tmp, file)
+        if another {
+            fs::rename(file, kept(file))?;
+        }
+        // Remembered first: cut off here, its hash says it isn't there yet.
+        let done = remember_put(&file.file_name().unwrap_or_default().to_string_lossy()).and_then(|_| fs::rename(tmp, file));
+        if done.is_err() && another && !file.exists() {
+            let _ = fs::rename(kept(file), file);
+        }
+        done
     };
-    put().map_err(|e| format!("Couldn't write {}: {e}", file.display()))
+    let tmp = if take { Ok(src.to_path_buf()) } else { beside(file) };
+    let done = tmp.and_then(|tmp| {
+        put(&tmp).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+    });
+    done.map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Copies package @p from to @p to (nothing, if that's the same folder), makes it the driver in use, and puts the models where
-/// the driver looks. Files that are right already stay, so this is a repair too. All of it or nothing: see files.rs. What it
-/// says at the end.
+/// Copies package @p from to @p to (nothing, if that's the same folder), writes down for scripts that it's there, and puts the
+/// models where the driver looks. Files that are right already stay, so this is a repair too. The install folder gets all of it or nothing:
+/// see files.rs. What comes after that is finished as far as it goes. What it says at the end, also what is missing.
 pub fn install(from: &Path, to: &Path, task: &Task) -> Result<String, String> {
     let new = Package::read(from)?;
     task.say(&format!("Checking the package: {}", new.title()));
@@ -246,33 +279,42 @@ pub fn install(from: &Path, to: &Path, task: &Task) -> Result<String, String> {
         return Err(format!("The package is damaged ({}). Get it again.", some(&bad)));
     }
     let same = |a: &Path, b: &Path| fs::canonicalize(a).is_ok_and(|a| fs::canonicalize(b).is_ok_and(|b| a == b));
+    let in_place = same(from, to);
+    if !in_place {
+        make_ready(to, task)?;
+    }
     let old = Package::read(to).ok();
-    if !same(from, to) {
-        may_install(to)?;
-        if let Some(said) = files::recover(to) {
-            task.say(&said);
-        }
+    if !in_place {
         replace(&new, old.as_ref(), from, to, task)?;
     }
-    models_from(&new, old.as_ref(), to, &models_folder(), task)?;
-    record(&config_dir().join("driver.env"), to, &new)?;
-    shell::add(to, &new).iter().for_each(|n| task.say(n));
-    Ok(format!("PSVR2-DriverKit {} is installed in {}.", new.title(), to.display()))
+    let mut missing = models_from(&new, old.as_ref(), to, &models_folder(), task);
+    missing.extend(record(&config_dir().join("driver.env"), to, &new).err().map(|e| format!("where the driver is couldn't be written down ({e})")));
+    missing.extend(shell::add(to, &new));
+    let done = format!("PSVR2-DriverKit {} is installed in {}", new.title(), to.display());
+    if missing.is_empty() {
+        return Ok(done + ".");
+    }
+    missing.iter().for_each(|m| task.say(&format!("Missing: {m}")));
+    Ok(format!("{done}, but this is missing: {}. Put that right, then press Repair or Check files.", missing.join("; ")))
 }
 
 /// The files of @p new in the place of @p old's. Only files one of the two names.
 fn replace(new: &Package, old: Option<&Package>, from: &Path, to: &Path, task: &Task) -> Result<(), String> {
     let was = |path: &str| old.is_some_and(|o| o.files.iter().any(|f| f.path.eq_ignore_ascii_case(path)));
+    let cant_read = |path: &str, e: std::io::Error| format!("{path} can't be read ({e}). Nothing was changed.");
     let (mut changes, mut foreign) = (vec![], vec![]);
     task.say(&format!("Comparing with {}", to.display()));
     for (i, f) in new.files.iter().enumerate() {
         let file = to.join(&f.path);
         let there = fs::symlink_metadata(&file).is_ok();
-        if !there || !hash_of(&file).is_ok_and(|h| h.eq_ignore_ascii_case(&f.sha256)) {
+        let now = if there { Some(hash_of(&file)) } else { None };
+        if !matches!(&now, Some(Ok(h)) if h.eq_ignore_ascii_case(&f.sha256)) {
             if there && !was(&f.path) {
                 foreign.push(f.path.clone());
+            } else {
+                let old = now.transpose().map_err(|e| cant_read(&f.path, e))?;
+                changes.push(files::Change { path: f.path.clone(), new: Some(f.sha256.clone()), old });
             }
-            changes.push(files::Change { path: f.path.clone(), new: true, old: there });
         }
         task.count(i + 1, new.files.len());
     }
@@ -280,32 +322,35 @@ fn replace(new: &Package, old: Option<&Package>, from: &Path, to: &Path, task: &
         return Err(format!("Files of yours have the names of ours in {}: {}. Move them away, or pick another folder. Nothing was changed.", to.display(), some(&foreign)));
     }
     // Of the version before, and not in this one.
-    let gone = old.iter().flat_map(|o| &o.files).filter(|f| !new.files.iter().any(|n| n.path.eq_ignore_ascii_case(&f.path)) && fs::symlink_metadata(to.join(&f.path)).is_ok());
-    let gone: Vec<_> = gone.map(|f| files::Change { path: f.path.clone(), new: false, old: true }).collect();
+    let gone = old.iter().flat_map(|o| &o.files).map(|f| f.path.as_str()).filter(|f| !new.files.iter().any(|n| n.path.eq_ignore_ascii_case(f)));
+    let gone = going(to, gone)?;
     let names: Vec<String> = gone.iter().map(|c| c.path.clone()).collect();
     let written = changes.len();
     changes.extend(gone);
     // This app next to last and the list last: until then, what's said to be there is what was there.
     changes.sort_by_key(|c| c.path.eq_ignore_ascii_case(APP));
-    changes.push(files::Change { path: MANIFEST.into(), new: true, old: to.join(MANIFEST).exists() });
+    let list = hash_of(&from.join(MANIFEST)).map_err(|e| cant_read(MANIFEST, e))?;
+    let old_list = if to.join(MANIFEST).exists() { Some(hash_of(&to.join(MANIFEST)).map_err(|e| cant_read(MANIFEST, e))?) } else { None };
+    changes.push(files::Change { path: MANIFEST.into(), new: Some(list.clone()), old: old_list });
     let work = files::Work::new(to, changes)?;
     task.say(&format!("Copying {written} of {} files, the others are right already", new.files.len()));
     let staged = || -> Result<(), String> {
+        let copy = |path: &str, sha256: &str| -> Result<(), String> {
+            let place = work.place(path)?;
+            let copied = fs::copy(from.join(path), &place).and_then(|_| hash_of(&place));
+            if !copied.map_err(|e| format!("Couldn't write {path}: {e}"))?.eq_ignore_ascii_case(sha256) {
+                return Err(format!("{path} didn't arrive as it was"));
+            }
+            Ok(())
+        };
         let mut n = 0;
-        for f in &new.files {
-            if !work.changes(&f.path) {
-                continue;
-            }
-            let place = work.place(&f.path)?;
-            let copied = fs::copy(from.join(&f.path), &place).and_then(|_| hash_of(&place));
-            if !copied.map_err(|e| format!("Couldn't write {}: {e}", f.path))?.eq_ignore_ascii_case(&f.sha256) {
-                return Err(format!("{} didn't arrive as it was", f.path));
-            }
+        for f in new.files.iter().filter(|f| work.changes(&f.path)) {
+            copy(&f.path, &f.sha256)?;
             task.say(&f.path);
             n += 1;
             task.count(n, written);
         }
-        fs::copy(from.join(MANIFEST), work.place(MANIFEST)?).map(|_| ()).map_err(|e| format!("Couldn't write {MANIFEST}: {e}"))
+        copy(MANIFEST, &list)
     };
     if let Err(e) = staged() {
         work.give_up();
@@ -319,7 +364,18 @@ fn replace(new: &Package, old: Option<&Package>, from: &Path, to: &Path, task: &
     Ok(())
 }
 
-fn some(all: &[String]) -> String {
+/// Those of these files that are there, to be taken away.
+fn going<'a>(dir: &Path, paths: impl Iterator<Item = &'a str>) -> Result<Vec<files::Change>, String> {
+    paths
+        .filter(|p| fs::symlink_metadata(dir.join(p)).is_ok_and(|m| m.is_file()))
+        .map(|p| {
+            let old = hash_of(&dir.join(p)).map_err(|e| format!("{p} can't be read ({e}). Nothing was changed."))?;
+            Ok(files::Change { path: p.into(), new: None, old: Some(old) })
+        })
+        .collect()
+}
+
+pub fn some(all: &[String]) -> String {
     let more = if all.len() > 3 { format!(" and {} more", all.len() - 3) } else { String::new() };
     all.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + &more
 }
@@ -349,40 +405,74 @@ fn record(file: &Path, dir: &Path, p: &Package) -> Result<(), String> {
 }
 
 /// Takes the installed driver away again: only files its list names (its logs, and what others put there, stay), folders that
-/// are empty then, the models this app put there, and driver.env. The settings stay.
-pub fn uninstall(dir: &Path, task: &Task) -> Result<String, String> {
-    if let Some(said) = files::recover(dir) {
+/// are empty then, the models this app put there, and driver.env. The settings stay. This app and the list go last: cut off
+/// anywhere before that, it can be done again. @p told: the damaged records (steamvr::set_aside) whose steps by hand the user
+/// has seen.
+pub fn uninstall(dir: &Path, told: &[PathBuf], task: &Task) -> Result<String, String> {
+    if let Some(said) = files::recover(dir)? {
         task.say(&said);
     }
     let p = Package::read(dir)?;
+    // With the scripts that go too: nothing else here could do it later.
+    match steamvr::put_back(&dir.join("kit").join("launch-steamvr.ps1"), &steamvr::runs) {
+        steamvr::Put::Nothing | steamvr::Put::ByHand(_) => {}
+        steamvr::Put::Back => task.say(steamvr::BACK),
+        steamvr::Put::Later(why) | steamvr::Put::Failed(why) => {
+            return Err(format!("Nothing was removed: SteamVR's setup from before our driver has to be put back first, with Sony's driver, and that can't be done now. {why}"));
+        }
+    }
+    let new: Vec<PathBuf> = steamvr::set_aside().into_iter().filter(|f| !told.contains(f)).collect();
+    if let Some(steps) = steamvr::by_hand(&new) {
+        return Err(format!("Nothing was removed yet. {steps} Then press Uninstall again."));
+    }
     if fs::read_to_string(openvrpaths_file()).is_ok_and(|t| t.contains("steamvr-monado-psvr2")) {
         return Err("Our driver is still registered with SteamVR: press Unregister first (below).".into());
     }
     task.say(&format!("Removing PSVR2-DriverKit {} from {}", p.title(), dir.display()));
-    let there = |f: &&str| fs::symlink_metadata(dir.join(f)).is_ok();
-    let names: Vec<&str> = p.files.iter().map(|f| f.path.as_str()).chain([MANIFEST]).filter(there).collect();
-    let changes = names.iter().map(|n| files::Change { path: n.to_string(), new: false, old: true }).collect();
-    files::Work::new(dir, changes)?.swap()?;
-    files::remove_empty(dir, p.files.iter().map(|f| f.path.as_str()));
+    let last = |f: &&str| [MANIFEST, APP].iter().any(|l| f.eq_ignore_ascii_case(l));
+    let paths = || p.files.iter().map(|f| f.path.as_str());
+    let first = going(dir, paths().filter(|f| !last(f)))?;
+    if !first.is_empty() {
+        files::Work::new(dir, first)?.swap()?;
+    }
+    files::remove_empty(dir, paths());
+    let mut stays = vec![];
+    let mut gone = |r: std::io::Result<()>, what: &Path| {
+        if let Some(e) = r.err().filter(|e| e.kind() != std::io::ErrorKind::NotFound) {
+            stays.push(format!("{} ({e})", what.display()));
+        }
+    };
     let (models, put) = (models_folder(), put_by_us());
     if !files::is_link(&models) {
         let ours = p.files.iter().filter(|f| is_model(&f.path)).map(|f| (name_of(&f.path), f.sha256.as_str())).chain(MERCURY.iter().map(|(n, _, h)| (*n, *h)));
         for (name, sha256) in ours {
+            files::step()?;
             let file = models.join(name);
             if put.iter().any(|n| n == name) && hash_of(&file).is_ok_and(|h| h.eq_ignore_ascii_case(sha256)) {
-                let _ = fs::remove_file(&file);
+                gone(fs::remove_file(&file), &file);
             }
             if !file.exists() && kept(&file).exists() {
-                let _ = fs::rename(kept(&file), &file);
+                gone(fs::rename(kept(&file), &file), &kept(&file));
             }
         }
         files::remove_if_empty(&models);
+    }
+    let env = config_dir().join("driver.env");
+    if driver_env().iter().any(|(k, v)| k == "PSVR2_DRIVERKIT_HOME" && same_path(v, dir)) {
+        gone(fs::remove_file(&env), &env);
+    }
+    if !stays.is_empty() {
+        return Err(format!("The driver's files are gone, but not yet: {}. Close what uses that, then press Uninstall again for the rest.", some(&stays)));
+    }
+    files::step()?;
+    if !files::is_link(&models) {
         let _ = fs::remove_file(put_list());
     }
-    if driver_env().iter().any(|(k, v)| k == "PSVR2_DRIVERKIT_HOME" && Path::new(v) == dir) {
-        let _ = fs::remove_file(config_dir().join("driver.env"));
-    }
     shell::remove(dir);
+    files::step()?;
+    // The list before this app: while the app is there, its next start puts the list back.
+    files::Work::new(dir, going(dir, [MANIFEST, APP].into_iter())?)?.swap().map_err(|e| format!("{e} The rest is gone: press Uninstall again."))?;
+    files::remove_empty(dir, paths());
     let rest = if files::left(dir).0.is_empty() { "" } else { " This app goes when you close it." };
     Ok(format!("PSVR2-DriverKit {} was removed. Your settings are kept in {}.{rest}", p.title(), config_dir().display()))
 }
@@ -424,18 +514,21 @@ fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// UmeTrack's and MediaPipe's, from the installed package.
-fn models_from(new: &Package, old: Option<&Package>, dir: &Path, to: &Path, task: &Task) -> Result<(), String> {
+/// UmeTrack's and MediaPipe's, from the installed package. Those that couldn't be put there, and why.
+fn models_from(new: &Package, old: Option<&Package>, dir: &Path, to: &Path, task: &Task) -> Vec<String> {
+    let mut missing = vec![];
     for f in new.files.iter().filter(|f| is_model(&f.path)) {
         let dst = to.join(name_of(&f.path));
         if !hash_of(&dst).is_ok_and(|h| h.eq_ignore_ascii_case(&f.sha256)) {
             let put = put_by_us().iter().any(|n| n == name_of(&f.path));
             let ours = old.filter(|_| put).and_then(|o| o.files.iter().find(|o| o.path == f.path)).map(|o| o.sha256.as_str());
-            put_model(&dir.join(&f.path), false, &dst, &f.sha256, ours)?;
-            task.say(&format!("Hand tracking model {}", name_of(&f.path)));
+            match put_model(&dir.join(&f.path), false, &dst, &f.sha256, ours) {
+                Ok(()) => task.say(&format!("Hand tracking model {}", name_of(&f.path))),
+                Err(e) => missing.push(format!("hand tracking model {e}")),
+            }
         }
     }
-    Ok(())
+    missing
 }
 
 /// Mercury's two: name, size, SHA-256. No licence is stated for them, so no package has them; the same addresses and hashes as
@@ -608,23 +701,80 @@ fn throw_away(names: &[String], into: &Path) {
 
 /// Installs from a package's zip; @p version: only that one.
 pub fn install_zip(zip: &Path, to: &Path, version: Option<&str>, task: &Task) -> Result<String, String> {
-    may_install(to)?;
+    make_ready(to, task)?;
     let names = names_in(zip)?;
     // A new folder of ours, beside the settings.
     let ours = local_app_data().join("PSVR2-DriverKit");
     fs::create_dir_all(&ours).map_err(|e| format!("{}: {e}", ours.display()))?;
-    let into = (0..1000).map(|n| ours.join(format!("unpacked-{n}"))).find(|d| fs::create_dir(d).is_ok()).ok_or(format!("Nothing can be written in {}.", ours.display()))?;
+    let into = (0..1000).map(|n| ours.join(format!("{UNPACKED}{n}"))).find(|d| fs::create_dir(d).is_ok()).ok_or(format!("Nothing can be written in {}.", ours.display()))?;
+    // What is in it, for sweep() after a crash.
+    let list = PathBuf::from(format!("{}.{}{NAMES}", into.display(), std::process::id()));
+    if let Err(e) = fs::write(&list, names.join("\n")) {
+        files::remove_if_empty(&into);
+        return Err(format!("{}: {e}", list.display()));
+    }
     let r = unpack(zip, &names, &into, task).and_then(|p| match (Package::read(&p)?.version, version) {
         (has, Some(want)) if has != want => Err(format!("The package is version {has}, not {want} as it should be. Nothing was changed.")),
         _ => install(&p, to, task),
     });
     throw_away(&names, &into);
+    let _ = fs::remove_file(&list);
     r
+}
+
+const UNPACKED: &str = "unpacked-";
+const NAMES: &str = ".names";
+
+/// Deletes what a DriverKit that was cut off left of downloads and unpacked packages. Only files with the names it gives
+/// (beside, install_zip), and only if the one that made them has ended. @p dir: the install folder, for the models' names.
+pub fn sweep(dir: &Path) {
+    let ours = local_app_data().join("PSVR2-DriverKit");
+    let mut models = put_by_us();
+    models.extend(MERCURY.iter().map(|(n, _, _)| n.to_string()));
+    models.extend(Package::read(dir).iter().flat_map(|p| &p.files).filter(|f| is_model(&f.path)).map(|f| name_of(&f.path).to_string()));
+    sweep_parts(&models_folder(), &|name| models.iter().any(|m| m == name));
+    sweep_parts(&ours, &|name| name.ends_with(".zip"));
+    sweep_parts(&std::env::temp_dir(), &|name| name == RELEASE);
+    for e in fs::read_dir(&ours).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let Some((folder, pid)) = name.strip_suffix(NAMES).and_then(|n| n.rsplit_once('.')) else { continue };
+        if !folder.strip_prefix(UNPACKED).is_some_and(is_number) || !has_ended(pid) {
+            continue;
+        }
+        let into = ours.join(folder);
+        let names: Vec<String> = fs::read_to_string(e.path()).unwrap_or_default().lines().filter(|n| inside(n.trim_end_matches('/'))).map(String::from).collect();
+        throw_away(&names, &into);
+        if !into.exists() {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
+
+fn is_number(text: &str) -> bool {
+    text.parse::<u32>().is_ok()
+}
+
+fn has_ended(pid: &str) -> bool {
+    pid.parse().is_ok_and(|p| !super::runs(p))
+}
+
+/// The files beside() made in @p dir for one that @p ours knows.
+fn sweep_parts(dir: &Path, ours: &dyn Fn(&str) -> bool) {
+    if files::is_link(dir) {
+        return;
+    }
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let part = name.strip_suffix(".part").and_then(|n| n.rsplit_once('.')).and_then(|(file, end)| Some((file, end.split_once('-')?)));
+        if part.is_some_and(|(file, (pid, n))| ours(file) && is_number(n) && has_ended(pid)) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Gets version @p r and installs it.
 pub fn update(r: &Release, to: &Path, task: &Task) -> Result<String, String> {
-    may_install(to)?;
+    make_ready(to, task)?;
     let zip = local_app_data().join("PSVR2-DriverKit").join(&r.file);
     let tmp = fetch(&updates_from(), &r.file, &zip, r.size, &r.sha256, task).map_err(|e| format!("Couldn't get version {}: {e}", r.version))?;
     let done = install_zip(&tmp, to, Some(&r.version), task);
@@ -656,15 +806,15 @@ pub fn in_use() -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::win::tests::PROFILE;
 
-    struct Home(Option<String>, PathBuf);
+    pub struct Home(Option<String>, pub PathBuf);
 
     impl Home {
         /// A profile of its own, given back at the end. (Under PROFILE.)
-        fn new(name: &str) -> Home {
+        pub fn new(name: &str) -> Home {
             let d = std::env::temp_dir().join(format!("dk package {name}-{}", std::process::id()));
             let _ = fs::remove_dir_all(&d);
             fs::create_dir_all(&d).unwrap();
@@ -686,7 +836,12 @@ mod tests {
         }
     }
 
-    fn make(dir: &Path, version: &str, files: &[(&str, &str)]) -> Package {
+    /// The user was told nothing.
+    fn uninstall(dir: &Path, task: &Task) -> Result<String, String> {
+        super::uninstall(dir, &[], task)
+    }
+
+    pub fn make(dir: &Path, version: &str, files: &[(&str, &str)]) -> Package {
         for (p, text) in files {
             let f = dir.join(p);
             fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -698,7 +853,7 @@ mod tests {
         p
     }
 
-    const ONE: [(&str, &str); 5] =
+    pub const ONE: [(&str, &str); 5] =
         [("PSVR2-DriverKit.exe", "app 1"), ("bin/monado-service.exe", "service 1"), ("bin/old.dll", "old"), ("models/umetrack/backbone.onnx", "model"), ("openxr_monado.json", "{}")];
     const TWO: [(&str, &str); 4] = [("PSVR2-DriverKit.exe", "app 2"), ("bin/monado-service.exe", "service 2"), ("models/umetrack/backbone.onnx", "model"), ("openxr_monado.json", "{}")];
 
@@ -866,7 +1021,7 @@ mod tests {
             assert_eq!(install(&two, &to, &task).unwrap_err(), files::tests::CRASH);
             files::tests::CRASH_AT.set(None);
             assert_ne!(files::tests::all(&to), before);
-            assert!(files::recover(&to).is_some());
+            assert!(files::recover(&to).unwrap().is_some());
             assert_eq!(files::tests::all(&to), before, "{at}");
         }
         // A file someone holds: taken back at once.
@@ -879,6 +1034,309 @@ mod tests {
         install(&two, &to, &task).unwrap();
         assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty());
         assert!(files::tests::all(&to).iter().all(|(p, _)| !p.contains("work")));
+    }
+
+    /// As the user unpacks a zip: over whatever is there.
+    fn unpacked_by_hand(from: &Path, to: &Path) {
+        for f in Package::read(from).unwrap().files.iter().map(|f| f.path.as_str()).chain([MANIFEST]) {
+            fs::create_dir_all(to.join(f).parent().unwrap()).unwrap();
+            fs::copy(from.join(f), to.join(f)).unwrap();
+        }
+    }
+
+    /// Cut off anywhere, and then the user unpacks a package there by hand: the next start leaves that alone.
+    #[test]
+    fn a_package_put_there_since_stays() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("by hand");
+        let (one, two, task) = (h.1.join("one"), h.1.join("two"), Task::default());
+        make(&one, "0.5", &ONE);
+        make(&two, "0.6", &TWO);
+        let whole = |to: &Path, v: &str, when: &str| {
+            let p = Package::read(to).unwrap_or_else(|e| panic!("{when}: {e}"));
+            assert_eq!((p.version.as_str(), p.problems(to, &|_, _| {})), (v, vec![]), "{when}");
+        };
+        // First installed there, updated, or repaired; then unpacked: the same version, or another.
+        for (n, (first, then, hand, version)) in [(None, &one, &one, "0.5"), (None, &one, &two, "0.6"), (Some(&one), &two, &one, "0.5"), (Some(&one), &two, &two, "0.6"), (Some(&one), &one, &one, "0.5")].into_iter().enumerate() {
+            for at in 0.. {
+                let (to, when) = (h.1.join(format!("to {n}-{at}")), format!("{n}, {at}"));
+                if let Some(first) = first {
+                    install(first, &to, &task).unwrap();
+                    fs::write(to.join("bin/monado-service.exe"), "broken").unwrap();
+                    fs::write(to.join("openxr_monado.json"), "broken").unwrap();
+                }
+                if files::tests::stopped(at, || install(then, &to, &task)).is_ok() {
+                    assert!(at > 5);
+                    break;
+                }
+                unpacked_by_hand(hand, &to);
+                let old = to.join("bin/old.dll");
+                let there = old.exists();
+                files::recover(&to).unwrap();
+                whole(&to, version, &when);
+                // 0.6's list doesn't name it: put back, nothing would ever take it away.
+                assert!(version == "0.5" || there || !old.exists(), "{when}");
+                assert_eq!(files::recover(&to), Ok(None));
+                assert!(files::tests::users(&to) == files::tests::all(&to), "{when}: a work folder is left");
+            }
+        }
+    }
+
+    /// A model that can't be written: the driver is installed all the same, and what is missing is said. Repairing puts it right.
+    #[test]
+    fn a_missing_model_is_said() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("no model");
+        let (one, two, to, task) = (h.1.join("one"), h.1.join("two"), h.1.join("to"), Task::default());
+        make(&one, "0.5", &ONE);
+        make(&two, "0.6", &TWO);
+        install(&one, &to, &task).unwrap();
+        let model = models_folder().join("backbone.onnx");
+        fs::write(&model, "damaged").unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(&model).unwrap();
+        let said = install(&two, &to, &task).unwrap();
+        assert!(said.contains("0.6") && said.contains("missing") && said.contains("backbone.onnx"), "{said}");
+        assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty());
+        assert!(driver_env().contains(&("SOURCE_REF".into(), "v0.6".into())));
+        assert_eq!(files::tests::all(&models_folder()), [("backbone.onnx".to_string(), "damaged".to_string())]);
+        drop(held);
+        // Moved aside already when it fails: back in its place.
+        let list = fs::read_to_string(put_list()).unwrap();
+        fs::write(&model, "their own").unwrap();
+        fs::remove_file(put_list()).unwrap();
+        fs::create_dir_all(put_list().join("in the way")).unwrap();
+        assert!(install(&to, &to, &task).unwrap().contains("missing"));
+        assert_eq!(files::tests::all(&models_folder()), [("backbone.onnx".to_string(), "their own".to_string())]);
+        fs::remove_dir_all(put_list()).unwrap();
+        fs::write(put_list(), list).unwrap();
+        let said = install(&to, &to, &task).unwrap();
+        assert!(!said.contains("missing") && fs::read_to_string(&model).unwrap() == "model", "{said}");
+    }
+
+    /// Cut off anywhere: this app and its list are still there or come back, so it can be done again, until nothing is left.
+    #[test]
+    fn an_uninstall_can_be_done_again() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("again");
+        let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
+        make(&one, "0.5", &ONE);
+        for at in 0.. {
+            install(&one, &to, &task).unwrap();
+            let done = files::tests::stopped(at, || uninstall(&to, &task)).is_ok();
+            // The next start. Cut off when all was gone, there is nothing to do again.
+            files::recover(&to).unwrap();
+            if to.exists() {
+                assert!(!done && to.join(APP).exists(), "stopped after {at} steps");
+                uninstall(&to, &task).unwrap_or_else(|e| panic!("stopped after {at} steps: {e}"));
+            }
+            assert!(!to.exists() && !models_folder().exists() && !put_list().exists() && driver_env().is_empty(), "stopped after {at} steps");
+            assert_eq!(shell::tests::entries(), (None, None));
+            if done {
+                assert!(at > 10, "only {at} steps");
+                break;
+            }
+        }
+        // A model that can't be deleted: said, and the rest is done the next time.
+        install(&one, &to, &task).unwrap();
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new().read(true).share_mode(1).open(models_folder().join("backbone.onnx")).unwrap();
+        assert!(uninstall(&to, &task).unwrap_err().contains("backbone.onnx"));
+        assert!(to.join(APP).exists() && Package::read(&to).is_ok());
+        drop(held);
+        uninstall(&to, &task).unwrap();
+        assert!(!to.exists() && !models_folder().exists());
+    }
+
+    /// SteamVR's setup from before our driver has to be back first: else nothing goes, and it's said why.
+    #[test]
+    fn no_uninstall_before_steamvr_is_as_before() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("steamvr");
+        let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
+        make(&one, "0.5", &[&ONE[..], &[("kit/launch-steamvr.ps1", steamvr::tests::REFUSES)]].concat());
+        install(&one, &to, &task).unwrap();
+        let before = files::tests::all(&to);
+        let record = steamvr::tests::leave_a_record();
+        let e = uninstall(&to, &task).unwrap_err();
+        assert!(e.contains("Nothing was removed") && e.contains("no room on the disk"), "{e}");
+        assert!(files::tests::all(&to) == before && record.exists());
+        make(&one, "0.5", &[&ONE[..], &[("kit/launch-steamvr.ps1", steamvr::tests::RESTORES)]].concat());
+        install(&one, &to, &task).unwrap();
+        uninstall(&to, &task).unwrap();
+        assert!(!to.exists() && !record.exists());
+    }
+
+    /// With a damaged record there is nothing to put back any more, but Sony's driver may be off: the scripts stay until the
+    /// user has been told what to do.
+    #[test]
+    fn no_uninstall_before_the_steps_by_hand_are_said() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("by hand first");
+        let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
+        make(&one, "0.5", &[&ONE[..], &[("kit/launch-steamvr.ps1", steamvr::tests::DAMAGED)]].concat());
+        install(&one, &to, &task).unwrap();
+        let before = files::tests::all(&to);
+        let record = steamvr::tests::leave_a_record();
+        for when in ["it's set aside now", "it was before"] {
+            let e = uninstall(&to, &task).unwrap_err();
+            assert!(e.contains("Nothing was removed") && e.contains("playstation_vr2") && e.contains(".unreadable-20261224-120000"), "{when}: {e}");
+            assert!(files::tests::all(&to) == before && !record.exists(), "{when}");
+        }
+        super::uninstall(&to, &steamvr::set_aside(), &task).unwrap();
+        assert!(!to.exists() && steamvr::set_aside().len() == 1);
+    }
+
+    /// The first installation there was cut off: its files are ours, and a zip or an update can be installed over them.
+    #[test]
+    fn a_first_install_cut_off_isnt_in_the_way() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("first");
+        let (one, from, task) = (h.1.join("one"), h.1.join("feed"), Task::default());
+        make(&one, "0.5", &ONE);
+        fs::create_dir_all(&from).unwrap();
+        let r = zip(&one, "PSVR2-DriverKit-0.5.zip", &from);
+        std::env::set_var("DRIVERKIT_UPDATES", &from);
+        let file = from.join(&r.file);
+        // Cut off while copying, and while the files change places.
+        for at in [3, 9] {
+            let ways: [(&str, &dyn Fn(&Path) -> Result<String, String>); 2] = [("zip", &|to| install_zip(&file, to, None, &task)), ("update", &|to| update(&r, to, &task))];
+            for (way, again) in ways {
+                let to = h.1.join(format!("{way} {at}"));
+                assert!(files::tests::stopped(at, || install(&one, &to, &task)).is_err());
+                assert!(!to.join(MANIFEST).exists() && files::tests::all(&to).len() > 1, "{way} {at}");
+                again(&to).unwrap_or_else(|e| panic!("{way} {at}: {e}"));
+                assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty());
+                assert!(files::tests::users(&to) == files::tests::all(&to), "{way} {at}: a work folder is left");
+            }
+        }
+        // The user's own file there is still in the way.
+        let to = h.1.join("theirs");
+        assert!(files::tests::stopped(9, || install(&one, &to, &task)).is_err());
+        fs::write(to.join("photo.jpg"), "a photo").unwrap();
+        assert!(install_zip(&file, &to, None, &task).unwrap_err().contains("other files"));
+        assert_eq!(files::tests::all(&to), [("photo.jpg".to_string(), "a photo".to_string())]);
+    }
+
+    /// What a crash left is for the one DriverKit that runs: another may be at it. Neither one that only makes a picture of
+    /// itself touches it, nor a second one.
+    #[test]
+    fn only_the_one_takes_back_what_a_crash_left() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("only one");
+        let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
+        make(&one, "0.5", &ONE);
+        assert!(files::tests::stopped(9, || install(&one, &to, &task)).is_err());
+        let before = files::tests::all(&to);
+        let start = |picture: bool, second: bool| {
+            let mut l = crate::Launcher::new(crate::background::Wake::default());
+            l.cfg.install_dir = to.display().to_string();
+            l.screenshot = picture.then(|| (h.1.join("picture.png"), std::time::Instant::now(), false));
+            super::super::tray::tests::second(second);
+            l.look_after();
+            super::super::tray::tests::second(false);
+        };
+        start(true, false);
+        assert_eq!(files::tests::all(&to), before, "a picture");
+        start(false, true);
+        assert_eq!(files::tests::all(&to), before, "a second one");
+        start(false, false);
+        assert!(files::tests::all(&to).is_empty());
+    }
+
+    /// Written another way in the settings, it's the same folder: nothing of it stays.
+    #[test]
+    fn letter_case_doesnt_matter() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("case");
+        let (one, to, task) = (h.1.join("one"), h.1.join("Programs"), Task::default());
+        make(&one, "0.5", &ONE);
+        install(&one, &to, &task).unwrap();
+        uninstall(&h.1.join("PROGRAMS"), &task).unwrap();
+        assert!(!to.exists() && driver_env().is_empty());
+        assert_eq!(shell::tests::entries(), (None, None));
+    }
+
+    /// What a crash left of downloads and unpacked packages goes; what isn't ours, or still being made, stays.
+    #[test]
+    fn leftovers_go() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("leftovers");
+        let mut c = quiet(Command::new("cmd").args(["/d", "/c", "exit"])).spawn().unwrap();
+        c.wait().unwrap();
+        let (gone, me) = (c.id(), std::process::id());
+        let put = |dir: &Path, name: &str| {
+            fs::create_dir_all(dir.join(name).parent().unwrap()).unwrap();
+            fs::write(dir.join(name), "x").unwrap();
+        };
+        let (models, ours) = (models_folder(), config_dir());
+        let stay = [format!("grayscale_keypoint_jan18.onnx.{me}-0.part"), format!("mine.onnx.{gone}-0.part"), "notes.part".into(), "a.1-b.part".into()];
+        put(&models, &format!("grayscale_keypoint_jan18.onnx.{gone}-0.part"));
+        stay.iter().for_each(|f| put(&models, f));
+        put(&ours, &format!("PSVR2-DriverKit-0.6.zip.{gone}-0.part"));
+        for f in ["unpacked-0/p/bin/a.dll", "unpacked-0/p/package.json", "unpacked-1/p/a.dll", "unpacked-1/p/notes.txt", "unpacked-2/p/a.dll", "unpacked-3/a.dll"] {
+            put(&ours, f);
+        }
+        let names = |n: u32, pid: u32, text: &str| fs::write(ours.join(format!("unpacked-{n}.{pid}.names")), text).unwrap();
+        names(0, gone, "p/\np/bin/a.dll\np/package.json");
+        names(1, gone, "p/a.dll\n../unpacked-3/a.dll");
+        names(2, me, "p/a.dll");
+        sweep(&h.1.join("to"));
+        let mut left: Vec<_> = files::tests::all(&models).into_iter().map(|(p, _)| p).collect();
+        left.sort();
+        let mut want = stay.to_vec();
+        want.sort();
+        assert_eq!(left, want);
+        let left: Vec<_> = files::tests::all(&ours).into_iter().map(|(p, _)| p).filter(|p| !p.ends_with('/')).collect();
+        assert_eq!(left, ["unpacked-1/p/notes.txt".to_string(), format!("unpacked-1.{gone}.names"), "unpacked-2/p/a.dll".into(), format!("unpacked-2.{me}.names"), "unpacked-3/a.dll".into()]);
+    }
+
+    /// The driver beside this app is used, whatever the settings or an install name, also after an install from here. Nothing
+    /// there: it's said, and nothing is started from elsewhere.
+    #[test]
+    fn the_driver_beside_this_app() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("own folder");
+        let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
+        let parts = STEAMVR_PARTS.map(|p| p.replace('\\', "/"));
+        let whole: Vec<(&str, &str)> = ONE.into_iter().chain(parts.iter().map(|p| (p.as_str(), "{}"))).collect();
+        make(&one, "0.5", &whole);
+        install(&one, &to, &task).unwrap();
+        let mut old = Config::default();
+        (old.monado_build, old.test_kit) = (one.display().to_string(), one.join("kit").display().to_string());
+        (old.steam_root, old.keep_running) = (r"C:\my steam".into(), false);
+        crate::save_config(&old).unwrap();
+        assert!(fs::read_to_string(crate::config_path()).unwrap().contains("own folder"));
+        let me = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        let own = (me.display().to_string(), me.join("kit").display().to_string());
+        let folders = |cfg: &Config| (cfg.monado_build.clone(), cfg.test_kit.clone());
+        let cfg = crate::load_config();
+        assert_eq!(folders(&cfg), own);
+        assert!(cfg.steam_root == r"C:\my steam" && !cfg.keep_running, "the other settings stay");
+
+        let mut l = crate::Launcher::new(crate::background::Wake::default());
+        let (from, at) = (one.clone(), to.clone());
+        l.win.task.start("Installing the driver", true, move |t| install(&from, &at, t));
+        let t0 = std::time::Instant::now();
+        while l.win.task.see(|w| w.running) {
+            assert!(t0.elapsed() < Duration::from_secs(40));
+            thread::sleep(Duration::from_millis(20));
+        }
+        l.look_after();
+        assert!(l.message.contains("is installed in"), "{}", l.message);
+        assert_eq!(folders(&l.cfg), own);
+        assert!(l.registrable_plugin().is_none(), "Register takes another folder's plugin");
+        l.status.lock().unwrap().steamvr = false; // the user's may run
+        assert!(!l.start_service());
+        for says in [own.0.as_str(), OPENXR_PARTS[0], OPENXR_PARTS[1], "unpack the whole package together"] {
+            assert!(l.message.contains(says), "{says}: {}", l.message);
+        }
+
+        let all = [&OPENXR_PARTS[..], &STEAMVR_PARTS[..]].concat();
+        assert_eq!(missing(&to, &all), None);
+        fs::remove_file(to.join(STEAMVR_PARTS[1])).unwrap();
+        let said = missing(&to, &all).unwrap();
+        assert!(said.contains(STEAMVR_PARTS[1]) && !said.contains(STEAMVR_PARTS[0]) && !said.contains(OPENXR_PARTS[0]), "{said}");
     }
 
     #[test]
@@ -908,10 +1366,8 @@ mod tests {
         assert!(p.problems(&to, &|_, _| {}).is_empty());
         assert_eq!(fs::read_to_string(models_folder().join("backbone.onnx")).unwrap(), "model");
         assert_eq!(shell::tests::entries(), (Some(to.join(APP)), Some(to.display().to_string())));
-        // The app uses it from now on.
-        let mut cfg = Config::default();
-        use_installed(&mut cfg);
-        assert_eq!((cfg.monado_build, cfg.test_kit), (to.display().to_string(), to.join("kit").display().to_string()));
+        // Scripts in a terminal use it from now on.
+        assert!(driver_env().contains(&("MONADO_BUILD".into(), to.display().to_string())));
         assert!(driver_env().contains(&("SOURCE_REF".into(), "v0.5".into())));
         // Damaged: found, and put right by installing again.
         fs::write(to.join("bin/monado-service.exe"), "broken").unwrap();
@@ -964,10 +1420,10 @@ mod tests {
             let mut c = run();
             install(&two, &to, &task).unwrap();
             assert_eq!(hash_of(&to.join(APP)).unwrap(), hash_of(&two.join(APP)).unwrap());
-            assert_eq!((files::recover(&to), work()), (None, 1), "it still runs");
+            assert_eq!((files::recover(&to), work()), (Ok(None), 1), "it still runs");
             c.kill().unwrap();
             c.wait().unwrap();
-            assert_eq!((files::recover(&to), work()), (None, 0));
+            assert_eq!((files::recover(&to), work()), (Ok(None), 0));
             // Uninstalled while it runs: nothing of it is left once it has ended.
             let mut c = run();
             fs::write(to.join("mine.txt"), "mine").unwrap();

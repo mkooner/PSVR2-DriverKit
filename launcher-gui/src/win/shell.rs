@@ -5,7 +5,7 @@
 //! are ever changed or removed.
 
 use super::package::{Package, APP};
-use super::{text, wide};
+use super::{same_path, text, wide};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows::core::{Interface, HSTRING, PWSTR};
@@ -47,12 +47,12 @@ pub fn installed_in() -> Option<String> {
 /// Takes them away again, if they're those of the driver in @p dir.
 pub fn remove(dir: &Path) {
     if let Some(link) = start_menu().map(|m| link_file(&m)) {
-        if link_of(&link).is_some_and(|(id, target)| id == APP_ID && target == dir.join(APP)) {
+        if link_of(&link).is_some_and(|(id, target)| id == APP_ID && same_path(target, dir.join(APP))) {
             let _ = std::fs::remove_file(link);
         }
     }
     if let Ok(a) = apps() {
-        if a.read("InstallLocation").is_some_and(|d| Path::new(&d) == dir) {
+        if a.read("InstallLocation").is_some_and(|d| same_path(d, dir)) {
             a.remove();
         }
     }
@@ -259,7 +259,7 @@ pub mod tests {
         assert_eq!(entries().0, Some(two.join(APP)));
         remove(&one);
         assert!(entries().0.is_some());
-        remove(&two);
+        remove(Path::new(&two.display().to_string().to_uppercase())); // the same folder
         assert_eq!(entries(), (None, None));
         // Someone else's entry of that name stays, and the rest is done.
         let link = link_file(&start_menu().unwrap());

@@ -44,8 +44,9 @@ fn pick(paths: &[String], product: &str) -> Option<(PathBuf, bool)> {
     bluetooth.or_else(|| has(&format!("#vid_054c&pid_{product}")).map(|p| (p, false)))
 }
 
+/// Tests find none: the app opens the ones it finds, and they're the user's.
 pub fn find(product: &str) -> Option<(PathBuf, bool)> {
-    pick(&paths(), product)
+    if cfg!(test) { None } else { pick(&paths(), product) }
 }
 
 pub fn open(node: &Path, write: bool) -> std::io::Result<File> {

@@ -12,6 +12,7 @@ pub mod icon;
 pub mod launcher;
 pub mod package;
 pub mod shell;
+pub mod steamvr;
 pub mod tabs;
 pub mod texts;
 pub mod tray;
@@ -139,6 +140,26 @@ pub fn process_running(name: &str) -> bool {
     !process_ids(name).is_empty()
 }
 
+/// Whether program @p pid still runs: ours or not.
+pub fn runs(pid: u32) -> bool {
+    // SAFETY: the handle is checked and closed.
+    unsafe {
+        let p = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if p.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED;
+        }
+        let ended = WaitForSingleObject(p, 0) == WAIT_OBJECT_0;
+        CloseHandle(p);
+        !ended
+    }
+}
+
+/// Whether both name the same place: Windows takes no notice of letter case, nor of / for \ or one at the end.
+pub fn same_path(a: impl AsRef<Path>, b: impl AsRef<Path>) -> bool {
+    let parts = |p: &Path| p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect::<Vec<_>>();
+    parts(a.as_ref()) == parts(b.as_ref())
+}
+
 /// Asks it to end, whatever the signal's name: Windows has none.
 pub fn signal(child: &Child, _: &str) {
     let pid = child.id();
@@ -263,6 +284,10 @@ pub fn ask_to_end(pid: u32) {
 
 /// Whether monado-service listens: its named pipe is there. Looks at the list of pipes, without connecting.
 pub fn service_listens() -> bool {
+    #[cfg(test)]
+    if tests::LISTENS.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
+    }
     pipes_named("monado_comp_ipc")
 }
 
@@ -282,11 +307,11 @@ pub fn use_callers_console() {
 }
 
 /*
- * Devices: from Windows' own lists, without opening any.
+ * Devices: from Windows' own lists, without opening any. The app's tests see none: what's plugged in is the user's.
  */
 
 pub fn usb_present(vid: &str, pid: &str) -> bool {
-    present_devices(&format!("USB\\VID_{vid}&PID_{pid}")) > 0
+    !cfg!(test) && present_devices(&format!("USB\\VID_{vid}&PID_{pid}")) > 0
 }
 
 /// How many devices with this hardware ID are connected now.
@@ -309,7 +334,7 @@ fn present_devices(id: &str) -> usize {
 
 /// The Sense controllers Windows knows, left and right: None: not paired, or no Bluetooth; else whether it's connected.
 pub fn bt_controllers() -> (Option<bool>, Option<bool>) {
-    controllers_in(&bluetooth_devices())
+    if cfg!(test) { (None, None) } else { controllers_in(&bluetooth_devices()) }
 }
 
 fn controllers_in(devices: &[(String, bool)]) -> (Option<bool>, Option<bool>) {
@@ -418,8 +443,10 @@ pub fn high_priority_state(_: Option<&Path>) -> Result<bool, &'static str> {
 
 /// Whether there is a driver for SteamVR. (No container on Windows: nothing else can be missing from it.)
 pub fn container_problems(plugin: &Path) -> Result<Vec<String>, String> {
-    let dll = plugin.join(r"bin\win64\driver_monado_psvr2.dll");
-    if dll.is_file() { Ok(vec![]) } else { Err(format!("no driver at {}", dll.display())) }
+    match ["driver.vrdrivermanifest", r"bin\win64\driver_monado_psvr2.dll"].iter().map(|f| plugin.join(f)).find(|f| !f.is_file()) {
+        Some(f) => Err(format!("{} is missing", f.display())),
+        None => Ok(vec![]),
+    }
 }
 
 /// Replaces a file in one step, as main.rs's; Windows only writes a file through to the disk for who may write to it.
@@ -492,11 +519,6 @@ pub fn font_file(name: &str) -> Option<Vec<u8>> {
     fs::read(windows.join("Fonts").join(name)).ok()
 }
 
-/// The first of these files that is there, under @p dir.
-pub fn first_file(dir: &Path, names: &[&str]) -> PathBuf {
-    names.iter().map(|n| dir.join(n)).find(|p| p.is_file()).unwrap_or_else(|| dir.join(names[0]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +527,9 @@ mod tests {
 
     /// Tests that point LOCALAPPDATA at a folder of their own take turns.
     pub static PROFILE: Mutex<()> = Mutex::new(());
+
+    /// As if a service listened. (Under PROFILE. A pipe with its name would be seen by a DriverKit the user has open.)
+    pub static LISTENS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     /// Not a test: the second copy of this program that run_helper starts while testing.
     #[test]
@@ -591,6 +616,22 @@ mod tests {
         fs::copy(&me, &copy).unwrap();
         assert!(processes_of(&copy).is_empty());
         let _ = fs::remove_file(&copy);
+    }
+
+    #[test]
+    fn one_place_has_many_names() {
+        for other in [r"C:\Users\me\Programs\DK", r"c:\users\ME\programs\dk", "C:/Users/me/Programs/DK", r"C:\Users\me\Programs\DK\"] {
+            assert!(same_path(r"C:\Users\me\Programs\DK", other), "{other}");
+        }
+        assert!(!same_path(r"C:\a\b", r"C:\a") && !same_path(r"C:\a", r"D:\a") && !same_path("", r"C:\"));
+    }
+
+    #[test]
+    fn a_program_that_ended_doesnt_run() {
+        assert!(runs(std::process::id()));
+        let mut c = quiet(Command::new("cmd").args(["/d", "/c", "exit"])).spawn().unwrap();
+        c.wait().unwrap();
+        assert!(!runs(c.id()));
     }
 
     #[test]
