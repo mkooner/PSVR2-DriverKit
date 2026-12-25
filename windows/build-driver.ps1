@@ -375,6 +375,13 @@ if ($ortRoot -ne $null) {
     $cmakeArgs += "-DONNXRuntime_ROOT_DIR=$ortRoot"
 }
 
+# The builder's folders out of what is built: __FILE__ (log lines, asserts) starts at the source or build folder, and a
+# program names its .pdb without a path. Read by CMake at the first configure of a build folder.
+$trim = @("$MonadoSrc\", "$BuildDir\") | ForEach-Object { '/d1trimfile:"' + $_.Replace('/', '\') + '\"' }
+$env:CFLAGS = (@($env:CFLAGS) + $trim) -join ' '
+$env:CXXFLAGS = (@($env:CXXFLAGS) + $trim) -join ' '
+$env:LDFLAGS = (@($env:LDFLAGS) + '/PDBALTPATH:%_PDB%') -join ' '
+
 Write-Host "== Configure: $MonadoSrc -> $BuildDir"
 & cmake @cmakeArgs
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed (exit $LASTEXITCODE)" }
