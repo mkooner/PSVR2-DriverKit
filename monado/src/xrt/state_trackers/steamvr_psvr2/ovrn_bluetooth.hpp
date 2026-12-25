@@ -26,7 +26,7 @@ bluetooth_disconnect(const std::string &address, std::string *why);
 /*!
  * As above, but stays until it has happened, which BlueZ takes 2 s for: looks whether the device is really disconnected
  * and asks once more if it isn't. Blocks for at most about 8 s, 2 s normally, not at all when the device isn't connected
- * (true then). Not for SteamVR's shutdown, which doesn't wait that long.
+ * (true then). Not for SteamVR's shutdown, which doesn't wait that long. On Windows too, through its Bluetooth driver.
  */
 bool
 bluetooth_disconnect_and_wait(const std::string &address, std::string *why);

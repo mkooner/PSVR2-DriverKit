@@ -18,6 +18,15 @@
 #include <dbus/dbus.h>
 #endif
 
+#if defined(_WIN32) && !defined(XRT_HAVE_DBUS)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <winioctl.h>
+#include <bluetoothapis.h>
+#include <bthioctl.h>
+#include <thread>
+#endif
+
 namespace ovrn {
 
 bool
@@ -198,6 +207,72 @@ is_connected(DBusConnection *conn, const char *path, std::string *why)
 
 #endif
 
+#if defined(_WIN32) && !defined(XRT_HAVE_DBUS)
+//! Runs @p f on every Bluetooth adapter until it says true. False if none did, or there is none.
+template <typename F>
+static bool
+on_any_adapter(F f)
+{
+	BLUETOOTH_FIND_RADIO_PARAMS params = {sizeof(params)};
+	HANDLE radio = NULL;
+	HBLUETOOTH_RADIO_FIND find = BluetoothFindFirstRadio(&params, &radio);
+	if (find == NULL) {
+		return false;
+	}
+	bool done = false;
+	do {
+		done = f(radio);
+		CloseHandle(radio);
+	} while (!done && BluetoothFindNextRadio(find, &radio));
+	BluetoothFindRadioClose(find);
+	return done;
+}
+
+static bool
+is_connected(BTH_ADDR address)
+{
+	return on_any_adapter([address](HANDLE radio) {
+		BLUETOOTH_DEVICE_INFO info = {};
+		info.dwSize = sizeof(info);
+		info.Address.ullLong = address;
+		return BluetoothGetDeviceInfo(radio, &info) == ERROR_SUCCESS && info.fConnected;
+	});
+}
+
+//! The device stays paired. Windows answers before the device is gone, so this looks until it is, and asks once more.
+static bool
+disconnect_and_wait(const std::string &text, std::string *why)
+{
+	BTH_ADDR address = 0;
+	for (char c : text) {
+		if (c != ':') {
+			address = address << 4 | (BTH_ADDR)(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+		}
+	}
+	DWORD error = ERROR_SUCCESS;
+	for (int attempt = 0; attempt < 2; attempt++) {
+		if (!is_connected(address)) {
+			return true;
+		}
+		on_any_adapter([address, &error](HANDLE radio) {
+			BTH_ADDR a = address;
+			DWORD got = 0;
+			const bool ok = DeviceIoControl(radio, IOCTL_BTH_DISCONNECT_DEVICE, &a, sizeof(a), NULL, 0, &got, NULL);
+			error = ok ? ERROR_SUCCESS : GetLastError();
+			return ok;
+		});
+		for (int i = 0; i < 30; i++) {
+			if (!is_connected(address)) {
+				return true;
+			}
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+	}
+	*why = error != ERROR_SUCCESS ? "Windows' error " + std::to_string(error) : "Windows was asked twice, it's still connected";
+	return false;
+}
+#endif
+
 bool
 bluetooth_disconnect_and_wait(const std::string &address, std::string *why)
 {
@@ -207,11 +282,11 @@ bluetooth_disconnect_and_wait(const std::string &address, std::string *why)
 	}
 #ifndef XRT_HAVE_DBUS
 #ifdef _WIN32
-	*why = "not available on Windows yet, it stays connected";
+	return disconnect_and_wait(address, why);
 #else
 	*why = "built without D-Bus support";
-#endif
 	return false;
+#endif
 #else
 	dbus_threads_init_default(); // both controllers at once
 	DBusError err;

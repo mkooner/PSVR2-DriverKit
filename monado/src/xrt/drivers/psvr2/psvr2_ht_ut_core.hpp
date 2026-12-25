@@ -144,6 +144,18 @@ CropCam gen_crop_parameters(const Camera &orig, const Vec3 *pts, int n_pts, int 
 void warp_view_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_h, int src_stride,
                        const Camera &dst, float *dst_img, int dst_w, int dst_h);
 
+/*!
+ * Brightens a cut-out of @p n pixels (0 .. 1, 0 outside the picture) that is darker than the pictures UmeTrack knows hands from: by
+ * one factor, so its middle brightness comes up to 60 of 255, at most 8 times. A brighter one stays as it is. Returns the factor.
+ *
+ * In an ordinary room a hand low in front has 15 to 30 of 255 in the headset's pictures. UmeTrack got them so until 2026-12-25: it made
+ * the hand out too small, so further away, and with each picture went further off along the line of sight, sure of it all the way.
+ */
+float light_crop(float *img, int n);
+
+//! What UmeTrack gets of a hand: camera @p dst's cut-out of @p src 's picture, bright enough.
+void cut_out_hand(const Camera &src, const uint8_t *src_img, int src_stride, const Camera &dst, float *dst_img);
+
 // ------------------------------------------------------------------ Procrustes / Kabsch
 
 /*!

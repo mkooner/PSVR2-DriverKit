@@ -188,7 +188,7 @@ All are right handed, Y up, −Z forward, metres.
   - It writes atomically and never over a concurrent SteamVR write.
   - It backs up the original file once, as `.monado-backup`.
   - Other universes are never touched (Sony's driver keeps its own file anyway).
-- **Why not the old driver-provided JSON:** with `Prop_DriverProvidedChaperoneJson_String` set, SteamVR doesn't save rooms drawn in Room Setup. This was found by reverse-engineering vrserver (Quest1-SteamOS `docs/boundary.md`), not from Valve's docs.
+- **Why not the old driver-provided JSON:** with `Prop_DriverProvidedChaperoneJson_String` set, SteamVR doesn't save rooms drawn in Room Setup. Source: Quest1-SteamOS `docs/boundary.md`, not Valve's docs.
 - **Where this design comes from:** the universe 2 / 3 split and the seeding follow lbgos/rift-s-linux (`ovrd_chaperone_origin.cpp`, `ovrd_world_universe.hpp`).
 
 ## Floor capture

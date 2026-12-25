@@ -10,10 +10,11 @@ SteamVR). Why and what is proven so far: headset-display.md.
   -NewEntry   with show and apply: also for the DisplayPort output that the headset is on now, where Windows has no entry
               for it yet. Without it the change is very likely to do nothing: Windows' own entry for the PS VR2 can belong
               to its basic display driver and not to the NVIDIA card.
+  -OutDir     the folder for what is saved; PSVR2-DriverKit\headset-display in %LOCALAPPDATA% without it
 
 status ends with the result in words: A = Windows has the headset, B = Windows has it as a monitor, C = NVIDIA's driver uses
 the change and hides the headset all the same, D = NVIDIA's driver doesn't use the change. What follows from each is in
-headset-display.md. Every status, apply and undo is also written to C:\psvr2-build\headset-display. status, show and apply
+headset-display.md. Every status, apply and undo is also written to the folder of -OutDir. status, show and apply
 save the headset's complete EDID there too. It holds the headset's serial number: not for the repository.
 
 What it changes: Windows' EDID_OVERRIDE for the PS VR2 only, in the registry. An EDID is what a display says about itself.
@@ -29,7 +30,8 @@ Exit code: 0 = done, 1 = not done, and why is said.
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)] [ValidateSet('status', 'show', 'apply', 'undo')] [string] $Action = 'status',
-    [switch] $NewEntry
+    [switch] $NewEntry,
+    [string] $OutDir = (Join-Path $env:LOCALAPPDATA 'PSVR2-DriverKit\headset-display')
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
@@ -41,7 +43,7 @@ $Other = 0x62, 0x54    # "XRT", also in comp_mswin_headset.cpp
 $Product = 0x07, 0xC2
 $Shown = "$Displays\XRTC207"    # what Windows may call the headset once it sees it with our maker
 $Note = 'SOFTWARE\PSVR2DriverKit\HeadsetDisplay'
-$Folder = 'C:\psvr2-build\headset-display'
+$Folder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 # The tests (tests\headset-display.tests.ps1) put a stand-in here.
 $Base = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
 

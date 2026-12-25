@@ -92,7 +92,7 @@ Expected: prints baseline agreement, the chosen `(reach_on, angle_guard)` with m
 - [ ] **Step 7: Commit (local, explicit path)**
 
 ```bash
-cd /home/mehrab/Documents/Claude/Monado/psvr2-test
+cd ~/psvr2-test
 git add hands/calibrate_geometry.py
 git commit -m "hands: calibrate gesture geometry on session-1 (reach-dominant extension + pinch operating points)"
 ```
@@ -159,7 +159,7 @@ Add a Catch2 test (or a `unittest` in `psvr2-test/hands/`) that, for a fixed set
 - [ ] **Step 6: Commit (local, explicit paths)**
 
 ```bash
-cd /home/mehrab/Documents/Claude/Monado/PSVR2-DriverKit
+cd ~/PSVR2-DriverKit
 git add monado/src/xrt/tracking/hand/mercury/hg_gesture_geometry.hpp monado/tests/tests_ovrn_gestures.cpp
 git commit -m "hand: calibrate finger-extension limits on session-1; real-hand regression tests"
 ```
@@ -184,14 +184,14 @@ Proves the C++ change moves the real readout, and that hand-level tracking did n
 Determine whether `hg_gesture_geometry.hpp` is header-only-inlined into `libt_ht_mercury_model.a` (it is `#pragma once`, header-only, so consumers must recompile). Rebuild the mercury model lib and the replay:
 ```bash
 cmake --build PSVR2-DriverKit/monado/build --target t_ht_mercury_model   # or the ninja equivalent
-cd psvr2-test/hands && MONADO_SRC=/home/mehrab/Documents/Claude/Monado/PSVR2-DriverKit/monado bash build_driver_replay.sh
+cd psvr2-test/hands && MONADO_SRC=~/PSVR2-DriverKit/monado bash build_driver_replay.sh
 ```
 Expected: `built ./driver_ht_replay`.
 
 - [ ] **Step 2: Re-run the session-1 replay**
 
 ```bash
-cd /home/mehrab/Documents/Claude/Monado/psvr2-test/hands
+cd ~/psvr2-test/hands
 HT_REPLAY_GESTURES=/tmp/opencode/session1-gestures3.csv HT_REPLAY_HANDS=243-359 \
   ./driver_ht_replay datasets/session-1/session-1.pv2c ~/.config/monado/psvr2-calibration-16111237000976.bin \
   > /tmp/opencode/session1-replay3.log 2>&1
@@ -210,7 +210,7 @@ From `session1-replay3.log`, confirm the gesture-window active share is still ~1
 
 Append the before/after agreement + tracking numbers to `PSVR2-DriverKit/docs/hand-tracking/finetune-results.md` (or a new `gesture-geometry-results.md`), then:
 ```bash
-cd /home/mehrab/Documents/Claude/Monado/PSVR2-DriverKit
+cd ~/PSVR2-DriverKit
 git add docs/hand-tracking/gesture-geometry-results.md
 git commit -m "docs: session-1 validation of calibrated gesture geometry (before/after)"
 ```

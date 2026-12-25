@@ -1,6 +1,6 @@
 # Pairing the PS VR2 Sense controllers with Windows
 
-Windows does the pairing, the driver has no part in it (plan section I, Phase 6). The controllers connect as ordinary
+Windows does the pairing, the driver has no part in it. The controllers connect as ordinary
 Bluetooth HID devices (Bluetooth Classic, `054C:0E45` left, `054C:0E46` right). You need Bluetooth on the PC, charged
 controllers, and no USB cable in them.
 
@@ -65,7 +65,7 @@ The driver opens the controllers only when the headset is there too: without it 
 | `No calibration from the controller after ...` | Switch it off and on. If it stays, remove it and pair it again. |
 | Bluetooth never works well | Sony notes that some Bluetooth adapters are not compatible. Try another one. |
 
-**With a cable instead:** the driver also takes controllers over USB (the plan's fallback, risk R2). That is not what D2
+**With a cable instead:** the driver also takes controllers over USB. That is not what D2
 tests, so leave the cables out for the hardware session.
 
 ## Source

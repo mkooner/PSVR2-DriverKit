@@ -57,8 +57,8 @@ function Test-AsBefore {
     -not $changes
 }
 
-$OldEntry = "$Headset\1&8713bca&0&UID0"
-$NewPath = "$Headset\5&1012a81&0&UID45317"
+$OldEntry = "$Headset\1&aaaaaaa&0&UID0"
+$NewPath = "$Headset\5&bbbbbbb&0&UID45317"
 $RealWriteBlock = ${function:Write-Block}
 # In place of the graphics card and of Windows' device list.
 # Used: what the driver says it uses. Older: what NvAPI_GPU_GetEDID gives, the same unless said otherwise.
@@ -84,7 +84,7 @@ function Get-NewEntryPath($Target) { $NewPath }
 function Reset-StandIn([switch] $NoEntry) {
     foreach ($n in $Base.GetSubKeyNames()) { $Base.DeleteSubKeyTree($n) }
     $Base.CreateSubKey('SOFTWARE').Close() # there on every PC, and undo must leave it
-    $k = $Base.CreateSubKey("$Displays\GSM7707\5&1012a81&0&UID45313\Device Parameters"); $k.SetValue('EDID', [byte[]] (1, 2, 3), 'Binary'); $k.Close()
+    $k = $Base.CreateSubKey("$Displays\GSM7707\5&bbbbbbb&0&UID45313\Device Parameters"); $k.SetValue('EDID', [byte[]] (1, 2, 3), 'Binary'); $k.Close()
     if (-not $NoEntry) {
         $k = $Base.CreateSubKey($OldEntry); $k.SetValue('HardwareID', [string[]] 'MONITOR\SNYC207', 'MultiString'); $k.Close()
         $k = $Base.CreateSubKey("$OldEntry\Device Parameters"); $k.SetValue('EDID', [byte[]] (4, 5, 6), 'Binary'); $k.Close()
@@ -294,7 +294,7 @@ try {
     Check "the headset's EDID is saved once, complete" ($kept.Count -eq 1 -and -not (Compare-Object ([IO.File]::ReadAllBytes($kept[0].FullName)) $sny -SyncWindow 0))
     Check 'the one from the registry too' (@(Get-ChildItem -LiteralPath $Folder -Filter 'edid-registry-*.bin').Count -eq 1)
     Check 'when undo ran is known' (((Get-Date) - (Get-LastRun 'undo')).TotalMinutes -lt 5)
-    Check 'the real folder is outside the repository' ($RealFolder -eq 'C:\psvr2-build\headset-display' -and $PSScriptRoot -notlike 'C:\psvr2-build\*')
+    Check 'the real folder is outside the repository' ($RealFolder -eq "$env:LOCALAPPDATA\PSVR2-DriverKit\headset-display" -and "$RealFolder\" -notlike "$(Split-Path (Split-Path $PSScriptRoot))\*")
     # A folder that can't be written doesn't stop apply or undo, and is said.
     $real = $Folder; $Folder = Join-Path $file.FullName 'inside a file'; $script:TheHeadset = New-Headset $sny
     Reset-StandIn; $before = Get-Picture
@@ -304,10 +304,10 @@ try {
 
     # An entry that Windows made under our maker: shown, and undo leaves it.
     $NewEntry = $true; Reset-StandIn; Start-Action 'apply' | Out-Null
-    $k = $Base.CreateSubKey("$Displays\XRTC207\5&1012a81&0&UID45317"); $k.SetValue('HardwareID', [string[]] 'MONITOR\XRTC207', 'MultiString'); $k.Close()
-    Check 'status shows the XRTC207 entry' (((Start-Action 'status') -join "`n") -like '*XRTC207\5&1012a81&0&UID45317: made by Windows*')
+    $k = $Base.CreateSubKey("$Displays\XRTC207\5&bbbbbbb&0&UID45317"); $k.SetValue('HardwareID', [string[]] 'MONITOR\XRTC207', 'MultiString'); $k.Close()
+    Check 'status shows the XRTC207 entry' (((Start-Action 'status') -join "`n") -like '*XRTC207\5&bbbbbbb&0&UID45317: made by Windows*')
     Start-Action 'undo' | Out-Null
-    Check 'undo leaves the XRTC207 entry' (Test-Key "$Displays\XRTC207\5&1012a81&0&UID45317")
+    Check 'undo leaves the XRTC207 entry' (Test-Key "$Displays\XRTC207\5&bbbbbbb&0&UID45317")
     Reset-StandIn
     Check 'no XRTC207 entry, no word of it' (((Start-Action 'status') -join "`n") -notlike '*XRTC207*')
 

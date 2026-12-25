@@ -257,6 +257,45 @@ impl Task {
     }
 }
 
+/// tools\vrlaunch.exe asking SteamVR to open Room Setup: up to 15 s, while SteamVR is busy. What it said goes to a file, as
+/// there is no terminal here that would show it, and what came of it to the player.
+#[derive(Clone, Default)]
+struct RoomSetup(Arc<Mutex<(bool, Option<String>)>>);
+
+impl RoomSetup {
+    /// Nothing, if it's at it already.
+    fn begin(&self, tool: &Path, log: PathBuf) {
+        if std::mem::replace(&mut self.0.lock().unwrap().0, true) {
+            return;
+        }
+        let (me, mut cmd) = (self.clone(), Command::new(tool));
+        quiet(&mut cmd).arg("openvr.tool.steamvr_room_setup").stdin(Stdio::null());
+        // Without a log it's asked all the same.
+        let file = fs::File::create(&log).ok();
+        cmd.stderr(file.as_ref().and_then(|f| f.try_clone().ok()).map_or_else(Stdio::null, Stdio::from));
+        cmd.stdout(file.map_or_else(Stdio::null, Stdio::from));
+        let tool = tool.display().to_string();
+        thread::spawn(move || {
+            let said = match cmd.status() {
+                Ok(e) if e.success() => "SteamVR is opening Room Setup, in a window on the monitor.".into(),
+                Ok(_) => {
+                    let said = String::from_utf8_lossy(&fs::read(&log).unwrap_or_default()).to_string();
+                    let why: Vec<_> = said.lines().map(|l| l.trim().trim_end_matches('.')).filter(|l| !l.is_empty() && !l.to_lowercase().contains("breakpad")).collect();
+                    let why = if why.is_empty() { "vrlaunch.exe didn't say why".into() } else { why.join(". ") };
+                    format!("Room Setup didn't open: {why}. You can open it from SteamVR's own menu.")
+                }
+                Err(e) => format!("Couldn't run {tool} ({e}); open Room Setup from SteamVR."),
+            };
+            *me.0.lock().unwrap() = (false, Some(said));
+        });
+    }
+
+    /// What came of it, once.
+    fn said(&self) -> Option<String> {
+        self.0.lock().unwrap().1.take()
+    }
+}
+
 /// What Launcher has on Windows only.
 #[derive(Default)]
 pub struct State {
@@ -291,6 +330,7 @@ pub struct State {
     /// Putting SteamVR's setup back, if the last session was cut off.
     pub steamvr_back: steamvr::AtStart,
     pub stop: steamvr::Stop,
+    room_setup: RoomSetup,
     /// The PC's active OpenXR runtime, looked at every few seconds.
     runtime: Option<(Instant, Option<PathBuf>)>,
 }
@@ -348,6 +388,9 @@ impl Launcher {
             self.message = said;
         }
         if let Some(said) = self.win.stop.said() {
+            self.message = said;
+        }
+        if let Some(said) = self.win.room_setup.said() {
             self.message = said;
         }
         if self.win.task.take_changed() {
@@ -461,6 +504,10 @@ impl Launcher {
     }
 
     pub fn start_steamvr_with(&mut self, extra_env: &[(&str, &str)]) {
+        if !self.openxr_on() && super::headset::runs() {
+            self.message = texts::SWITCHES_BACK.into();
+            return;
+        }
         if let Some(why) = self.no_steamvr() {
             self.message = why.into();
             return;
@@ -517,11 +564,8 @@ impl Launcher {
             }
             return;
         }
-        let tool = self.script(r"tools\vrlaunch.exe");
-        self.message = match quiet(Command::new(&tool).arg("openvr.tool.steamvr_room_setup")).stdin(Stdio::null()).spawn() {
-            Ok(_) => "Opening Room Setup in SteamVR...".into(),
-            Err(e) => format!("Couldn't run {} ({e}); open Room Setup from SteamVR.", tool.display()),
-        };
+        self.message = "Opening Room Setup in SteamVR...".into();
+        self.win.room_setup.begin(&self.script(r"tools\vrlaunch.exe"), self.logs_dir().join("launcher-room-setup.log"));
     }
 
     /*
@@ -911,6 +955,41 @@ pub mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Set Custom Play Area (legacy) while SteamVR runs: what vrlaunch.exe says reaches the player.
+    #[test]
+    fn room_setup_says_how_it_went() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("room setup");
+        let mut l = Launcher::new(crate::background::Wake::default());
+        l.cfg.test_kit = h.1.display().to_string();
+        let until_said = |l: &mut Launcher| {
+            let t0 = Instant::now();
+            while l.message == "Opening Room Setup in SteamVR..." {
+                assert!(t0.elapsed() < Duration::from_secs(20));
+                thread::sleep(Duration::from_millis(20));
+                l.look_after();
+            }
+            l.message.clone()
+        };
+        // Not in the kit.
+        l.set_custom_play_area_legacy(true);
+        let said = until_said(&mut l);
+        assert!(said.contains(r"tools\vrlaunch.exe") && said.contains("open Room Setup from SteamVR"), "{said}");
+        // Stand-ins for it.
+        let mut ask = |body: &str, times: usize| {
+            let (tool, log) = (h.1.join("vrlaunch.cmd"), h.1.join("room-setup.log"));
+            fs::write(&tool, format!("@echo off\r\necho %*>>\"%~dp0asked\"\r\n{body}\r\n")).unwrap();
+            l.message = "Opening Room Setup in SteamVR...".into();
+            (0..times).for_each(|_| l.win.room_setup.begin(&tool, log.clone()));
+            until_said(&mut l)
+        };
+        assert_eq!(ask("ping -n 2 127.0.0.1 >nul\r\necho SteamVR is launching it", 2), "SteamVR is opening Room Setup, in a window on the monitor.");
+        assert_eq!(fs::read_to_string(h.1.join("asked")).unwrap().lines().collect::<Vec<_>>(), ["openvr.tool.steamvr_room_setup"], "one at a time");
+        let said = ask("echo Breakpad: on 1>&2\r\necho SteamVR couldn't launch it: LaunchInProgress 1>&2\r\necho Switch Home off. 1>&2\r\nexit 1", 1);
+        assert_eq!(said, "Room Setup didn't open: SteamVR couldn't launch it: LaunchInProgress. Switch Home off. You can open it from SteamVR's own menu.");
+        assert!(ask("exit 1", 1).contains("didn't say why"));
+    }
+
     /// What the app and its scripts start from kit\tools (build-driver.ps1 builds them from tools\*.cpp).
     pub const OPENVR_TOOLS: [&str; 5] = ["vrlaunch", "vrframetiming", "vrposelog", "vrposeprobe", "vrhandlog"];
 
@@ -949,15 +1028,19 @@ pub mod tests {
         if let Ok(steamvr) = std::env::var("DRIVERKIT_TEST_STEAMVR") {
             // With one running they'd connect to it: that is someone's session.
             assert!(steamvr_programs().is_empty(), "SteamVR runs: not now");
-            let registry = d.join("openvrpaths.vrpath");
-            let list = serde_json::json!({"version": 1, "runtime": [steamvr], "config": [d.join("config")], "log": [d.join("logs")], "external_drivers": []});
+            // In a plain folder: SteamVR's DLL can't read VR_PATHREG_OVERRIDE with an é in it, and wouldn't find SteamVR.
+            let plain = folder("openvr registry");
+            let registry = plain.join("openvrpaths.vrpath");
+            let list = serde_json::json!({"version": 1, "runtime": [steamvr], "config": [plain.join("config")], "log": [plain.join("logs")], "external_drivers": []});
             fs::write(&registry, list.to_string()).unwrap();
             // Side by side: two of them wait a minute for it.
             let all = OPENVR_TOOLS.map(|t| (t, start(t, &args(t), Some(registry.as_path()))));
             for (t, c) in all {
                 let said = end(t, c);
                 assert!(said.contains("SteamVR isn't running or refused") || said.contains("VR_Init failed: "), "{t}: {said}");
+                assert!(!said.contains("Unable to read") && !said.contains("Installation path"), "{t} didn't get as far as looking for a running one: {said}");
             }
+            let _ = fs::remove_dir_all(&plain);
             assert!(steamvr_programs().is_empty(), "they started SteamVR");
         } else {
             println!("NOT RUN: with SteamVR installed but not running. For that set DRIVERKIT_TEST_STEAMVR to SteamVR's folder.");
@@ -1216,12 +1299,14 @@ pub mod tests {
         };
         for (why, then) in &tries {
             let said = says(why, then);
-            assert!(said.starts_with("Monado OpenXR can't show a picture in the PS VR2: ") && said.ends_with("press Stop Monado OpenXR."), "{said}");
+            let hidden = why.contains("NVIDIA's driver keeps");
+            // The app switches a hidden display over at every start; nothing else gets better by that.
+            let to_do = if hidden { "press Stop Monado OpenXR, then Start Monado OpenXR." } else { "press Stop Monado OpenXR." };
+            assert!(said.starts_with("Monado OpenXR can't show a picture in the PS VR2: ") && said.ends_with(to_do), "{said}");
             assert!(said.contains(". OpenXR apps won't start") && !said.contains(".."), "{said}");
             for not in ["XRT_", ".md", "init_swapchain", "backend!", "while it ends", "Choosing one"] {
                 assert!(!said.contains(not), "{not}: {said}");
             }
-            let hidden = why.contains("NVIDIA's driver keeps");
             assert_eq!(said.contains("Nothing is wrong with your headset"), hidden, "{said}");
             // Up to what is filled in, its first sentence.
             let start = why.split('%').next().unwrap().split(". ").next().unwrap();
