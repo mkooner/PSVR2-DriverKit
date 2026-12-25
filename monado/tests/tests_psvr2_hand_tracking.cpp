@@ -2103,6 +2103,33 @@ TEST_CASE("hand tracking: a hand only one camera has doesn't fly off where Media
 	CHECK(other.part(0.95) < 8.0f);
 }
 
+TEST_CASE("hand tracking: a hand both cameras seem to have doesn't run off where MediaPipe sees none")
+{
+	// Headset run 2026-12-25 12:43: the left "hand" went 32 cm across and 25 cm away within 0.8 s, both cameras' pictures agreeing
+	// (uncertainty 0.009), with MediaPipe seeing none there. The hand itself was 19 cm from where it had last been seen.
+	Session s(true);
+	const V to = {kLeft.x + 0.32f, kLeft.y, kLeft.z - 0.25f};
+	float furthest = 0;
+	int shown = 0, n = 0;
+	s.run(
+	    2.6,
+	    [&](double t) {
+		    const float k = std::clamp((float)((t - 1.2) / 0.8), 0.0f, 1.0f);
+		    both(kLeft, kRight);
+		    g_hand[0].there = t < 1.2;
+		    g_cup.there = t >= 1.2;
+		    g_cup.pos = m_vec3_add(m_vec3_mul_scalar(kLeft, 1 - k), m_vec3_mul_scalar(to, k));
+	    },
+	    [&](double t, Session::Shown l, Session::Shown) {
+		    n += t > 0.8 && t < 1.2;
+		    shown += t > 0.8 && t < 1.2 && l.there;
+		    furthest = t > 1.2 && l.there ? std::max(furthest, l.off_mm) : furthest;
+	    });
+	std::printf("two cameras, no hand there: shown up to %.0f mm off\n", furthest);
+	CHECK(shown == n);
+	CHECK(furthest < 100.0f);
+}
+
 TEST_CASE("hand tracking: a hand found by one camera, that MediaPipe sees late, doesn't fly off either")
 {
 	const double sees_s = GENERATE(0.22, 0.28, 0.34);
