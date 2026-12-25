@@ -199,8 +199,9 @@ comp_window_direct_mswin_take(struct comp_target_swapchain *cts, const struct ms
 		COMP_ERROR(c, "The PS VR2's display couldn't be taken (vkAcquireWinrtDisplayNV: %s). %s",
 		           vk_str_result(ret),
 		           headset->usage == MSWIN_HEADSET_USAGE_DESKTOP
-		               ? "Windows uses it as a monitor of the desktop. Take it off there, if Windows offers it: "
-		                 "Settings, System, Display, Advanced display, \"Remove display from desktop\"."
+		               ? "Windows uses it as a monitor of the desktop. \"Remove display from desktop\" in Windows' display "
+		                 "settings would take it off there, but Windows has that only in Enterprise, IoT Enterprise and Pro "
+		                 "for Workstations. What else can be done: windows/headset-display.md."
 		               : "Another program may have it: check that SteamVR is closed.");
 		return false;
 	}
