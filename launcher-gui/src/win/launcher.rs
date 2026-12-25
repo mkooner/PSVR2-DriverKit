@@ -1114,6 +1114,10 @@ pub mod tests {
         for known in ["NVIDIA's driver keeps", "as a monitor of the desktop", "needs Windows 11", "Remote Desktop", "vkAcquireWinrtDisplayNV", "no display plane", "create surface"] {
             assert!(tries.iter().any(|(why, _)| why.contains(known)), "the driver doesn't say it any more: {known}");
         }
+        // Each way says by itself that NVIDIA's driver hides the display, in words the app knows.
+        for (name, said) in [(&others[0], reasons(&nvidia, &["comp_window_direct_mswin_init"])), (&others[1], reasons(&all, &["core_init_pre_vulkan", "log_why"]))] {
+            assert!(said.iter().any(|why| texts::no_picture(why).contains("Nothing is wrong with your headset")), "{name} says it in other words than the app knows");
+        }
 
         let d = folder("driver's words");
         let log = d.join("monado.log");
