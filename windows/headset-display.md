@@ -145,9 +145,11 @@ Each setting switches the other ways off. If the chosen way fails, the log says 
 
 ### Check list for a PC with an RX 5500 XT or later, or an Intel card
 
+This page and `headset-display.ps1` are only in the repository, in its `windows` folder, not in the package for users. The driver can be the package's: `monado-service.exe` is in its `bin` folder.
+
 None of these steps has been run on such a PC. Windows 11, SteamVR closed, the headset on and plugged into that card.
 
-1. `headset-display.ps1 status`, once with the headset on and once with it off. The part for NVIDIA's driver says that this is for NVIDIA cards only, which is right here. What counts is "Windows' own list of displays": with the headset on there has to be one line more, ending in "(HeadMounted)" or "(SpecialPurpose)". No such line ends the test: please report the card and the driver version. "(Standard)" means that Windows takes it for a monitor, and monado-service won't use it.
+1. In PowerShell, in the repository's `windows` folder: `powershell -NoProfile -ExecutionPolicy Bypass -File .\headset-display.ps1 status`, once with the headset on and once with it off. The part for NVIDIA's driver says that this is for NVIDIA cards only, which is right here. What counts is "Windows' own list of displays": with the headset on there has to be one line more, ending in "(HeadMounted)" or "(SpecialPurpose)". No such line ends the test: please report the card and the driver version. "(Standard)" means that Windows takes it for a monitor, and monado-service won't use it.
 2. In PowerShell, in the folder with `monado-service.exe`: `$env:XRT_COMPOSITOR_LOG='debug'; $env:XRT_COMPOSITOR_PRINT_MODES='true'; .\monado-service.exe`
 3. In the log: "Took the PS VR2's display through Windows: 4000x2040@..." with the rate that the headset is set to. The listed modes should have both 90 and 120 Hz.
 4. No "can't share a Direct3D fence" in the log. With it, it still works, but slower.

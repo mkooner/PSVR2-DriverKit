@@ -1140,6 +1140,9 @@ pub mod tests {
             let start = why.split('%').next().unwrap().split(". ").next().unwrap();
             assert!(hidden || said.contains(start), "{start}: {said}");
         }
+        // A driver without the code for it says so by the name of a setting for its build.
+        let without = says(&line("compositor_init_window_pre_vulkan", "it was made without"), &[advice.clone()]);
+        assert!(without.contains("made without the part that shows pictures") && !without.contains("XRT_"), "{without}");
         assert!(texts::no_picture("").contains("it can't use the headset's display."));
         let _ = fs::remove_dir_all(&d);
     }
@@ -1165,7 +1168,7 @@ pub mod tests {
         add("[   20.100]  INFO [client_connected] Client 1 connected\n[   20.200] ERROR [psvr2_usb_start] Couldn't open the headset\n[   20.300] ERROR [ipc_server_init_system_if_available_locked] xrt_instance_create_system failed: XRT_ERROR_DEVICE_CREATION_FAILED\n[   20.300] ERROR [ipc_handle_instance_is_system_available] ipc_server_init_system_if_available_locked failed: XRT_ERROR_DEVICE_CREATION_FAILED\n");
         w.look();
         let said = w.trouble.clone().unwrap();
-        assert!(said.ends_with("Couldn't open the headset") && !said.contains("picture"), "{said}");
+        assert!(said.ends_with("Couldn't open the headset.") && !said.contains("picture"), "{said}");
         add("[   30.100]  INFO [client_connected] Client 2 connected\n[   30.300] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n");
         w.look();
         assert!(w.trouble.clone().unwrap().contains("XRT_ERROR_VULKAN"));
@@ -1187,7 +1190,7 @@ pub mod tests {
         fs::write(&f, "[1] ERROR [psvr2_usb_start] Couldn't open the headset\n[1] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_DEVICE_CREATION_FAILED\n").unwrap();
         let mut w = Watch::new(&f);
         w.look();
-        assert!(w.trouble.unwrap().ends_with("Couldn't open the headset"));
+        assert!(w.trouble.unwrap().ends_with("Couldn't open the headset."));
         fs::write(&f, "[1] ERROR [x] xrt_instance_create_system failed: XRT_ERROR_VULKAN\n").unwrap();
         let mut w = Watch::new(&f);
         w.look();

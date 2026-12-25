@@ -43,7 +43,7 @@ OpenXR without SteamVR) has not shown one there yet on any card: NVIDIA's driver
 |---|---|---|
 | `setup-openxr.md` | Making Monado the OpenXR runtime: `XR_RUNTIME_JSON` for one program (recommended for testing), or the registry for all | First OpenXR program on `monado-service` |
 | `openxr-runtime-activate.reg` | The registry entry for all programs. **Note the old value first:** the file replaces it and doesn't keep it. How to put it back is in the file and in `setup-openxr.md` | Only after `setup-openxr.md`'s caveats |
-| `headset-display.md` | `monado-service.exe` can show its picture on the headset's own display, but NVIDIA's driver hides that display from Windows. The page explains why, the registry change that may help, its price and how to undo it | No picture in the headset; before `headset-display.ps1 apply` |
+| `headset-display.md` | `monado-service.exe` has code to show its picture on the headset's own display, but NVIDIA's driver hides that display from Windows. The page explains why, the registry change that may help, its price and how to undo it | No picture in the headset; before `headset-display.ps1 apply` |
 | `headset-display.ps1` | `show` and `status` only look; `apply` and `undo` make and remove that change (administrator). Never applied on a real PC yet | Only after reading `headset-display.md` |
 | `tests/headset-display.tests.ps1` | Tests what `apply` and `undo` write and remove, on a stand-in registry key | After a change to the script |
 
@@ -119,6 +119,9 @@ only says that it isn't supported yet. Sony names the RX 5500 XT, RX 6500 XT or 
 |---|---|---|
 | SteamVR with our driver: Start SteamVR in the DriverKit app | Is there a picture in the headset, steady and with the right colours? Do both controllers follow? SteamVR itself shows the picture here, not our code for AMD and Intel | the newest `launcher-steamvr-<time>.log` in the `kit\logs` folder beside the app |
 | `monado-service` without SteamVR (Windows 11, SteamVR closed): this is our code for AMD and Intel | the check list at the end of `headset-display.md`, step by step. If Windows doesn't list the headset in step 1, the test ends there; that is worth knowing too | what that check list names. Started from the app instead: the newest `monado-<time>.log` in the same folder |
+
+The check list needs the repository: `headset-display.md` and `headset-display.ps1` are in its `windows` folder, not in the
+package. The `monado-service.exe` for it can be the package's (`bin` folder).
 
 With each: the graphics card, its driver's version and the Windows version. The logs contain folder names, so mostly your Windows
 user name too.
