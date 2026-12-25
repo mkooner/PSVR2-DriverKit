@@ -824,6 +824,25 @@ psvr2_pose_filter_settle(struct psvr2_pose_filter *f, timepoint_ns ts, bool rest
 }
 
 void
+psvr2_pose_filter_shift(struct psvr2_pose_filter *f, const struct xrt_vec3 *d)
+{
+	if (!f->have_position) {
+		return;
+	}
+	if (f->params.accel_enable && f->have_accel) {
+		f->pending_correction = m_vec3_add(f->pending_correction, *d);
+	} else {
+		f->position = m_vec3_add(f->position, *d);
+	}
+	pos_history_shift(f, *d);
+	f->pending = m_vec3_add(f->pending, *d);
+	f->ref_prev_slam = m_vec3_add(f->ref_prev_slam, *d);
+	for (uint32_t k = 0; k < f->pend_count; k++) {
+		f->pend[k].slam = m_vec3_add(f->pend[k].slam, *d);
+	}
+}
+
+void
 psvr2_pose_filter_push_slam(struct psvr2_pose_filter *f,
                             timepoint_ns ts,
                             const struct xrt_pose *pose,

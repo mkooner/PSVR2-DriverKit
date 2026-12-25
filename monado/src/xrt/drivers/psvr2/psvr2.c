@@ -1254,6 +1254,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	}
 
 	// Before anything uses the pose: the view, the controllers' cameras and the room all get the same position.
+	struct xrt_vec3 room_step = XRT_VEC3_ZERO;
 	if (hmd->room_hold != NULL) {
 		if (hmd->room_hold_since == 0 || vts_ns - hmd->room_hold_last > (timepoint_ns)U_TIME_1S_IN_NS) {
 			hmd->room_hold_since = vts_ns; // the first pose, or the first one after a gap
@@ -1263,8 +1264,10 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 			psvr2_room_correction_forget(&hmd->room_correction);
 			hmd->room_hold_reset_due = true;
 		}
+		const struct xrt_vec3 before = hmd->room_correction.now;
 		const struct xrt_vec3 added = psvr2_room_correction_step(&hmd->room_correction, vts_ns);
-		math_vec3_accum(&added, &hmd->pose.position);
+		math_vec3_accum(&before, &hmd->pose.position);
+		room_step = m_vec3_sub(added, before);
 	}
 	if (hmd->use_pose_filter && !stuck) {
 		const bool held = psvr2_pose_filter_settle(&hmd->pose_filter, vts_ns, restarted, &hmd->pose);
@@ -1278,15 +1281,19 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 		hmd->slam_held = held;
 	}
 
-	// Copied under the lock for the constellation tracker's camera placement below.
-	const struct xrt_pose head_pose_for_tracker = hmd->pose;
-
 	struct psvr2_pose_filter_update filter_update = {0};
 	if (stuck) {
 		psvr2_pose_filter_push_slam_orientation(&hmd->pose_filter, vts_ns, &hmd->pose.orientation);
 	} else {
 		psvr2_pose_filter_push_slam(&hmd->pose_filter, vts_ns, &hmd->pose, &filter_update);
 	}
+	// What the room correction adds from this pose on: by itself, so the filter doesn't take it for movement or a slide.
+	psvr2_pose_filter_shift(&hmd->pose_filter, &room_step);
+	math_vec3_accum(&room_step, &hmd->pose.position);
+
+	// Copied under the lock for the constellation tracker's camera placement below.
+	const struct xrt_pose head_pose_for_tracker = hmd->pose;
+
 	if (hmd->basalt != NULL) {
 		if (hmd->ref_pend_count == ARRAY_SIZE(hmd->ref_pend)) {
 			memmove(&hmd->ref_pend[0], &hmd->ref_pend[1], sizeof(hmd->ref_pend[0]) * (ARRAY_SIZE(hmd->ref_pend) - 1));
