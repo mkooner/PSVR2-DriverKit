@@ -4,11 +4,11 @@
 
 ## The problem
 
-NVIDIA's driver recognises some headsets by the maker and product in their EDID (what a display says about itself) and keeps them from Windows. On the test PC (RTX 5080) it reports the PS VR2 as connected, but Windows and Vulkan don't list it. NVAPI's and WinRT's calls for taking it were refused. SteamVR has NVIDIA's private interface for this, which is under NDA.
+NVIDIA's driver keeps the PS VR2 from Windows. As far as known it recognises headsets by the maker and product in their EDID (what a display says about itself); that is a conclusion, not something NVIDIA says. On the test PC (RTX 5080) it reports the PS VR2 as connected, but Windows and Vulkan don't list it. NVAPI's and WinRT's calls for taking it were refused. SteamVR has NVIDIA's private interface for this, which is under NDA.
 
 ## The proposed change
 
-Windows' documented `EDID_OVERRIDE`, for the PS VR2 only: its own EDID with another maker, so that NVIDIA's driver doesn't recognise it.
+Windows' documented `EDID_OVERRIDE`, for the PS VR2 only: its own EDID with another maker, so that NVIDIA's driver may not recognise it.
 
     HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\SNYC207\<entry>\Device Parameters\EDID_OVERRIDE
       0, 1, 2 = REG_BINARY, 128 bytes each: the headset's three EDID blocks
@@ -19,13 +19,15 @@ Windows' documented `EDID_OVERRIDE`, for the PS VR2 only: its own EDID with anot
 All three blocks are written, because NVIDIA's driver is said to ignore an override that leaves one out. Everything else stays, also Microsoft's mark for headsets, which should keep it off the desktop. Read from the headset: that mark is version 2, for headsets that other programs than Windows Mixed Reality use. So it needs no change, unlike the headsets in Oasis' case, which have version 1.
 
 1. `headset-display.ps1 show` prints the exact change and changes nothing.
-2. `headset-display.ps1 apply` (administrator, SteamVR and monado-service closed), then turn the headset off and on.
+2. `headset-display.ps1 apply` (administrator, SteamVR and monado-service closed), then turn the headset off and on. Whether that is enough or the PC has to be restarted isn't known, neither here nor for `undo`.
 3. `headset-display.ps1 status`: success is "The headset for Windows: listed as HeadMounted". Before the change it says "NOT in the list".
-4. `headset-display.ps1 undo` (administrator), then turn the headset off and on. It removes the keys in the note, then the note. By hand: delete the keys that the note lists, the last one first, then `HKLM\SOFTWARE\PSVR2DriverKit`.
+4. `headset-display.ps1 undo` (administrator, both closed again), then turn the headset off and on. It removes the keys in the note, then the note. If the note is lost, it deletes nothing and names the key to delete.
+
+By hand: go through the keys that the note lists, the last one first. Delete each `EDID_OVERRIDE`. Delete any other key only if it is empty, without values and without keys below it: otherwise Windows uses that entry by now, and it stays. Then delete `HKLM\SOFTWARE\PSVR2DriverKit`, and turn the headset off and on.
 
 On the test PC the only `SNYC207` entry (`1&8713bca&0&UID0`) dates from when Windows' basic display driver was in use. NVIDIA's driver may not look there. Only then: `apply -NewEntry` also makes the entry for the NVIDIA output (`5&1012a81&0&UID45317`), which Windows normally makes itself. That is a step further and needs its own yes. `undo` removes that entry too, unless Windows has started to use it: then only the override goes and an ordinary entry stays.
 
-**The price:** while it is set, SteamVR is expected not to find the headset's display, with any driver. It lasts until `undo`, also over a restart. It can't simply be switched with monado-service: it needs administrator rights each time and the headset off and on.
+**The price:** while it is set, SteamVR is expected not to find the headset's display, with any driver. It lasts until `undo`, also over a restart, and has to stay set for monado-service to show a picture. So every switch between the two needs administrator rights and the headset off and on, perhaps also a restart of the PC. That SteamVR finds the headset again after `undo` is expected, not tested. After the tests it is undone, whatever they show; setting it again is the user's decision.
 
 **What can go wrong:**
 
