@@ -9,11 +9,13 @@
 #   openvr_paths.ps1 dir config|log                             SteamVR's config or log folder
 #   openvr_paths.ps1 start -Plugin P -SteamVR S -State F [-RefreshHz 89.91] [-Session <id>] [-Stamp <time>]
 #                                                               only our driver for this session, S as the runtime; copies
-#                                                               of both files go to logs\ first (*.backup-<time>)
+#                                                               of both files, and of the room setup (never put back by a
+#                                                               script), go to logs\ first (*.backup-<time>)
 #   openvr_paths.ps1 end -State F [-Session <id>]               take that back; what others changed meanwhile stays. With an
 #                                                               id only that session's changes
 #   openvr_paths.ps1 check -SteamVR S                           what would keep games from reaching SteamVR
-#   openvr_paths.ps1 guard -State F -Id <pid> -Session <id>     waits until that launcher and SteamVR have ended, then "end"
+#   openvr_paths.ps1 guard -State F -Session <id>               waits until that launcher is done (its lock F.running is free:
+#                                                               Windows sees to that) and SteamVR has closed, then "end"
 #                                                               if the launcher couldn't, again and again until it's done;
 #                                                               its log: logs\restore-<id>.log (by launch-steamvr.ps1)
 #
@@ -21,20 +23,22 @@
 # the one under Settings > Startup/Shutdown > Manage Add-Ons. "start" puts ours first on the list of drivers and switches the other external
 # ones (Sony's playstation_vr2) off; they stay registered. Before anything is changed, everything needed to undo it is
 # written to F, twice (F.copy). SteamVR writes its settings when it closes, so "start" and "end" only work while it's closed.
-# A file that "end" finds empty, damaged, gone or made anew is put back whole. F is never deleted before all is back.
-# Exit codes: 0 fine, 1 nothing found, 2 it couldn't be done (3: "end" has to wait, SteamVR still runs).
+# A file that "end" finds empty, damaged, gone or made anew is put back whole. F is never deleted before all is back, nor while
+# SteamVR runs: one that was started in the meantime has read our values and writes them again when it closes.
+# Exit codes: 0 fine, 1 nothing found, 2 it couldn't be done, also "end" after a record was lost (3: "end" has to wait, SteamVR
+# still runs).
 
 #Requires -Version 5.1
 param (
     [Parameter(Mandatory = $true, Position = 0)] [ValidateSet('path', 'find-steamvr', 'dir', 'start', 'end', 'check', 'guard')] [string] $Command,
     [Parameter(Position = 1)] [ValidateSet('', 'config', 'log')] [string] $Which = '',
-    [string] $Plugin = '', [string] $SteamVR = '', [string] $State = '', [string] $RefreshHz = '', [string] $Session = '', [string] $Stamp = '', [int] $Id = 0
+    [string] $Plugin = '', [string] $SteamVR = '', [string] $State = '', [string] $RefreshHz = '', [string] $Session = '', [string] $Stamp = ''
 )
 . "$PSScriptRoot\driverkit-common.ps1"
-$vrpath = if ($env:VR_PATHREG_OVERRIDE) { $env:VR_PATHREG_OVERRIDE } else { Join-Path $DkLocal 'openvr\openvrpaths.vrpath' }
+$vrpath = $DkVrPath
 
 function Get-Strings($Data, [string] $Key) {
-    if ($Data.ContainsKey($Key) -and $Data[$Key] -is [Collections.IEnumerable] -and $Data[$Key] -isnot [string]) { foreach ($x in $Data[$Key]) { if ($x -is [string]) { $x } } }
+    if ($null -ne $Data -and $Data.ContainsKey($Key) -and $Data[$Key] -is [Collections.IEnumerable] -and $Data[$Key] -isnot [string]) { foreach ($x in $Data[$Key]) { if ($x -is [string]) { $x } } }
 }
 
 #
@@ -66,6 +70,27 @@ function Get-SettingsFile($Paths) {
     $dir = @(Get-Strings $Paths 'config')[0]
     if ($dir) { return Join-Path $dir 'steamvr.vrsettings' }
 }
+
+# The folder where Windows really puts a new file beside this one, if that is another; '': it is this one. Programs started
+# by some apps (from the Microsoft Store, the Claude app) get a private copy of AppData for what they write: SteamVR, started
+# by Steam, would never see it.
+function Get-Redirected([string] $File) {
+    $dir = [IO.Path]::GetFullPath((Split-Path $File))
+    if (-not [IO.Directory]::Exists($dir)) { return '' }
+    Import-DkNative
+    $probe = Join-Path $dir ".psvr2-$PID-where"; $real = ''
+    try { $real = [DkNative]::FinalPath($probe) } catch { Write-Verbose "$_" } # (no access: said where the file is written)
+    if (-not $real -or (Test-SamePath $real $probe)) { return '' }
+    $real = Split-Path $real
+    if ($real -match '\\Packages\\[^\\]+\\LocalCache(\\|$)') { return $real }
+    # The user's own link on the way there, or a short name (MEHRAB~1): SteamVR gets to the same file.
+    for ($d = $dir; $d; $d = Split-Path $d) { if ($d -match '~\d' -or ([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint)) { return '' } }
+    return $real
+}
+function Get-RedirectedText([string] $File, [string] $Real) {
+    return "SteamVR's real files can't be reached from here: what this window writes next to $File goes to $Real instead, where SteamVR doesn't look. Nothing was changed. Use the DriverKit app, or a PowerShell opened from the Start menu"
+}
+function Assert-RealFolder { $real = Get-Redirected $vrpath; if ($real) { throw (Get-RedirectedText $vrpath $real) } }
 
 #
 # Our session.
@@ -107,25 +132,124 @@ function Reset-Setting($Data, $Was) {
     if ($s.Count -eq 0) { $null = $Data.Remove($name) }
 }
 
+# (The copy counts too: it is written first and deleted first, so alone it means that the record itself got lost.)
+function Test-Record { return (Test-Path -LiteralPath $State) -or (Test-Path -LiteralPath "$State.copy") }
+
+# Records that Read-Record had to set aside, and that no start has dealt with since.
+function Get-Lost {
+    $leaf = Split-Path -Leaf $State
+    foreach ($f in @(Get-ChildItem -LiteralPath (Split-Path $State) -File -ErrorAction SilentlyContinue)) { if ($f.Name.StartsWith($leaf, [StringComparison]::OrdinalIgnoreCase) -and $f.Name -match '\.unreadable-\d{8}-\d{6}$') { $f } }
+}
+# How one setting was in @p Old ($null: not known), for Reset-Setting.
+function Get-Change($Old, [string] $Section, [string] $Key, $Ours) {
+    $s = if ($null -ne $Old -and $Old[$Section] -is [Collections.IDictionary]) { $Old[$Section] }
+    $r = New-Object2
+    $r['section'] = $Section; $r['key'] = $Key; $r['had'] = $null -ne $s -and $s.ContainsKey($Key); $r['before'] = $(if ($r['had']) { $s[$Key] }); $r['ours'] = $Ours; $r['always'] = $false
+    return $r
+}
+# SteamVR first, the others behind it.
+function Get-OurRuntime([string[]] $Runtime) {
+    if ($Runtime.Count -and (Test-SamePath $Runtime[0] $SteamVR)) { return $Runtime }
+    return @($SteamVR) + @($Runtime | Where-Object { $_ -and -not (Test-SamePath $_ $SteamVR) })
+}
+# What a lost record still tells of its session: when it began, which is how its copies in logs\ are named, and the refresh rate
+# it set; '': not readable.
+function Get-LostFacts($Files) {
+    $r = @{ Stamp = ''; Hz = '' }
+    foreach ($f in $Files) {
+        $text = try { [IO.File]::ReadAllText($f.FullName) } catch { '' }
+        if (-not $r.Stamp -and $text -match '"session"\s*:\s*"(?:\d+-)?(\d{8}-\d{6})"') { $r.Stamp = $Matches[1] }
+        if (-not $r.Hz -and $text -match '"key"\s*:\s*"preferredRefreshRate"[^{}]*"ours"\s*:\s*(\d+(?:\.\d+)?)') { $r.Hz = $Matches[1] }
+    }
+    return $r
+}
+# The record of an earlier session was lost, so its values may still be there. They aren't the player's: Sony's driver would
+# stay off for good. What is still as that session set it goes back to how the copies in logs\ from before it have it. Without
+# such a copy the other drivers go on again and ours goes off the list. Every change is said, and which copy it comes from.
+function Repair-Lost($Paths, $Set, $Files, [string] $Ours) {
+    Say '  [??] The record of an earlier session was lost. What is still as that session set it goes back after this one:'
+    $before = (ConvertTo-JsonText $Paths) + (ConvertTo-JsonText $Set)
+    $facts = Get-LostFacts $Files
+    $when = if ($facts.Stamp) { $facts.Stamp } else { @($Files | ForEach-Object { $_.Name.Substring($_.Name.Length - 15) } | Sort-Object)[-1] }
+    $old = @{}
+    foreach ($n in 'openvrpaths.vrpath', 'steamvr.vrsettings') {
+        $f = @(Get-ChildItem -LiteralPath $DkLogs -Filter "$n.backup-*" -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '-(\d{8}-\d{6})$' -and $Matches[1] -le $when } | Sort-Object Name)
+        if (-not $f.Count) { Say "       (no copy of $n from before it in ${DkLogs}: how that was isn't known)"; continue }
+        try { $old[$n] = Read-Json $f[-1].FullName } catch { Say "  [??] $_"; continue }
+        if (-not $facts.Stamp) { Say "       (as in $($f[-1].Name), the newest copy from before the record was found damaged: when that session began can't be read)" }
+        elseif ($f[-1].Name -ne "$n.backup-$when") { Say "       (that session's own copy, $n.backup-$when, isn't there: as in the older $($f[-1].Name). What you changed between the two may be missing)" }
+        else { Say "       (as in that session's own copy, $($f[-1].Name))" }
+    }
+    $oldPaths = $old['openvrpaths.vrpath']; $oldSet = $old['steamvr.vrsettings']
+    # Puts one setting back and says so, if it is still that session's.
+    $put = {
+        param([string] $Section, [string] $Key, $Value, [string] $What)
+        $show = { if ($Set[$Section] -is [Collections.IDictionary] -and $Set[$Section].ContainsKey($Key)) { (ConvertTo-JsonText $Set[$Section][$Key]).Trim() } else { 'not set' } }
+        $is = & $show
+        Reset-Setting $Set (Get-Change $oldSet $Section $Key $Value)
+        $now = & $show
+        if ($now -cne $is) { Say "       ${What}: $is -> $now" }
+    }
+    foreach ($d in @(Get-Strings $Paths 'external_drivers')) {
+        $n = Get-DriverName $d; $s = $Set["driver_$n"]
+        if (-not $n -or $n -ieq $Ours -or $s -isnot [Collections.IDictionary] -or $s['enable'] -ne $false) { continue }
+        $c = Get-Change $oldSet "driver_$n" 'enable' $false
+        if ($c['had'] -and $c['before'] -eq $false) { continue } # the player's own choice, from before that session
+        & $put "driver_$n" 'enable' $false "the switch of the driver $n (it is on again)"
+    }
+    # Our switch isn't as that session set it: someone has been at the drivers since, so the list is theirs.
+    $still = $Set["driver_$Ours"] -is [Collections.IDictionary] -and $Set["driver_$Ours"]['enable'] -eq $true
+    & $put "driver_$Ours" 'enable' $true "the switch of our driver, $Ours"
+    $sv = $Set['steamvr']; $c = [Globalization.CultureInfo]::InvariantCulture
+    foreach ($hz in $(if ($facts.Hz) { [double]::Parse($facts.Hz, $c) } else { 89.91, 119.88 })) {
+        if ($sv -isnot [Collections.IDictionary] -or -not $sv.ContainsKey('preferredRefreshRate') -or -not (Test-Same $sv['preferredRefreshRate'] $hz)) { continue }
+        if ($null -eq $oldSet) { Say "  [??] SteamVR's refresh rate and resolution may still be that session's: check them in SteamVR (Settings > Video)"; break }
+        & $put 'steamvr' 'supersampleManualOverride' $true "SteamVR's own resolution setting (supersampleManualOverride)"
+        & $put 'steamvr' 'supersampleScale' 1.0 "SteamVR's resolution (supersampleScale)"
+        & $put 'steamvr' 'preferredRefreshRate' $hz "SteamVR's refresh rate"
+        break
+    }
+    $isOurs = { Test-SamePath $_ $Plugin }
+    if (@(Get-Strings $Paths 'external_drivers' | Where-Object $isOurs).Count -and -not @(Get-Strings $oldPaths 'external_drivers' | Where-Object $isOurs).Count) {
+        if ($still) {
+            $Paths['external_drivers'] = @(Get-Strings $Paths 'external_drivers' | Where-Object { -not (Test-SamePath $_ $Plugin) })
+            Say "       SteamVR's driver list: without $Plugin"
+        } else { Say "       (SteamVR's driver list stays as it is: $Ours was switched off or reset since)" }
+    }
+    $r = @(Get-Strings $oldPaths 'runtime')
+    if ($r.Count -and -not (Test-Same $r @(Get-Strings $Paths 'runtime')) -and (Test-Same @(Get-Strings $Paths 'runtime') @(Get-OurRuntime $r))) { $Paths['runtime'] = $r; Say "       games' VR runtime: $($r[0])" }
+    if ($before -ceq (ConvertTo-JsonText $Paths) + (ConvertTo-JsonText $Set)) { Say '       nothing: none of it is there any more' }
+}
+
 function Start-Session {
-    if (Test-Running $DkSteamVR) { throw 'SteamVR is running: close it first' }
-    if (Test-Path -LiteralPath $State) { if ((Stop-Session '') -ne 0) { throw "the last session's changes couldn't be taken back (see above)" } }
-    $paths = Read-Json $vrpath; $pathBytes = [IO.File]::ReadAllBytes($vrpath)
+    $runs = Get-SteamVRText -Refuse; if ($runs) { throw $runs }
+    if (Test-Record) { if ((Stop-Session '') -ne 0) { throw "the last session's changes couldn't be taken back (see above)" } }
+    $paths = Read-Json $vrpath; $pathNow = [IO.File]::ReadAllBytes($vrpath); $pathBytes = $pathNow
     $setFile = Get-SettingsFile $paths
     if (-not $setFile -or -not (Test-Path -LiteralPath $setFile)) { throw "SteamVR's settings aren't there ($setFile): run SteamVR once from Steam first" }
-    $set = Read-Json $setFile; $setBytes = [IO.File]::ReadAllBytes($setFile)
+    $set = Read-Json $setFile; $setNow = [IO.File]::ReadAllBytes($setFile); $setBytes = $setNow
     $pathWas = ConvertTo-JsonText $paths; $setWas = ConvertTo-JsonText $set
+    $ours = Get-DriverName $Plugin
+    if (-not $ours) { throw "no driver in $Plugin" }
+    $lost = @(Get-Lost)
+    if ($lost.Count) {
+        # From here on that is how the files were before this session: in the copies and in the record too.
+        Repair-Lost $paths $set $lost $ours
+        $text = ConvertTo-JsonText $paths; if ($text -cne $pathWas) { $pathBytes = $DkUtf8.GetBytes($text) }
+        $text = ConvertTo-JsonText $set; if ($text -cne $setWas) { $setBytes = $DkUtf8.GetBytes($text) }
+    }
     if ($Stamp) {
         New-Item -ItemType Directory -Force $DkLogs | Out-Null
         [IO.File]::WriteAllBytes("$DkLogs\steamvr.vrsettings.backup-$Stamp", $setBytes); [IO.File]::WriteAllBytes("$DkLogs\openvrpaths.vrpath.backup-$Stamp", $pathBytes)
-        Say "  copies of SteamVR's settings and driver list as they are now: $DkLogs\*.backup-$Stamp"
+        # The room setup too, in case one is made in this session: the play area that SteamVR has for every headset without a
+        # file of its own (Sony's driver has one, config\playstation_vr2). Nothing here ever writes it back.
+        $room = Join-Path (Split-Path $setFile) 'chaperone_info.vrchap'
+        if (Test-Path -LiteralPath $room) { Copy-OpenFile $room "$DkLogs\chaperone_info.vrchap.backup-$Stamp" }
+        Say "  copies of SteamVR's settings, driver list and room setup as they were before: $DkLogs\*.backup-$Stamp"
     }
 
     $drivers = @(Get-Strings $paths 'external_drivers'); $runtime = @(Get-Strings $paths 'runtime')
-    $ours = Get-DriverName $Plugin
-    if (-not $ours) { throw "no driver in $Plugin" }
-    $newRuntime = $runtime
-    if (-not $runtime.Count -or -not (Test-SamePath $runtime[0] $SteamVR)) { $newRuntime = @($SteamVR) + @($runtime | Where-Object { -not (Test-SamePath $_ $SteamVR) }) }
+    $newRuntime = @(Get-OurRuntime $runtime)
     $rest = @($drivers | Where-Object { -not (Test-SamePath $_ $Plugin) })
     $said = @(); $changes = @(); $names = @{}
     foreach ($d in $rest) {
@@ -166,8 +290,8 @@ function Start-Session {
     $paths['external_drivers'] = @($Plugin) + $rest
     $paths['runtime'] = $newRuntime
     # (A file in which nothing changes isn't written: it may be read-only.)
-    $newPath = $pathBytes; $text = ConvertTo-JsonText $paths; $writePath = $text -cne $pathWas; if ($writePath) { $newPath = $DkUtf8.GetBytes($text) }
-    $newSet = $setBytes; $text = ConvertTo-JsonText $set; $writeSet = $text -cne $setWas; if ($writeSet) { $newSet = $DkUtf8.GetBytes($text) }
+    $newPath = $pathNow; $text = ConvertTo-JsonText $paths; $writePath = $text -cne $pathWas; if ($writePath) { $newPath = $DkUtf8.GetBytes($text) }
+    $newSet = $setNow; $text = ConvertTo-JsonText $set; $writeSet = $text -cne $setWas; if ($writeSet) { $newSet = $DkUtf8.GetBytes($text) }
 
     # Written before the change: whatever happens next, it can be taken back.
     $was = New-Object2
@@ -178,6 +302,7 @@ function Start-Session {
     $was['own'] = $own
     Write-FileText "$State.copy" (ConvertTo-JsonText $was)
     Write-FileText $State (ConvertTo-JsonText $was)
+    foreach ($f in $lost) { Move-Item -LiteralPath $f.FullName -Destination $f.FullName.Replace('.unreadable-', '.dealt-with-') -Force } # (it is in the new record)
     if ($writePath) { Write-FileBytes $vrpath $newPath }
     if ($writeSet) { Write-FileBytes $setFile $newSet }
     $said | ForEach-Object { Say $_ }
@@ -194,17 +319,23 @@ function Start-Session {
 
 # The record of the session, or a number: Stop-Session's answer without one.
 function Read-Record {
-    $n = Get-JsonNow $State
-    if ($n.Problem -eq 'is gone') { return 0 }
-    if ($n.Problem -eq 'locked') { Say "  [!!] the record of the last session can't be read now ($($n.Why)): kept for another try ($State)"; return 2 }
-    foreach ($data in $n.Data, $(if (-not $n.Data -or -not $n.Data.ContainsKey('settings_before')) { (Get-JsonNow "$State.copy").Data })) {
-        if ($data -and $data.ContainsKey('paths_before') -and $data.ContainsKey('settings_before') -and $data.ContainsKey('settings')) { return $data }
+    if (-not (Test-Record)) { return 0 }
+    $problem = ''
+    foreach ($f in $State, "$State.copy") {
+        $n = Get-JsonNow $f; $data = $n.Data
+        if ($n.Problem -eq 'locked') { Say "  [!!] the record of the last session can't be read now ($($n.Why)): kept for another try ($f)"; return 2 }
+        if ($data -and $data.ContainsKey('paths_before') -and $data.ContainsKey('settings_before') -and $data.ContainsKey('settings')) {
+            if ($problem) { Say "  [??] the record of the last session $problem; its copy is used" }
+            return $data
+        }
+        if (-not $problem) { $problem = if ($n.Problem) { $n.Problem } else { 'is incomplete' } }
     }
-    $aside = "$State.unreadable-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-    Move-Item -LiteralPath $State -Destination $aside
-    Say "  [!!] the record of the last session $($n.Problem), so SteamVR's drivers are left as they are: Sony's may still be off."
-    Say "       In SteamVR: Settings > Startup/Shutdown > Manage Add-Ons, switch playstation_vr2 on. The files as they were: $DkLogs\*.backup-*"
+    $aside = @(foreach ($f in $State, "$State.copy") {
+            if (Test-Path -LiteralPath $f) { $to = "$f.unreadable-$(Get-Date -Format 'yyyyMMdd-HHmmss')"; Move-Item -LiteralPath $f -Destination $to; $to }
+        }) -join ', '
+    Say "  [!!] the record of the last session $problem, and its copy can't be used either, so SteamVR's drivers are left as they are: Sony's may still be off."
     Say "       (the record is kept as $aside)"
+    Show-ByHand (Split-Path $State)
     return 2
 }
 # Puts one file back. $Fresh: is what's there now a new file, without what was in the old one? $Merge: takes only our
@@ -226,20 +357,29 @@ function Restore-File([string] $File, [byte[]] $Before, [string] $OurHash, [scri
         }
         $n.Problem = 'was made anew'
     }
-    if (-not (Test-Path -LiteralPath (Split-Path $File))) { Say "  [??] $(Split-Path $File) is gone (Steam moved or removed?): nothing to put back there"; return }
+    if (-not (Test-Path -LiteralPath (Split-Path $File))) { throw "$(Split-Path $File) isn't there (a drive that isn't connected, or Steam was moved or removed). If it is gone for good, delete $State and $State.copy" }
     if ($n.Bytes -and $n.Bytes.Length) { [IO.File]::WriteAllBytes("$File.psvr2-replaced-$(Get-Date -Format 'yyyyMMdd-HHmmss')", $n.Bytes) }
     Write-FileBytes $File $Before
     Say "  [??] $File $($n.Problem): put back whole, as it was before the session"
 }
 
-# 0: all is back (or there was nothing to do), 2: something isn't (kept for the next try), 3: SteamVR still runs.
+# 0: all is back (or there was nothing to do), 2: something isn't (kept for the next try), 3: SteamVR runs (kept too).
 # @p Only: only this session's changes; '': whoever's.
 function Stop-Session([string] $Only) {
     $was = Read-Record
-    if ($was -is [int]) { return $was }
+    if ($was -is [int]) {
+        $lost = @(if ($was -eq 0 -and -not $Only) { Get-Lost }) # (a session's own end knows that there was nothing else)
+        if (-not $lost.Count) { return $was }
+        Say '  [!!] There is no record to put back, but an earlier one was damaged and set aside, and nothing has dealt with that since:'
+        $lost | ForEach-Object { Say "       $($_.FullName)" }
+        Say "       SteamVR's setup may still be as that session left it (Sony's driver off). DriverKit's next SteamVR start puts back"
+        Say '       what it can, after its session.'
+        Show-ByHand (Split-Path $State)
+        return 2
+    }
     if ($Only -and $was['session'] -ne $Only) { return 0 } # another start's by now
-    if (Test-Running $DkSteamVR) { Say '  [!!] SteamVR is running: its drivers and settings are put back once it is closed'; return 3 }
-    $result = 0
+    $runs = Get-SteamVRText; if ($runs) { Say "  [!!] ${runs}: its drivers and settings are put back once it is closed"; return 3 }
+    $result = 0; $done = @()
     try {
         Restore-File $was['paths_file'] ([Convert]::FromBase64String($was['paths_before'])) $was['paths_ours'] {
             param($Now, $Old)
@@ -258,7 +398,7 @@ function Stop-Session([string] $Only) {
             $Data['external_drivers'] = $back.ToArray()
             if (Test-Same @(Get-Strings $Data 'runtime') @($was['our_runtime'])) { $Data['runtime'] = @($was['runtime']) }
         }
-        Say "Restored SteamVR's driver list ($($was['paths_file']))."
+        $done += "Restored SteamVR's driver list ($($was['paths_file']))."
     } catch { Say "  [!!] SteamVR's driver list not restored: $($_.Exception.GetBaseException().Message)"; $result = 2 }
     try {
         Restore-File $was['settings_file'] ([Convert]::FromBase64String($was['settings_before'])) $was['settings_ours'] {
@@ -268,13 +408,29 @@ function Stop-Session([string] $Only) {
             $oldId = & $id $Old
             if ($oldId) { return $oldId -ne (& $id $Now) }
             return $Old.Count -ge 3 -and @($Old.Keys | Where-Object { $Now.ContainsKey($_) }).Count * 2 -lt $Old.Count
-        } { param($Data) foreach ($c in $was['settings']) { Reset-Setting $Data $c } }
+        } {
+            param($Data)
+            # Our driver switches SteamVR's Facet renderer off for a session if the player had it on, and notes that in its own
+            # section. It switches it on again when SteamVR closes, but not after a crash.
+            $o = $Data[$was['own']]; $note = 'facetRendererTurnedOffByDriver'
+            if ($o -is [Collections.IDictionary] -and $o.ContainsKey($note)) {
+                if ($o[$note] -eq $true) {
+                    if (-not $Data.ContainsKey('steamvr') -or $Data['steamvr'] -isnot [Collections.IDictionary]) { $Data['steamvr'] = New-Object2 }
+                    $Data['steamvr']['useFacetRenderer'] = $true
+                }
+                $null = $o.Remove($note)
+            }
+            foreach ($c in $was['settings']) { Reset-Setting $Data $c }
+        }
         $off = @($was['settings'] | Where-Object { $_['key'] -eq 'enable' -and $_['section'] -ne $was['own'] } | ForEach-Object { $_['section'] -replace '^driver_' })
-        Say "Restored SteamVR's settings ($($was['settings_file']))$(if ($off.Count) { ": $($off -join ', ') as before" })."
+        $done += "Restored SteamVR's settings ($($was['settings_file']))$(if ($off.Count) { ": $($off -join ', ') as before" })."
     } catch { Say "  [!!] SteamVR's settings not restored: $($_.Exception.GetBaseException().Message)"; $result = 2 }
+    # Started since the look above (a file in use can hold this up for seconds): it may have read our values, and then writes them
+    # again when it closes. One that starts after this look reads the files as they are now.
+    $runs = Get-SteamVRText; if ($runs) { Say "  [!!] ${runs}, started while its setup was being put back: that is done again once it is closed"; return 3 }
+    $done | ForEach-Object { Say $_ }
     if ($result -ne 0) { Say "  kept for another try: $State (launch-steamvr.ps1 -Restore)"; return $result }
-    Remove-Item -LiteralPath $State -Force
-    if (Test-Path -LiteralPath "$State.copy") { Remove-Item -LiteralPath "$State.copy" -Force }
+    foreach ($f in "$State.copy", $State) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } }
     return 0
 }
 
@@ -298,6 +454,8 @@ function Test-Games {
     else { Say "  [??] OpenVR games get $(if ($runtime.Count) { $runtime[0] + $(if (-not (Test-Path -LiteralPath $runtime[0])) { ' (gone)' }) } else { 'nothing' }), not ${SteamVR}: set to SteamVR for this session" }
     foreach ($f in $vrpath, (Get-SettingsFile $data)) {
         if (-not $f) { continue }
+        $real = Get-Redirected $f
+        if ($real) { Say "  [!!] $(Get-RedirectedText $f $real)"; $bad = $true; continue }
         $probe = Join-Path (Split-Path $f) ".psvr2-$PID-probe"
         try { [IO.File]::WriteAllText($probe, ''); [IO.File]::Delete($probe) } catch { Say "  [!!] $f can't be replaced (no write access to its folder): our driver can't be registered"; $bad = $true }
     }
@@ -341,8 +499,8 @@ try {
         'path' { $vrpath; exit 0 }
         'find-steamvr' { $f = Find-SteamVR; if (-not $f) { exit 1 }; $f; exit 0 }
         'dir' { $f = try { @(Get-Strings (Read-Json $vrpath) $Which)[0] } catch { $null }; if (-not $f) { exit 1 }; $f; exit 0 }
-        'start' { Import-DkNative; Invoke-Locked { Start-Session }; exit 0 }
-        'end' { exit (Invoke-Locked { Stop-Session $Session }) }
+        'start' { Import-DkNative; Assert-RealFolder; Invoke-Locked { Start-Session }; exit 0 }
+        'end' { Assert-RealFolder; exit (Invoke-Locked { Stop-Session $Session }) }
         'check' { exit (Test-Games) }
         'guard' {
             $guardLog = "$DkLogs\restore-$Session.log"; $script:saidBefore = @{}
@@ -352,22 +510,21 @@ try {
                 $script:saidBefore[$Text] = $true
                 try { [IO.File]::AppendAllText($guardLog, "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Text`r`n") } catch { Write-Verbose "$_" }
             }
-            $p = Get-Process -Id $Id -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -in 'powershell', 'pwsh', 'powershell_ise' }
-            if ($p) { $p.WaitForExit() }
-            $said = $false; $pause = 2; $result = 2
+            # (Whatever program runs the launcher, and whether that goes on afterwards: Windows frees the lock when either ends.)
+            while (Test-Held "$State.running") { Start-Sleep 1 }
+            $said = $false; $pause = 2; $result = 2; $closed = $null
             while ($true) {
                 try {
-                    if (-not (Test-Path -LiteralPath $State)) { if ($said -and $result -eq 0) { Say 'Done.' }; exit $(if ($said) { $result } else { 0 }) }
-                    $n = Get-JsonNow $State
+                    if (-not (Test-Record)) { if ($said -and $result -eq 0) { Say 'Done.' }; exit $(if ($said) { $result } else { 0 }) }
+                    $n = Get-JsonNow $State; if ($n.Problem -eq 'is gone') { $n = Get-JsonNow "$State.copy" }
                     if ($n.Data -and $n.Data['session'] -ne $Session) { exit 0 } # a new start's: that one looks after it
                     if (-not $said) { Say "launch-steamvr.ps1 ended without putting SteamVR's setup back: that is done here once SteamVR has closed"; $said = $true }
-                    if (-not (Test-Running $DkSteamVR)) {
-                        Start-Sleep 2 # (its window may start it again)
-                        if (-not (Test-Running $DkSteamVR)) {
-                            $result = Invoke-Locked { Stop-Session $Session }
-                            if ($result -eq 2) { $pause = [Math]::Min(30, $pause * 2) }
-                            if (-not (Test-Path -LiteralPath $State)) { continue }
-                        }
+                    if (Test-Running $DkSteamVRAny -AnySession) { $closed = $null }
+                    elseif (-not $closed) { $closed = [DateTime]::UtcNow }
+                    elseif (([DateTime]::UtcNow - $closed).TotalSeconds -ge $DkQuiet) { # (it isn't restarting)
+                        $result = Invoke-Locked { Stop-Session $Session }
+                        if ($result -eq 2) { $pause = [Math]::Min(30, $pause * 2) }
+                        if (-not (Test-Record)) { continue }
                     }
                 } catch { Say "  [!!] $($_.Exception.GetBaseException().Message)"; $pause = [Math]::Min(30, $pause * 2) }
                 Start-Sleep $pause

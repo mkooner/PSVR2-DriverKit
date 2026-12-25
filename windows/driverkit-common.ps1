@@ -6,6 +6,7 @@
 #
 # PSVR2_TEST_ROOT (windows\tests only): a folder with stand-ins. Only programs running from it are seen or ended, the
 # registry isn't read, devices come from <root>\devices.txt, the active OpenXR runtime from <root>\active_runtime.txt.
+# PSVR2_TEST_SESSION (with it): the number of the Windows session the scripts take for their own.
 
 $ErrorActionPreference = 'Stop'
 $DkUtf8 = New-Object Text.UTF8Encoding($false)
@@ -24,6 +25,8 @@ if ((Split-Path -Leaf $DkKit) -in 'windows', 'tools') { $DkKit = Split-Path $DkK
 $DkLogs = Join-Path $DkKit 'logs'
 $DkLocal = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path $env:USERPROFILE 'AppData\Local' }
 $DkConfig = Join-Path $DkLocal 'PSVR2-DriverKit' # Linux: ~/.config/PSVR2-DriverKit
+# The file SteamVR reads its drivers from; DriverKit's record of a session and its locks are beside it.
+$DkVrPath = if ($env:VR_PATHREG_OVERRIDE) { $env:VR_PATHREG_OVERRIDE } else { Join-Path $DkLocal 'openvr\openvrpaths.vrpath' }
 
 # A file of the kit, wherever this kit has it; $null: not there.
 function Find-KitFile([string] $Name) {
@@ -79,6 +82,13 @@ function Get-Seconds([string] $Name, [double] $Default) {
     return $Default
 }
 function Set-Var([string] $Name, $Value) { [Environment]::SetEnvironmentVariable($Name, $(if ($null -eq $Value) { $null } else { [string] $Value })) }
+# All of them back to how they were in @p Was ([Environment]::GetEnvironmentVariables()): in an open PowerShell window that goes on
+# after a script, the script's variables are the window's.
+function Reset-Variables([Collections.IDictionary] $Was) {
+    foreach ($n in @([Environment]::GetEnvironmentVariables().Keys)) { if (-not $Was.ContainsKey($n)) { Set-Var $n $null } }
+    # (One that is there but empty reads as none, and setting it to '' would delete it.)
+    foreach ($n in $Was.Keys) { if ("$([Environment]::GetEnvironmentVariable($n))" -cne $Was[$n]) { Set-Var $n $Was[$n] } }
+}
 
 #
 # Files.
@@ -117,15 +127,28 @@ function Copy-OpenFile([string] $From, [string] $To, [switch] $Append) {
         try { $in.CopyTo($out) } finally { $out.Dispose() }
     } finally { $in.Dispose() }
 }
-# Only one program at a time gets this lock ($null: not within that time). Windows takes it back when the program ends,
-# however it ends.
+# Only one program at a time gets this lock ($null: another had it all that time). Windows takes it back when the program
+# ends, however it ends. Throws if the file can't be made at all (no write access to its folder).
 function Enter-Lock([string] $File, [double] $Seconds) {
     $end = [DateTime]::UtcNow.AddSeconds($Seconds)
     while ($true) {
         try { return [IO.FileStream]::new($File, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose) }
-        catch { if ([DateTime]::UtcNow -ge $end) { return $null } }
+        catch {
+            if ([DateTime]::UtcNow -ge $end) {
+                $e = $_.Exception.GetBaseException()
+                if (($e.HResult -band 0xFFFF) -in 32, 33) { return $null } # in use, by Windows' error codes
+                throw "DriverKit can't write in $(Split-Path $File): $($e.Message)"
+            }
+        }
         Start-Sleep -Milliseconds 100
     }
+}
+# Has a program this lock right now? (A file that a power cut left there isn't one, and goes away here.)
+function Test-Held([string] $File) {
+    if (-not (Test-Path -LiteralPath $File)) { return $false }
+    try { $l = Enter-Lock $File 0 } catch { return $false }
+    if ($l) { $l.Dispose(); return $false }
+    return $true
 }
 function Get-Hash([byte[]] $Bytes) {
     $h = [Security.Cryptography.SHA256]::Create()
@@ -176,28 +199,60 @@ function ConvertTo-JsonText($Data) { Import-DkNative; return [DkJson]::Write($Da
 #
 # Programs.
 #
-$DkSession = [Diagnostics.Process]::GetCurrentProcess().SessionId
-function Get-Running([string[]] $Names) {
+$DkSession = if ($DkTest -and $env:PSVR2_TEST_SESSION) { [int] $env:PSVR2_TEST_SESSION } else { [Diagnostics.Process]::GetCurrentProcess().SessionId }
+# SteamVR's helpers with names that another program could have as well: they only count from the folder that vrserver.exe is in.
+$DkHelpers = 'vrstartup', 'restarthelper'
+# Those of this Windows session: the ones we may end. $AnySession: those of everyone who is signed in, only to know of them.
+function Get-Running([string[]] $Names, [switch] $AnySession) {
     foreach ($p in @(Get-Process -Name $Names -ErrorAction SilentlyContinue)) {
-        if ($p.SessionId -ne $DkSession) { continue }
+        if (-not $AnySession -and $p.SessionId -ne $DkSession) { continue }
         if ($DkTest) {
             $path = try { $p.MainModule.FileName } catch { '' }
             if (-not $path -or -not $path.StartsWith("$DkTest\", [StringComparison]::OrdinalIgnoreCase)) { continue }
         }
+        if ($p.ProcessName -in $DkHelpers) {
+            $path = try { $p.MainModule.FileName } catch { '' }
+            if (-not $path -or -not [IO.File]::Exists((Join-Path (Split-Path $path) 'vrserver.exe'))) { continue }
+        }
         $p
     }
 }
-function Test-Running([string[]] $Names) { return @(Get-Running $Names).Count -gt 0 }
+function Test-Running([string[]] $Names, [switch] $AnySession) { return @(Get-Running $Names -AnySession:$AnySession).Count -gt 0 }
 $DkSteamVR = 'vrserver', 'vrmonitor'
-
-# True once none of them runs.
-function Wait-Gone([double] $Seconds, [string[]] $Names) {
-    $end = [DateTime]::UtcNow.AddSeconds($Seconds)
-    while (Test-Running $Names) {
-        if ([DateTime]::UtcNow -ge $end) { return $false }
-        Start-Sleep -Milliseconds 200
-    }
-    return $true
+# The same while it starts (vrstartup) or restarts itself (restarthelper waits for the old one to end, then starts the new one).
+$DkSteamVRAny = $DkSteamVR + 'vrstartup', 'restarthelper'
+$DkSteamVRAll = $DkSteamVRAny + 'vrcompositor', 'vrdashboard', 'vrwebhelper'
+# So many seconds without any of $DkSteamVRAny mean that SteamVR was closed and isn't restarting. Most of a restart is covered
+# by restarthelper; this is for the moment between it and the new SteamVR. That moment hasn't been timed. 10 s is longer than
+# the slowest step of a start in SteamVR's own logs (3.9 to 8.7 s until vrmonitor was there, nine starts on 2026-12-24).
+$DkQuiet = 10
+# In words, if SteamVR runs for anyone on this PC (its settings are one file for all of them); '': it doesn't. @p And: more about
+# it. $Refuse: with what to do about it, for a script that can't go on.
+function Get-SteamVRText([string] $And = '', [switch] $Refuse) {
+    $all = @(Get-Running $DkSteamVRAny -AnySession)
+    if (-not $all.Count) { return '' }
+    if (@($all | Where-Object { $_.SessionId -eq $DkSession }).Count) { return "SteamVR is running$And$(if ($Refuse) { ': close it first' })" }
+    return "SteamVR is running for another user who is signed in on this PC$And$(if ($Refuse) { ': that user has to close it or sign out first' })"
+}
+# What SteamVR's log in @p Folder says since the vrserver that runs now started; nothing: not a word of it (yet).
+function Get-ServerLog([string] $Folder) {
+    if (-not $Folder -or -not (Test-Path -LiteralPath "$Folder\vrserver.txt")) { return }
+    Import-DkNative
+    try { $all = (New-Object DkLog "$Folder\vrserver.txt").Lines } catch { return }
+    $ids = @(Get-Running 'vrserver' | ForEach-Object { $_.Id }); $first = -1
+    for ($i = 0; $i -lt $all.Count; $i++) { if ($all[$i] -match 'vrserver \S+ startup with PID=(\d+)' -and [int] $Matches[1] -in $ids) { $first = $i } }
+    if ($first -ge 0) { $all[$first..($all.Count - 1)] }
+}
+# What the user can do when the scripts can't put SteamVR's setup back. @p Folder: where SteamVR's driver list is.
+function Show-ByHand([string] $Folder) {
+    Say '  By hand, in SteamVR (start it from Steam):'
+    Say '    - Settings (Advanced Settings: Show) > Startup / Shutdown > Manage Add-Ons: switch playstation_vr2 on, and'
+    Say '      every other add-on that you use and that is off. Switch monado_psvr2 off.'
+    Say '    - Settings > Video: set Refresh Rate and Render Resolution as you had them. Then restart SteamVR.'
+    Say "  Or with SteamVR's files, as they were before each start: $DkLogs\*.backup-<date>-<time>"
+    Say '    - Close SteamVR. Take the newest ones from before the trouble, without ".backup-..." in the name:'
+    Say "      steamvr.vrsettings belongs in Steam's config folder, openvrpaths.vrpath in $Folder."
+    Say '    - Then delete every file there whose name starts with openvrpaths.vrpath.psvr2-driverkit-session.'
 }
 
 # One argument for a command line, as Windows programs take it apart.
@@ -462,6 +517,20 @@ public static class DkNative {
     [DllImport("kernel32.dll")] static extern uint SetErrorMode(uint m);
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr LoadLibraryExW(string f, IntPtr r, uint flags);
     public static int Load(string dll) { SetErrorMode(0x8003); return LoadLibraryExW(dll, IntPtr.Zero, 8) != IntPtr.Zero ? 0 : Math.Max(1, Marshal.GetLastWin32Error()); }
+
+    // ---- where a new file really ends up ----
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandleW(IntPtr h, StringBuilder b, uint n, uint flags);
+    // Makes this file, asks Windows for its real path, and takes it away again.
+    public static string FinalPath(string file) {
+        var sa = new SECURITY(); sa.n = Marshal.SizeOf(typeof(SECURITY));
+        IntPtr h = CreateFileW(file, 0x40010000u, 7, ref sa, 1, 0x04000000u, IntPtr.Zero); // write and delete; only a new one; gone when closed
+        if (h == Bad) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try {
+            var b = new StringBuilder(32768); uint n = GetFinalPathNameByHandleW(h, b, (uint)b.Capacity, 0);
+            if (n == 0 || n >= b.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
+            string s = b.ToString(); return s.StartsWith(@"\\?\UNC\") ? @"\\" + s.Substring(8) : s.StartsWith(@"\\?\") ? s.Substring(4) : s;
+        } finally { CloseHandle(h); }
+    }
 
     // ---- Bluetooth: disconnect a device (it stays paired) ----
     [StructLayout(LayoutKind.Sequential)] struct RADIOS { public int n; }

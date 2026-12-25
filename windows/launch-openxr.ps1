@@ -27,13 +27,19 @@ $service = Find-Service $build; $manifest = Find-Manifest $build
 if (-not $service) { Fail "no monado-service.exe in ${build}: install the driver first (DriverKit: Driver tab)" }
 if (-not $manifest) { Fail "no OpenXR runtime (openxr_monado.json) in ${build}: repair the install (DriverKit: Driver tab)" }
 $service = (Resolve-Path -LiteralPath $service).ProviderPath; $manifest = (Resolve-Path -LiteralPath $manifest).ProviderPath
-if (Test-Running $DkSteamVR) { Fail 'SteamVR is running and holds the headset: close it first.' }
+$runs = Get-SteamVRText ' and holds the headset' -Refuse; if ($runs) { Fail "$runs." }
 if (Test-Running 'monado-service') { Fail 'A monado-service is already running: stop it first (DriverKit, or a key in its window).' }
 
 Import-DkNative
 New-Item -ItemType Directory -Force $DkLogs | Out-Null
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $log = "$DkLogs\monado-$stamp.log"
+
+# The variables below are for this run only: the window it was started in gets its own back at the end of this file. (What is
+# between isn't indented for it.)
+$callers = [Environment]::GetEnvironmentVariables()
+try {
+
 $refresh = Get-Var 'REFRESH' '90'
 if ($refresh -notin '90', '120') { Say "  [!!] REFRESH=$refresh not supported (90 or 120), using 90"; $env:PSVR2_REFRESH_HZ = '89.91' }
 elseif (-not $env:PSVR2_REFRESH_HZ) { $env:PSVR2_REFRESH_HZ = if ($refresh -eq '120') { '119.88' } else { '89.91' } }
@@ -104,3 +110,5 @@ finally {
     [DkNative]::ReleaseCtrlC()
 }
 exit $status
+
+} finally { Reset-Variables $callers }
