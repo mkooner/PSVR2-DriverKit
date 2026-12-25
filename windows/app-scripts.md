@@ -64,7 +64,7 @@ SteamVR's settings look different. Nothing is lost. Try these in order, with **S
 | `tools/xr_layer/run-with-frame-log.sh` | `run-with-frame-log.ps1` | `tools\` | not in the repository; `launch-steamvr.ps1` uses it when it is in the kit |
 | `analysis/steamvr_*.py`, `sync_check.py`, `xr_frame_log.py`, `jitter/logjitter.py` | the same files | `analysis\` | work unchanged; need Python with numpy |
 | `hands/record_session.py` | none | | doesn't exist on Linux either: only planned (`docs/superpowers/plans/2026-12-21-...`) |
-| `tools/vr*.cpp` | the same files, built as `.exe` | `tools\*.exe` | no script in the repository builds them on Windows yet, `vrlaunch` (Room Setup) included; `launch-steamvr.ps1` names those that aren't in the kit |
+| `tools/vr*.cpp` | the same files, built as `.exe` | `tools\*.exe` | `build-driver.ps1 -SteamVRPlugin` builds the five the app and the scripts start, `vrlaunch` (Room Setup) included, into `kit\tools` of the install folder; `launch-steamvr.ps1` names those that aren't in the kit |
 
 This file isn't in the kit. When the scripts can't put SteamVR's setup back, they print the steps of "If SteamVR or Sony's driver
 isn't as before" themselves.
@@ -81,7 +81,7 @@ Needed next to them, also in the kit's `tools\`: `driverkit-common.ps1`, `send-c
 | `tools\cpusample.ps1`, `tools\gesture_prompts_windows.py` | `windows\` |
 | `tools\gesture_prompts.py` | `tools\` |
 | `analysis\steamvr_timeline.py`, `steamvr_frame_shift.py`, `steamvr_probe.py` | `analysis\` |
-| `tools\vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp`; one that isn't there is named in the log |
+| `tools\vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp` by `build-driver.ps1 -SteamVRPlugin`; one that isn't there is named in the log |
 | `tools\run-with-frame-log.ps1` and what it needs | not in the repository; only for `FRAME_LOG` and `TRACKING` with a game, which starts without it otherwise |
 
 `tools\openvr_paths.py` and `tools\cpusample.py` aren't used on Windows.

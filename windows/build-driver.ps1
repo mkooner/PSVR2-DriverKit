@@ -18,6 +18,8 @@
 #       build needs only the headers; the DLL is loaded at runtime.
 #    3. Configures the Monado fork (monado/): PSVR2, PSSENSE and hand tracking
 #       ON, SLAM OFF. The SteamVR plugin is OFF unless -SteamVRPlugin is given.
+#       With it come the OpenVR tools the app and its scripts start (tools\vr*.cpp).
+#       The builder's own folders are kept out of the programs.
 #    4. Builds. -RunTests also builds and runs the tests, -Install installs and
 #       puts ONNX Runtime next to monado-service.exe.
 #    5. Puts the hand tracking models into
@@ -393,6 +395,27 @@ if ($Jobs -gt 0) { $buildArgs += @("--", "-j$Jobs") }
 & cmake @buildArgs
 if ($LASTEXITCODE -ne 0) { throw "cmake build failed (exit $LASTEXITCODE)" }
 
+# --- The OpenVR tools ----------------------------------------------------------
+# As in build-driver.sh, for the app and its scripts. They find SteamVR's openvr_api.dll themselves (tools\vr_windows.hpp).
+# /MT: Microsoft's C++ libraries in them, as there are none beside them in kit\tools.
+$vrTools = 'vrlaunch', 'vrframetiming', 'vrposelog', 'vrposeprobe', 'vrhandlog'
+$vrToolsDir = Join-Path $BuildDir 'tools'
+if ($SteamVRPlugin) {
+    Write-Host "== OpenVR tools"
+    New-Item -ItemType Directory -Force -Path $vrToolsDir | Out-Null
+    $xrt = Join-Path $MonadoSrc 'src\xrt'
+    $external = Join-Path $MonadoSrc 'src\external'
+    $clArgs = @('/nologo', '/O2', '/MT', '/utf-8', '/DNOMINMAX', '/D_CRT_SECURE_NO_WARNINGS', '/DCJSON_HIDE_SYMBOLS') +
+        @("$xrt\include", "$xrt\auxiliary", "$xrt\auxiliary\os\msvc_windows", "$xrt\state_trackers\steamvr_psvr2",
+            "$external\openvr_includes", "$external\cjson" | ForEach-Object { "/I$_" })
+    & cl @clArgs /c "$external\cjson\cjson\cJSON.c" "/Fo$vrToolsDir\cJSON.obj"
+    if ($LASTEXITCODE -ne 0) { throw "cJSON.c, for the OpenVR tools: cl failed (exit $LASTEXITCODE)" }
+    foreach ($t in $vrTools) {
+        & cl @clArgs /std:c++17 /EHsc (Join-Path $SourceDir "tools\$t.cpp") "$vrToolsDir\cJSON.obj" "/Fo$vrToolsDir\$t.obj" "/Fe$vrToolsDir\$t.exe" winmm.lib
+        if ($LASTEXITCODE -ne 0) { throw "tools\$t.cpp: cl failed (exit $LASTEXITCODE)" }
+    }
+}
+
 # --- Test (optional) ----------------------------------------------------------
 if ($RunTests) {
     Write-Host "== Tests"
@@ -416,10 +439,18 @@ if ($Install) {
         Write-Warning "-SkipOrt: put onnxruntime.dll $ORT_VERSION into $InstallDir\bin yourself, or hand tracking may load an older one from System32."
     }
 
+    # The app changes the render size of a running monado-service with it.
+    if (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'bin\monado-ctl.exe'))) { throw "the install folder $InstallDir has no bin\monado-ctl.exe" }
+
     if ($SteamVRPlugin) {
+        $kitTools = Join-Path $InstallDir 'kit\tools'
+        New-Item -ItemType Directory -Force -Path $kitTools | Out-Null
+        foreach ($t in $vrTools) { Copy-Item -Force -LiteralPath "$vrToolsDir\$t.exe" -Destination $kitTools }
+
         # What launch-steamvr.ps1, the app and package.ps1 look for. The build puts ONNX Runtime beside the plugin itself.
         $need = 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe', 'steamvr-monado-psvr2\driver.vrdrivermanifest',
             'steamvr-monado-psvr2\resources\driver.vrresources', 'steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll'
+        $need += $vrTools | ForEach-Object { "kit\tools\$_.exe" }
         if ($null -ne $ortRoot) { $need += 'steamvr-monado-psvr2\bin\win64\onnxruntime.dll' }
         $missing = @($need | Where-Object { -not (Test-Path -LiteralPath (Join-Path $InstallDir $_)) })
         if ($missing.Count) { throw "the install folder $InstallDir has no $($missing -join ', ')" }

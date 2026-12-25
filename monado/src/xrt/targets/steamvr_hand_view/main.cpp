@@ -90,7 +90,10 @@ struct Library
 		{
 			if (cJSON_IsString(r)) {
 #ifdef _WIN32
-				paths.push_back(xrt::auxiliary::os::path_from_utf8(r->valuestring) + "/bin/win64/openvr_api.dll");
+				const std::string folder = xrt::auxiliary::os::path_from_utf8(r->valuestring);
+				if (xrt::auxiliary::os::is_full_path(folder)) {
+					paths.push_back(folder + "/bin/win64/openvr_api.dll");
+				}
 #else
 				paths.push_back(std::string(r->valuestring) + "/bin/linux64/libopenvr_api.so");
 #endif

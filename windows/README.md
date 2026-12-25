@@ -1,55 +1,137 @@
-# windows/ — Windows provisioning & packaging kit
+# windows/: building, installing and running the driver on Windows
 
-**This folder is tooling for the user's future Windows machine. Nothing here is built,
-installed, or referenced by any CMake target on any platform — the Linux build and the
-Windows build are untouched until a human runs these scripts/docs on purpose.**
-(Plan §H: new top-level `windows/` tooling is referenced by no CMake target on any
-platform; the only `windows/` hits in CMakeLists.txt files are comment-only doc
-pointers to `windows/deploy-layout.md`, added by the steamvr_psvr2 win64 branch —
-no build logic reads this directory.)
+This folder is the Windows side of the kit: build script, setup guides, the DriverKit app's Windows parts and the packaging.
+Linux uses none of it; there `build-driver.sh`, `install-deps.sh`, `udev/` and the `.sh` scripts do these jobs.
 
-It exists because `build-driver.sh` / `install-deps.sh` / `udev/` are Linux-bound
-(bash + package managers + udev), and the Windows side needs its own provisioning:
-driver binding, build orchestration, runtime activation, and deployment layout
-(plan §C Class C items 1–3; supplement §6.3).
+The driver has been built and run on a Windows 11 PC with a real PS VR2 since 2026-12-24. What has run and what hasn't is
+listed under "What has run on Windows".
+
+**Graphics cards.** Windows: only NVIDIA graphics cards are supported for now. The code for AMD and Intel is in, but has never
+run on such a card; testers are welcome (see "Testing on an AMD or Intel card").
+For NVIDIA this means SteamVR with our driver, which has shown a picture in the headset. Our own service (`monado-service`,
+OpenXR without SteamVR) has not shown one there yet on any card: NVIDIA's driver hides the headset's display from it
+(`headset-display.md`).
 
 ## Contents
 
-| File | What it is | Run/import it when |
+**Build**
+
+| File | What it is | When you need it |
 |---|---|---|
-| `winusb-binding.md` | How to get the PSVR2 headset (`054c:0cde`) onto WinUSB: Sony's package (Route A, recommended) or Zadig/draft INF (Route B) | Phase 4/5 hardware experiment, before first headset open |
-| `psvr2-winusb.inf` | **DRAFT** WinUSB INF for the 7 interfaces the driver claims | Only if Route B is chosen; read `winusb-binding.md` first |
-| `build-driver.ps1` | Windows build orchestration (VS2022 dev shell + vcpkg-or-prefix + the supplement §6.3 flags + ORT/models deployment) | Any Windows build of the driver (Phases 1–3) |
-| `app-scripts.md`, `launch-steamvr.ps1`, `launch-openxr.ps1` and the others it lists | Windows versions of the scripts the DriverKit app uses, and what each setting does on Windows; `tests/test-app-scripts.ps1` tests them | Started by the app, or from PowerShell |
-| `setup-openxr.md` | OpenXR runtime activation: `XR_RUNTIME_JSON` env var (recommended for testing) and the registry route | Phase 3/9, first client connection |
-| `openxr-runtime-activate.reg` | Registry-import snippet for the HKLM active-runtime key (**reversible**, see the file's comments) | Only after `setup-openxr.md`'s caveats |
-| `controller-pairing.md` | Pairing the Sense controllers in Windows Settings, connected versus only paired, troubleshooting | Phase 6, before the controllers are used |
+| `build-driver.ps1` | Builds and installs the driver with Visual Studio 2022 and vcpkg, fetches ONNX Runtime, puts the hand tracking models in place. `-SteamVRPlugin` adds the SteamVR plugin, and the OpenVR tools for the DriverKit app and its scripts | Any build of the driver |
+| `deploy-layout.md` | Which DLLs sit next to `monado-service.exe` and where each comes from | Packaging, or a DLL that isn't found |
+
+**Headset and controllers**
+
+| File | What it is | When you need it |
+|---|---|---|
+| `winusb-binding.md` | How the headset (`054c:0cde`) gets the WinUSB driver: with Sony's package (Route A, recommended), or with Zadig or our own INF (Route B) | Before the headset is opened for the first time |
+| `psvr2-winusb.inf` | **DRAFT** of our own INF for the 7 interfaces the driver uses | Only for Route B; read `winusb-binding.md` first |
+| `controller-pairing.md` | Pairing the Sense controllers in Windows Settings, connected versus only paired, troubleshooting | Before the controllers are used |
 | `hardware-session.md` | The hardware session D1-D4 in plain words: what you do, how long it takes, what is written to the devices, how to stop | Before the session |
-| `hardware-session.ps1` | Runs that session, one stage per step, and judges each plan criterion from the logs and recordings | Phases 4-7, with the devices |
-| `headset-display.md` | **Proposal, not applied:** letting Windows see the PS VR2's display on an NVIDIA card, for a picture from `monado-service` without SteamVR; the exact change, its price, how to undo it, AMD and Intel | Before `headset-display.ps1` |
-| `headset-display.ps1` | Shows, sets and takes back that change (`status`, `show`, `apply`, `undo`) | `status` and `show` any time, they change nothing; `apply` only after reading `headset-display.md` |
-| `tests/headset-display.tests.ps1` | Tests of that script on a stand-in registry key; needs no headset, touches no real entry | After changing the script |
-| `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
-| `steamvr-plugin.md` | The SteamVR plugin: what is off on Windows and why, its settings, files and tests | Building or testing the plugin (Phase 10) |
-| `package.ps1` | Makes the package for users from an install folder of `build-driver.ps1`: driver, DriverKit app, models, scripts, licences, `package.json` with SHA-256 hashes, zip. Uploads nothing | A build is to be given to someone |
+| `hardware-session.ps1` | Runs that session, one stage per step, and judges each criterion from the logs and recordings | With the devices |
+
+**SteamVR**
+
+| File | What it is | When you need it |
+|---|---|---|
+| `steamvr-plugin.md` | The SteamVR plugin: what is off on Windows and why, its settings, files and tests | Building, using or testing the plugin |
+
+**OpenXR without SteamVR**
+
+| File | What it is | When you need it |
+|---|---|---|
+| `setup-openxr.md` | Making Monado the OpenXR runtime: `XR_RUNTIME_JSON` for one program (recommended for testing), or the registry for all | First OpenXR program on `monado-service` |
+| `openxr-runtime-activate.reg` | The registry entry for all programs. **Note the old value first:** the file replaces it and doesn't keep it. How to put it back is in the file and in `setup-openxr.md` | Only after `setup-openxr.md`'s caveats |
+| `headset-display.md` | `monado-service.exe` has code to show its picture on the headset's own display, but NVIDIA's driver hides that display from Windows. The page explains why, the registry change that may help, its price and how to undo it | No picture in the headset; before `headset-display.ps1 apply` |
+| `headset-display.ps1` | `show` and `status` only look; `apply` and `undo` make and remove that change (administrator). Never applied on a real PC yet | Only after reading `headset-display.md` |
+| `tests/headset-display.tests.ps1` | Tests what `apply` and `undo` write and remove, on a stand-in registry key | After a change to the script |
+
+**Scripts of the DriverKit app**
+
+| File | What it is | When you need it |
+|---|---|---|
+| `app-scripts.md` | Every script below: what it does, what each setting does on Windows, and what to do if Sony's driver isn't back after SteamVR | Before starting a script by hand, or after a session that was cut off |
+| `launch-steamvr.ps1`, `stop-steamvr.ps1` | Start SteamVR with our driver for one session and put Sony's back afterwards (`-Restore` does it after a crash); end SteamVR | Started by the app, or from PowerShell |
+| `launch-openxr.ps1` | Runs one OpenXR program on `monado-service`, without SteamVR | From PowerShell |
+| `run-test.ps1`, `summarize.ps1` | A controller tracking test with a log, and the summary of such a log | Looking for faults |
+| `openvr_paths.ps1`, `driverkit-common.ps1`, `send-console.ps1`, `cpusample.ps1`, `gesture_prompts_windows.py` | Used by the scripts above: SteamVR's list of drivers, shared functions, asking a program to end, CPU use, spoken prompts | Not started by themselves as a rule |
+| `launch-dev.ps1`, `install-recolor.ps1` | For developers: SteamVR with a development build; what the recolor helper needs. Nothing uses the second one yet: that helper isn't available on Windows | Development |
+| `tests/test-app-scripts.ps1`, `tests/stand-ins.cs`, `tests/check_analysis.py` | Test the scripts with stand-ins for SteamVR and the driver | After a change to a script |
+
+**DriverKit app and package**
+
+| File | What it is | When you need it |
+|---|---|---|
 | `driverkit-app.md` | The DriverKit app on Windows: its functions and settings, what it expects from the scripts, the Driver tab and package, open decisions | Working on the app, its scripts or packaging |
+| `package.ps1` | Makes the package for users from an install folder of `build-driver.ps1`: driver, DriverKit app, models, scripts, licences, `package.json` with SHA-256 hashes, zip. Uploads nothing | A build is to be given to someone |
+| `psvr2-driverkit.ico`, `psvr2-driverkit-tray.ico`, `make-icons.py` | The app's icons, made from the same pictures as on Linux | After a change to `launcher-gui/assets/icon` |
 
-## Framing: "run on Windows later"
+## Building
 
-- None of these files have been executed: there is no Windows machine in this
-  workspace. Verification here is file review + source citation only (plan §C:
-  "No live testing available").
-- Every factual claim about Windows behavior cites a source (URL or repo
-  `file:line`); anything unverified is marked **EXPERIMENT** — the same labeling
-  discipline as the plan's open questions and the supplement's evidence ledger.
-- The hardware-experiment checklists these files feed are plan §I **Phase 4/5**
-  (WinUSB bind + headset streams) and **Phase 6** (Sense controllers over HOGP):
-  `reports/PSVR2 DriverKit Windows Port.md` §I.
+From a normal PowerShell window in this folder:
 
-## Linux-neutrality proof
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-driver.ps1 -VcpkgRoot C:\vcpkg -SteamVRPlugin -Install
+```
 
-This directory contains no binaries, no CMake, and nothing any build system reads.
-`grep -rn "windows/" --include=CMakeLists.txt` over the repository matches only
-comment-only doc pointers (to `windows/deploy-layout.md`) added by the steamvr_psvr2
-win64 branch — no CMake target, include, or import reads anything under `windows/`
-(the original "no matches" claim in `task-9-report.md` predates those comments).
+Without `-SteamVRPlugin` you get `monado-service.exe` only.
+
+- You need Visual Studio 2022 or its Build Tools with C++, the Vulkan SDK, a full clone of vcpkg, Ninja and CMake. Not CMake
+  4.5.0-rc1: a fault in it slows `ctest` so much that two tests fail. 4.5.2 is fine.
+- vcpkg fetches Ceres and OpenCV by itself (feature `psvr2-windows` in `monado/vcpkg.json`).
+- Don't start it from inside a packaged app: Windows can give such an app a private copy of `%LOCALAPPDATA%`, and the hand
+  tracking models then land where the driver doesn't find them.
+- Only one program can use the headset at a time: `monado-service.exe`, our plugin in SteamVR, or Sony's plugin.
+
+## What has run on Windows
+
+One PC, Windows 11, NVIDIA graphics card (RTX 5080). As of 2026-12-24.
+
+| Part | Has run | Not yet |
+|---|---|---|
+| `build-driver.ps1` | `-VcpkgRoot ... -Install` | `-PrefixPath` |
+| The same with `-SteamVRPlugin` | with one line changed, so that the tests were built too | exactly as it is here |
+| The driver's tests (`ctest`), with the plugin | all parts in `main` together (`55e4c52`): 99 of 100 pass; `tests_joint_estimator` fails, on Linux too | |
+| Headset over USB | with Sony's WinUSB driver, not worn: all 7 interfaces, 41 s without a reset | Zadig, our own INF; 30 minutes without a reset as a test |
+| Controllers | paired over Bluetooth, both answer and vibrate; a game played with both in SteamVR | the session's own test together with the headset (`d2`) |
+| `hardware-session.ps1` | `check`, `controllers`, `d1` with the real devices | `d3a`, `d4`, `d2`, `d3b` with somebody wearing the headset |
+| SteamVR plugin | picture in the headset, a game with both controllers, hand tracking, see-through (Room View) | the newest build with the headset on: newer hand tracking, newest rule for the head's position. Open: with Room View on, controllers and dashboard seem to move with the head (`steamvr-plugin.md`) |
+| `monado-service.exe` | OpenXR programs with simulated devices; with the real headset only without a picture in it | a picture in the headset. `XRT_COMPOSITOR_FORCE_MSWIN=true` (a window on the monitor, the headset stays dark) with the headset |
+| Its picture on the headset's own display, NVIDIA | tests with a stand-in graphics driver | with a real headset: NVIDIA's driver hides the display. `headset-display.ps1`: only `show` and `status` have run on the real PC |
+| Its picture on the headset's own display, AMD and Intel (needs Windows 11) | compiled and its tests pass, with stand-ins; never tried on such a card | everything real; it can't be tried on this PC, whose AMD card is too old for the PS VR2 |
+| `headset-display.ps1` in its newer form, which names the result (A to D) | its 185 tests, on a stand-in registry key | `apply` and `undo` on the real PC |
+| `XR_RUNTIME_JSON` | yes | the registry entry (`openxr-runtime-activate.reg`) |
+| `launch-steamvr.ps1` | real SteamVR sessions, from a developer's copy of an earlier version; Sony's driver was back afterwards | the version here with the real SteamVR; SteamVR's own restart button; Ctrl+C early in the start; started by the installed app |
+| The other scripts | with stand-ins (`tests/test-app-scripts.ps1`) | with the real SteamVR and headset |
+| DriverKit app | runs; 116 tests pass, without a headset | with the real SteamVR; installing, uninstalling and shortcuts on the real user folders |
+| The OpenVR tools (`kit\tools\vr*.exe`) and `monado-ctl.exe` | built; without SteamVR, or with SteamVR not running, each tool says so, ends and starts nothing; `monado-ctl` changes the render size of a running service with the simulated headset | the tools with a running SteamVR; `monado-ctl` with the headset |
+| `package.ps1` | an earlier version made a package of 176 MB | the version here |
+
+Where `setup-openxr.md` says **EXPERIMENT**, this table is newer.
+
+## Testing on an AMD or Intel card
+
+Nothing below has been done on such a card with a PS VR2. Nothing refuses a card for its maker; the app's Driver tab
+only says that it isn't supported yet. Sony names the RX 5500 XT, RX 6500 XT or later for the PS VR2, and no Intel card.
+
+| Try | What to look at | What to send |
+|---|---|---|
+| SteamVR with our driver: Start SteamVR in the DriverKit app | Is there a picture in the headset, steady and with the right colours? Do both controllers follow? SteamVR itself shows the picture here, not our code for AMD and Intel | the newest `launcher-steamvr-<time>.log` in the `kit\logs` folder beside the app |
+| `monado-service` without SteamVR (Windows 11, SteamVR closed): this is our code for AMD and Intel | the check list at the end of `headset-display.md`, step by step. If Windows doesn't list the headset in step 1, the test ends there; that is worth knowing too | what that check list names. Started from the app instead: the newest `monado-<time>.log` in the same folder |
+
+The check list needs the repository: `headset-display.md` and `headset-display.ps1` are in its `windows` folder, not in the
+package. The `monado-service.exe` for it can be the package's (`bin` folder).
+
+With each: the graphics card, its driver's version and the Windows version. The logs contain folder names, so mostly your Windows
+user name too.
+
+## Linux
+
+Nothing here changes the Linux build:
+
+- No CMake target reads this folder. `monado/src/xrt/targets/steamvr_psvr2/CMakeLists.txt` only names `deploy-layout.md` in
+  comments.
+- The DriverKit app builds the two `.ico` files into its program, in code that is only compiled on Windows
+  (`launcher-gui/src/win/icon.rs`).
+- Every script here is a file of its own. The Linux scripts don't call them.
