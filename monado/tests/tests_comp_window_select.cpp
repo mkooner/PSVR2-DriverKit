@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  Where the picture of a PS VR2 goes on Windows, with and without XRT_COMPOSITOR_FORCE_MSWIN. Needs no headset
- * and takes no display, opens no window: a window only comes with an app.
+ * @brief  Where the picture of a PS VR2 goes on Windows, without a setting and with each XRT_COMPOSITOR_FORCE_MSWIN*.
+ * Needs no headset and takes no display, opens no window: a window only comes with an app.
  */
 #include "catch_amalgamated.hpp"
 
@@ -80,6 +80,16 @@ bool
 asked_for()
 {
 	return debug_get_bool_option("XRT_COMPOSITOR_FORCE_MSWIN", false);
+}
+
+//! The way to the headset's own display that was asked for, or nullptr.
+const char *
+asked_for_direct()
+{
+	if (debug_get_bool_option("XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE", false)) {
+		return "direct_mswin_core";
+	}
+	return debug_get_bool_option("XRT_COMPOSITOR_FORCE_MSWIN_DIRECT", false) ? "direct_mswin" : nullptr;
 }
 
 //! Whether there is a graphics card for Vulkan at all, asked without the code under test.
@@ -164,13 +174,25 @@ TEST_CASE("window setting")
 		CHECK(settings.preferred.width == 2000);
 		CHECK(settings.preferred.height == 1020);
 	} else {
-		CHECK(settings.target_identifier == nullptr);
+		if (asked_for_direct() != nullptr) {
+			REQUIRE(settings.target_identifier != nullptr);
+			CHECK(std::string(settings.target_identifier) == asked_for_direct());
+		} else {
+			CHECK(settings.target_identifier == nullptr);
+		}
 		CHECK(settings.preferred.width == 4000);
 		CHECK(settings.preferred.height == 2040);
 	}
 }
 
 #ifdef XRT_HAVE_WINRT
+//! Without a setting, the way for AMD and Intel looks first whether it is the right one, then the one for NVIDIA looks.
+static int
+expected_calls()
+{
+	return asked_for_direct() != nullptr ? 1 : 2;
+}
+
 TEST_CASE("PS VR2 without its own display gets no window, and why is said")
 {
 	if (asked_for()) {
@@ -186,11 +208,16 @@ TEST_CASE("PS VR2 without its own display gets no window, and why is said")
 	Headset headset(XRT_DEVICE_PSVR2);
 
 	CHECK_FALSE(starts(headset));
-	CHECK(Finder::calls == 1);
+	CHECK(Finder::calls == expected_calls());
 	CHECK(log.has(why));
-	CHECK(log.has("No picture in the PS VR2 itself"));
-	CHECK(log.has("XRT_COMPOSITOR_FORCE_MSWIN=true"));
-	CHECK(log.has("XRT_COMPOSITOR_NULL=true"));
+	if (asked_for_direct() == nullptr || std::string(asked_for_direct()) == "direct_mswin_core") {
+		CHECK(log.has("No picture in the PS VR2 itself"));
+		CHECK(log.has("XRT_COMPOSITOR_FORCE_MSWIN=true"));
+		CHECK(log.has("XRT_COMPOSITOR_NULL=true"));
+	}
+	if (asked_for_direct() != nullptr) {
+		CHECK(log.has("Failed to init"));
+	}
 }
 
 TEST_CASE("PS VR2 whose display can't be taken gets no window either")
@@ -206,10 +233,12 @@ TEST_CASE("PS VR2 whose display can't be taken gets no window either")
 	Headset headset(XRT_DEVICE_PSVR2);
 
 	CHECK_FALSE(starts(headset));
-	CHECK(Finder::calls == 1);
+	CHECK(Finder::calls == expected_calls());
 	CHECK_FALSE(log.has("Creating window"));
-	// The second where no driver has VK_EXT_direct_mode_display.
-	CHECK((log.has("another graphics card") || log.has("no Vulkan driver here can use a display directly")));
+	CHECK_FALSE(log.has("Took the PS VR2's display"));
+	// The second where no driver has VK_EXT_direct_mode_display, the third on Windows 10 with the way for AMD and Intel.
+	CHECK((log.has("another graphics card") || log.has("no Vulkan driver here can use a display directly") ||
+	       log.has("needs Windows 11")));
 }
 #else
 TEST_CASE("PS VR2 gets no window without asking, and why is said")
@@ -247,6 +276,9 @@ TEST_CASE("PS VR2 gets a window when asked for")
 
 TEST_CASE("another headset gets a window without asking")
 {
+	if (asked_for_direct() != nullptr) {
+		SKIP("the setting asks for the PS VR2's own display");
+	}
 	if (!has_vulkan()) {
 		SKIP("no Vulkan");
 	}
