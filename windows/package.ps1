@@ -76,6 +76,7 @@ $needed['kit\tools\gesture_prompts.py'] = Join-Path $repo 'tools\gesture_prompts
 foreach ($f in 'vrlaunch', 'vrframetiming', 'vrposelog', 'vrposeprobe', 'vrhandlog') { $needed["kit\tools\$f.exe"] = Join-Path $InstallDir "kit\tools\$f.exe" }
 foreach ($f in 'steamvr_timeline.py', 'steamvr_frame_shift.py', 'steamvr_probe.py') { $needed["kit\analysis\$f"] = Join-Path $repo "analysis\$f" }
 foreach ($f in 'README.md', 'ROOM.md') { $needed["kit\$f"] = Join-Path $repo $f }
+$needed['kit\testing-amd-intel.md'] = Join-Path $repo 'windows\testing-amd-intel.md'
 if ($App -ne '') { $needed['PSVR2-DriverKit.exe'] = $App } # else it's built here
 
 $missing = @($needed.Keys | Where-Object { -not (Test-Path -LiteralPath $needed[$_] -PathType Leaf) })
