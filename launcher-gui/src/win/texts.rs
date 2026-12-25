@@ -1,0 +1,104 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+//! What the app says differently on Windows, where the driver comes ready-made (Driver tab) and some of what the texts name
+//! is Linux's. Linux's texts stay where they are, in main.rs.
+
+use crate::{Setting, Target};
+
+/// What isn't beside this app: package.ps1 puts it there, and it isn't looked for anywhere else. (package::missing says it of
+/// the rest.)
+pub const NO_STEAMVR: &str = r"Our SteamVR plugin isn't in DriverKit's folder, or not all of it: steamvr-monado-psvr2 needs driver.vrdrivermanifest and bin\win64\driver_monado_psvr2.dll. Unpack the whole package together.";
+pub const NO_LAUNCH_SCRIPT: &str = r"kit\launch-steamvr.ps1, which starts SteamVR, isn't in DriverKit's folder: unpack the whole package together.";
+pub const NO_STOP_SCRIPT: &str = r"kit\tools\stop-steamvr.ps1, which stops SteamVR, isn't in DriverKit's folder: unpack the whole package together.";
+pub const NO_EYE_CALIBRATION: &str = r"The calibration program, bin\psvr2-eye-calibration.exe, isn't in DriverKit's folder: unpack the whole package together.";
+pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that runs the AI model isn't ported.";
+
+/// Beside Start Monado OpenXR, before anybody presses it.
+pub const NO_PICTURE_YET: &str = "On Windows it can't show a picture in the PS VR2 yet: the headset stays dark.";
+
+/// monado-service couldn't set up the headset, and said @p why. Its advice for the display (cable, desktop) is for Linux: on
+/// Windows it can't use the headset's display at all yet (is_headset_display in comp_compositor.c).
+pub fn no_picture(why: &str) -> String {
+    if why.contains("PS VR2's display wasn't found") {
+        "Monado OpenXR can't show a picture in the PS VR2 on Windows yet: it has no way to use the headset's display there. Nothing is wrong with your headset or its cable. OpenXR apps won't start with it; press Stop Monado OpenXR.".into()
+    } else {
+        format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {why}")
+    }
+}
+
+/// Launch app, when the service couldn't set up the headset. Only an app that connects makes it try again.
+pub fn not_started(why: &str) -> String {
+    format!("The app wasn't started. {why} Launch app, pressed again, starts it all the same: Monado OpenXR then tries the headset once more, which helps if it was off or unplugged.")
+}
+
+/// Settings that only mean something on Linux, left out here (the user's decision, 2026-12-24): a layer and a switch of
+/// SteamVR for Linux, and WayVR, a program for Linux, with the models it shows.
+const LINUX_ONLY: [&str; 4] = ["LINUX_FIXES", "ASYNC", "WAYVR", "PSVR2_CONTROLLER_MODELS"];
+
+/// The settings on Windows, with help that fits it: how to get the feature, or what it is here.
+pub fn settings(mut all: Vec<Setting>) -> Vec<Setting> {
+    all.retain(|s| !LINUX_ONLY.contains(&s.key.as_str()));
+    let hands = "Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.";
+    for s in &mut all {
+        let help = match (s.key.as_str(), s.target) {
+            ("PSVR2_HAND_TRACKING", Target::SteamVR) => format!("On by default. Tracks your bare hands with the headset's cameras while a Sense controller is off, and shows them as 3D hands in SteamVR's dashboard. Uses the hand tracking models (Driver tab). {hands}"),
+            ("PSVR2_HAND_TRACKING", _) => format!("Off by default. Use your bare hands in OpenXR apps: point, pinch to click, make a fist to grab (a held fist can let go by itself). Works in apps that support hands or the simple or generic controller. Uses the hand tracking models (Driver tab). {hands}"),
+            ("RECOLOR_CAMERA", _) => "Experimental. Colours the headset's black-and-white camera picture with an AI model running on your GPU, for Mixed Reality games: games that show your room behind or around them.".into(),
+            ("PSVR2_PASSTHROUGH", _) => "Shows your room through the headset's cameras over games.".into(),
+            ("OVRN_THEATER_GAMEPAD", _) => "On: play flat games on the theater screen with the Sense controllers as a gamepad. Options is the menu button. D-pad: hold both grips and move the right stick.".into(),
+            _ => continue,
+        };
+        s.help = help;
+    }
+    all
+}
+
+/// Why a setting does nothing on Windows yet (it's shown, but can't be turned on); None: it does.
+pub fn without_effect(s: &Setting) -> Option<&'static str> {
+    Some(match s.key.as_str() {
+        "RECOLOR_CAMERA" => NO_RECOLOR,
+        "OVRN_THEATER_GAMEPAD" | "OVRN_DIRECT_MODE" => "Not available on Windows yet.",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nothing sends a Windows user to compile, or to a tab that isn't there.
+    #[test]
+    fn no_setting_tells_to_compile() {
+        for s in crate::default_settings() {
+            let t = s.help.to_lowercase();
+            assert!(!t.contains("compile") && !t.contains("aur ") && !t.contains("appimage"), "{}: {}", s.key, s.help);
+        }
+    }
+
+    /// Nor do the files with Windows' own texts.
+    #[test]
+    fn no_text_of_ours_tells_to_compile() {
+        for (name, file) in [("tabs", include_str!("tabs.rs")), ("driver_tab", include_str!("driver_tab.rs")), ("launcher", include_str!("launcher.rs")), ("package", include_str!("package.rs")), ("steamvr", include_str!("steamvr.rs")), ("checks", include_str!("checks.rs"))] {
+            let code = file.split("#[cfg(test)]").next().unwrap();
+            for l in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                assert!(!l.to_lowercase().contains("compile") || l.contains("Tab::Compile") || l.contains("fn compile_tab"), "{name}: {l}");
+            }
+        }
+    }
+
+    /// What's Linux's isn't there, what isn't available yet is off and says why, and the rest can be used.
+    #[test]
+    fn the_settings_windows_has() {
+        let of = |t: Target, works: bool| -> Vec<String> { crate::default_settings().into_iter().filter(|s| s.target == t && without_effect(s).is_none() == works).map(|s| s.key).collect() };
+        assert_eq!(of(Target::Monado, true), ["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]);
+        assert_eq!(of(Target::Monado, false), ["RECOLOR_CAMERA"]);
+        assert_eq!(
+            of(Target::SteamVR, true),
+            ["PLAY_AREA", "OVRN_LEGACY_CONTROLLER", "OVRN_CAMERA_HALF", "OVRN_CAMERA_MODE", "RECORD_DATASET", "RECORD_SLAM", "RECORD_CAMERA", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]
+        );
+        assert_eq!(of(Target::SteamVR, false), ["OVRN_THEATER_GAMEPAD", "OVRN_DIRECT_MODE", "RECOLOR_CAMERA"]);
+        assert!(crate::default_settings().iter().all(|s| without_effect(s).is_none() || !s.enabled));
+        let all: String = crate::default_settings().iter().map(|s| format!("{} {}\n", s.label, s.help)).collect();
+        assert!(!all.contains("WayVR") && !all.contains("Linux"), "{all}");
+    }
+}

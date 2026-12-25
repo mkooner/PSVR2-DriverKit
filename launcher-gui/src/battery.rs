@@ -3,16 +3,26 @@
 //! The Sense controllers' charge, read as our driver does for SteamVR: it's in the full input reports (pssense_protocol.h).
 //! Every program that has the hidraw node open gets its own copy of each report, so this takes none from the driver.
 
+#[cfg(windows)]
+use std::fs::File;
+#[cfg(unix)]
 use std::fs::{self, File, OpenOptions};
+#[cfg(unix)]
 use std::io::Read;
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::raw::{c_int, c_short, c_ulong};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
 const O_NONBLOCK: c_int = 0o4000;
+#[cfg(unix)]
 const POLLIN: c_short = 1;
+#[cfg(unix)]
 /// HIDIOCGFEATURE(64) (linux/hidraw.h)
 const GET_FEATURE_64: c_ulong = 0xC040_4807;
 /// Reading it switches the controller to full reports (pssense_get_calibration_data).
@@ -22,6 +32,7 @@ const EVERY: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(5);
 const LISTEN: Duration = Duration::from_millis(500);
 
+#[cfg(unix)]
 #[repr(C)]
 struct PollFd {
     fd: c_int,
@@ -29,6 +40,7 @@ struct PollFd {
     revents: c_short,
 }
 
+#[cfg(unix)]
 // From the C library every Rust program here is linked with.
 unsafe extern "C" {
     fn poll(fds: *mut PollFd, n: c_ulong, timeout_ms: c_int) -> c_int;
@@ -66,6 +78,7 @@ fn charge(report: &[u8], bluetooth: bool) -> Option<u8> {
     }
 }
 
+#[cfg(unix)]
 /// Bluetooth's node rather than USB's (a controller on its charging cable can have both).
 fn find(product: &str) -> Option<(PathBuf, bool)> {
     let mut usb = None;
@@ -82,6 +95,7 @@ fn find(product: &str) -> Option<(PathBuf, bool)> {
     usb
 }
 
+#[cfg(unix)]
 fn listen(f: &mut File, bluetooth: bool) -> Option<u8> {
     let end = Instant::now() + LISTEN;
     loop {
@@ -99,6 +113,7 @@ fn listen(f: &mut File, bluetooth: bool) -> Option<u8> {
     }
 }
 
+#[cfg(unix)]
 /// The calibration has two parts, each read gives the next one: always both, so the driver's reads start with the first.
 fn ask_for_full_reports(f: &File) {
     for _ in 0..2 {
@@ -109,6 +124,29 @@ fn ask_for_full_reports(f: &File) {
             return;
         }
     }
+}
+
+#[cfg(windows)]
+use crate::win::hid::{self, find};
+
+#[cfg(windows)]
+fn listen(f: &mut File, bluetooth: bool) -> Option<u8> {
+    let end = Instant::now() + LISTEN;
+    loop {
+        // Room for the longest report the controller says it has.
+        let mut buf = [0u8; 1024];
+        let n = hid::read(f, &mut buf, end)?;
+        if let Some(c) = charge(hid::whole(&buf[..n], bluetooth), bluetooth) {
+            return Some(c);
+        }
+        end.checked_duration_since(Instant::now())?;
+    }
+}
+
+/// Both parts of the calibration, as on Linux.
+#[cfg(windows)]
+fn ask_for_full_reports(f: &File) {
+    let _ = hid::get_feature(f, CALIBRATION_REPORT) && hid::get_feature(f, CALIBRATION_REPORT);
 }
 
 struct Controller {
@@ -136,6 +174,9 @@ impl Controller {
         if self.next.is_some_and(|t| now < t) {
             return self.charge;
         }
+        #[cfg(windows)]
+        let open = |write: bool| hid::open(&node, write);
+        #[cfg(unix)]
         let open = |write: bool| OpenOptions::new().read(true).write(write).custom_flags(O_NONBLOCK).open(&node);
         self.charge = open(false).ok().and_then(|mut f| listen(&mut f, bluetooth));
         // Short reports only: ask once a connection, never while the driver could be reading the same parts.
