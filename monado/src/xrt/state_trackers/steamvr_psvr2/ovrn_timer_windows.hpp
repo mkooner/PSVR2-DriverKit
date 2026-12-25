@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  Windows: 1 ms timers while the driver runs, and the pose thread's steady 1 ms sleep.
+ * @brief  Windows: 1 ms timers while the driver runs, the pose thread's steady 1 ms sleep, and its start ahead of time.
  *
  * Windows wakes sleeping threads every 15.6 ms unless a program asks for more, and Windows 11 ignores that wish from a
  * program without a visible window, which SteamVR's vrserver is. monado-service does the same for itself
@@ -20,7 +20,13 @@
 
 #include <timeapi.h>
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <utility>
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -155,6 +161,90 @@ public:
 
 private:
 	HANDLE m_timer = nullptr;
+};
+
+/*!
+ * A thread that is through Windows' own start before there is work for it.
+ *
+ * A new thread first calls into every loaded DLL, one thread of the program at a time (the loader's lock). Measured for the
+ * pose thread on 2026-12-24, 24 processors with 60 busy threads: 1 to 30 ms until its first line ran, also when a thread was
+ * raised to the highest priority before it was let go; 0.07 to 0.09 ms, every time, for one that skipped the DLLs. So it isn't
+ * its own turn it waits for, but that lock (whoever has it, probably, waits for a processor). Skipping the DLLs isn't for real
+ * use (they'd miss what they set up for each thread), so the wait is had early instead.
+ */
+class ReadyThread
+{
+public:
+	ReadyThread() = default;
+	ReadyThread(const ReadyThread &) = delete;
+	ReadyThread &
+	operator=(const ReadyThread &) = delete;
+	~ReadyThread()
+	{
+		stop();
+	}
+
+	void
+	start(int priority)
+	{
+		stop();
+		m_in = m_go = false;
+		m_job = nullptr;
+		m_thread = std::thread([this] {
+			std::unique_lock<std::mutex> l(m_mutex);
+			m_in = true;
+			m_cv.notify_all();
+			m_cv.wait(l, [this] { return m_go; });
+			const std::function<void()> job = std::move(m_job);
+			l.unlock();
+			if (job) {
+				job();
+			}
+		});
+		SetThreadPriority((HANDLE)m_thread.native_handle(), priority);
+	}
+
+	//! Waits until it is through its start; false: not within @p ms.
+	bool
+	in(int ms)
+	{
+		std::unique_lock<std::mutex> l(m_mutex);
+		return m_cv.wait_for(l, std::chrono::milliseconds(ms), [this] { return m_in; });
+	}
+
+	//! @p job runs on it now, or as soon as it is through its start.
+	void
+	go(std::function<void()> job)
+	{
+		{
+			std::lock_guard<std::mutex> l(m_mutex);
+			m_job = std::move(job);
+			m_go = true;
+		}
+		m_cv.notify_all();
+	}
+
+	//! Waits for its end: that of its job, which the caller has asked to end, or at once if it never got one.
+	void
+	stop()
+	{
+		if (!m_thread.joinable()) {
+			return;
+		}
+		{
+			std::lock_guard<std::mutex> l(m_mutex);
+			m_go = true;
+		}
+		m_cv.notify_all();
+		m_thread.join();
+	}
+
+private:
+	std::thread m_thread;
+	std::mutex m_mutex;
+	std::condition_variable m_cv;
+	std::function<void()> m_job;
+	bool m_in = false, m_go = false;
 };
 
 } // namespace ovrn

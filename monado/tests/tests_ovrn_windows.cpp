@@ -21,11 +21,13 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <fstream>
 #include <iterator>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace ovrn;
@@ -223,6 +225,38 @@ TEST_CASE("timers: sleeping to a 1 ms grid, and vrserver's own settings put back
 		CHECK(after.ControlMask == before.ControlMask);
 		CHECK(after.StateMask == before.StateMask);
 	}
+}
+
+TEST_CASE("threads: one that is through its start works while Windows' loader is taken, a new one waits")
+{
+	std::atomic<bool> ready_ran{false}, new_ran{false}, early{false};
+	ReadyThread ready;
+	ready.start(THREAD_PRIORITY_HIGHEST);
+	REQUIRE(ready.in(10000));
+	{
+		LoaderTaken loader;
+		REQUIRE(loader.taken());
+		std::thread late([&] { new_ran = true; });
+		SetThreadPriority((HANDLE)late.native_handle(), THREAD_PRIORITY_HIGHEST); // no help
+		ready.go([&] { ready_ran = true; });
+		for (int i = 0; i < 1000 && !ready_ran; i++) {
+			Sleep(10);
+		}
+		Sleep(50);
+		CHECK(ready_ran.load());
+		CHECK_FALSE(new_ran.load()); // the cause of the late first poses
+		loader.release();
+		late.join();
+		CHECK(new_ran.load());
+	}
+	ready.stop();
+
+	ready.start(THREAD_PRIORITY_NORMAL); // again, and stopped without ever getting work
+	ready.stop();
+	ready.start(THREAD_PRIORITY_NORMAL); // work given before it is through its start
+	ready.go([&] { early = true; });
+	ready.stop();
+	CHECK(early.load());
 }
 
 TEST_CASE("paths: a user name with letters outside ASCII, from the environment and from SteamVR's UTF-8 files")

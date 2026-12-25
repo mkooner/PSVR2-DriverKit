@@ -1209,6 +1209,10 @@ main(int argc, char **argv)
 			printf("FAILED\n");
 			return 1;
 		}
+#ifdef _WIN32
+		// --hands --loader-busy: the loader is taken from here on, as on a busy PC, where that made the first pose late.
+		LoaderTaken loader(argc > 2 && !strcmp(argv[2], "--loader-busy"));
+#endif
 		for (uint32_t i = 0; i < added.size(); i++) {
 			check(added[i].driver->Activate(i) == VRInitError_None, "hands: Activate succeeds");
 		}
@@ -1260,6 +1264,11 @@ main(int argc, char **argv)
 				// Left hand: the thumb right of the little finger (palm down, fingers ahead).
 				shared = shared && h[0].pos[5][0] > h[0].pos[25][0] && h[1].pos[5][0] < h[1].pos[25][0];
 			}
+#ifdef _WIN32
+			if (i == 9) { // 27 ms on
+				loader.release();
+			}
+#endif
 			sleep_ms(3);
 		}
 		{
