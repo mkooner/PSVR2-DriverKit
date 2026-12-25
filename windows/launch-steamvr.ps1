@@ -15,8 +15,8 @@
 #   2. Starts SteamVR through Steam; with recordings or debug logs directly, so they get this script's settings.
 #   3. When SteamVR has ended, however that happened (its own window, stop-steamvr.ps1, Ctrl+C here), takes the
 #      registration back and copies and summarizes the logs. Ctrl+C only closes the SteamVR of this start: one that the
-#      player started since is left open, and the setup goes back when that closes. If SteamVR can't be ended, a second Ctrl+C
-#      leaves this script; the hidden PowerShell then does the rest.
+#      player started since, or may have, is left open, and the setup goes back when that closes. If SteamVR can't be
+#      ended, a second Ctrl+C leaves this script; the hidden PowerShell then does the rest.
 #
 # Settings are environment variables, the same as on Linux: windows\app-scripts.md lists each and what it does here.
 # Exit code: 0 fine, 1 something went wrong (the last line, "[!!]", says what), 3 only for -Restore: SteamVR still runs, or
@@ -43,6 +43,12 @@ $log = Join-Path $DkLogs "steamvr-$stamp.log"
 # given back in the "finally" at the end of this file, on every way out. (What is between isn't indented for it.)
 $callers = [Environment]::GetEnvironmentVariables()
 $lock = $null
+# Frees the lock, then says that this script did so itself: a stop-steamvr.ps1 may wait for it.
+function Exit-Start {
+    if (-not $script:lock) { return }
+    $script:lock.Dispose(); $script:lock = $null
+    try { $e = [Threading.EventWaitHandle]::OpenExisting((Get-EndedName $state)); $null = $e.Set(); $e.Dispose() } catch { Write-Verbose "$_" } # (nobody waits)
+}
 try {
 
 # One DriverKit start at a time, from here until SteamVR's setup is back: two would undo each other's changes.
@@ -272,26 +278,42 @@ function Start-Clean([string] $Exe, [string[]] $Arguments) {
     try { Start-Process -FilePath $Exe -ArgumentList (Join-Arguments $Arguments) -WorkingDirectory (Split-Path $Exe) } finally { foreach ($n in $kept.Keys) { Set-Var $n $kept[$n] } }
 }
 
-# Which SteamVR is this start's: the programs' ids (with their start times: Windows uses ids again). The first one that comes
-# after the start is, and so is every program that comes while one of them runs, or after a restarthelper of theirs. That one is
-# theirs too if it is first seen alone, right after them: a SteamVR that closes fast can be gone between two looks.
-$script:ours = @{}
-$script:next = $true # is the next SteamVR ours?
-$script:last = $false # was the last one that was seen?
+# Which SteamVR is this start's: the programs' ids (with their start times: Windows uses ids again). Everything of SteamVR that
+# comes until vrserver is up is, and every program that comes while one of them runs. Once they are gone, only what one of them
+# has started, which Windows knows: SteamVR's restarthelper starts the new SteamVR itself. Any other may be the player's own, and
+# that is never closed from here.
+$script:ours = @{}; $script:keys = @{} # (the same by id)
+$script:pending = $false # is one of ours still to come: from a restarthelper, or a vrstartup?
 $script:starting = $false; $script:cameUp = $false; $script:closed = $null; $script:watched = [DateTime]::MinValue
 function Get-Key($Process) { return "$($Process.Id) $(try { $Process.StartTime.Ticks } catch { '' })" }
 function Get-Ours([string[]] $Names) { Get-Running $Names | Where-Object { $script:ours[(Get-Key $_)] } }
+function Test-Child($Process) {
+    $id = [DkNative]::Parent($Process.Id); $key = $script:keys[$id]
+    if (-not $key) { return $false }
+    $now = Get-Process -Id $id -ErrorAction SilentlyContinue
+    return -not $now -or (Get-Key $now) -eq $key # (that id can be another program's by now)
+}
 function Watch-SteamVR {
     $script:watched = [DateTime]::UtcNow
     $now = @(Get-Running $DkSteamVRAll)
     $core = @($now | Where-Object { $_.ProcessName -in $DkSteamVRAny })
     if (-not $core.Count) { return }
     $names = @($core | ForEach-Object { $_.ProcessName })
-    $script:last = $script:next -or @($core | Where-Object { $script:ours[(Get-Key $_)] }).Count -gt 0 -or ($script:last -and 'restarthelper' -in $names)
-    if (-not $script:last) { return } # the player's own
-    foreach ($p in $now) { $script:ours[(Get-Key $p)] = $true }
+    if (-not $script:starting -and -not @($core | Where-Object { $script:ours[(Get-Key $_)] }).Count -and -not @($core | Where-Object { Test-Child $_ }).Count) {
+        # The player's own. If one of these has got the id that a program of ours had, that id no longer says "ours": not for what
+        # it has started either, once it has ended.
+        foreach ($p in $now) { if ($script:keys[$p.Id] -and $script:keys[$p.Id] -ne (Get-Key $p)) { $script:keys.Remove($p.Id) } }
+        $script:pending = $false; return
+    }
+    foreach ($p in $now) { $key = Get-Key $p; $script:ours[$key] = $true; $script:keys[$p.Id] = $key }
     if ('vrserver' -in $names) { $script:cameUp = $true }
-    $script:next = $script:starting -or 'restarthelper' -in $names -or ('vrstartup' -in $names -and 'vrserver' -notin $names)
+    $script:pending = 'restarthelper' -in $names -or ('vrstartup' -in $names -and 'vrserver' -notin $names)
+}
+function Show-Open {
+    if ($script:openSaid) { return }
+    $script:openSaid = $true
+    Say '  The SteamVR that runs now isn''t the one started here, or can''t be told from one that you started yourself: it is left open.'
+    Say '  Close it in its own window, or with DriverKit''s Stop button (stop-steamvr.ps1). Until then Sony''s driver stays off.'
 }
 # Has the session ended? Not while SteamVR restarts, and not while one that the player started since uses its setup.
 function Test-Over {
@@ -300,7 +322,11 @@ function Test-Over {
         # (One of ours that is there now came after the others were stopped, from a restart.)
         if (-not $script:stuck -and @(Get-Ours $DkSteamVRAny).Count) { Stop-Ours }
         if ($script:stuck -and [DkNative]::Interrupted) { return $true }
-        if (-not $script:next -and -not @(Get-Ours $DkSteamVRAny).Count) { return $true }
+        if (-not @(Get-Ours $DkSteamVRAny).Count) {
+            # (Looked at again: ours can have come just now.)
+            if (Test-Running $DkSteamVRAny) { Watch-SteamVR; if (@(Get-Ours $DkSteamVRAny).Count) { return $false }; if (Test-Running $DkSteamVRAny) { Show-Open; return $true } }
+            if (-not $script:pending) { return $true }
+        }
     }
     if (Test-Running $DkSteamVRAny) { $script:closed = $null; return $false }
     if (-not $script:closed) { $script:closed = [DateTime]::UtcNow; Say "  SteamVR closed; it may be restarting, so this waits $DkQuiet s" }
@@ -322,24 +348,30 @@ function Stop-Ours {
         Wait-Window
         $ids = @(if (@(Get-Ours $DkSteamVRAny).Count) { Get-Ours $DkSteamVRAll | ForEach-Object { $_.Id } })
         if (-not $ids.Count) { break } # (without ids it would close any SteamVR)
+        $restarts = @(Get-Ours 'restarthelper'); foreach ($h in $restarts) { try { $null = $h.Handle } catch { Write-Verbose "$_" } } # (keeps the exit code)
         & $stopper -Id $ids
-        if ($LASTEXITCODE -eq 0) { continue }
+        if ($LASTEXITCODE -eq 0) {
+            # One that was ended by force (Windows' code for that is -1) starts no SteamVR any more: what comes now isn't ours.
+            foreach ($h in $restarts) { $killed = try { $h.HasExited -and $h.ExitCode -eq -1 } catch { $false }; if ($killed) { $script:pending = $false } }
+            continue
+        }
         Watch-SteamVR
         if (@(Get-Ours $DkSteamVRAny).Count) {
             # From here on only a new Ctrl+C counts, not one pressed while it was tried, nor stop-steamvr.ps1.
             $script:stuck = $true; $script:asked = $true; [DkNative]::Interrupted = $false
-            Say '  [!!] SteamVR can''t be ended from here. Close it yourself (or restart the PC): this waits for that, and then puts its setup back.'
+            Say '  [!!] SteamVR can''t be ended from here (see above). Give it a moment, or close it yourself; if it hangs for good, restart the PC.'
+            Say '       This waits until it has closed, and then puts its setup back.'
             Say '       Or press Ctrl+C again to leave: the setup is then put back in the background once SteamVR has closed.'
             return
         }
     }
     Watch-SteamVR
-    if (-not @(Get-Ours $DkSteamVRAny).Count -and (Test-Running $DkSteamVRAny)) { Say '  The SteamVR that runs now isn''t the one started here: it is left open' }
+    if (-not @(Get-Ours $DkSteamVRAny).Count -and (Test-Running $DkSteamVRAny)) { Watch-SteamVR; if (-not @(Get-Ours $DkSteamVRAny).Count) { Show-Open } }
 }
 
 # Waits, a little at a time so Ctrl+C is seen: the first one stops SteamVR, and the waits then end by themselves. While SteamVR
 # is still being started there is nothing to stop yet, and Steam would start it all the same: then it is only noted.
-$script:stopping = $false; $script:noted = $false; $script:stuck = $false; $script:asked = $false
+$script:stopping = $false; $script:noted = $false; $script:stuck = $false; $script:asked = $false; $script:openSaid = $false
 # Ctrl+C, or stop-steamvr.ps1 (the app's Stop button), which leaves a SteamVR that is only just coming to this script.
 function Test-Stop {
     if (-not $script:asked -and (Test-Held "$state.stop")) { $script:asked = $true; [DkNative]::Interrupted = $true }
@@ -364,11 +396,12 @@ function Wait-A([double] $Seconds) {
             if (-not $script:noted) { $script:noted = $true; Say ''; Say "Interrupted. SteamVR is still being started: it is stopped as soon as it is up (waiting up to $wait s in all)" }
         } elseif ([DkNative]::Interrupted -and -not $script:stopping) {
             $script:stopping = $true; Watch-SteamVR
-            # (Between restarthelper and the new SteamVR nothing runs that could be stopped: Test-Over does it, once it is there.)
-            if ($script:next -and -not @(Get-Ours $DkSteamVRAny).Count) { Say ''; Say "Interrupted. SteamVR may be restarting: it is stopped as soon as it is up (waiting up to $DkQuiet s)" }
+            # (Between restarthelper and the new SteamVR nothing may run that could be stopped: Test-Over looks after what comes.)
+            if ($script:pending -and -not @(Get-Ours $DkSteamVRAny).Count) { Say ''; Say "Interrupted. SteamVR may be restarting: this waits up to $DkQuiet s for it" }
             else { Say ''; Say 'Interrupted, stopping SteamVR...'; Stop-Ours }
         }
-        if (([DateTime]::UtcNow - $script:watched).TotalSeconds -ge 1) { Watch-SteamVR }
+        # (More often in a restart: who started a program can only be told while the one that did is known.)
+        if ($script:pending -or ([DateTime]::UtcNow - $script:watched).TotalSeconds -ge 1) { Watch-SteamVR }
         Test-Loaded
         $left = ($end - [DateTime]::UtcNow).TotalMilliseconds
         if ($left -gt 0) { Start-Sleep -Milliseconds ([int] [Math]::Min(250, $left)) }
@@ -527,14 +560,14 @@ try {
 } catch {
     $problem = $_.Exception.GetBaseException().Message
     Say "  [!!] $problem"
-    $script:starting = $false; Watch-SteamVR
+    Watch-SteamVR; $script:starting = $false
     if ($script:cameUp) { while (-not (Test-Over)) { Wait-A 1 } } # the session goes on, and its setup is put back at its end
 } finally {
     # SteamVR's setup first: whatever goes wrong with the rest, that is back.
     Say ''
     & $openvr end -State $state -Session $session
     $restored = $LASTEXITCODE
-    if ($lock) { $lock.Dispose(); $lock = $null }
+    Exit-Start
     foreach ($h in $helpers) { if (-not (Stop-Quiet $h.Process 'CtrlC' 10)) { Say "  $($h.Name) was ended by force" } }
     if ($script:cameUp -and $restored -ne 3) { Disconnect-Controllers }
     [DkNative]::ReleaseCtrlC()
@@ -596,6 +629,6 @@ if ($problem) { Fail $problem }
 exit 0
 
 } finally {
-    if ($lock) { $lock.Dispose() }
+    Exit-Start
     Reset-Variables $callers
 }

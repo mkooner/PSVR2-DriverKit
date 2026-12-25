@@ -85,9 +85,13 @@ function Set-Var([string] $Name, $Value) { [Environment]::SetEnvironmentVariable
 # All of them back to how they were in @p Was ([Environment]::GetEnvironmentVariables()): in an open PowerShell window that goes on
 # after a script, the script's variables are the window's.
 function Reset-Variables([Collections.IDictionary] $Was) {
-    foreach ($n in @([Environment]::GetEnvironmentVariables().Keys)) { if (-not $Was.ContainsKey($n)) { Set-Var $n $null } }
-    # (One that is there but empty reads as none, and setting it to '' would delete it.)
-    foreach ($n in $Was.Keys) { if ("$([Environment]::GetEnvironmentVariable($n))" -cne $Was[$n]) { Set-Var $n $Was[$n] } }
+    $now = [Environment]::GetEnvironmentVariables()
+    foreach ($n in @($now.Keys)) { if (-not $Was.ContainsKey($n)) { Set-Var $n $null } }
+    foreach ($n in $Was.Keys) {
+        if ($now.ContainsKey($n) -and $now[$n] -ceq $Was[$n]) { continue }
+        # (One that is there but empty: .NET would delete it.)
+        if ($Was[$n]) { Set-Var $n $Was[$n] } else { Import-DkNative; [DkNative]::SetEmpty($n) }
+    }
 }
 
 #
@@ -150,6 +154,9 @@ function Test-Held([string] $File) {
     if ($l) { $l.Dispose(); return $false }
     return $true
 }
+# launch-steamvr.ps1 sets this event of Windows' when it has ended by itself. It only exists while a stop-steamvr.ps1 waits for
+# that, which can so tell it from one that was killed.
+function Get-EndedName([string] $State) { return "Local\psvr2-driverkit-ended-$(Get-Hash $DkUtf8.GetBytes($State.ToLowerInvariant()))" }
 function Get-Hash([byte[]] $Bytes) {
     $h = [Security.Cryptography.SHA256]::Create()
     try { return [BitConverter]::ToString($h.ComputeHash($Bytes)).Replace('-', '') } finally { $h.Dispose() }
@@ -448,6 +455,18 @@ public static class DkNative {
             finally { CloseHandle(pi.t); CloseHandle(pi.p); }
         } finally { CloseHandle(i); CloseHandle(o); if (e != o) CloseHandle(e); }
     }
+
+    // The program that started this one, also if that has ended since; 0: Windows doesn't say.
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int what, [Out] IntPtr[] info, int n, out int got);
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    public static int Parent(int pid) {
+        IntPtr h = OpenProcess(0x1000, false, pid); if (h == IntPtr.Zero) return 0;
+        try { var i = new IntPtr[6]; int got; return NtQueryInformationProcess(h, 0, i, 6 * IntPtr.Size, out got) == 0 ? (int)i[5].ToInt64() : 0; } finally { CloseHandle(h); }
+    }
+
+    // A variable that is there and empty.
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool SetEnvironmentVariableW(string name, string value);
+    public static void SetEmpty(string name) { SetEnvironmentVariableW(name, ""); }
 
     // ---- Ctrl+C: noted instead of ending the script, as a shell script's trap ----
     delegate bool Handler(uint type);

@@ -62,6 +62,7 @@ static class StandIn {
         }
         if (Does("load-sony")) said.Add("T [Info] - Loaded server driver playstation_vr2 (IServerTrackedDeviceProvider_004) from X");
         if (Does("not-ours")) said.RemoveAll(l => l.Contains("driver monado_psvr2 "));
+        if (Does("says-nothing")) said.RemoveRange(1, said.Count - 1); // only that it started
         File.WriteAllLines(log, said);
         // The driver's own log: the folder from its environment, else from DriverKit's kept settings.
         string dir = Environment.GetEnvironmentVariable("PSVR2_DRIVER_LOG_DIR"), kept = Environment.GetEnvironmentVariable("LOCALAPPDATA") + "\\PSVR2-DriverKit\\driver-settings.env";
@@ -103,14 +104,17 @@ static class StandIn {
             case "steam":
                 File.AppendAllText(root + "\\steam-calls.txt", string.Join(" ", a) + "\n"); Env("steam");
                 if (a.Contains("steam://rungameid/250820") && !Does("never-starts")) { if (Does("slow-start")) Thread.Sleep(9000); StartSteamVR(Path.GetDirectoryName(server)); }
-                if (a.Contains("later")) { Thread.Sleep(5000); StartSteamVR(Path.GetDirectoryName(server)); } // from restarthelper
+                if (a.Contains("later")) { Thread.Sleep(5000); StartSteamVR(Path.GetDirectoryName(server)); } // from restarthelper, "restart-by-steam"
                 if (a.Contains("stay")) for (int i = 0; i < 600 && !File.Exists(root + "\\stop-steam"); i++) Thread.Sleep(100);
                 return 0;
-            case "restarthelper": // SteamVR's Restart: longer than the scripts wait for one that was closed, then 5 s in which nothing of SteamVR runs
+            // SteamVR's Restart: longer than the scripts wait for one that was closed. Then it starts vrstartup itself (the real one
+            // starts a program directly, by its imports), or has Steam do it: 5 s in which nothing of SteamVR runs.
+            case "restarthelper":
                 while (Runs(server)) Thread.Sleep(100);
-                Thread.Sleep(14000); Go(root + "\\Steam\\steam.exe", "later"); return 0;
+                Thread.Sleep(14000); Go(Does("restart-by-steam") ? root + "\\Steam\\steam.exe" : Sibling("vrstartup"), "later"); return 0;
             case "vrstartup":
                 if (Does("startup-hangs")) { for (int i = 0; i < 9000 && !File.Exists(root + "\\quit"); i++) Thread.Sleep(100); return 0; }
+                if (a.Contains("later")) Thread.Sleep(8000);
                 File.AppendAllText(root + "\\steam-calls.txt", "vrstartup\n"); StartSteamVR(Path.GetDirectoryName(me)); return 0;
             case "vrserver": return Server();
             case "vrcompositor": case "psvr2-hand-view":

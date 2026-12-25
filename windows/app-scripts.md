@@ -61,10 +61,10 @@ SteamVR's settings look different. Nothing is lost. Try these in order, with **S
 | `install-recolor.sh` | `install-recolor.ps1` | not needed yet | tested with made-up packages; the real downloads weren't tried. Nothing uses them: the recolor program isn't available on Windows yet |
 | `tools/cpusample.py` | `cpusample.ps1` | `tools\cpusample.ps1` | works, with less detail (see "Decisions") |
 | `tools/gesture_prompts.py` | `gesture_prompts_windows.py` | `tools\`, with `tools\gesture_prompts.py` | works: the same prompts with Windows' voice; needs Python. Speaking aloud wasn't tried |
-| `tools/xr_layer/run-with-frame-log.sh` | `run-with-frame-log.ps1` | `tools\` | on branch `windows-port/compare-tools`; `launch-steamvr.ps1` uses it when it is there |
+| `tools/xr_layer/run-with-frame-log.sh` | `run-with-frame-log.ps1` | `tools\` | not in the repository; `launch-steamvr.ps1` uses it when it is in the kit |
 | `analysis/steamvr_*.py`, `sync_check.py`, `xr_frame_log.py`, `jitter/logjitter.py` | the same files | `analysis\` | work unchanged; need Python with numpy |
 | `hands/record_session.py` | none | | doesn't exist on Linux either: only planned (`docs/superpowers/plans/2026-12-21-...`) |
-| `tools/vr*.cpp` | built by `build-tools.ps1` | `tools\*.exe` | on branch `windows-port/compare-tools`. `vrlaunch` (Room Setup) isn't in its list yet |
+| `tools/vr*.cpp` | the same files, built as `.exe` | `tools\*.exe` | no script in the repository builds them on Windows yet, `vrlaunch` (Room Setup) included; `launch-steamvr.ps1` names those that aren't in the kit |
 
 This file isn't in the kit. When the scripts can't put SteamVR's setup back, they print the steps of "If SteamVR or Sony's driver
 isn't as before" themselves.
@@ -82,14 +82,14 @@ Needed next to them, also in the kit's `tools\`: `driverkit-common.ps1`, `send-c
 | `tools\gesture_prompts.py` | `tools\` |
 | `analysis\steamvr_timeline.py`, `steamvr_frame_shift.py`, `steamvr_probe.py` | `analysis\` |
 | `tools\vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp`; one that isn't there is named in the log |
-| `tools\run-with-frame-log.ps1` and what it needs | branch `windows-port/compare-tools`, for `FRAME_LOG` and `TRACKING` with a game |
+| `tools\run-with-frame-log.ps1` and what it needs | not in the repository; only for `FRAME_LOG` and `TRACKING` with a game, which starts without it otherwise |
 
 `tools\openvr_paths.py` and `tools\cpusample.py` aren't used on Windows.
 
 Exit codes are Linux's, with these additions. `launch-steamvr.ps1` gives 1 when SteamVR never started or its setup couldn't be
 changed or put back; the last line, `[!!]`, says which. `-Restore` gives 3 while SteamVR or another start runs, and 2 if
 something couldn't be put back yet, or if a record was damaged and no start has dealt with that since (Linux: always 0).
-`stop-steamvr.ps1` gives 1 while SteamVR is still there.
+`stop-steamvr.ps1` gives 1 while a SteamVR still runs, also one that it leaves open because it may be the player's own.
 
 ## Our driver and Sony's
 
@@ -118,14 +118,23 @@ What `launch-steamvr.ps1` does, through `openvr_paths.ps1`:
 
 **Ctrl+C** closes only the SteamVR that this start brought up. If the player has closed that and started SteamVR again before step 4,
 theirs stays open, and the setup goes back when it closes. While Steam is still starting SteamVR, Ctrl+C waits until it is up,
-then closes it; the same in the moment of a restart in which nothing of SteamVR runs. If SteamVR can't be ended, the script says so
-and waits; a second Ctrl+C leaves it, and the setup goes back in the background once SteamVR has closed.
+then closes it. If SteamVR doesn't close, the script says so and waits; a second Ctrl+C leaves it, and the setup goes back in the
+background once SteamVR has closed.
+
+**After a restart** a SteamVR counts as this start's if a program of the old one has started it, which Windows knows. SteamVR's
+`restarthelper.exe` seems to do that itself (by the Windows and Qt functions it uses; not seen running yet). If Steam started it, it
+can't be told from one that the player started. Then Ctrl+C leaves it open, says so, and keeps the record: Sony's driver stays off
+until it closes, and is put back then.
 
 **`stop-steamvr.ps1`** by itself (the app's Stop button) closes the SteamVR that runs, whoever started it, and says which. While
-SteamVR is still being started by DriverKit, or restarts, it asks that start to close it once it is up, and waits for that. Only a
-SteamVR that runs our driver is ended by force when it doesn't close. Any other, with Sony's driver for example, which may be
-saving its room map, is asked to close and given `STOP_WAIT` seconds; if it is still there, the script says so and gives 1. Which
-driver runs is read from SteamVR's log; without that, a SteamVR started after DriverKit wrote its record counts as ours.
+SteamVR is still being started by DriverKit, or restarts, it asks that start to close it once it is up, and waits for that. When that
+start has ended, a SteamVR that runs then may be one the player has just started: it is left open, and the script says so and gives
+1. (If the start was killed or doesn't end in time, only a SteamVR whose log says that it runs our driver is closed.)
+
+Only a SteamVR that runs our driver alone is ended by force when it doesn't close. With Sony's driver in it, also beside ours and
+also after Ctrl+C, it is asked to close and given `STOP_WAIT` seconds, as Sony's driver may be saving its room map; if it is still
+there, the script says so and gives 1. Which drivers run is read from SteamVR's log. If that names neither for 5 seconds,
+SteamVR isn't ended by force either: the script says so, and that the player can close it in its own window.
 
 **If the record and its copy are both damaged**, nothing is changed and the steps by hand are printed. The next start works. What
 is still as the damaged session set it isn't taken for the player's choice: it goes back, after that session, to what the copies in
@@ -240,7 +249,7 @@ Also only on Linux, but not decided yet:
 | the same with `LOG_LEVEL=debug` or a recording | a direct start (`vrstartup.exe`) hands the settings on to the driver |
 | the same with `ROOM_SETUP=1`, `HAND_VIEW=1`, `JITTER_CHECK=1` | `vrlaunch`, `psvr2-hand-view` and the recording tools work and end with SteamVR |
 | closing its window while SteamVR runs | the hidden PowerShell puts the setup back once SteamVR has closed |
-| SteamVR restarting by itself (its Restart button, or after switching an add-on) | the session goes on: the script keeps waiting, our driver is loaded again, and the setup is put back only once SteamVR has closed for good. Not known yet: for how long nothing of SteamVR runs in between (the scripts allow 10 s) |
+| SteamVR restarting by itself (its Restart button, or after switching an add-on) | the session goes on: the script keeps waiting, our driver is loaded again, and the setup is put back only once SteamVR has closed for good. Not known yet: for how long nothing of SteamVR runs in between (the scripts allow 10 s), and whether `restarthelper` or Steam starts the new one: Ctrl+C after a restart closes it only in the first case |
 | Ctrl+C right after "SteamVR started through Steam" | SteamVR comes up, is closed properly (not "ended by force"), and the setup is back |
 | `launch-steamvr.ps1 -Restore`, as written under "If SteamVR or Sony's driver isn't as before" | it finds the installed DriverKit and says "Restored" twice after a session that was cut off |
 | the steps with Manage Add-Ons there | the names in SteamVR's settings are still these |
@@ -258,7 +267,7 @@ Windows resolves the same way; not yet from the Claude app itself.)
 
 ## Tests
 
-`tests\test-app-scripts.ps1` (about 29 minutes one after the other, 11 in three groups side by side; `-Only "<name>,<name>"` for
+`tests\test-app-scripts.ps1` (about 35 minutes one after the other, 11 in four groups side by side; `-Only "<name>,<name>"` for
 some, by parts of their names; `launch-openxr` alone, as it measures CPU): no SteamVR, Steam, headset or driver needed. It copies
 the scripts to a folder with spaces in its name, in the kit's and in the repository's layout, and starts them as the app does.
 `LOCALAPPDATA` and Steam's folders are redirected (into `%TEMP%`), and it checks that this PC's own two files weren't touched. With Git Bash it
