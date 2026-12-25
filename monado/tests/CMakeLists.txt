@@ -114,7 +114,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	list(APPEND tests tests_psvr2_slam_carry)
 	list(APPEND tests tests_psvr2_pose_filter)
 	if(WIN32)
-		list(APPEND tests tests_psvr2_head_at_windows)
+		list(APPEND tests tests_psvr2_head_at_windows tests_psvr2_tracking_source_windows)
 	endif()
 	list(APPEND tests tests_psvr2_start_watch)
 	list(APPEND tests tests_psvr2_camera_recorder)
@@ -306,6 +306,19 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	if(WIN32)
 		target_include_directories(tests_psvr2_head_at_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 		target_link_libraries(tests_psvr2_head_at_windows PRIVATE aux_math xrt-interfaces)
+		target_sources(
+			tests_psvr2_tracking_source_windows
+			PRIVATE psvr2_tracking_source_windows.c
+				${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_constellation_tracking.c
+			)
+		target_include_directories(
+			tests_psvr2_tracking_source_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2
+								    ${LIBUSB1_INCLUDE_DIRS}
+			)
+		target_link_libraries(
+			tests_psvr2_tracking_source_windows PRIVATE xrt-interfaces aux_tracking aux_math aux_util aux_os
+								    tracking-includes
+			)
 	endif()
 endif()
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)

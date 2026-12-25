@@ -143,8 +143,13 @@ psvr2_constellation_get_tracked_pose(struct t_constellation_tracker_tracking_sou
 	}
 #ifdef _WIN32
 	/*
-	 * Newer than the headset's newest pose (always, but for the slow search): the lookup above gave that one as it is.
+	 * Newer than the headset's newest pose, as every picture is (the slow search keeps the pose its picture got): the
+	 * lookup above gave that one as it is.
 	 * The lock: the USB thread adds gyro samples under it. It never holds it while calling into the tracker.
+	 * The time: a picture's was made with ld_offset_ns, which is about 1.07 ms less than hw2mono_vts, so this is the head
+	 * that much before the picture's own time (up to 44 ms while USB data comes late). Left so on purpose: the lights of
+	 * controllers lying still fit the head 0.45 +- 0.18 ms before it best, so neither offset is shown to be the better one
+	 * (recording of 2026-12-24 16:28).
 	 */
 	if (debug_get_bool_option_psvr2_tracker_head_at()) {
 		struct xrt_pose now;
