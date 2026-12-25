@@ -19,6 +19,9 @@
 
 #include <string.h>
 
+//! How often in a row the renderer may fail to finish a picture. After this the display is given up.
+#define MAX_FAILED_DRAWS 10
+
 
 /*
  *
@@ -37,6 +40,30 @@ struct comp_window_direct_mswin
 	struct comp_target_swapchain base;
 
 	struct mswin_headset_display headset;
+
+	//! Pictures that the renderer has begun since the last one that it presented. More than 0 between two: one failed.
+	uint32_t draws;
+
+	//! Vulkan has said that it lost the graphics card.
+	bool device_lost;
+
+	//! The swapchain's own functions, which the ones here call.
+	struct
+	{
+		VkResult (*acquire)(struct comp_target *ct, uint32_t *out_index);
+		VkResult (*present)(struct comp_target *ct,
+		                    struct vk_bundle_queue *present_queue,
+		                    uint32_t index,
+		                    uint64_t timeline_semaphore_value,
+		                    int64_t desired_present_time_ns,
+		                    int64_t present_slop_ns);
+		void (*calc_frame_pacing)(struct comp_target *ct,
+		                          int64_t *out_frame_id,
+		                          int64_t *out_wake_up_time_ns,
+		                          int64_t *out_desired_present_time_ns,
+		                          int64_t *out_present_slop_ns,
+		                          int64_t *out_predicted_display_time_ns);
+	} shared;
 };
 
 
@@ -52,10 +79,127 @@ get_vk(struct comp_target *ct)
 	return &ct->c->base.vk;
 }
 
+//! Everything that is on the display goes first. Safe to call again.
+static void
+give_back(struct comp_window_direct_mswin *w)
+{
+	struct vk_bundle *vk = get_vk(&w->base.base);
+
+	comp_target_swapchain_cleanup(&w->base);
+
+	// Without this it ends with the process, also after a crash (vkAcquireWinrtDisplayNV's description).
+	if (w->base.display != VK_NULL_HANDLE) {
+		vk->vkReleaseDisplayEXT(vk->physical_device, w->base.display);
+		w->base.display = VK_NULL_HANDLE;
+		COMP_INFO(w->base.base.c, "Gave the PS VR2's display back");
+	}
+}
+
+static VkResult
+wait_queue_idle(struct vk_bundle *vk)
+{
+	vk_queue_lock(vk->main_queue);
+	const VkResult ret = vk->vkQueueWaitIdle(vk->main_queue->queue);
+	vk_queue_unlock(vk->main_queue);
+	return ret;
+}
+
+/*!
+ * After a message why: no more pictures until the service is started again. Without the surface the target's check_ready says no, so the
+ * renderer stops. Not while it draws: it uses the images until its present, and those go with the display.
+ */
+static void
+give_up(struct comp_window_direct_mswin *w)
+{
+	(void)wait_queue_idle(get_vk(&w->base.base));
+
+	// The compositor goes on asking for the timing.
+	struct u_pacing_compositor *pacer = w->base.upc;
+	w->base.upc = NULL;
+	give_back(w);
+	w->base.upc = pacer;
+}
+
+static void
+lose_display(struct comp_window_direct_mswin *w, const char *why)
+{
+	if (w->base.display == VK_NULL_HANDLE) {
+		return;
+	}
+	COMP_ERROR(w->base.base.c, "The graphics card or its driver was reset (%s). Start monado-service again.", why);
+	give_up(w);
+}
+
+//! The renderer calls this at the start of each picture.
 static void
 _flush(struct comp_target *ct)
 {
-	(void)ct;
+	((struct comp_window_direct_mswin *)ct)->draws++;
+}
+
+static VkResult
+_acquire(struct comp_target *ct, uint32_t *out_index)
+{
+	struct comp_window_direct_mswin *w = (struct comp_window_direct_mswin *)ct;
+
+	const VkResult ret = w->shared.acquire(ct, out_index);
+	if (ret == VK_ERROR_DEVICE_LOST) {
+		w->device_lost = true;
+		// At the start of a picture the renderer draws it whatever this says, then _calc_frame_pacing is next.
+		if (w->draws == 0) {
+			lose_display(w, "vkAcquireNextImageKHR: VK_ERROR_DEVICE_LOST");
+		}
+	}
+	return ret;
+}
+
+static VkResult
+_present(struct comp_target *ct,
+         struct vk_bundle_queue *present_queue,
+         uint32_t index,
+         uint64_t timeline_semaphore_value,
+         int64_t desired_present_time_ns,
+         int64_t present_slop_ns)
+{
+	struct comp_window_direct_mswin *w = (struct comp_window_direct_mswin *)ct;
+
+	const VkResult ret = w->shared.present(ct, present_queue, index, timeline_semaphore_value,
+	                                       desired_present_time_ns, present_slop_ns);
+	w->draws = 0;
+	if (ret == VK_ERROR_DEVICE_LOST || w->device_lost) {
+		lose_display(w, "vkQueuePresentKHR: VK_ERROR_DEVICE_LOST");
+	}
+	return ret;
+}
+
+/*!
+ * The compositor calls this before each picture, so nothing is being drawn here. When the renderer's submit fails, neither
+ * present nor acquire are called again: then this is the first place where the display can be given back.
+ */
+static void
+_calc_frame_pacing(struct comp_target *ct,
+                   int64_t *out_frame_id,
+                   int64_t *out_wake_up_time_ns,
+                   int64_t *out_desired_present_time_ns,
+                   int64_t *out_present_slop_ns,
+                   int64_t *out_predicted_display_time_ns)
+{
+	struct comp_window_direct_mswin *w = (struct comp_window_direct_mswin *)ct;
+
+	if (w->draws > 0 && w->base.display != VK_NULL_HANDLE) {
+		// Asked only after a picture that failed. The renderer has nothing else on the queue then.
+		if (w->device_lost || wait_queue_idle(get_vk(ct)) == VK_ERROR_DEVICE_LOST) {
+			lose_display(w, "VK_ERROR_DEVICE_LOST");
+		} else if (w->draws >= MAX_FAILED_DRAWS) {
+			COMP_ERROR(ct->c, "The last %u pictures for the PS VR2 couldn't be finished, the log above says what "
+			                  "failed. Start monado-service again.",
+			           w->draws);
+			give_up(w);
+		}
+	}
+
+	w->shared.calc_frame_pacing(ct, out_frame_id, out_wake_up_time_ns, out_desired_present_time_ns, out_present_slop_ns,
+	                            out_predicted_display_time_ns);
 }
 
 static void
@@ -275,17 +419,8 @@ static void
 comp_window_direct_mswin_destroy(struct comp_target *ct)
 {
 	struct comp_window_direct_mswin *w = (struct comp_window_direct_mswin *)ct;
-	struct vk_bundle *vk = get_vk(ct);
 
-	comp_target_swapchain_cleanup(&w->base);
-
-	// Without this it ends with the process, also after a crash (vkAcquireWinrtDisplayNV's description).
-	if (w->base.display != VK_NULL_HANDLE) {
-		vk->vkReleaseDisplayEXT(vk->physical_device, w->base.display);
-		w->base.display = VK_NULL_HANDLE;
-		COMP_INFO(ct->c, "Gave the PS VR2's display back");
-	}
-
+	give_back(w);
 	free(w);
 }
 
@@ -301,6 +436,12 @@ comp_window_direct_mswin_create(struct comp_compositor *c)
 	w->base.display = VK_NULL_HANDLE;
 	w->base.base.destroy = comp_window_direct_mswin_destroy;
 	w->base.base.flush = _flush;
+	w->shared.acquire = w->base.base.acquire;
+	w->base.base.acquire = _acquire;
+	w->shared.present = w->base.base.present;
+	w->base.base.present = _present;
+	w->shared.calc_frame_pacing = w->base.base.calc_frame_pacing;
+	w->base.base.calc_frame_pacing = _calc_frame_pacing;
 	w->base.base.init_pre_vulkan = comp_window_direct_mswin_init;
 	w->base.base.init_post_vulkan = comp_window_direct_mswin_init_swapchain;
 	w->base.base.set_title = _update_window_title;

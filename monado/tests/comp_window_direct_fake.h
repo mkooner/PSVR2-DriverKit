@@ -20,6 +20,16 @@ struct fake_mode
 	uint32_t width, height, refresh_mhz;
 };
 
+//! The call in which Vulkan loses the graphics card. From then on it says so in each.
+enum fake_lost
+{
+	FAKE_LOST_NEVER = 0,
+	//! The renderer's, which comes before present.
+	FAKE_LOST_AT_SUBMIT,
+	FAKE_LOST_AT_ACQUIRE,
+	FAKE_LOST_AT_PRESENT,
+};
+
 struct fake_driver
 {
 	//! VK_NV_acquire_winrt_display.
@@ -41,6 +51,10 @@ struct fake_driver
 	//! What the headset asks for.
 	double refresh_hz;
 
+	enum fake_lost lost_at;
+	//! The renderer's submit fails for another reason.
+	bool submit_fails;
+
 	// What happened.
 	uint32_t asked_target_id;
 	int acquire_calls;
@@ -50,8 +64,17 @@ struct fake_driver
 	double frame_rate_hz;
 	int surfaces_alive;
 	int release_calls;
-	//! The display was given back while there still was a surface on it, or a display that wasn't taken.
+	//! The display was given back while there still was a surface or a swapchain on it, or a display that wasn't taken.
 	bool released_wrongly;
+
+	// The same for pictures.
+
+	//! One word per call to Vulkan, in order.
+	char events[4096];
+	bool is_lost;
+	int swapchains_alive;
+	//! The renderer had no image to draw into.
+	bool drew_into_nothing;
 };
 
 //! comp_window_direct_mswin_take, true if the target has the display afterwards.
@@ -70,6 +93,21 @@ fake_create_surface(struct fake_driver *driver);
  */
 bool
 fake_run_target(struct fake_driver *driver);
+
+//! As fake_run_target, but with a swapchain and without the end: fake_close_target must follow, whatever it returns.
+bool
+fake_open_target(struct fake_driver *driver);
+
+/*!
+ * One picture, with the calls that the compositor and comp_renderer_draw make, in their order.
+ *
+ * @return false if the target wasn't ready for one.
+ */
+bool
+fake_draw(void);
+
+void
+fake_close_target(void);
 
 #ifdef __cplusplus
 }
