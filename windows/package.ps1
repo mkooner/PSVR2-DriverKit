@@ -73,13 +73,12 @@ foreach ($f in 'NOTICE', 'LICENSE', 'backbone.onnx', 'fusion_multiv.onnx', 'fusi
 foreach ($f in 'launch-steamvr.ps1', 'launch-openxr.ps1', 'run-test.ps1', 'summarize.ps1') { $needed["kit\$f"] = Join-Path $ScriptsDir $f }
 foreach ($f in 'driverkit-common.ps1', 'send-console.ps1', 'openvr_paths.ps1', 'stop-steamvr.ps1', 'cpusample.ps1', 'gesture_prompts_windows.py') { $needed["kit\tools\$f"] = Join-Path $ScriptsDir $f }
 $needed['kit\tools\gesture_prompts.py'] = Join-Path $repo 'tools\gesture_prompts.py'
+foreach ($f in 'vrlaunch', 'vrframetiming', 'vrposelog', 'vrposeprobe', 'vrhandlog') { $needed["kit\tools\$f.exe"] = Join-Path $InstallDir "kit\tools\$f.exe" }
 foreach ($f in 'steamvr_timeline.py', 'steamvr_frame_shift.py', 'steamvr_probe.py') { $needed["kit\analysis\$f"] = Join-Path $repo "analysis\$f" }
 foreach ($f in 'README.md', 'ROOM.md') { $needed["kit\$f"] = Join-Path $repo $f }
 if ($App -ne '') { $needed['PSVR2-DriverKit.exe'] = $App } # else it's built here
-# Looked for as well, but nothing builds these for Windows yet: the app and the scripts do without, and say so. They go in once
-# the install folder has them.
+# Looked for as well, but nothing builds it for Windows yet: the app does without, and says so.
 $notYet = [ordered]@{ 'bin\monado-ctl.exe' = Join-Path $InstallDir 'bin\monado-ctl.exe' }
-foreach ($f in 'vrlaunch', 'vrframetiming', 'vrposelog', 'vrposeprobe', 'vrhandlog') { $notYet["kit\tools\$f.exe"] = Join-Path $InstallDir "kit\tools\$f.exe" }
 
 $missing = @($needed.Keys | Where-Object { -not (Test-Path -LiteralPath $needed[$_] -PathType Leaf) })
 $later = @($notYet.Keys | Where-Object { -not (Test-Path -LiteralPath $notYet[$_] -PathType Leaf) })
@@ -185,7 +184,6 @@ foreach ($m in 'mediapipe', 'umetrack') {
 
 # ---- the kit (windows\driverkit-app.md, section 1; windows\app-scripts.md) ----
 foreach ($k in $needed.Keys) { if ($k -like 'kit\*') { Copy-To $needed[$k] $k } }
-foreach ($k in $notYet.Keys) { if ($k -like 'kit\*' -and $later -notcontains $k) { Copy-To $notYet[$k] $k } }
 
 # ---- licences ----
 Write-Host '== Licences'
@@ -391,5 +389,5 @@ $release = [ordered]@{ version = $Version; file = "$name.zip"; size = (Get-Item 
 
 $size = ($files | ForEach-Object { $_.size } | Measure-Object -Sum).Sum
 Write-Host ("== Done: {0} files, {1:N0} MB, zip {2:N0} MB: {3}" -f $files.Count, ($size / 1MB), ($release.size / 1MB), $zip)
-if ($later.Count) { Write-Host "   not in it, as nothing builds them for Windows yet: $($later -join ', ')" }
+if ($later.Count) { Write-Host "   not in it, as nothing builds it for Windows yet: $($later -join ', ')" }
 Write-Host '   not signed: Windows will warn when it is started (windows\driverkit-app.md)'

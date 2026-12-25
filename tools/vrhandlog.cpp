@@ -16,6 +16,9 @@
 // Build: see tools/build.sh (or g++ -O2 -o vrhandlog vrhandlog.cpp -I<monado>/src/external/openvr_includes -L$STEAMVR/bin/linux64 -lopenvr_api
 //        -Wl,-rpath,$STEAMVR/bin/linux64)
 // Usage: vrhandlog seconds out.csv
+#ifdef _WIN32
+#include "vr_windows.hpp"
+#endif
 #include "openvr.h"
 
 #include <chrono>

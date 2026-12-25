@@ -33,15 +33,14 @@ folder for the kit, and the driver from `MONADO_BUILD` or `driver.env`.) `packag
 | `launch-steamvr.ps1`, `launch-openxr.ps1`, `run-test.ps1`, `summarize.ps1` | `windows\` |
 | `tools\`: `stop-steamvr.ps1`, `driverkit-common.ps1`, `send-console.ps1`, `openvr_paths.ps1`, `cpusample.ps1`, `gesture_prompts_windows.py` | `windows\` |
 | `tools\gesture_prompts.py` | `tools\` |
-| `tools\`: `vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp`, taken from `kit\tools` of the install folder |
+| `tools\`: `vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp` by `build-driver.ps1 -SteamVRPlugin`, into `kit\tools` of the install folder. They use the `openvr_api.dll` of the SteamVR that is installed (`tools\vr_windows.hpp`), so none is in the package |
 | `analysis\steamvr_frame_shift.py`, `steamvr_probe.py`, `steamvr_timeline.py` | `analysis\` |
 | `README.md`, `ROOM.md` | the same |
 | `logs\` | made by the app and the scripts |
 
 `package.ps1` makes no package unless all of this is there, the SteamVR plugin, the models and the app too, and names what is
-missing (`-Check` only looks; `-ScriptsDir` takes the scripts from another folder than `windows\`). The exceptions are the five
-`.exe` in `tools\` and `bin\monado-ctl.exe`: nothing builds them for Windows yet, so it only names them. Without `vrlaunch.exe`
-the app can't open Room Setup while SteamVR runs, and says to open it from SteamVR.
+missing (`-Check` only looks; `-ScriptsDir` takes the scripts from another folder than `windows\`). The exception is
+`bin\monado-ctl.exe`: nothing builds it for Windows yet, so it only names it.
 
 ### What the app starts
 
@@ -252,7 +251,7 @@ Leftovers of a crash (`*.part` downloads, `unpacked-*` folders) are deleted at t
 |---|---|
 | downloads the source, or a release (`--ref`) | the package is a release; no nightly, as nothing builds it |
 | `driver.env`, `settings.conf` for a first compile | the app writes both |
-| kit, OpenVR tools (`vr*.cpp`) | `package.ps1`; the tools aren't built for Windows yet |
+| kit, OpenVR tools (`vr*.cpp`) | `package.ps1`; `build-driver.ps1` builds the five tools the app and its scripts start |
 | a new DriverKit app, then asks to reload | in the package; the app asks to reload |
 | OpenXR layer (`tools/xr_layer`: passthrough for games on SteamVR, frame log) | missing. A layer is found through the registry (`HKCU` is enough) or `XR_API_LAYER_PATH` |
 | Sony's render models and icons from the PlayStation VR2 App | belongs to the SteamVR part |

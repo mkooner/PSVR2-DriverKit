@@ -785,10 +785,11 @@ pub fn after_the_other(args: &[String]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::win::{
         package::tests::Home,
+        process_ids,
         tests::{LISTENS, PROFILE},
     };
 
@@ -814,6 +815,59 @@ mod tests {
         assert!(send_render_scale(&ctl("never", "exit 255"), 70, 2).is_err());
         assert!(send_render_scale(&dir.join("monado-ctl.exe"), 70, 20).unwrap_err().contains("on Windows it can't be changed yet"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What the app and its scripts start from kit\tools (build-driver.ps1 builds them from tools\*.cpp).
+    pub const OPENVR_TOOLS: [&str; 5] = ["vrlaunch", "vrframetiming", "vrposelog", "vrposeprobe", "vrhandlog"];
+
+    /// Each of them, from an install folder or a package (DRIVERKIT_TEST_BUILD): without SteamVR it says so and ends, and never
+    /// starts it. With DRIVERKIT_TEST_STEAMVR (SteamVR's folder) also with SteamVR there but not running.
+    #[test]
+    #[ignore = "needs a compiled driver"]
+    fn the_openvr_tools_without_steamvr() {
+        let tools = Path::new(&std::env::var("DRIVERKIT_TEST_BUILD").unwrap()).join(r"kit\tools");
+        let steamvr_programs = || ["vrserver", "vrmonitor", "vrstartup"].map(process_ids).concat();
+        let d = folder("openvr tools é");
+        let start = |tool: &str, args: &[&str], registry: Option<&Path>| {
+            let mut cmd = Command::new(tools.join(tool).with_extension("exe"));
+            cmd.args(args).current_dir(&d).env("LOCALAPPDATA", d.join("local"));
+            for v in ["STEAMVR_DIR", "VR_PATHREG_OVERRIDE", "VR_OVERRIDE"] {
+                cmd.env_remove(v);
+            }
+            if let Some(f) = registry {
+                cmd.env("VR_PATHREG_OVERRIDE", f);
+            }
+            quiet(&mut cmd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap_or_else(|e| panic!("{tool}: {e}"))
+        };
+        let end = |tool: &str, c: Child| {
+            let o = c.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&o.stderr).to_string();
+            println!("{tool}: {:?}, {}", o.status.code(), said.trim());
+            assert_eq!(o.status.code(), Some(1), "{tool}: {said}");
+            said
+        };
+        let args = |tool: &str| if tool == "vrlaunch" { vec!["openvr.tool.steamvr_room_setup"] } else { vec!["1", "out.csv"] };
+        for t in OPENVR_TOOLS {
+            // (vrlaunch goes on without: it has an app of its own to open.)
+            assert!(t == "vrlaunch" || end(t, start(t, &[], None)).contains("usage: "), "{t}");
+            assert!(end(t, start(t, &args(t), None)).contains("is SteamVR installed?"), "{t}");
+        }
+        if let Ok(steamvr) = std::env::var("DRIVERKIT_TEST_STEAMVR") {
+            // With one running they'd connect to it: that is someone's session.
+            assert!(steamvr_programs().is_empty(), "SteamVR runs: not now");
+            let registry = d.join("openvrpaths.vrpath");
+            let list = serde_json::json!({"version": 1, "runtime": [steamvr], "config": [d.join("config")], "log": [d.join("logs")], "external_drivers": []});
+            fs::write(&registry, list.to_string()).unwrap();
+            // Side by side: two of them wait a minute for it.
+            let all = OPENVR_TOOLS.map(|t| (t, start(t, &args(t), Some(registry.as_path()))));
+            for (t, c) in all {
+                let said = end(t, c);
+                assert!(said.contains("SteamVR isn't running or refused") || said.contains("VR_Init failed: "), "{t}: {said}");
+            }
+            assert!(steamvr_programs().is_empty(), "they started SteamVR");
+        }
+        assert!(!d.join("out.csv").exists());
+        let _ = fs::remove_dir_all(&d);
     }
 
     /// Start and Stop SteamVR with stand-ins for the kit's scripts: what they get, and that nothing starts without them.
