@@ -5,7 +5,9 @@
  * @brief  Opt-in recording of the PS VR2 camera image transfers, for offline work on the images (hand tracking).
  *
  * The USB thread copies a transfer into a free ring slot (or drops it when the writer is behind), a writer thread
- * appends the slots to one file, so the USB thread never waits on the disk. File format, little endian:
+ * appends the slots to one file, so the USB thread never waits on the disk. A drive that doesn't take a write ends the
+ * recording for good; on Windows also one that falls behind, and what's written goes to the drive every few MB. What's in
+ * the file until then stays readable. File format, little endian:
  *   file:   "PV2C" u32 version(1)
  *   record: u64 host_ns (arrival, os_monotonic), u32 transfer_length, u32 dropped_before, transfer bytes
  * The transfer bytes are exactly what img_xfer_cb received (256 byte header, then the images).
@@ -21,12 +23,23 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 struct psvr2_camera_recorder;
+
+//! How recordings get to the drive. Only the tests change it: they put a slow or a full drive in.
+struct psvr2_camera_recorder_drive
+{
+	size_t (*write)(const void *data, size_t size, size_t count, FILE *file);
+	int (*flush)(FILE *file); //!< Returns once the drive has all of it, 0 if so. NULL: the system writes when it likes.
+	size_t flush_bytes;       //!< flushed each time this much is written
+	int64_t max_behind_ns;    //!< a recording further behind than this ends (0: never)
+};
+extern struct psvr2_camera_recorder_drive psvr2_camera_recorder_drive;
 
 //! What a transfer's bytes don't say, for replaying it.
 struct psvr2_camera_note
@@ -45,6 +58,7 @@ struct psvr2_camera_recorder *
 psvr2_camera_recorder_create(const char *path, float max_hz, size_t max_transfer_bytes, float max_seconds);
 
 //! Offer one transfer (USB thread), @p note may be NULL. Copies it if the rate allows and a slot is free; never blocks on the disk.
+//! Nothing once the recording has ended.
 void
 psvr2_camera_recorder_push(struct psvr2_camera_recorder *rec,
                            int64_t host_ns,

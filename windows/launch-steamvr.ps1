@@ -195,7 +195,7 @@ if (Test-On 'RECORD_CAMERA') {
 if (Test-On 'RECORD_HANDS') {
     $env:PSVR2_RECORD_CAMERA = "$DkLogs\hands-$stamp.pv2c"; $env:PSVR2_RECORD_CAMERA_HZ = '0'; $env:PSVR2_RECORD_CAMERA_SECONDS = "$s"
     $env:PSVR2_RECORD_HT_FRAMES = "$DkLogs\hands-$stamp.frames.csv"
-    Say "  RECORD_HANDS=1: all four cameras for $s s from when the headset is on and hands are tracked, to $env:PSVR2_RECORD_CAMERA"
+    Say "  RECORD_HANDS=1: all four cameras for $s s from when the headset is on and hands are tracked (or until the drive can't keep up), to $env:PSVR2_RECORD_CAMERA"
 }
 if (Test-On 'RECORD_IMAGES') { $env:PSVR2_RECORD_IMAGES = "$DkLogs\images-$stamp"; New-Item -ItemType Directory -Force $env:PSVR2_RECORD_IMAGES | Out-Null; Say "  RECORD_IMAGES=1: camera images to $env:PSVR2_RECORD_IMAGES" }
 foreach ($n in 'XRT_LOG', 'PSVR2_LOG', 'PSSENSE_LOG', 'CONSTELLATION_TRACKER_LOG', 'T_LED_SYNC_REFINEMENT_LOG') { Set-Var $n $level }
