@@ -38,7 +38,7 @@ struct Play
 
 	//! @p where: each hand's place, by the ms since the start.
 	void
-	run(int64_t for_ms, const std::function<void(int64_t, Where[2])> &where)
+	run(int64_t for_ms, const std::function<void(int64_t, Where[2])> &where, const std::function<void(int64_t)> &then = nullptr)
 	{
 		const int64_t start = ts;
 		for (; ts - start < for_ms * kMs; ts += 1000 * kMs / 60) {
@@ -63,6 +63,9 @@ struct Play
 				hand[h].in_full = w[h] == FRONT || w[h] == ABOVE;
 				hand[h].in_small = w[h] == FRONT || w[h] == UP_SIDE;
 				hand[h].up_side = w[h] == UP_SIDE;
+			}
+			if (then) {
+				then((ts - start) / kMs);
 			}
 			const bool was = c.all;
 			const bool now = psvr2_hand_cameras_choose(&c, hand, !sends_all, ts);
@@ -127,6 +130,25 @@ TEST_CASE("hand cameras: not when the other hand would be lost by it")
 		at[1] = ABOVE;
 	});
 	CHECK(p.on.empty());
+}
+
+TEST_CASE("hand cameras: where the other hand was long ago doesn't turn the top ones off")
+{
+	Play p;
+	p.run(6000, [&](int64_t t, Where at[2]) {
+		at[0] = t > 4000 ? UP_SIDE : FRONT;
+		at[1] = FRONT;
+		if (t > 1000) { // gone since then, from where only the full-size pictures reach
+			p.hand[1].ns = std::min(p.hand[1].ns, (int64_t)11000 * kMs);
+			at[1] = NOWHERE;
+		}
+	}, [&](int64_t t) {
+		if (t > 1000) {
+			p.hand[1].in_full = true;
+		}
+	});
+	CHECK(p.on.size() == 1);
+	CHECK(p.off.empty());
 }
 
 TEST_CASE("hand cameras: back to full size when the other hand goes where only that has it")
