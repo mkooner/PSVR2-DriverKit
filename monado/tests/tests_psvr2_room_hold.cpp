@@ -133,6 +133,8 @@ struct Run
 	uint32_t noise = 1;
 	int measured = 0, looked = 0;
 	float worst = 0, last = 0, fastest = 0; //!< m: passed on against the truth, after the first 3 s
+	float late = 0;     //!< s: a picture was taken this long after the time it's said to be from
+	float exposure = 0; //!< s: what moves meanwhile is blurred
 
 	Run()
 	{
@@ -203,11 +205,29 @@ struct Run
 			}
 			xrt_pose p = head(t);
 			const int cam = i % 24 == 6 ? 1 : 0;
-			render(scene(t), cam, p);
+			if (exposure > 0) {
+				std::vector<float> sum(px.size());
+				for (int k = 0; k < 5; k++) {
+					render(scene(t), cam, head(t + late + exposure * ((float)k / 4 - 0.5f)));
+					for (size_t j = 0; j < px.size(); j++) {
+						sum[j] += (float)px[j] / 5;
+					}
+				}
+				for (size_t j = 0; j < px.size(); j++) {
+					px[j] = (uint8_t)(sum[j] + 0.5f);
+				}
+			} else {
+				render(scene(t), cam, head(t + late));
+			}
+			// As the driver has it: the turn over the last 33 ms.
+			const xrt_pose q = head(t - 0.033f);
+			const float same = std::fabs(p.orientation.x * q.orientation.x + p.orientation.y * q.orientation.y +
+			                             p.orientation.z * q.orientation.z + p.orientation.w * q.orientation.w);
+			const float turning = 2 * std::acos(std::fmin(1.0f, same)) / 0.033f;
 			p.position.x += left.x;
 			p.position.y += left.y;
 			p.position.z += left.z;
-			psvr2_room_picture pic = {px.data(), cam, kF, kF, kC, kC, ts, p, 0.0f};
+			psvr2_room_picture pic = {px.data(), cam, kF, kF, kC, kC, ts, p, turning};
 			psvr2_room_hold_info info;
 			psvr2_room_hold_look(hold, &pic, &info);
 			looked++;
@@ -286,6 +306,36 @@ TEST_CASE("psvr2_room_hold: real movement isn't held back")
 	INFO("measured " << r.measured << " of " << r.looked << ", worst " << r.worst * 100 << " cm");
 	CHECK(r.measured > r.looked / 2);
 	CHECK(r.worst < 0.015f);
+}
+
+TEST_CASE("psvr2_room_hold: fast movement doesn't shift the view")
+{
+	Run r;
+	r.exposure = 0.005f;
+	r.late = GENERATE(-0.010f, 0.0f, 0.010f);
+	const int kind = GENERATE(0, 1, 2);
+	const char *name[] = {"lunges forward and back", "quick steps to the side", "quick turns while leaning"};
+	auto moves = [kind](float t) {
+		xrt_pose p = still(t);
+		// Every 2 s there (0.4 s), and back a second later; up to about 1.6 m/s.
+		const float k = std::fmod(t, 2.0f), up = std::fmin(1.0f, k / 0.4f), down = std::fmin(1.0f, std::fmax(0.0f, k - 1.0f) / 0.4f);
+		auto ease = [](float x) { return 0.5f - 0.5f * std::cos(3.14159265f * x); };
+		const float at = t < 4 ? 0.0f : ease(up) - ease(down);
+		if (kind == 0) {
+			p.position.z = -0.40f * at;
+		} else if (kind == 1) {
+			p.position.x = 0.40f * at;
+		} else {
+			p.position.x = 0.15f * at;
+			p.orientation = {0, std::sin(0.4f * at), 0, std::cos(0.4f * at)}; // 46 degrees
+		}
+		return p;
+	};
+	r.go(14, [](float t) { Scene s; s.scroll = 0.05f * t; return s; }, moves, none);
+	WARN(name[kind] << ", picture time off by " << r.late * 1000 << " ms: measured " << r.measured << " of " << r.looked << ", worst "
+	                << r.worst * 100 << " cm, at the end " << r.last * 100 << " cm");
+	CHECK(r.worst < 0.015f);
+	CHECK(r.last < 0.010f);
 }
 
 TEST_CASE("psvr2_room_correction: goes on with the slide, never jumps")
