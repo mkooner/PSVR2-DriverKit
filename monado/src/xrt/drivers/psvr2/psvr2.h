@@ -257,6 +257,14 @@ struct psvr2_hmd
 	//! What the headset says about its own tracking, and how its positions come in (psvr2_slam_watch_*).
 	struct psvr2_slam_watch slam_watch;
 	uint32_t slam_changes_logged; //!< since the last summary
+	//! For the log every 5 s: what the headset's tracking has to work with, beside how far it moved. Under data_lock.
+	struct
+	{
+		timepoint_ns since;
+		uint32_t poses, not_tracking;
+		float from[3], max_gyro;
+		uint32_t pictures, points, fewest_points, brightness;
+	} slam_sight;
 	bool position_lost;
 	timepoint_ns position_lost_since;
 	timepoint_ns slam_held_since;
