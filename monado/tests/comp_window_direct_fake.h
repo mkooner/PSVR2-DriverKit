@@ -66,6 +66,11 @@ struct fake_driver
 	int release_calls;
 	//! The display was given back while there still was a surface or a swapchain on it, or a display that wasn't taken.
 	bool released_wrongly;
+	//! What switching the output off answers.
+	enum mswin_headset_output output;
+	int switch_off_calls;
+	//! It was switched off for another display, or while this program still had it.
+	bool switched_off_wrongly;
 
 	// The same for pictures.
 

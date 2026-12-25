@@ -50,6 +50,37 @@ usage_of(display::DisplayMonitorUsageKind kind)
 	}
 }
 
+//! False: nothing is connected there, or it has no EDID. That isn't the headset, and mustn't hide it.
+bool
+describe(const display::Core::DisplayTarget &target, mswin_headset_display &d)
+{
+	d = {};
+	if (!target.IsConnected()) {
+		return false;
+	}
+	const auto monitor = target.TryGetMonitor();
+	if (monitor == nullptr) {
+		return false;
+	}
+
+	const auto adapter = target.Adapter().Id();
+	static_assert(sizeof(adapter.LowPart) + sizeof(adapter.HighPart) == sizeof(d.adapter_luid));
+	memcpy(d.adapter_luid, &adapter.LowPart, sizeof(adapter.LowPart));
+	memcpy(d.adapter_luid + sizeof(adapter.LowPart), &adapter.HighPart, sizeof(adapter.HighPart));
+	d.target_id = target.AdapterRelativeId();
+	d.connected = true;
+	d.usage = usage_of(target.UsageKind());
+
+	try {
+		const auto edid = monitor.GetDescriptor(display::DisplayMonitorDescriptorKind::Edid);
+		d.edid_size = (std::min)((uint32_t)edid.size(), (uint32_t)sizeof(d.edid));
+		std::copy_n(edid.begin(), d.edid_size, d.edid);
+	} catch (const winrt::hresult_error &) {
+		return false;
+	}
+	return true;
+}
+
 //! The connected displays that Windows knows, whether the desktop uses them or not.
 std::vector<mswin_headset_display>
 list_displays()
@@ -58,36 +89,88 @@ list_displays()
 
 	const auto manager = display::Core::DisplayManager::Create(display::Core::DisplayManagerOptions::None);
 	for (const auto &target : manager.GetCurrentTargets()) {
-		if (!target.IsConnected()) {
-			continue;
+		mswin_headset_display d;
+		if (describe(target, d)) {
+			displays.push_back(d);
 		}
-		const auto monitor = target.TryGetMonitor();
-		if (monitor == nullptr) {
-			continue;
-		}
-
-		mswin_headset_display d = {};
-		const auto adapter = target.Adapter().Id();
-		static_assert(sizeof(adapter.LowPart) + sizeof(adapter.HighPart) == sizeof(d.adapter_luid));
-		memcpy(d.adapter_luid, &adapter.LowPart, sizeof(adapter.LowPart));
-		memcpy(d.adapter_luid + sizeof(adapter.LowPart), &adapter.HighPart, sizeof(adapter.HighPart));
-		d.target_id = target.AdapterRelativeId();
-		d.connected = true;
-		d.usage = usage_of(target.UsageKind());
-
-		try {
-			const auto edid = monitor.GetDescriptor(display::DisplayMonitorDescriptorKind::Edid);
-			d.edid_size = (std::min)((uint32_t)edid.size(), (uint32_t)sizeof(d.edid));
-			std::copy_n(edid.begin(), d.edid_size, d.edid);
-		} catch (const winrt::hresult_error &) {
-			continue; // A display without an EDID isn't the headset, and mustn't hide it.
-		}
-
-		displays.push_back(d);
 	}
 	manager.Close();
 
 	return displays;
+}
+
+/*!
+ * Takes the display once more, with nothing on it, and asks Windows what it has afterwards. Microsoft doesn't say that giving a
+ * display back ends its picture, so only what is read back counts.
+ */
+mswin_headset_output
+switch_off(const mswin_headset_display &headset)
+{
+	namespace core = display::Core;
+
+	const auto manager = core::DisplayManager::Create(core::DisplayManagerOptions::None);
+	const auto targets = winrt::single_threaded_vector<core::DisplayTarget>();
+	for (const auto &target : manager.GetCurrentTargets()) {
+		mswin_headset_display d;
+		// By its EDID too: nothing else may be switched off, whatever is on that output by now.
+		if (targets.Size() == 0 && describe(target, d) && d.target_id == headset.target_id &&
+		    memcmp(d.adapter_luid, headset.adapter_luid, sizeof(d.adapter_luid)) == 0 &&
+		    is_ps_vr2(d.edid, d.edid_size)) {
+			targets.Append(target);
+		}
+	}
+	if (targets.Size() == 0) {
+		manager.Close();
+		return MSWIN_HEADSET_OUTPUT_GONE;
+	}
+
+	mswin_headset_output output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+	const auto taken = manager.TryAcquireTargetsAndCreateEmptyState(targets);
+	if (taken.ErrorCode() != core::DisplayManagerResult::Success) {
+		U_LOG_W("The PS VR2's display can't be switched off: taking it gave %d (0x%08x)", (int)taken.ErrorCode(),
+		        (unsigned)(int32_t)taken.ExtendedErrorCode());
+	} else {
+		const auto applied = taken.State().TryApply(core::DisplayStateApplyOptions::None);
+		const auto now = manager.TryAcquireTargetsAndReadCurrentState(targets);
+		const bool read = now.ErrorCode() == core::DisplayManagerResult::Success;
+		if (read && now.State().GetPathForTarget(targets.GetAt(0)) == nullptr) {
+			output = MSWIN_HEADSET_OUTPUT_OFF;
+		} else {
+			U_LOG_W("Switching off the PS VR2's display gave %d (0x%08x), and Windows %s", (int)applied.Status(),
+			        (unsigned)(int32_t)applied.ExtendedErrorCode(),
+			        read ? "still has a picture on it" : "doesn't say what is on it");
+		}
+		manager.ReleaseTarget(targets.GetAt(0));
+	}
+	manager.Close();
+	return output;
+}
+
+//! On a thread of its own, so the caller's COM apartment stays as it is. False: it failed, @p failed with the reason is in the log.
+template <typename F>
+bool
+with_windows(const char *failed, F call)
+{
+	bool good = false;
+	std::thread([&] {
+		try {
+			winrt::init_apartment();
+		} catch (const winrt::hresult_error &) {
+			return;
+		}
+		try {
+			call();
+			good = true;
+		} catch (const winrt::hresult_error &e) {
+			U_LOG_W("%s: %s (0x%08x)", failed, winrt::to_string(e.message()).c_str(), (unsigned)e.code().value);
+		} catch (const std::exception &e) {
+			U_LOG_W("%s: %s", failed, e.what());
+		}
+		// What winrt keeps for the next time must not outlive the apartment.
+		winrt::clear_factory_cache();
+		winrt::uninit_apartment();
+	}).join();
+	return good;
 }
 
 /*
@@ -164,6 +247,7 @@ hidden_by_nvidia()
 }
 
 mswin_headset_find_fn replaced_find = nullptr;
+mswin_headset_switch_off_fn replaced_switch_off = nullptr;
 
 } // namespace
 
@@ -191,6 +275,35 @@ mswin_headset_replace_find(mswin_headset_find_fn find)
 	replaced_find = find;
 }
 
+extern "C" void
+mswin_headset_replace_switch_off(mswin_headset_switch_off_fn switch_off)
+{
+	replaced_switch_off = switch_off;
+}
+
+extern "C" enum mswin_headset_output
+mswin_headset_switch_off(const struct mswin_headset_display *headset)
+{
+	if (replaced_switch_off != nullptr) {
+		return replaced_switch_off(headset);
+	}
+
+	mswin_headset_output output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+	try {
+		if (!with_windows("Switching off the PS VR2's display failed", [&] { output = switch_off(*headset); })) {
+			return MSWIN_HEADSET_OUTPUT_UNKNOWN;
+		}
+		// Not listed can also mean hidden: that happens before this when SteamVR is started meanwhile.
+		if (output == MSWIN_HEADSET_OUTPUT_GONE && hidden_by_nvidia()) {
+			U_LOG_W("NVIDIA's driver hides the PS VR2's display already, so it can't be switched off");
+			output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+		}
+	} catch (const std::exception &e) {
+		U_LOG_W("Switching off the PS VR2's display failed: %s", e.what());
+	}
+	return output;
+}
+
 extern "C" enum mswin_headset_result
 mswin_headset_find(struct mswin_headset_display *out_display)
 {
@@ -199,31 +312,9 @@ mswin_headset_find(struct mswin_headset_display *out_display)
 	}
 
 	std::vector<mswin_headset_display> displays;
-	bool listed = false;
 
 	try {
-		// On a thread of its own, so the caller's COM apartment stays as it is.
-		std::thread([&] {
-			try {
-				winrt::init_apartment();
-			} catch (const winrt::hresult_error &) {
-				return;
-			}
-			try {
-				displays = list_displays();
-				listed = true;
-			} catch (const winrt::hresult_error &e) {
-				U_LOG_W("Windows didn't list its displays: %s (0x%08x)",
-				        winrt::to_string(e.message()).c_str(), (unsigned)e.code().value);
-			} catch (const std::exception &e) {
-				U_LOG_W("Windows didn't list its displays: %s", e.what());
-			}
-			// What winrt keeps for the next time must not outlive the apartment.
-			winrt::clear_factory_cache();
-			winrt::uninit_apartment();
-		}).join();
-
-		if (!listed) {
+		if (!with_windows("Windows didn't list its displays", [&] { displays = list_displays(); })) {
 			return MSWIN_HEADSET_NO_LIST;
 		}
 		const int index = mswin_headset_choose(displays.data(), (uint32_t)displays.size());
