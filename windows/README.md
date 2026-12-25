@@ -29,6 +29,7 @@ driver binding, build orchestration, runtime activation, and deployment layout
 | `headset-display.ps1` | Shows, sets and takes back that change (`status`, `show`, `apply`, `undo`) | `status` and `show` any time, they change nothing; `apply` only after reading `headset-display.md` |
 | `tests/headset-display.tests.ps1` | Tests of that script on a stand-in registry key; needs no headset, touches no real entry | After changing the script |
 | `deploy-layout.md` | The win64 output layout: which DLLs sit next to `monado-service.exe` and where each comes from | Packaging / running the service |
+| `steamvr-plugin.md` | The SteamVR plugin: what is off on Windows and why, its settings, files and tests | Building or testing the plugin (Phase 10) |
 
 ## Framing: "run on Windows later"
 

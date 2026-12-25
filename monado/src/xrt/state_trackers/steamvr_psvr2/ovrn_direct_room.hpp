@@ -176,7 +176,11 @@ public:
 			return Show::Game;
 		}
 		m_source->keep_alive(m_source);
+#ifdef _MSC_VER
+		const int64_t at = *(const volatile int64_t *)&m_source->shown_exposure_ns; // one access on x64
+#else
 		const int64_t at = __atomic_load_n(&m_source->shown_exposure_ns, __ATOMIC_RELAXED);
+#endif
 		const bool fresh = at != 0 && now_ns - at < kFreshNs;
 		if (fresh) {
 			m_freshNs = now_ns;

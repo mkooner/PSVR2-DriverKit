@@ -38,6 +38,9 @@
 
 #include <unistd.h>
 
+#ifdef _WIN32
+#include <algorithm>
+#endif
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -389,7 +392,12 @@ steamvr_dir()
 		return e;
 	}
 	char exe[4096];
+#ifdef _WIN32
+	const int n = (int)GetModuleFileNameA(nullptr, exe, sizeof(exe) - 1); // <SteamVR>/bin/win64/vrserver.exe
+	std::replace(exe, exe + n, '\\', '/');
+#else
 	const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+#endif
 	if (n <= 0) {
 		return {};
 	}

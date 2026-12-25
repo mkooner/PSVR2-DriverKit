@@ -94,6 +94,12 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_hand_aim)
 	list(APPEND tests tests_hand_view tests_ovrn_battery tests_ovrn_settings tests_ovrn_driver_log tests_xr_models)
 	list(APPEND tests tests_ovrn_brightness)
+	if(WIN32)
+		list(APPEND tests tests_ovrn_windows tests_ovrn_driver_windows)
+		if(TARGET aux_onnx AND ONNXRuntime_LIBRARY)
+			list(APPEND tests tests_onnx_loader_windows)
+		endif()
+	endif()
 	if(OVRN_VULKAN_LAYER_INCLUDE)
 		list(APPEND tests tests_facet_event_query)
 		if(OVRN_XCB_INCLUDE)
@@ -107,6 +113,9 @@ endif()
 if(XRT_BUILD_DRIVER_PSVR2)
 	list(APPEND tests tests_psvr2_slam_carry)
 	list(APPEND tests tests_psvr2_pose_filter)
+	if(WIN32)
+		list(APPEND tests tests_psvr2_head_at_windows)
+	endif()
 	list(APPEND tests tests_psvr2_start_watch)
 	list(APPEND tests tests_psvr2_camera_recorder)
 	list(APPEND tests tests_psvr2_passthrough)
@@ -137,7 +146,11 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_psvr2_ht_fit_trust)
 	list(APPEND tests tests_psvr2_ht_hold)
 	list(APPEND tests tests_psvr2_top_turn)
+	list(APPEND tests tests_psvr2_ht_ut_net)
 	list(APPEND tests tests_psvr2_hand_tracking)
+	if(WIN32)
+		list(APPEND tests tests_psvr2_ht_umetrack_windows)
+	endif()
 endif()
 
 if(XRT_MODULE_CONSTELLATION_TRACKING)
@@ -290,6 +303,10 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	target_sources(tests_psvr2_pose_filter PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_pose_filter.c)
 	target_include_directories(tests_psvr2_pose_filter PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	target_link_libraries(tests_psvr2_pose_filter PRIVATE aux_math xrt-interfaces)
+	if(WIN32)
+		target_include_directories(tests_psvr2_head_at_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+		target_link_libraries(tests_psvr2_head_at_windows PRIVATE aux_math xrt-interfaces)
+	endif()
 endif()
 if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(tests_psvr2_hand_fresh PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
@@ -306,6 +323,41 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(tests_psvr2_ht_hold PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	target_sources(tests_psvr2_top_turn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_top_turn.c)
 	target_include_directories(tests_psvr2_top_turn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers)
+	target_sources(tests_psvr2_ht_ut_net PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_ht_ut_net.cpp)
+	target_include_directories(tests_psvr2_ht_ut_net PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+	if(WIN32)
+		set(_ut_dir ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+		target_sources(
+			tests_psvr2_ht_umetrack_windows PRIVATE ${_ut_dir}/psvr2_ht_umetrack.cpp ${_ut_dir}/psvr2_ht_ut_core.cpp
+								${_ut_dir}/psvr2_ht_ut_net.cpp
+			)
+		target_include_directories(
+			tests_psvr2_ht_umetrack_windows PRIVATE ${_ut_dir} ${PROJECT_SOURCE_DIR}/src/xrt/tracking
+			)
+		target_link_libraries(
+			tests_psvr2_ht_umetrack_windows PRIVATE drv_includes aux_onnx aux_os aux_util aux_math aux_tracking
+								xrt-interfaces
+			)
+		# Not a test: how fast the picture network is, to run by hand (it has the net's source in it).
+		add_executable(psvr2_ht_ut_speed psvr2_ht_ut_speed_windows.cpp)
+		target_include_directories(psvr2_ht_ut_speed PRIVATE ${_ut_dir})
+		target_link_libraries(psvr2_ht_ut_speed PRIVATE aux_onnx aux_util xrt-interfaces)
+		# In a folder of its own, with the driver's onnxruntime.dll: from tests/ it gets Windows' own, too old for the model.
+		set_target_properties(
+			psvr2_ht_ut_speed PROPERTIES FOLDER monado_tests RUNTIME_OUTPUT_DIRECTORY
+						      "${CMAKE_CURRENT_BINARY_DIR}/ut_speed"
+			)
+		if(ONNXRuntime_LIBRARY)
+			get_filename_component(_ort_dll "${ONNXRuntime_LIBRARY}" DIRECTORY)
+			add_custom_command(
+				TARGET psvr2_ht_ut_speed
+				POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ort_dll}/onnxruntime.dll"
+					"$<TARGET_FILE_DIR:psvr2_ht_ut_speed>"
+				VERBATIM
+				)
+		endif()
+	endif()
 	# The hand tracker itself, with the test's own networks in place of UmeTrack's and Mercury's.
 	target_sources(
 		tests_psvr2_hand_tracking
@@ -378,7 +430,11 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 		tests_hand_view PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_hand_view
 				${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
 		)
-	target_link_libraries(tests_hand_view PRIVATE xrt-external-openvr rt Threads::Threads)
+	if(WIN32)
+		target_link_libraries(tests_hand_view PRIVATE xrt-external-openvr Threads::Threads)
+	else()
+		target_link_libraries(tests_hand_view PRIVATE xrt-external-openvr rt Threads::Threads)
+	endif()
 	target_include_directories(tests_xr_models PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/targets/steamvr_hand_view)
 	target_link_libraries(tests_xr_models PRIVATE xrt-external-cjson aux_util)
 	target_include_directories(tests_ovrn_battery PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
@@ -449,11 +505,83 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	target_link_libraries(ovrn_driver_harness PRIVATE xrt-external-openvr ${CMAKE_DL_LIBS})
 	set_target_properties(ovrn_driver_harness PROPERTIES ENABLE_EXPORTS TRUE) # its /dev/uinput (--gamepad)
 	add_dependencies(ovrn_driver_harness driver_monado_psvr2)
+	if(WIN32)
+		target_compile_definitions(
+			ovrn_driver_harness
+			PRIVATE
+				OVRN_DRIVER_PATH="${PROJECT_BINARY_DIR}/steamvr-monado-psvr2/bin/win64/driver_monado_psvr2.dll"
+			)
+		target_link_libraries(ovrn_driver_harness PRIVATE xrt-interfaces aux-includes setupapi)
+		target_include_directories(
+			ovrn_driver_harness PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+			)
+		target_include_directories(
+			tests_ovrn_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+			)
+		target_sources(tests_ovrn_windows PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2/ovrn_room.cpp)
+		target_link_libraries(tests_ovrn_windows PRIVATE xrt-external-openvr xrt-external-cjson aux_math setupapi winmm)
+		if(TARGET tests_onnx_loader_windows)
+			# Folders as in SteamVR: host.exe with a wrong onnxruntime.dll beside it, our DLL in another with the right one.
+			set(_ort_test "${CMAKE_CURRENT_BINARY_DIR}/onnx_loader")
+			get_filename_component(_ort_test_dll "${ONNXRuntime_LIBRARY}" DIRECTORY)
+			add_library(onnx_loader_wrong SHARED onnx_loader_windows/wrong_onnxruntime.c)
+			set_target_properties(
+				onnx_loader_wrong PROPERTIES OUTPUT_NAME onnxruntime RUNTIME_OUTPUT_DIRECTORY "${_ort_test}"
+							     ARCHIVE_OUTPUT_DIRECTORY "${_ort_test}/lib"
+				)
+			add_library(onnx_loader_probe MODULE onnx_loader_windows/probe.cpp)
+			set_target_properties(
+				onnx_loader_probe PROPERTIES OUTPUT_NAME probe LIBRARY_OUTPUT_DIRECTORY "${_ort_test}/plugin"
+				)
+			target_link_libraries(onnx_loader_probe PRIVATE aux_onnx aux_util)
+			add_executable(onnx_loader_host onnx_loader_windows/host.cpp onnx_loader_windows/probe.cpp)
+			set_target_properties(
+				onnx_loader_host PROPERTIES OUTPUT_NAME host RUNTIME_OUTPUT_DIRECTORY "${_ort_test}"
+				)
+			target_link_libraries(onnx_loader_host PRIVATE aux_onnx aux_util)
+			add_custom_command(
+				TARGET onnx_loader_probe
+				POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ort_test_dll}/onnxruntime.dll" "${_ort_test}/plugin"
+				COMMAND ${CMAKE_COMMAND} -E make_directory "${_ort_test}/bare"
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_FILE_DIR:onnx_loader_probe>" "${_ort_test}/bare"
+				COMMAND ${CMAKE_COMMAND} -E rm -f "${_ort_test}/bare/onnxruntime.dll"
+				VERBATIM
+				)
+			add_custom_command(
+				TARGET onnx_loader_host
+				POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_directory "$<TARGET_FILE_DIR:onnx_loader_probe>" "${_ort_test}/plugin"
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:onnx_loader_host>" "${_ort_test}/plugin"
+				VERBATIM
+				)
+			add_dependencies(onnx_loader_host onnx_loader_probe onnx_loader_wrong)
+			target_link_libraries(tests_onnx_loader_windows PRIVATE xrt-interfaces)
+			target_compile_definitions(
+				tests_onnx_loader_windows
+				PRIVATE ONNX_LOADER_FOLDER="${_ort_test}"
+					ONNX_LOADER_MODEL="${PROJECT_SOURCE_DIR}/../models/umetrack/regressor_k.onnx"
+				)
+			add_dependencies(tests_onnx_loader_windows onnx_loader_host)
+		endif()
+		target_compile_definitions(
+			tests_ovrn_driver_windows PRIVATE OVRN_HARNESS_PATH="$<TARGET_FILE:ovrn_driver_harness>"
+							  OVRN_HAND_VIEW_PATH="$<TARGET_FILE:psvr2-hand-view>"
+			)
+		add_dependencies(tests_ovrn_driver_windows ovrn_driver_harness psvr2-hand-view)
+		if(TARGET psvr2-eye-calibration)
+			target_compile_definitions(
+				tests_ovrn_driver_windows PRIVATE OVRN_EYE_CALIBRATION_PATH="$<TARGET_FILE:psvr2-eye-calibration>"
+				)
+			add_dependencies(tests_ovrn_driver_windows psvr2-eye-calibration)
+		endif()
+	else()
 	target_compile_definitions(
 		ovrn_driver_harness
 		PRIVATE
 			OVRN_DRIVER_PATH="${PROJECT_BINARY_DIR}/steamvr-monado-psvr2/bin/linux64/driver_monado_psvr2.so"
 		)
+	endif()
 	if(XRT_BUILD_DRIVER_HANDTRACKING)
 		# The driver was built with hand tracking: its log line says "on", not "built without".
 		target_compile_definitions(ovrn_driver_harness PRIVATE OVRN_HARNESS_HAND_TRACKING)

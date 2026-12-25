@@ -15,11 +15,17 @@
 #include <algorithm>
 #include <unistd.h>
 #include <cstdarg>
+#ifdef _WIN32
+#include "ovrn_test_windows.hpp"
+
+#include <setupapi.h>
+#else
 #include <fcntl.h>
 #include <linux/input.h>
 #include <linux/uinput.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#endif
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +41,7 @@
 
 using namespace vr;
 
+#ifndef _WIN32 // no gamepad there (ovrn_gamepad_windows.hpp)
 /*
  * --gamepad: the driver's /dev/uinput is this instead (the program's symbols come before the C library's for the driver it
  * loads), so the test's presses reach no program on this desktop.
@@ -104,6 +111,7 @@ write(int fd, const void *data, size_t size)
 	}
 	return syscall(SYS_write, fd, data, size);
 }
+#endif // _WIN32
 
 namespace {
 
@@ -120,6 +128,22 @@ check(bool ok, const char *what)
 bool
 psvr2_on_usb()
 {
+#ifdef _WIN32
+	// From Windows' list of what is connected.
+	bool found = false;
+	const HDEVINFO set = SetupDiGetClassDevsA(nullptr, "USB", nullptr, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+	SP_DEVINFO_DATA dev = {};
+	dev.cbSize = sizeof(dev);
+	for (DWORD i = 0; set != INVALID_HANDLE_VALUE && !found && SetupDiEnumDeviceInfo(set, i, &dev); i++) {
+		char id[256] = {};
+		found = SetupDiGetDeviceInstanceIdA(set, &dev, id, sizeof(id), nullptr) &&
+		        strstr(id, "VID_054C&PID_0CDE") != nullptr;
+	}
+	if (set != INVALID_HANDLE_VALUE) {
+		SetupDiDestroyDeviceInfoList(set);
+	}
+	return found;
+#else
 	for (int bus = 1; bus < 64; bus++) {
 		for (int port = 0; port < 64; port++) {
 			char p[96];
@@ -143,6 +167,7 @@ psvr2_on_usb()
 		}
 	}
 	return false;
+#endif
 }
 
 int64_t
@@ -166,6 +191,8 @@ struct PoseLog
 	DriverPose_t last = {};
 	DriverPose_t prev = {}; //!< the one before, with their arrival times, to check velocities against the motion
 	int64_t last_ns = 0, prev_ns = 0;
+	DriverPose_t first_valid = {};
+	int64_t first_valid_ns = 0; //!< 0: none yet
 };
 
 std::mutex g_mutex;
@@ -211,6 +238,10 @@ struct FakeHost : IVRServerDriverHost
 		pl.prev_ns = pl.last_ns;
 		pl.last = pose;
 		pl.last_ns = pl.times.back();
+		if (pl.first_valid_ns == 0 && pose.poseIsValid) {
+			pl.first_valid = pose;
+			pl.first_valid_ns = pl.last_ns;
+		}
 	}
 	void VsyncEvent(double) override {}
 	void VendorSpecificEvent(uint32_t, EVREventType, const VREvent_Data_t &, double) override {}
@@ -661,7 +692,11 @@ main(int argc, char **argv)
 		f = fopen((room_steam_config + "/monado_psvr2/chaperone_info.vrchap").c_str(), "w");
 		fprintf(f, "{\"jsonid\":\"chaperone_info\",\"version\":5,\"universes\":[%s]}\n", universe("5022").c_str());
 		fclose(f);
+#ifdef _WIN32
+		setenv("LOCALAPPDATA", room_dir.c_str(), 1);
+#else
 		setenv("XDG_CONFIG_HOME", room_dir.c_str(), 1);
+#endif
 		unsetenv("OVRD_ROOM");
 	} else {
 		setenv("OVRD_ROOM", "0", 1);
@@ -789,6 +824,12 @@ main(int argc, char **argv)
 	 * A press goes to the flat game on the theater screen or to SteamVR, never to both; the dashboard changes nothing; PS is
 	 * SteamVR's. With the setting off SteamVR gets everything, as if the gamepad didn't exist.
 	 */
+#ifdef _WIN32
+	if (gamepad) {
+		printf("skipped: no gamepad on Windows\n");
+		return 0;
+	}
+#else
 	if (gamepad) {
 		check(provider->Init(&context) == VRInitError_None, "gamepad: Init succeeds");
 		for (uint32_t i = 0; i < g_added.size(); i++) {
@@ -954,6 +995,7 @@ main(int argc, char **argv)
 		printf(g_fails == 0 ? "ALL PASSED\n" : "FAILED\n");
 		return g_fails == 0 ? 0 : 1;
 	}
+#endif
 
 	if (argc > 1 && !strcmp(argv[1], "--refresh")) {
 		{
@@ -1167,9 +1209,16 @@ main(int argc, char **argv)
 			printf("FAILED\n");
 			return 1;
 		}
+#ifdef _WIN32
+		// --hands --loader-busy: the loader is taken from here on, as on a busy PC, where that made the first pose late.
+		const bool loader_busy = argc > 2 && !strcmp(argv[2], "--loader-busy");
+		LoaderTaken loader(loader_busy);
+		check(loader.taken() == loader_busy, "hands: Windows' loader is taken if asked for"); // else it would show nothing
+#endif
 		for (uint32_t i = 0; i < added.size(); i++) {
 			check(added[i].driver->Activate(i) == VRInitError_None, "hands: Activate succeeds");
 		}
+		const int64_t activated_ns = now_ns();
 		int32_t role_l = 0, role_r = 0;
 		check(prop(1, Prop_ControllerRoleHint_Int32, &role_l) && role_l == TrackedControllerRole_LeftHand &&
 		          prop(2, Prop_ControllerRoleHint_Int32, &role_r) && role_r == TrackedControllerRole_RightHand,
@@ -1188,6 +1237,8 @@ main(int argc, char **argv)
 		      "hands: SteamVR's hand tracking icons, not a controller's");
 		check(sprop(1, Prop_RenderModelName_String) == "{vrlink}/rendermodels/shuttlecock",
 		      "hands: the render model SteamVR's own tracked hands use (a pointer marker, no controller drawn)");
+		// The left hand's first pose: at most 10 steps of the pose thread after it was activated, by the pose's own time, so
+		// that this thread's waits on a busy PC don't count. (It was read 3 frames of 3 ms after the activation before.)
 		DriverPose_t first = {};
 		// What the hand renderer reads: in SteamVR's raw tracking universe, so the room transform is in it.
 		ovrn::share::Reader reader;
@@ -1215,11 +1266,20 @@ main(int argc, char **argv)
 				// Left hand: the thumb right of the little finger (palm down, fingers ahead).
 				shared = shared && h[0].pos[5][0] > h[0].pos[25][0] && h[1].pos[5][0] < h[1].pos[25][0];
 			}
-			sleep_ms(3);
-			if (i == 2) {
-				std::lock_guard<std::mutex> l(g_mutex);
-				first = g_poses[1].last;
+#ifdef _WIN32
+			if (i == 9) { // 27 ms on
+				loader.release();
 			}
+#endif
+			sleep_ms(3);
+		}
+		{
+			std::lock_guard<std::mutex> l(g_mutex);
+			const PoseLog &pl = g_poses[1];
+			first = pl.first_valid;
+			const double after = pl.first_valid_ns != 0 ? (pl.first_valid_ns - activated_ns) / 1e6 : -1.0;
+			printf("    first pose of the left hand %.2f ms after its activation\n", after);
+			check(pl.first_valid_ns != 0 && after <= 10.0, "hands: the first pose comes within 10 ms of the activation");
 		}
 		check(shared, "hands: the hand renderer gets both hands' joints where SteamVR has the hands, left as left");
 		check(right_lost, "hands: and is told when a hand is lost");
@@ -1423,8 +1483,17 @@ main(int argc, char **argv)
 		{
 			const char *off = getenv("DISABLE_STEAMVR_LINUX_FIXES");
 			std::lock_guard<std::mutex> l(g_mutex);
+#ifdef _WIN32
+			// Both are for SteamVR on Linux and left out: nothing in the environment or the user's SteamVR settings.
+			check(off == nullptr, "nothing for SteamVRLinuxFixes in the environment");
+			if (asyncAsked) {
+				check(!g_bools.count("steamvr/enableLinuxVulkanAsync"),
+				      "OVRN_ASYNC=1: SteamVR's setting for Linux isn't written");
+			} else
+#else
 			check(off != nullptr && strcmp(off, "1") == 0,
 			      "the SteamVRLinuxFixes layer is switched off for the compositor (environment it inherits)");
+#endif
 			if (asyncAsked) {
 				check(g_bools.count("steamvr/enableLinuxVulkanAsync") && g_bools["steamvr/enableLinuxVulkanAsync"],
 				      "OVRN_ASYNC=1: SteamVR's async reprojection is switched on before the compositor starts");
@@ -1511,8 +1580,13 @@ main(int argc, char **argv)
 			// Sony's icons in the driver's resources (copied by build-driver.sh / linked by launch-steamvr.sh): the
 			// driver finds them next to itself and gives SteamVR the PS VR2 headset icons, without any variable.
 			// Only a real PS VR2 gets them (the Monado mode without --real runs on a simulated headset).
+#ifdef _WIN32
+			const char *const plugin_bin = "/bin/win64/";
+#else
+			const char *const plugin_bin = "/bin/linux64/";
+#endif
 			std::string so = path, icon, type;
-			const std::string plugin = so.substr(0, so.rfind("/bin/linux64/"));
+			const std::string plugin = so.substr(0, so.rfind(plugin_bin));
 			struct stat st;
 			const bool have = stat((plugin + "/resources/icons/playstation_vr2/headset_status_off@2x.png").c_str(), &st) == 0;
 			{

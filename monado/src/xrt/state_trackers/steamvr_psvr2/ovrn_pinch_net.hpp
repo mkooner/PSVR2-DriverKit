@@ -16,7 +16,8 @@
  *  - Where the network sees a pinch, it's one.
  *  - Where only the rules do, it's one kWaitNs later, unless the network sees a fist, a pointing finger or nothing close.
  *  - It ends when both say so, or the network is sure.
- *  - From one finger straight to the next is two pinches: it lets go in between.
+ *  - From one finger straight to the next is two pinches: it lets go in between. Not when the network never clearly saw the first:
+ *    that was the same pinch by a wrong name.
  *
  * The networks: ovrn_pinch_net_weights.hpp.
  *
@@ -311,6 +312,10 @@ private:
 	 * that's the next pinch, and buttons that any finger presses have to let go for it. Not in a pinch that's held for longer: there
 	 * the network took it for another finger's on the way, and what is held would drop. In two recordings of the author's hands
 	 * (2026-12-23) 172 of 209 pinches came out right instead of 168, and of the 115 of at least 0.6 s 3 more broke in two.
+	 *
+	 * While a hand closes the rules can begin with the neighbour of the finger that comes to the thumb. That was let go too, and pressed
+	 * again two pictures later: one pinch, two clicks. When the network never clearly saw the first finger it only gets its right name.
+	 * On six other people's recordings pinches that came twice went from 116 to 100, in eight replays of the author's none got worse.
 	 */
 	bool
 	changed(int64_t now)
@@ -322,8 +327,10 @@ private:
 		if (m_first < 0) {
 			m_first = m_finger;
 			m_first_ns = now;
+			m_first_seen = false;
 			m_turned = 0;
 		}
+		m_first_seen = m_first_seen || m_p[Index + m_first] >= kClear;
 		int next = -1;
 		for (int f = 0; f < kTips; f++) {
 			next = f != m_first && m_p[Index + f] >= kClear ? f : next;
@@ -332,6 +339,12 @@ private:
 		m_turned = !turned ? 0 : next == m_next ? m_turned + 1 : 1;
 		m_next = next;
 		if (m_turned < kFrames || now - m_first_ns > kHeldNs) {
+			return false;
+		}
+		if (!m_first_seen) {
+			m_net = m_finger = m_first = next;
+			m_first_seen = true;
+			m_turned = 0;
 			return false;
 		}
 		m_net = next;
@@ -362,6 +375,7 @@ private:
 	int m_finger = -1, m_ends = 0;
 	int m_first = -1, m_next = -1, m_turned = 0, m_off = 0; //!< changed()
 	int64_t m_first_ns = 0;
+	bool m_first_seen = false; //!< the network was sure of that finger once
 	bool m_fist = false;
 };
 

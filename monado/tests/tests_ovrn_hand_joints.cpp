@@ -11,6 +11,9 @@
 #include "catch_amalgamated.hpp"
 
 #include <sys/stat.h>
+#ifdef _WIN32
+#include "ovrn_test_windows.hpp"
+#endif
 
 #include <cmath>
 #include <cstdlib>
@@ -25,6 +28,11 @@ namespace {
 std::string
 installed_steamvr()
 {
+#ifdef _WIN32
+	const std::string w = windows_steamvr();
+	struct stat ws;
+	return stat((w + "/resources/skeletons/vr_glove_left_skeleton.glb").c_str(), &ws) == 0 ? w : std::string();
+#else
 	const char *home = getenv("HOME");
 	if (home == nullptr) {
 		return {};
@@ -32,6 +40,7 @@ installed_steamvr()
 	const std::string d = std::string(home) + "/.local/share/Steam/steamapps/common/SteamVR";
 	struct stat st;
 	return stat((d + "/resources/skeletons/vr_glove_left_skeleton.glb").c_str(), &st) == 0 ? d : std::string();
+#endif
 }
 
 //! The hands to test with: the built-in ones, and Valve's when installed.

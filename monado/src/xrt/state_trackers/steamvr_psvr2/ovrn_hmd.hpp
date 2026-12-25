@@ -1058,6 +1058,9 @@ private:
 		if (mode == CameraMode::NoImages) {
 			log("ovrn: headset cameras: noimages (%s): SteamVR's camera set up, no picture sent\n", source.c_str());
 		}
+#ifdef _WIN32
+		(void)steamvr_internal_usable(); // checked with the simulated headset too, which has no cameras
+#endif
 		if (!m_backend->hasCameras()) {
 			return;
 		}

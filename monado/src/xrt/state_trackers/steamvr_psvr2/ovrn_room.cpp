@@ -13,6 +13,7 @@
 #include "ovrn_room.hpp"
 
 #include "math/m_api.h"
+#include "os/os_rename.h"
 #include "util/u_json.h"
 
 #include <algorithm>
@@ -25,9 +26,12 @@
 #include <memory>
 #include <vector>
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
+#ifdef _WIN32
+#include "os/os_path_windows.hpp"
 #endif
 
 
@@ -64,7 +68,7 @@ read_file(const std::string &path, size_t maximum, bool *out_exists)
 bool
 write_file_atomic(const std::string &path, const std::string &bytes, const std::string *expected, bool expect_missing)
 {
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 	std::string temporary = path + ".monado-XXXXXX";
 	int fd = mkstemp(temporary.data());
 	if (fd < 0) {
@@ -80,7 +84,9 @@ write_file_atomic(const std::string &path, const std::string &bytes, const std::
 	written = fflush(file) == 0 && written;
 	written = fsync(fd) == 0 && written;
 	written = fclose(file) == 0 && written;
+#ifndef _WIN32 // there it has the folder's permissions already
 	(void)chmod(temporary.c_str(), 0644);
+#endif
 
 	bool unchanged = true;
 	if (expected != nullptr) {
@@ -88,7 +94,7 @@ write_file_atomic(const std::string &path, const std::string &bytes, const std::
 		std::string now = read_file(path, 4 * 1024 * 1024, &exists);
 		unchanged = expect_missing ? !exists : (exists && now == *expected);
 	}
-	if (!written || !unchanged || rename(temporary.c_str(), path.c_str()) != 0) {
+	if (!written || !unchanged || XRT_RENAME(temporary.c_str(), path.c_str()) != 0) {
 		unlink(temporary.c_str());
 		return false;
 	}
@@ -483,7 +489,11 @@ std::string
 ovrd_room_chaperone_path(void)
 {
 	const char *home = getenv("HOME");
+#ifdef _WIN32
+	const char *config = getenv("LOCALAPPDATA"); // where SteamVR keeps openvrpaths.vrpath there
+#else
 	const char *config = getenv("XDG_CONFIG_HOME");
+#endif
 	if (home == nullptr && config == nullptr) {
 		return {};
 	}
@@ -495,7 +505,11 @@ ovrd_room_chaperone_path(void)
 	if (!cJSON_IsString(config_path) || config_path->valuestring[0] == '\0') {
 		return {};
 	}
+#ifdef _WIN32
+	return xrt::auxiliary::os::path_from_utf8(config_path->valuestring) + "/chaperone_info.vrchap";
+#else
 	return std::string(config_path->valuestring) + "/chaperone_info.vrchap";
+#endif
 }
 
 //! The driver's own rectangle in universe 2 (not a room drawn in Room Setup).
@@ -736,9 +750,13 @@ ovrd_room_prepare_chaperone(const std::string &path,
 		*out_has_room = false;
 	}
 
-#ifdef __linux__
+#if defined(__linux__) || defined(_WIN32)
 	// A driver-owned file lives in a folder of its own (SteamVR's config folder/<driver>): create it once.
+#ifdef _WIN32
+	const size_t slash = path.find_last_of("/\\");
+#else
 	const size_t slash = path.rfind('/');
+#endif
 	if (slash != std::string::npos && slash > 0) {
 		const std::string dir = path.substr(0, slash);
 		struct stat st;
@@ -1336,7 +1354,15 @@ ovrd_room_save_playspace(const std::string &path, const std::string &universe_js
 	}
 	const std::string bytes(printed);
 	cJSON_free(printed);
+#ifdef _WIN32
+	// u_file's paths have backslashes. Cut at '/' only, the whole path was taken for the folder and made one (until
+	// 2026-12-24), and the file could never be written: that folder goes. Only an empty one can be removed so.
+	const size_t slash = path.find_last_of("/\\");
+	const std::string dir = slash == std::string::npos ? std::string() : path.substr(0, slash);
+	(void)_rmdir(path.c_str());
+#else
 	const std::string dir = path.substr(0, path.rfind('/'));
+#endif
 	if (!dir.empty()) {
 		mkdir(dir.c_str(), 0755);
 	}

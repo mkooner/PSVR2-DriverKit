@@ -173,4 +173,32 @@ if(OVRN_BUNDLE_LIBS)
 	endif() # WIN32: bundle_libs.py bundling is Linux-only
 endif()
 
+if(WIN32)
+	# Hand tracking opens onnxruntime.dll when it starts (aux_onnx) and looks beside this DLL first. By name alone SteamVR's
+	# vrserver.exe would get the older one Windows has in System32.
+	if(XRT_HAVE_ONNXRUNTIME AND ONNXRuntime_LIBRARY)
+		get_filename_component(_ovrn_ort_dir "${ONNXRuntime_LIBRARY}" DIRECTORY)
+		foreach(_ovrn_ort onnxruntime.dll onnxruntime_providers_shared.dll)
+			if(EXISTS "${_ovrn_ort_dir}/${_ovrn_ort}")
+				add_custom_command(
+					TARGET driver_monado_psvr2
+					POST_BUILD
+					COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_ovrn_ort_dir}/${_ovrn_ort}"
+						$<TARGET_FILE_DIR:driver_monado_psvr2>
+					VERBATIM
+					)
+			elseif(_ovrn_ort STREQUAL "onnxruntime.dll")
+				message(WARNING "No ${_ovrn_ort} in ${_ovrn_ort_dir}: put it beside driver_monado_psvr2.dll for hand tracking")
+			endif()
+		endforeach()
+	endif()
+	# At the top of the install folder, as in the build folder: launch-steamvr.ps1 and the app take either.
+	install(
+		DIRECTORY "${OVRN_DIR}"
+		DESTINATION "${CMAKE_INSTALL_PREFIX}"
+		PATTERN "*.ilk" EXCLUDE
+		PATTERN "*.pdb" EXCLUDE
+		)
+else()
 install(DIRECTORY "${OVRN_DIR}" DESTINATION "${CMAKE_INSTALL_PREFIX}/share")
+endif()

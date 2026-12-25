@@ -28,6 +28,12 @@
 
 #include <cjson/cJSON.h>
 
+#ifdef _WIN32
+#include "os/os_path_windows.hpp"
+
+#include <unistd.h>
+#include <timeapi.h>
+#endif
 #include <dlfcn.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -58,7 +64,11 @@ readFile(const std::string &path)
 std::string
 configDir()
 {
+#ifdef _WIN32
+	const char *x = std::getenv("LOCALAPPDATA"), *h = nullptr; // its counterpart there
+#else
 	const char *x = std::getenv("XDG_CONFIG_HOME"), *h = std::getenv("HOME");
+#endif
 	return x != nullptr && *x ? x : std::string(h != nullptr ? h : "") + "/.config";
 }
 
@@ -79,11 +89,19 @@ struct Library
 		cJSON_ArrayForEach(r, cJSON_GetObjectItem(json, "runtime"))
 		{
 			if (cJSON_IsString(r)) {
+#ifdef _WIN32
+				paths.push_back(xrt::auxiliary::os::path_from_utf8(r->valuestring) + "/bin/win64/openvr_api.dll");
+#else
 				paths.push_back(std::string(r->valuestring) + "/bin/linux64/libopenvr_api.so");
+#endif
 			}
 		}
 		cJSON_Delete(json);
+#ifdef _WIN32
+		paths.push_back("openvr_api.dll");
+#else
 		paths.push_back("libopenvr_api.so");
+#endif
 		for (const std::string &p : paths) {
 			so = dlopen(p.c_str(), RTLD_NOW | RTLD_LOCAL);
 			if (so != nullptr) {
@@ -109,6 +127,20 @@ struct Library
 		return p;
 	}
 };
+
+#ifdef _WIN32
+//! When a file was last changed, 0 without it (Windows' stat has whole seconds only).
+timespec
+changed(const std::string &path)
+{
+	WIN32_FILE_ATTRIBUTE_DATA d = {};
+	if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &d)) {
+		return {};
+	}
+	const uint64_t t = (uint64_t)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime; // in 100 ns
+	return {(time_t)(t / 10000000), (long)(t % 10000000 * 100)};
+}
+#endif
 
 V
 point(const vr::HmdMatrix34_t &m, const vr::HmdMatrix34_t &child)
@@ -241,7 +273,11 @@ run(const std::string &config_path, const std::string &profile)
 {
 	Library lib;
 	if (!lib.load()) {
+#ifdef _WIN32
+		std::fprintf(stderr, "hand view: SteamVR's openvr_api.dll not found\n");
+#else
 		std::fprintf(stderr, "hand view: SteamVR's libopenvr_api.so not found\n");
+#endif
 		return 1;
 	}
 	share::Reader reader;
@@ -335,8 +371,12 @@ run(const std::string &config_path, const std::string &profile)
 		over->SetOverlaySortOrder(o, 90 + (uint32_t)h);
 	}
 
+#ifdef _WIN32
+	timespec config_time = changed(config_path);
+#else
 	struct stat st = {};
 	timespec config_time = stat(config_path.c_str(), &st) == 0 ? st.st_mtim : timespec{};
+#endif
 	if (!config.bad.empty()) {
 		std::fprintf(stderr, "hand view: hand-view.conf, not understood: %s\n", config.bad.c_str());
 	}
@@ -357,8 +397,12 @@ run(const std::string &config_path, const std::string &profile)
 		int64_t now = share::nowNs();
 		if (now >= next_config) {
 			next_config = now + 500000000;
+#ifdef _WIN32
+			const timespec t = changed(config_path);
+#else
 			st = {};
 			const timespec t = stat(config_path.c_str(), &st) == 0 ? st.st_mtim : timespec{};
+#endif
 			if (t.tv_sec != config_time.tv_sec || t.tv_nsec != config_time.tv_nsec) {
 				config_time = t;
 				const Config c = Config::parse(readFile(config_path), profile);
@@ -388,7 +432,8 @@ run(const std::string &config_path, const std::string &profile)
 		vr::TrackedDevicePose_t head;
 		const float hz = std::max(30.0f, sys->GetFloatTrackedDeviceProperty(0, vr::Prop_DisplayFrequency_Float));
 		// The picture is on the panel from the next refresh on.
-		sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 1.5f / hz, &head, 1);
+		const float seen_in = 1.5f / hz;
+		sys->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, seen_in, &head, 1);
 		const bool dashboard = over->IsDashboardVisible();
 		const bool off = !config.shownWith(dashboard);
 		const uint32_t laser = dashboard ? over->GetPrimaryDashboardDevice() : share::kNoDevice;
@@ -427,12 +472,13 @@ run(const std::string &config_path, const std::string &profile)
 			}
 			uint32_t valid = s.joints.valid;
 			if (tracked) {
-				s.even.add(s.joints.stored_ns, valid, joints);
-				s.even.get(now, valid, joints);
+				// The hands for the same moment as the head.
+				s.even.add(s.joints.at_ns, valid, joints);
+				s.even.get(now + (int64_t)(seen_in * 1e9f), valid, joints);
 			} else {
 				s.even.lost();
 			}
-			bool show = s.track.update(now, tracked, valid, joints, config.track) && head.bPoseIsValid &&
+			bool show = s.track.update(now, tracked, s.joints.held != 0, valid, joints, config.track) && head.bPoseIsValid &&
 			            config.show[h] && !off;
 			Bone b[kBones];
 			Square sq;
@@ -548,7 +594,11 @@ run(const std::string &config_path, const std::string &profile)
 int
 main(int argc, char **argv)
 {
+#ifdef _WIN32
+	timeBeginPeriod(1); // sleeps of a few ms (until the process ends)
+#else
 	setvbuf(stderr, nullptr, _IOLBF, 0);
+#endif
 	signal(SIGINT, [](int) { g_stop = true; });
 	signal(SIGTERM, [](int) { g_stop = true; });
 	std::string profile = "veil", snapshot_path, config = configDir() + "/PSVR2-DriverKit/hand-view.conf";

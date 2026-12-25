@@ -292,6 +292,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 			PRIVATE psvr2/psvr2_hand_tracking.c psvr2/psvr2_hand_tracking.h
 				psvr2/psvr2_hand_interaction.cpp psvr2/psvr2_hand_interaction.h
 				psvr2/psvr2_ht_ut_core.cpp psvr2/psvr2_ht_ut_core.hpp
+				psvr2/psvr2_ht_ut_net.cpp psvr2/psvr2_ht_ut_net.hpp
 				psvr2/psvr2_ht_ut_constants.h
 				psvr2/psvr2_ht_umetrack.cpp psvr2/psvr2_ht_umetrack.h
 				psvr2/psvr2_top_turn.c psvr2/psvr2_top_turn.h

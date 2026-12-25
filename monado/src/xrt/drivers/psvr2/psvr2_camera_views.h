@@ -23,13 +23,7 @@
 // _WIN32 (what xrt_config_os.h itself keys XRT_OS_WINDOWS off); the include stays inside
 // the guard so the other OSes preprocess this file to exactly what it was before.
 #if defined(_WIN32)
-#include "xrt/xrt_windows.h" // Windows.h (MoveFileExA) + XRT_OS_WINDOWS; the tree's wrapper
-// Windows' rename() refuses to replace an existing destination (MS's rename() doc:
-// EACCES when the new name exists; CERT FIO10-C), but writing to a .new file and
-// renaming it into place needs replace. MoveFileEx with MOVEFILE_REPLACE_EXISTING
-// replaces; the ternary maps its nonzero-for-success BOOL onto rename()'s
-// zero-for-success, so the save below reads the same on both platforms.
-#define XRT_RENAME(from, to) ((MoveFileExA((from), (to), MOVEFILE_REPLACE_EXISTING)) ? 0 : -1)
+#include "os/os_rename.h"
 #else
 // POSIX rename() replaces the destination atomically.
 #define XRT_RENAME(from, to) rename(from, to)
