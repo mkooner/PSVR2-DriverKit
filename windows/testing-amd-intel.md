@@ -6,8 +6,7 @@ the headset. It may show a picture, or stay dark. Either way your report helps: 
 
 Nothing here changes a setting of your graphics driver or of Windows. Everything is done in the DriverKit app.
 
-**If the PC also has an NVIDIA card with the headset on it**, this page isn't for you: the app then switches something in NVIDIA's
-driver, and on our own PC SteamVR couldn't get the headset's display afterwards. Why is still being looked into.
+**If the headset is on an NVIDIA card**, this page isn't for you: NVIDIA cards work in another way, and have been tried.
 
 ## What you need
 
@@ -30,12 +29,11 @@ driver, and on our own PC SteamVR couldn't get the headset's display afterwards.
 4. In the same section choose your OpenXR program under "App", press **Launch app**, put the headset on, and look around for a
    minute.
 5. Close the program, press **Stop Monado OpenXR** and wait until it says "Stopped". Press it too if the app said that something
-   is wrong.
+   is wrong. The headset's screens should go dark.
 6. Below the buttons the app now names a file `report-<date>-<time>.txt`. Press **Open its folder**.
 
 If the headset stayed dark although the app said nothing: once more from step 2, with **Picture through Windows** on
-(Settings tab).
-That makes a second report. Turn the setting off again afterwards.
+(Settings tab). That makes a second report. Turn the setting off again afterwards.
 
 ## What you may see
 
@@ -53,7 +51,9 @@ That makes a second report. Turn the setting off again afterwards.
 - **"Stopped" doesn't come:** wait half a minute. If a button to end it appears in the app, press it.
 - **The headset stays dark, also in SteamVR:** press Stop Monado OpenXR, close the app, turn the headset off and on.
 - **Still dark, or a monitor is:** restart the PC. On an AMD or Intel card the test writes no setting that would last longer, but
-  nobody has tried this on such a card. If SteamVR doesn't get the headset afterwards, tell us that first of all.
+  nobody has tried this on such a card.
+
+If you use SteamVR, start it once after the test. It should get the headset as before; if it doesn't, tell us that first of all.
 
 ## What to send
 
