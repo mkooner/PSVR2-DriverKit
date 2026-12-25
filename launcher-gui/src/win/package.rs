@@ -191,6 +191,26 @@ fn kept(file: &Path) -> PathBuf {
     PathBuf::from(format!("{}.{KEPT}", file.display()))
 }
 
+/// The models this app put where the driver looks, a name a line: the folder is the driver's, whoever installed it. One that was
+/// there already, the same as ours or not, isn't ours to delete.
+fn put_by_us() -> Vec<String> {
+    fs::read_to_string(put_list()).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+fn put_list() -> PathBuf {
+    config_dir().join("models-put-by-driverkit.txt")
+}
+
+fn remember_put(name: &str) -> std::io::Result<()> {
+    let mut names = put_by_us();
+    if !names.iter().any(|n| n == name) {
+        names.push(name.into());
+        fs::create_dir_all(config_dir())?;
+        replace_file(&put_list(), &(names.join("\n") + "\n"))?;
+    }
+    Ok(())
+}
+
 /// A model where the driver looks for it, from @p src (which goes, if @p take). Another file of that name is kept, unless it's
 /// one we put there before (@p ours: its hash then).
 fn put_model(src: &Path, take: bool, file: &Path, sha256: &str, ours: Option<&str>) -> Result<(), String> {
@@ -209,6 +229,7 @@ fn put_model(src: &Path, take: bool, file: &Path, sha256: &str, ours: Option<&st
             let _ = fs::remove_file(&tmp);
             return Err(std::io::Error::other("another file has its name, and one is kept beside it already: move them away"));
         }
+        remember_put(&file.file_name().unwrap_or_default().to_string_lossy())?; // first: cut off here, its hash says it isn't there yet
         fs::rename(&tmp, file)
     };
     put().map_err(|e| format!("Couldn't write {}: {e}", file.display()))
@@ -328,7 +349,7 @@ fn record(file: &Path, dir: &Path, p: &Package) -> Result<(), String> {
 }
 
 /// Takes the installed driver away again: only files its list names (its logs, and what others put there, stay), folders that
-/// are empty then, the models that are ours, and driver.env. The settings stay.
+/// are empty then, the models this app put there, and driver.env. The settings stay.
 pub fn uninstall(dir: &Path, task: &Task) -> Result<String, String> {
     if let Some(said) = files::recover(dir) {
         task.say(&said);
@@ -343,12 +364,12 @@ pub fn uninstall(dir: &Path, task: &Task) -> Result<String, String> {
     let changes = names.iter().map(|n| files::Change { path: n.to_string(), new: false, old: true }).collect();
     files::Work::new(dir, changes)?.swap()?;
     files::remove_empty(dir, p.files.iter().map(|f| f.path.as_str()));
-    let models = models_folder();
+    let (models, put) = (models_folder(), put_by_us());
     if !files::is_link(&models) {
         let ours = p.files.iter().filter(|f| is_model(&f.path)).map(|f| (name_of(&f.path), f.sha256.as_str())).chain(MERCURY.iter().map(|(n, _, h)| (*n, *h)));
         for (name, sha256) in ours {
             let file = models.join(name);
-            if hash_of(&file).is_ok_and(|h| h.eq_ignore_ascii_case(sha256)) {
+            if put.iter().any(|n| n == name) && hash_of(&file).is_ok_and(|h| h.eq_ignore_ascii_case(sha256)) {
                 let _ = fs::remove_file(&file);
             }
             if !file.exists() && kept(&file).exists() {
@@ -356,6 +377,7 @@ pub fn uninstall(dir: &Path, task: &Task) -> Result<String, String> {
             }
         }
         files::remove_if_empty(&models);
+        let _ = fs::remove_file(put_list());
     }
     if driver_env().iter().any(|(k, v)| k == "PSVR2_DRIVERKIT_HOME" && Path::new(v) == dir) {
         let _ = fs::remove_file(config_dir().join("driver.env"));
@@ -407,7 +429,8 @@ fn models_from(new: &Package, old: Option<&Package>, dir: &Path, to: &Path, task
     for f in new.files.iter().filter(|f| is_model(&f.path)) {
         let dst = to.join(name_of(&f.path));
         if !hash_of(&dst).is_ok_and(|h| h.eq_ignore_ascii_case(&f.sha256)) {
-            let ours = old.and_then(|o| o.files.iter().find(|o| o.path == f.path)).map(|o| o.sha256.as_str());
+            let put = put_by_us().iter().any(|n| n == name_of(&f.path));
+            let ours = old.filter(|_| put).and_then(|o| o.files.iter().find(|o| o.path == f.path)).map(|o| o.sha256.as_str());
             put_model(&dir.join(&f.path), false, &dst, &f.sha256, ours)?;
             task.say(&format!("Hand tracking model {}", name_of(&f.path)));
         }
@@ -791,6 +814,41 @@ mod tests {
         assert!(install(&one, &h.1.join("link"), &task).unwrap_err().contains("link"));
         assert_eq!(fs::read_dir(h.1.join("elsewhere")).unwrap().count(), 0);
         let _ = fs::remove_dir(h.1.join("link"));
+    }
+
+    /// The same models as ours, there before us (another driver's, or put there by hand): Uninstall leaves them, and an update
+    /// with a new model keeps the old one beside it until then.
+    #[test]
+    fn models_from_before_us_stay() {
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = Home::new("models");
+        let (one, two, three, to, task) = (h.1.join("one"), h.1.join("two"), h.1.join("three"), h.1.join("to"), Task::default());
+        make(&one, "0.5", &ONE);
+        make(&two, "0.6", &TWO);
+        make(&three, "0.7", &[("PSVR2-DriverKit.exe", "app 3"), ("bin/monado-service.exe", "service 3"), ("models/umetrack/backbone.onnx", "model 3")]);
+        let model = models_folder().join("backbone.onnx");
+        let there = || files::tests::all(&models_folder());
+        let before = [("backbone.onnx".to_string(), "model".to_string())];
+        fs::create_dir_all(models_folder()).unwrap();
+        fs::write(&model, "model").unwrap();
+        install(&one, &to, &task).unwrap();
+        install(&two, &to, &task).unwrap();
+        assert!(there() == before && put_by_us().is_empty());
+        uninstall(&to, &task).unwrap();
+        assert_eq!(there(), before);
+        install(&one, &to, &task).unwrap();
+        install(&three, &to, &task).unwrap();
+        assert_eq!((fs::read_to_string(&model).unwrap(), fs::read_to_string(kept(&model)).unwrap()), ("model 3".into(), "model".into()));
+        assert_eq!(put_by_us(), ["backbone.onnx"]);
+        uninstall(&to, &task).unwrap();
+        assert_eq!(there(), before);
+        // One we put there goes, also after an update, and so does the list.
+        fs::remove_file(&model).unwrap();
+        install(&two, &to, &task).unwrap();
+        install(&three, &to, &task).unwrap();
+        assert!(!kept(&model).exists());
+        uninstall(&to, &task).unwrap();
+        assert!(!models_folder().exists() && !put_list().exists());
     }
 
     /// Cut off anywhere in an update: afterwards it's the old version, whole, and the update can be done.

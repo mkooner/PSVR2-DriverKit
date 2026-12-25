@@ -20,7 +20,15 @@
  * each result corrects (a g-h filter, open for a moving point and slow for a still one), and is carried on from there to the
  * moment asked for. What a result changes comes in over PSVR2_HT_PREDICT_BLEND_S, so the hand doesn't jump.
  *
- * The numbers were searched for, with no more shaking than before (2026-12-23). All joints within 20 mm of their place at the
+ * It's carried on as one hand: with the speed and the turning of its palm, and a part of what the fingers do on top of that.
+ * A point's own speed is the difference of two results, each a millimetre or two off, and carried on for 40 ms that made the
+ * fingertips shake twice as much as the results themselves.
+ *
+ * The numbers were searched for (2026-12-23) on the author's recording, half of it, and read on another quarter. Against each point
+ * by its own speed, as it was first: fingertips' shake of a slow hand 1.8-2.7 -> 1.1-1.6 mm, of a moving one 4.4-5.8 -> 3.1-4.5 mm;
+ * joints within 20 mm as many for slow hands, 1 to 2 of 100 fewer for moving ones, up to 5 fewer for a fast left hand.
+ *
+ * That first version, against the one before it. All joints within 20 mm of their place at the
  * moment shown, before (One Euro filter, shown between the last two results, a moving hand carried 40 ms ahead) and with this:
  * - six recordings of UmeTrack's test set (30 pictures a second), not used for the search: 57 to 75 % left, 64 to 79 % right;
  * - the author's (60 a second), against the results evened out over time: 94 to 96 % left, 93 to 96 % right.
@@ -30,15 +38,17 @@
 #define PSVR2_HT_PREDICT_PLACE_STILL 0.438f
 #define PSVR2_HT_PREDICT_PLACE_MOVING 0.999f
 #define PSVR2_HT_PREDICT_SPEED_STILL 0.115f
-#define PSVR2_HT_PREDICT_SPEED_MOVING 0.928f
+#define PSVR2_HT_PREDICT_SPEED_MOVING 0.6f
 //! Still under the first, moving over the second (mm/s).
 #define PSVR2_HT_PREDICT_STILL 52.0f
 #define PSVR2_HT_PREDICT_MOVING 260.0f
 #define PSVR2_HT_PREDICT_BLEND_S 0.0254f
 //! Carried on by this much of its speed, this long after the moment asked for, and slowing down (1/s).
-#define PSVR2_HT_PREDICT_LEAD 0.852f
+#define PSVR2_HT_PREDICT_LEAD 1.0f
 #define PSVR2_HT_PREDICT_EXTRA_S 0.0081f
 #define PSVR2_HT_PREDICT_SLOWING 4.0f
+//! So much of a point's own speed on top of the palm's counts.
+#define PSVR2_HT_PREDICT_OWN 0.2f
 //! Never carried on for longer: with no new result the hand stops there.
 #define PSVR2_HT_PREDICT_MAX_S 0.1f
 //! Results further apart than this in time, or in space (mm), aren't one movement.
@@ -63,6 +73,56 @@ psvr2_ht_predict_moving(const float v[3])
 	return s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s;
 }
 
+//! The speed each point is carried on with: the palm's as one stiff piece, and a part of its own on top.
+static inline void
+psvr2_ht_predict_speeds(const float at[PSVR2_HT_PREDICT_POINTS][3],
+                        const float speed[PSVR2_HT_PREDICT_POINTS][3],
+                        float out[PSVR2_HT_PREDICT_POINTS][3])
+{
+	static const int palm[6] = {5, 8, 11, 14, 17, 20}; // UmeTrack's: wrist, the four fingers' knuckles, the palm's middle
+	float mid[3] = {0}, all[3] = {0}, turn[3] = {0};
+	for (int k = 0; k < 6; k++) {
+		for (int a = 0; a < 3; a++) {
+			mid[a] += at[palm[k]][a] / 6.0f;
+			all[a] += speed[palm[k]][a] / 6.0f;
+		}
+	}
+	// Its turning (rad/s): the least squares over the palm's points, I w = sum of r x v.
+	float I[3][3] = {{1e-3f, 0, 0}, {0, 1e-3f, 0}, {0, 0, 1e-3f}}, L[3] = {0};
+	for (int k = 0; k < 6; k++) {
+		float r[3], v[3];
+		for (int a = 0; a < 3; a++) {
+			r[a] = at[palm[k]][a] - mid[a];
+			v[a] = speed[palm[k]][a] - all[a];
+		}
+		const float rr = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+		for (int a = 0; a < 3; a++) {
+			for (int b = 0; b < 3; b++) {
+				I[a][b] += (a == b ? rr : 0.0f) - r[a] * r[b];
+			}
+			L[a] += r[(a + 1) % 3] * v[(a + 2) % 3] - r[(a + 2) % 3] * v[(a + 1) % 3];
+		}
+	}
+	float co[3][3]; // of a symmetric matrix: its inverse times the determinant
+	for (int a = 0; a < 3; a++) {
+		for (int b = 0; b < 3; b++) {
+			const int a1 = (a + 1) % 3, a2 = (a + 2) % 3, b1 = (b + 1) % 3, b2 = (b + 2) % 3;
+			co[a][b] = I[a1][b1] * I[a2][b2] - I[a1][b2] * I[a2][b1];
+		}
+	}
+	const float det = I[0][0] * co[0][0] + I[0][1] * co[0][1] + I[0][2] * co[0][2];
+	for (int a = 0; a < 3 && det > 0.0f; a++) {
+		turn[a] = (co[a][0] * L[0] + co[a][1] * L[1] + co[a][2] * L[2]) / det;
+	}
+	for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
+		const float r[3] = {at[i][0] - mid[0], at[i][1] - mid[1], at[i][2] - mid[2]};
+		for (int a = 0; a < 3; a++) {
+			const float with = all[a] + turn[(a + 1) % 3] * r[(a + 2) % 3] - turn[(a + 2) % 3] * r[(a + 1) % 3];
+			out[i][a] = with + PSVR2_HT_PREDICT_OWN * (speed[i][a] - with);
+		}
+	}
+}
+
 //! The hand at @p now (mm in the room). False: no result yet.
 static inline bool
 psvr2_ht_predict_get(const struct psvr2_ht_predict *p, int64_t now, float out[PSVR2_HT_PREDICT_POINTS][3])
@@ -75,10 +135,12 @@ psvr2_ht_predict_get(const struct psvr2_ht_predict *p, int64_t now, float out[PS
 	ahead = PSVR2_HT_PREDICT_LEAD * (1.0f - expf(-PSVR2_HT_PREDICT_SLOWING * ahead)) / PSVR2_HT_PREDICT_SLOWING;
 	const float since = now > p->came_ns ? (float)(now - p->came_ns) / 1e9f : 0.0f;
 	const float left = expf(-since / PSVR2_HT_PREDICT_BLEND_S);
+	float speed[PSVR2_HT_PREDICT_POINTS][3];
+	psvr2_ht_predict_speeds(p->place, p->speed, speed);
 	for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
-		const float k = ahead * psvr2_ht_predict_moving(p->speed[i]);
+		const float k = ahead * psvr2_ht_predict_moving(speed[i]);
 		for (int a = 0; a < 3; a++) {
-			out[i][a] = p->place[i][a] + k * p->speed[i][a] + left * p->left[i][a];
+			out[i][a] = p->place[i][a] + k * speed[i][a] + left * p->left[i][a];
 		}
 	}
 	return true;
@@ -109,14 +171,18 @@ psvr2_ht_predict_push(struct psvr2_ht_predict *p, const float lm[PSVR2_HT_PREDIC
 	float shown[PSVR2_HT_PREDICT_POINTS][3], then[PSVR2_HT_PREDICT_POINTS][3];
 	psvr2_ht_predict_get(p, now, shown);
 	const float dt = (float)(ts - p->ns) / 1e9f;
+	float offs[PSVR2_HT_PREDICT_POINTS][3], seen[PSVR2_HT_PREDICT_POINTS][3], v[PSVR2_HT_PREDICT_POINTS][3];
 	for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
-		float off[3], v[3];
 		for (int a = 0; a < 3; a++) {
 			p->place[i][a] += p->speed[i][a] * dt;
-			off[a] = lm[i][a] - p->place[i][a];
-			v[a] = p->speed[i][a] + 0.5f * off[a] / dt;
+			offs[i][a] = lm[i][a] - p->place[i][a];
+			seen[i][a] = p->speed[i][a] + 0.5f * offs[i][a] / dt;
 		}
-		const float m = psvr2_ht_predict_moving(v);
+	}
+	psvr2_ht_predict_speeds(p->place, seen, v);
+	for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
+		const float *off = offs[i];
+		const float m = psvr2_ht_predict_moving(v[i]);
 		const float place = PSVR2_HT_PREDICT_PLACE_STILL + m * (PSVR2_HT_PREDICT_PLACE_MOVING - PSVR2_HT_PREDICT_PLACE_STILL);
 		const float speed = PSVR2_HT_PREDICT_SPEED_STILL + m * (PSVR2_HT_PREDICT_SPEED_MOVING - PSVR2_HT_PREDICT_SPEED_STILL);
 		// The same over the same time, however many results come in it.

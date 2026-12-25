@@ -58,7 +58,7 @@ All in `%LOCALAPPDATA%\PSVR2-DriverKit\` unless a path is given. Text, UTF-8 wit
 | File | Written by | Read by | Contents |
 |---|---|---|---|
 | `settings.json` | app | app | the app's own settings; scripts leave it alone |
-| `settings.conf` | app, on every save | SteamVR plugin, `launch-steamvr.ps1` | `KEY=value`: `HAND_TRACKING`, `LEGACY_CONTROLLER`, `CAMERA_HALF`, `CAMERA`, `DIRECT_MODE`, `CAMERA_RECALIBRATE`, `RECOLOR`, `THEATER_GAMEPAD` (0 or 1, except the second and fourth) |
+| `settings.conf` | app, on every save | SteamVR plugin, `launch-steamvr.ps1` | `KEY=value`: `HAND_TRACKING`, `LEGACY_CONTROLLER`, `CAMERA_HALF`, `CAMERA`, `DIRECT_MODE`, `CAMERA_RECALIBRATE`, `RECOLOR`, `THEATER_GAMEPAD` (0 or 1, except the second and fourth), `PSVR2_HAND_RATE` (60 or 30), `PSVR2_HAND_CAMERAS` (4 or 2) |
 | `driver-settings.env` | `launch-steamvr.ps1` before each start (as `write_kept_settings` in the .sh); the app changes only `PSVR2_REFRESH_HZ` and `XRT_COMPOSITOR_SCALE_PERCENTAGE` in it | SteamVR plugin | `KEY=value` |
 | `driver.env` | app, on install | scripts, app | `KEY="value"`, below |
 | `steamvr.vrsettings.before-psvr2` | app | app | backup for Undo |
@@ -147,6 +147,7 @@ On Linux they reach the driver as environment variables of what the app starts, 
 | Record headset SLAM | `RECORD_SLAM` | script: `PSVR2_RECORD_SLAM_RAW` | same, needs the script |
 | Record camera images | `RECORD_CAMERA` | script: `PSVR2_RECORD_CAMERA`, `PSVR2_RECORD_CAMERA_HZ` | same, needs the script |
 | Hand tracking | `PSVR2_HAND_TRACKING` | plugin; `HAND_TRACKING` | same |
+| Hand tracking: rate, cameras (two dropdowns in its row) | `PSVR2_HAND_RATE`, `PSVR2_HAND_CAMERAS` | plugin (`apply_hand_modes`); the same names in `settings.conf` | same; `launch-steamvr.ps1` has to leave both out of `driver-settings.env`, as the `.sh` does |
 | Recolor camera | `RECOLOR_CAMERA` | plugin; `RECOLOR`; the `psvr2-recolor` program | shown as not available yet; decision C |
 | Recalibrate cameras | `T_CONSTELLATION_HEAD_CALIB_RECALIBRATE` | plugin; `CAMERA_RECALIBRATE` | same |
 
@@ -164,6 +165,7 @@ headset is for the hardware session.
 | Passthrough sky | `PSVR2_SKYBOX` | `comp_passthrough.c` | reaches it |
 | Controller Models | `PSVR2_CONTROLLER_MODELS` | `models_program.c`, Linux only | left out |
 | Hand tracking | `PSVR2_HAND_TRACKING` | `psvr2.c` | reaches it; Mercury's models are downloaded when it's first used |
+| Hand tracking: rate, cameras (two dropdowns in its row) | `PSVR2_HAND_RATE`, `PSVR2_HAND_CAMERAS` | `psvr2_hand_tracking.c` | reach it; its log says which it uses |
 | Recolor camera | `RECOLOR_CAMERA` | `comp_recolor.c`, only in a recolor build | shown as not available yet; decision C |
 | Recalibrate cameras | `T_CONSTELLATION_HEAD_CALIB_RECALIBRATE` | constellation tracker | reaches it |
 | Log lines | `XRT_LOG`, `PSVR2_LOG`, `CONSTELLATION_TRACKER_LOG` = `info` | | reaches it |
@@ -192,7 +194,7 @@ is the latest. The app is built with the C++ runtime inside, so that it starts, 
 | Use it where it is | the same without copying |
 | Repair, Check files | the same again: only missing or changed files are written. An app running from the install folder has no second copy, so it only checks; its zip repairs |
 | Install from a zip | a downloaded package |
-| Uninstall (also from Installed apps) | says how many files and from where, asks, then removes what `package.json` lists, our models, `driver.env`, the Start menu entry and the line in Installed apps; settings, logs and other files stay. Refused while our driver is registered with SteamVR |
+| Uninstall (also from Installed apps) | says how many files and from where, asks, then removes what `package.json` lists, the models this app put in place (`models-put-by-driverkit.txt` beside the settings; the same model from before stays), `driver.env`, the Start menu entry and the line in Installed apps; settings, logs and other files stay. Refused while our driver is registered with SteamVR |
 | Check for Updates, Update | `windows-release.json`, then the zip, both from GitHub's latest release over https, checked by size and SHA-256 before anything is replaced |
 | What Windows needs | below |
 | Hand tracking models | downloads Mercury's two (no licence stated, so not in the package) from the addresses and with the hashes in `build-driver.sh` |
@@ -288,16 +290,18 @@ path, the eye calibration program. Recommended: do all three, the first two as o
 SteamVR the passthrough. 1. Port `xr_layer.c` and let the installer register it for the user (`HKCU`). 2. Leave it out.
 Recommended: 1, with the SteamVR part.
 
-**J. What "Start Monado OpenXR" starts on Windows.** With a real PS VR2 monado-service gives up after a second: it only shows
-pictures on the headset's own display (`is_headset_display` in `comp_compositor.c`), and Windows has no way to it that Monado
-knows. Today the app says so. Nothing further was built.
-1. SteamVR is the way into the headset on Windows, also for OpenXR apps: "Launch app" starts SteamVR with our driver and gives
-   the app SteamVR's OpenXR runtime. "Start Monado OpenXR" is off while a PS VR2 is connected, and says why.
-2. The same, and a "Test without a picture" that starts the service with `XRT_COMPOSITOR_NULL=true`: tracking, controllers and
-   the log work, the headset stays dark. For finding faults, not for playing.
-3. Give Monado the headset's display on Windows (`Windows.Devices.Display.Core`, or the graphics card makers' own interfaces).
-   Neither our Monado nor upstream has that: a project of its own, and nobody knows yet whether the headset allows it.
-Recommended: 1 with 2, once the SteamVR plugin shows a picture; 3 only if OpenXR without SteamVR matters.
+**J. "Start Monado OpenXR" with a real headset.** Decided by the user on 2026-12-24: monado-service works on its own and never
+needs SteamVR, as on Linux; an app, SteamVR included, only comes in when it's launched on Monado's OpenXR. It isn't the "Direct
+mode" of the settings, which is the SteamVR plugin's and stays as it is.
+
+With a real PS VR2 monado-service gives up after a second for now: it only shows pictures on the headset's own display
+(`is_headset_display` in `comp_compositor.c`), and has no way to it on Windows yet. The app says so beside the button, and again
+with the driver's reason once it's started. That way is being written on a branch of its own; nothing in the app counts on it.
+Once it's there, `NO_PICTURE_YET` and `no_picture` in `texts.rs` have to go or change. Open:
+1. Leave it at that.
+2. Also a "Test without a picture" that starts the service with `XRT_COMPOSITOR_NULL=true`: tracking, controllers and the log
+   work, the headset stays dark. For finding faults, not for playing.
+Recommended: 1; the variable can be set in a terminal.
 
 ## 6. Tests
 

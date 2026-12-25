@@ -57,7 +57,12 @@ public:
 	    : TrackedDevice(vr::TrackedDeviceClass_Controller, serialFor(backend, hand)), m_backend(backend), m_hand(hand),
 	      m_joints(skel::detail::reference_rest(hand == Hand::Left, &m_restSource), hand == Hand::Left),
 	      m_mp(gestureConfig()), m_mpDebug(envFlag("OVRN_GESTURE_DEBUG"))
-	{}
+	{
+		const DisplayInfo d = backend->display();
+		if (d.refresh_hz > 1.0) {
+			m_seenInNs = (int64_t)((1.0 / d.refresh_hz + d.vsync_to_photons_s) * 1e9);
+		}
+	}
 
 	~HandDevice()
 	{
@@ -79,7 +84,11 @@ public:
 		return m_backend->hasHandTracking() && !m_backend->controllerConnected(m_hand);
 	}
 
-	//! The palm's pose (pose thread). No velocities: SteamVR then shows the hand where it was last tracked.
+	/*!
+	 * The palm's pose (pose thread), as it will be when the picture drawn from it is on the display: one refresh from now and
+	 * the way from there to light. No velocities: SteamVR adds nothing to it. (Until 2026-12-23 the hand was given as it is
+	 * now, beside a head predicted for the display.)
+	 */
 	void
 	updatePose(int64_t now_ns) override
 	{
@@ -87,7 +96,7 @@ public:
 		setWorld(pose, m_backend->worldFromDriver());
 		pose.deviceIsConnected = inUse();
 		HandJoints j;
-		if (!pose.deviceIsConnected || !m_backend->handJoints(m_hand, now_ns, &j) || !j.active || !j.joint_valid[0]) {
+		if (!pose.deviceIsConnected || !m_backend->handJoints(m_hand, now_ns + m_seenInNs, &j) || !j.active || !j.joint_valid[0]) {
 			pose.poseIsValid = false;
 			pose.result = pose.deviceIsConnected ? vr::TrackingResult_Running_OutOfRange
 			                                     : vr::TrackingResult_Uninitialized;
@@ -101,6 +110,7 @@ public:
 		pose.vecPosition[0] = palm.position.x;
 		pose.vecPosition[1] = palm.position.y;
 		pose.vecPosition[2] = palm.position.z;
+		pose.poseTimeOffset = (double)(now_ns + m_seenInNs - ovrn::now_ns()) * 1e-9;
 		submitPose(pose);
 	}
 
@@ -114,7 +124,7 @@ public:
 		HandJoints j;
 		gestureLog(now_ns);
 		m_stat.frames++;
-		if (!inUse() || !m_backend->handJoints(m_hand, now_ns, &j) || !j.active || !j.joint_valid[0]) {
+		if (!inUse() || !m_backend->handJoints(m_hand, now_ns + m_seenInNs, &j) || !j.active || !j.joint_valid[0]) {
 			m_tracked = false;
 			shareHand(nullptr, now_ns);
 			m_aim.reset();
@@ -454,9 +464,12 @@ private:
 		static share::Writer writer; // both hands' (RunFrame thread)
 		share::Hand out;
 		out.stored_ns = now_ns;
+		out.at_ns = now_ns + m_seenInNs;
 		if (j != nullptr) {
 			out.active = 1;
 			out.seen_ns = j->timestamp_ns;
+			// A measured hand is some 40 ms old; one the tracker keeps in place has the time it was asked for.
+			out.held = j->timestamp_ns >= out.at_ns ? 1 : 0;
 			const WorldTransform t = m_backend->worldFromDriver();
 			for (int i = 0; i < share::kJoints; i++) {
 				share::toWorld(t.rotation, t.translation, j->joint[i].position, out.pos[i]);
@@ -520,8 +533,8 @@ private:
 	updateAim(const HandJoints &j, int64_t now_ns, const gest::Sample &sample, bool mp_on)
 	{
 		TrackedPose head;
-		if (!features_up(j) || !m_backend->headPose(now_ns, &head) || !head.position_valid) {
-			return;
+		if (!features_up(j) || !m_backend->headPose(now_ns + m_seenInNs, &head) || !head.position_valid) {
+			return; // the head at the hand's moment: the laser goes from the one through the other
 		}
 		const auto v = [](const Vec3 &p) { return aim::V{(float)p.x, (float)p.y, (float)p.z}; };
 		const auto q = [](const Quat &r) { return aim::Q{(float)r.w, (float)r.x, (float)r.y, (float)r.z}; };
@@ -813,6 +826,7 @@ private:
 	}
 
 	Backend *const m_backend;
+	int64_t m_seenInNs = 0; //!< so long after it's asked for, a hand is on the display
 	const Hand m_hand;
 	std::string m_restSource;
 	const skel::JointSkeleton m_joints;

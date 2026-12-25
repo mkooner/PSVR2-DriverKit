@@ -69,6 +69,7 @@ struct psvr2_ht_ut_view {
 struct psvr2_ht_ut_hand_in {
 	bool is_right;      //!< right hand: its crops are mirrored (the model predicts left only)
 	bool has_seed;      //!< false -> the hand is skipped (tracked = false), no temporal update
+	bool other_time;    //!< not in this call: what's remembered of the hand stays as it is, and its result isn't written
 	float seed[21][3];  //!< world mm; drives view visibility, crop generation, and seeding
 };
 
@@ -77,6 +78,8 @@ struct psvr2_ht_ut_hand_out {
 	bool tracked;          //!< the chain ran and produced landmarks
 	float landmarks[21][3]; //!< UmeTrack landmark order, world/head mm (valid when tracked)
 	float unc[21];          //!< regressor_k per-landmark uncertainty sigma (valid when tracked)
+	float by;               //!< what the network's distance was corrected by, from the first two views' pictures (1: not)
+	bool read;              //!< and whether this picture told the distance
 	int views[4];           //!< the views its cut-outs came from, two at most (-1: no more)
 	int points[4];          //!< how many of the seed's 21 points each view has in its picture
 	float crop[4][3];       //!< the cut-out from each of @p views: its middle and half its width in that picture, pixels

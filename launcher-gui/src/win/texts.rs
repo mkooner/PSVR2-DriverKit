@@ -9,6 +9,9 @@ pub const NO_STEAMVR: &str = "Not on Windows yet: this needs our SteamVR driver,
 pub const NO_EYE_CALIBRATION: &str = "Not on Windows yet: the calibration program comes with our SteamVR driver, which is still being ported.";
 pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that runs the AI model isn't ported.";
 
+/// Beside Start Monado OpenXR, before anybody presses it.
+pub const NO_PICTURE_YET: &str = "On Windows it can't show a picture in the PS VR2 yet: the headset stays dark.";
+
 /// monado-service couldn't set up the headset, and said @p why. Its advice for the display (cable, desktop) is for Linux: on
 /// Windows it can't use the headset's display at all yet (is_headset_display in comp_compositor.c).
 pub fn no_picture(why: &str) -> String {
@@ -78,11 +81,11 @@ mod tests {
     #[test]
     fn the_settings_windows_has() {
         let of = |t: Target, works: bool| -> Vec<String> { crate::default_settings().into_iter().filter(|s| s.target == t && without_effect(s).is_none() == works).map(|s| s.key).collect() };
-        assert_eq!(of(Target::Monado, true), ["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_HAND_TRACKING", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]);
+        assert_eq!(of(Target::Monado, true), ["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]);
         assert_eq!(of(Target::Monado, false), ["RECOLOR_CAMERA"]);
         assert_eq!(
             of(Target::SteamVR, true),
-            ["PLAY_AREA", "OVRN_LEGACY_CONTROLLER", "OVRN_CAMERA_HALF", "OVRN_CAMERA_MODE", "RECORD_DATASET", "RECORD_SLAM", "RECORD_CAMERA", "PSVR2_HAND_TRACKING", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]
+            ["PLAY_AREA", "OVRN_LEGACY_CONTROLLER", "OVRN_CAMERA_HALF", "OVRN_CAMERA_MODE", "RECORD_DATASET", "RECORD_SLAM", "RECORD_CAMERA", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]
         );
         assert_eq!(of(Target::SteamVR, false), ["OVRN_THEATER_GAMEPAD", "OVRN_DIRECT_MODE", "RECOLOR_CAMERA"]);
         assert!(crate::default_settings().iter().all(|s| without_effect(s).is_none() || !s.enabled));
