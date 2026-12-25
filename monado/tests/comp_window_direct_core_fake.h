@@ -34,6 +34,12 @@ struct core_fake
 	bool can_acquire;
 	//! The driver doesn't tell its extensions.
 	bool no_extension_list;
+	//! XRT_COMPOSITOR_FORCE_GPU_INDEX isn't set: the target chooses the graphics card.
+	bool choose_gpu;
+	//! The headset says by its EDID that it is one.
+	uint8_t mark;
+	//! Windows answers with an error when the display is given back.
+	bool release_fails;
 	//! The compositor's headset isn't a PS VR2.
 	bool other_headset;
 
@@ -87,7 +93,8 @@ struct core_fake
 	uint32_t chosen_mode;
 	enum mswin_scanout_format chosen_format;
 	bool storage;
-	bool measured;
+	//! The graphics card that the compositor was told to use, -1: none.
+	int gpu;
 	//! When the last wait ended.
 	int64_t shown_at_ns;
 
@@ -118,6 +125,10 @@ core_fake_close(struct core_fake *fake);
 //! comp_window_direct_mswin_core_find_gpu, for the headset of core_fake_open.
 int
 core_fake_find_gpu(struct core_fake *fake, bool *out_can_acquire);
+
+//! comp_window_direct_mswin_choose_gpu, for the headset of core_fake_open. The other direct mode's part of it.
+void
+core_fake_choose_gpu(struct core_fake *fake);
 
 //! Whether this way is chosen without a setting: the factory's detect, with these graphics cards.
 bool

@@ -42,6 +42,23 @@ comp_window_direct_init_swapchain(
 struct mswin_headset_display;
 
 /*!
+ * Looks for the PS VR2's display, with the same words in the log whichever way it is used then. Logs why if there is none.
+ */
+bool
+comp_window_direct_mswin_find(struct comp_compositor *c, struct mswin_headset_display *out_headset);
+
+//! Logs that the desktop has @p headset, and what can be done about it.
+void
+comp_window_direct_mswin_log_on_desktop(struct comp_compositor *c, const struct mswin_headset_display *headset);
+
+/*!
+ * Has the compositor use the graphics card that @p headset is plugged into, unless the user has chosen one. Before there
+ * is Vulkan. Logs what that card's driver offers.
+ */
+void
+comp_window_direct_mswin_choose_gpu(struct comp_compositor *c, const struct mswin_headset_display *headset);
+
+/*!
  * Takes @p headset, found with mswin_headset_find, for this process and sets it as the target's display. Logs why if it
  * can't.
  */

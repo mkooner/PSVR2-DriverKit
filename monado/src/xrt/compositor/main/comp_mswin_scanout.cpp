@@ -67,7 +67,6 @@ struct Scanout : mswin_scanout
 {
 	//! Keeps COM usable on every thread, without changing any thread's own apartment.
 	CO_MTA_USAGE_COOKIE mta = nullptr;
-	bool measure = false;
 	//! One for each fence.
 	winrt::handle copied_event, shown_event;
 
@@ -374,9 +373,6 @@ create_d3d(Scanout *s)
 	s->d3d = device.as<ID3D11Device5>();
 	s->context = context.as<ID3D11DeviceContext4>();
 
-	if (!s->measure) {
-		return;
-	}
 	for (CopyTimer &timer : s->timers) {
 		timer = {};
 		const D3D11_QUERY_DESC disjoint = {D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
@@ -391,7 +387,7 @@ void
 copy(Scanout *s, ID3D11Resource *to, ID3D11Resource *from)
 {
 	CopyTimer &timer = s->timers[s->next_timer];
-	const bool timed = s->measure && !timer.pending;
+	const bool timed = !timer.pending;
 
 	if (timed) {
 		s->context->Begin(timer.disjoint.get());
@@ -429,10 +425,11 @@ scanout_check(struct mswin_scanout *base)
 	});
 }
 
-void
+bool
 scanout_release(struct mswin_scanout *base)
 {
 	Scanout *s = get(base);
+	bool ok = true;
 
 	try {
 		// Nothing on the graphics card may still use the surfaces.
@@ -477,7 +474,8 @@ scanout_release(struct mswin_scanout *base)
 			s->manager.ReleaseTarget(s->target);
 		}
 	} catch (const winrt::hresult_error &e) {
-		U_LOG_W("Giving the PS VR2's display back: 0x%08x", (unsigned)e.code().value);
+		fail(s, MSWIN_SCANOUT_FAILED, "DisplayManager.ReleaseTarget", e.code());
+		ok = false;
 	}
 	s->acquired = false;
 	s->target = nullptr;
@@ -486,9 +484,11 @@ scanout_release(struct mswin_scanout *base)
 			s->manager.Close();
 		}
 	} catch (const winrt::hresult_error &e) {
-		U_LOG_W("Closing Windows' display manager: 0x%08x", (unsigned)e.code().value);
+		fail(s, MSWIN_SCANOUT_FAILED, "DisplayManager.Close", e.code());
+		ok = false;
 	}
 	s->manager = nullptr;
+	return ok;
 }
 
 mswin_scanout_result
@@ -580,6 +580,7 @@ scanout_get_modes(struct mswin_scanout *base,
 
 mswin_scanout_result
 scanout_create_images(struct mswin_scanout *base,
+                      const struct mswin_headset_display *headset,
                       enum mswin_scanout_format format,
                       uint32_t width,
                       uint32_t height,
@@ -593,12 +594,11 @@ scanout_create_images(struct mswin_scanout *base,
 		for (auto &texture : s->textures) {
 			texture = nullptr;
 		}
-		uint8_t luid[8] = {};
-		get_luid(s->target, luid);
-		if (s->d3d == nullptr || memcmp(luid, s->luid, sizeof(luid)) != 0) {
+		// The display that was taken is on this card, mswin_scanout_may_take has looked.
+		if (s->d3d == nullptr || memcmp(headset->adapter_luid, s->luid, sizeof(s->luid)) != 0) {
 			s->rendered_handle.close();
 			s->rendered = nullptr;
-			memcpy(s->luid, luid, sizeof(luid));
+			memcpy(s->luid, headset->adapter_luid, sizeof(s->luid));
 			create_d3d(s);
 		}
 		if (s->rendered == nullptr) {
@@ -841,7 +841,7 @@ bool
 scanout_get_copy_time(struct mswin_scanout *base, int64_t *out_copy_ns)
 {
 	Scanout *s = get(base);
-	if (!s->measure || s->context == nullptr) {
+	if (s->context == nullptr) {
 		return false;
 	}
 
@@ -949,10 +949,10 @@ mswin_scanout_replace_create(mswin_scanout_create_fn create)
 }
 
 extern "C" struct mswin_scanout *
-mswin_scanout_create(bool measure_copy)
+mswin_scanout_create(void)
 {
 	if (replaced_create != nullptr) {
-		return replaced_create(measure_copy);
+		return replaced_create();
 	}
 
 	CO_MTA_USAGE_COOKIE mta = nullptr;
@@ -974,7 +974,6 @@ mswin_scanout_create(bool measure_copy)
 	}
 
 	s->mta = mta;
-	s->measure = measure_copy;
 	s->check = scanout_check;
 	s->take = scanout_take;
 	s->get_modes = scanout_get_modes;

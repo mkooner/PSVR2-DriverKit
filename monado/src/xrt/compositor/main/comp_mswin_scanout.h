@@ -103,11 +103,12 @@ struct mswin_scanout
 	                                       uint32_t *out_count);
 
 	/*!
-	 * Makes the shared textures on the headset's graphics card, and frees earlier ones.
+	 * Makes the shared textures on @p headset's graphics card, and frees earlier ones. Touches no display.
 	 *
 	 * @param storage Written by a compute shader, otherwise as a colour attachment.
 	 */
 	enum mswin_scanout_result (*create_images)(struct mswin_scanout *s,
+	                                           const struct mswin_headset_display *headset,
 	                                           enum mswin_scanout_format format,
 	                                           uint32_t width,
 	                                           uint32_t height,
@@ -143,8 +144,12 @@ struct mswin_scanout
 	 */
 	bool (*get_copy_time)(struct mswin_scanout *s, int64_t *out_copy_ns);
 
-	//! Gives the display back. Safe at any time, also twice. The shared textures stay.
-	void (*release)(struct mswin_scanout *s);
+	/*!
+	 * Gives the display back. Safe at any time, also twice. The shared textures stay.
+	 *
+	 * @return false if Windows answered with an error, which is in mswin_scanout::detail.
+	 */
+	bool (*release)(struct mswin_scanout *s);
 
 	//! Releases, and frees everything. Whatever imported the textures must be gone.
 	void (*destroy)(struct mswin_scanout *s);
@@ -161,14 +166,11 @@ struct mswin_scanout
 enum mswin_scanout_result
 mswin_scanout_may_take(const struct mswin_headset_display *now, const struct mswin_headset_display *headset);
 
-/*!
- * @param measure_copy Whether get_copy_time will be asked.
- * @return NULL if out of memory.
- */
+//! NULL if out of memory.
 struct mswin_scanout *
-mswin_scanout_create(bool measure_copy);
+mswin_scanout_create(void);
 
-typedef struct mswin_scanout *(*mswin_scanout_create_fn)(bool measure_copy);
+typedef struct mswin_scanout *(*mswin_scanout_create_fn)(void);
 
 //! For tests: mswin_scanout_create calls @p create instead of using the real displays. NULL: uses them again.
 void

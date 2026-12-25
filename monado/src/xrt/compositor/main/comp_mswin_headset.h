@@ -42,6 +42,9 @@ struct mswin_headset_display
 	//! The start of the EDID, and how much of it there is.
 	uint8_t edid[128];
 	uint32_t edid_size;
+
+	//! See mswin_headset_read_mark, of the whole EDID.
+	uint8_t mark;
 };
 
 enum mswin_headset_result
@@ -51,8 +54,11 @@ enum mswin_headset_result
 	//! No display of a PS VR2 at all.
 	MSWIN_HEADSET_NOT_FOUND,
 
-	//! Connected, but the graphics driver keeps it from Windows.
+	//! Connected, but NVIDIA's driver keeps it from Windows.
 	MSWIN_HEADSET_HIDDEN,
+
+	//! AMD's driver knows it, but Windows doesn't.
+	MSWIN_HEADSET_HIDDEN_BY_AMD,
 
 	//! Windows didn't tell its displays.
 	MSWIN_HEADSET_NO_LIST,
@@ -67,7 +73,26 @@ int
 mswin_headset_choose(const struct mswin_headset_display *displays, uint32_t count);
 
 /*!
- * Looks for the PS VR2 among the displays that Windows knows, on every graphics card.
+ * What a display says about itself to Windows, in Microsoft's block of its EDID. Windows only gives displays with one to
+ * programs, and keeps them off the desktop.
+ *
+ * @param edid The whole EDID, with its extension blocks.
+ * @return the block's version: 1 a headset for Windows Mixed Reality, 2 a headset for other programs, 3 a special display.
+ *         0: there is none.
+ */
+uint8_t
+mswin_headset_read_mark(const uint8_t *edid, uint32_t size);
+
+/*!
+ * One display in words, for the log: its output, maker and product, what Windows uses it for and what it says itself.
+ * Never its serial number.
+ */
+void
+mswin_headset_describe(const struct mswin_headset_display *display, char *out_text, uint32_t size);
+
+/*!
+ * Looks for the PS VR2 among the displays that Windows knows, on every graphics card. The log gets the Windows version, the
+ * graphics cards with their drivers and all connected displays, once and again when something of it has changed.
  *
  * @param[out] out_display Filled in for MSWIN_HEADSET_FOUND.
  */

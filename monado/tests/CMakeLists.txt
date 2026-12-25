@@ -660,13 +660,15 @@ endif()
 
 if(TARGET tests_comp_window_direct_mswin_core)
 	target_sources(
-		tests_comp_window_direct_mswin_core PRIVATE comp_window_direct_core_fake.c comp_window_direct_core_fake.h
+		tests_comp_window_direct_mswin_core
+		PRIVATE comp_window_direct_core_card.hpp comp_window_direct_core_fake.c comp_window_direct_core_fake.h
 		)
 	target_include_directories(
 		tests_comp_window_direct_mswin_core PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/compositor
 		)
 	target_link_libraries(
-		tests_comp_window_direct_mswin_core PRIVATE comp_main comp_util aux_vk aux_render xrt-interfaces
+		tests_comp_window_direct_mswin_core
+		PRIVATE comp_main comp_util aux_vk aux_render xrt-interfaces d3d11 dxgi runtimeobject
 		)
 endif()
 
@@ -681,6 +683,7 @@ if(TARGET tests_comp_window_select)
 		tests_comp_window_select_forced PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN=true"
 		)
 	if(XRT_HAVE_WINRT)
+		target_link_libraries(tests_comp_window_select PRIVATE d3d11 dxgi runtimeobject)
 		add_test(NAME tests_comp_window_select_direct COMMAND tests_comp_window_select --success)
 		set_tests_properties(
 			tests_comp_window_select_direct PROPERTIES ENVIRONMENT "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT=true"
