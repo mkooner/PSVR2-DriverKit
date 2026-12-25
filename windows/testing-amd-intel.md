@@ -22,8 +22,8 @@ Nothing here changes a setting of your graphics driver or of Windows. Everything
 
 ## The test, about 5 minutes
 
-1. Start the DriverKit app. On its Driver tab, install the driver if it isn't. The note that only NVIDIA cards are supported for
-   now is right, and stops nothing.
+1. Install DriverKit with its setup program, or unpack its zip into a folder of its own, and open it. The note on its Driver tab
+   that only NVIDIA cards are supported for now is right, and stops nothing.
 2. Leave the settings as they are. Turn the headset on.
 3. On the Launcher tab press **Start Monado OpenXR**. Wait 10 seconds and read what the app says.
 4. In the same section choose your OpenXR program under "App", press **Launch app**, put the headset on, and look around for a
@@ -68,3 +68,5 @@ the displays that Windows lists with their maker and model numbers, what was tri
 the PC's name, the headset's serial number and Bluetooth addresses are taken out. It's plain text: have a look before you send
 it. The files `monado-<date>-<time>.log` and `headset-<date>-<time>.log` beside it are the originals and do hold these, so
 please send the report instead.
+
+Uninstalling DriverKit asks whether to keep your settings and logs. The reports go with the logs.

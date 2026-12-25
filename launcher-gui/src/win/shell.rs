@@ -23,7 +23,6 @@ pub const APP_ID: &str = "mkooner.PSVR2-DriverKit";
 pub const UNINSTALL: &str = "--uninstall";
 
 const NAME: &str = "PSVR2-DriverKit";
-#[cfg(not(test))]
 const APPS: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
 
 /// This program, for the taskbar. Before its first window.
@@ -39,7 +38,7 @@ pub fn add(dir: &Path, p: &Package) -> Vec<String> {
     [link.map_err(|e| format!("No Start menu entry: {e}")), entry.map_err(|e| format!("No line in Installed apps: {e}"))].into_iter().filter_map(Result::err).collect()
 }
 
-/// The folder whose Uninstall was pressed in Installed apps: the settings can name another one.
+/// The folder of the installed one, as Installed apps has it.
 pub fn installed_in() -> Option<String> {
     apps().ok()?.read("InstallLocation")
 }
@@ -58,12 +57,20 @@ pub fn remove(dir: &Path) {
     }
 }
 
+/// A folder with a Start menu and a registry file of its own, for tests: never the user's. DRIVERKIT_TEST_PROFILE names one for a
+/// built app.
+fn test_profile() -> Option<PathBuf> {
+    if cfg!(test) { Some(super::local_app_data()) } else { std::env::var_os("DRIVERKIT_TEST_PROFILE").filter(|v| !v.is_empty()).map(PathBuf::from) }
+}
+
 /*
  * The Start menu.
  */
 
-#[cfg(not(test))]
 fn start_menu() -> Option<PathBuf> {
+    if let Some(d) = test_profile() {
+        return Some(d.join("Start Menu"));
+    }
     use windows::core::PCWSTR;
     use windows_sys::Win32::UI::Shell::{FOLDERID_Programs, SHGetKnownFolderPath};
     let mut p = null_mut();
@@ -74,11 +81,6 @@ fn start_menu() -> Option<PathBuf> {
         CoTaskMemFree(Some(p as *const _));
         dir
     }
-}
-
-#[cfg(test)]
-fn start_menu() -> Option<PathBuf> {
-    Some(super::local_app_data().join("Start Menu"))
 }
 
 fn link_file(menu: &Path) -> PathBuf {
@@ -148,16 +150,10 @@ impl Drop for Apps {
     }
 }
 
-#[cfg(not(test))]
 fn apps() -> Result<Apps, String> {
-    open(HKEY_CURRENT_USER, APPS).map(Apps)
-}
-
-/// Tests have a registry file of their own: never the user's.
-#[cfg(test)]
-fn apps() -> Result<Apps, String> {
-    let file = super::local_app_data().join("registry");
-    let _ = std::fs::create_dir_all(super::local_app_data());
+    let Some(d) = test_profile() else { return open(HKEY_CURRENT_USER, APPS).map(Apps) };
+    let file = d.join("registry");
+    let _ = std::fs::create_dir_all(d);
     let mut key = null_mut();
     // SAFETY: a valid text; the key is closed by Apps.
     match unsafe { RegLoadAppKeyW(wide(file).as_ptr(), &mut key, KEY_ALL_ACCESS, 0, 0) } {

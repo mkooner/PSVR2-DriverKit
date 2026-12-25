@@ -242,6 +242,9 @@ mod tests {
 
         let d = files::tests::folder("report");
         assert_eq!(make(&d), None);
+        // Nothing ran yet: no folder is made, which would make a user's own folder look like DriverKit's.
+        assert_eq!(make(&d.join(r"kit\logs")), None);
+        assert!(!d.join("kit").exists());
         fs::write(d.join("monado-20260101-120000.log"), "PS VR2 HMD (123)\r\n").unwrap();
         let file = make(&d).unwrap();
         assert_eq!(file, d.join("report-20260101-120000.txt"));
