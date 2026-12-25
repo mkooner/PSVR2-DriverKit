@@ -146,6 +146,78 @@ TEST_CASE("nothing else is taken for the PS VR2")
 	CHECK(choose({no_edid}) == -1);
 }
 
+//! An EDID with one CTA-861 extension: a video block, then one of a vendor.
+static std::vector<uint8_t>
+make_edid(uint8_t a, uint8_t b, uint8_t c, uint8_t version)
+{
+	std::vector<uint8_t> edid(256);
+	edid[126] = 1;
+	uint8_t *cta = edid.data() + 128;
+	const uint8_t start[] = {0x02, 0x03, 4 + 3 + 22, 0, /* video */ 0x42, 0x10, 0x04, /* vendor, 21 bytes */ 0x75, a, b, c, version};
+	memcpy(cta, start, sizeof(start));
+	return edid;
+}
+
+TEST_CASE("what the headset says itself, in Microsoft's block of its EDID")
+{
+	const auto read = [](const std::vector<uint8_t> &e) { return (int)mswin_headset_read_mark(e.data(), (uint32_t)e.size()); };
+
+	CHECK(read(make_edid(0x5c, 0x12, 0xca, 1)) == 1);
+	CHECK(read(make_edid(0x5c, 0x12, 0xca, 2)) == 2);
+	CHECK(read(make_edid(0x5c, 0x12, 0xca, 3)) == 3);
+	// HDMI's block isn't one, nor is one without any, nor one that is cut off.
+	CHECK(read(make_edid(0x03, 0x0c, 0x00, 2)) == 0);
+	CHECK(read(std::vector<uint8_t>(128)) == 0);
+	CHECK(read({}) == 0);
+	std::vector<uint8_t> cut = make_edid(0x5c, 0x12, 0xca, 2);
+	cut.resize(200);
+	CHECK(read(cut) == 0);
+	std::vector<uint8_t> ends_early = make_edid(0x5c, 0x12, 0xca, 2);
+	ends_early[128 + 2] = 9;
+	CHECK(read(ends_early) == 0);
+	// Another kind of extension with the same bytes.
+	std::vector<uint8_t> other = make_edid(0x5c, 0x12, 0xca, 2);
+	other[128] = 0x70;
+	CHECK(read(other) == 0);
+	// Garbage ends too.
+	CHECK(read(std::vector<uint8_t>(512, 0x02)) == 0);
+	CHECK(read(std::vector<uint8_t>(512, 0xff)) == 0);
+}
+
+TEST_CASE("the display in words, without its serial number")
+{
+	mswin_headset_display headset = make_headset();
+	headset.mark = 2;
+	// EDID bytes 12 to 15.
+	const uint8_t serial[4] = {0x78, 0x56, 0x34, 0x12};
+	memcpy(headset.edid + 12, serial, sizeof(serial));
+	char text[256];
+	mswin_headset_describe(&headset, text, sizeof(text));
+	CHECK(std::string(text) == "SNY c207, output 45317 of graphics card 00000000:00000007, for Windows it's a headset, by "
+	                           "itself a headset for other programs (mark 2)");
+
+	headset.usage = MSWIN_HEADSET_USAGE_DESKTOP;
+	headset.mark = 0;
+	mswin_headset_describe(&headset, text, sizeof(text));
+	CHECK(std::string(text).find("for Windows it's a monitor, by itself an ordinary monitor (mark 0)") != std::string::npos);
+}
+
+//! The real lists of this PC, read only, for a look at the log. Not run by itself.
+TEST_CASE("this PC in the log", "[.][pc]")
+{
+	Log log;
+	const auto start = std::chrono::steady_clock::now();
+	mswin_headset_display headset = {};
+	const mswin_headset_result result = mswin_headset_find(&headset);
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+	printf("%sresult %d after %d ms\n", log.text.c_str(), (int)result, (int)ms.count());
+	CHECK(log.has("Graphics card "));
+	CHECK(log.has("driver "));
+	const std::string once = log.text;
+	mswin_headset_find(&headset);
+	CHECK(log.text == once);
+}
+
 TEST_CASE("taking the display")
 {
 	Log log;
@@ -188,6 +260,20 @@ TEST_CASE("taking the display")
 		CHECK_FALSE(fake_take(&driver, &on_desktop));
 		CHECK(log.has("monitor of the desktop"));
 		CHECK(log.has("Remove display from desktop"));
+		CHECK(log.has("update it with Sony's PlayStation VR2 App"));
+		CHECK(log.has("vkAcquireWinrtDisplayNV: "));
+		CHECK_FALSE(log.has("Restart the PC"));
+	}
+	SECTION("the desktop has it although the headset says what it is")
+	{
+		driver.busy = -1;
+		mswin_headset_display on_desktop = headset;
+		on_desktop.usage = MSWIN_HEADSET_USAGE_DESKTOP;
+		on_desktop.mark = 2;
+		CHECK_FALSE(fake_take(&driver, &on_desktop));
+		CHECK(log.has("monitor of the desktop"));
+		CHECK(log.has("Restart the PC"));
+		CHECK_FALSE(log.has("PlayStation VR2 App"));
 	}
 	SECTION("the driver doesn't offer it")
 	{

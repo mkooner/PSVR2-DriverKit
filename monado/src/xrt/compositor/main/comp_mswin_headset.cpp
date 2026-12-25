@@ -18,9 +18,16 @@
 
 #include "util/u_logging.h"
 
+#include <dxgi1_2.h>
+
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -79,6 +86,7 @@ list_displays()
 			const auto edid = monitor.GetDescriptor(display::DisplayMonitorDescriptorKind::Edid);
 			d.edid_size = (std::min)((uint32_t)edid.size(), (uint32_t)sizeof(d.edid));
 			std::copy_n(edid.begin(), d.edid_size, d.edid);
+			d.mark = mswin_headset_read_mark(edid.data(), (uint32_t)edid.size());
 		} catch (const winrt::hresult_error &) {
 			continue; // A display without an EDID isn't the headset, and mustn't hide it.
 		}
@@ -163,6 +171,187 @@ hidden_by_nvidia()
 	return false;
 }
 
+/*
+ * The same question to AMD's driver, whether or not it does the same: it isn't known. Functions, structures and numbers from
+ * adl_sdk.h, adl_structures.h and adl_defines.h, which AMD publishes under the MIT licence
+ * (github.com/GPUOpen-LibrariesAndSDKs/display-library). Only asks, changes nothing.
+ */
+struct AmdAdapter // AdapterInfo
+{
+	int size, index;
+	char udid[256];
+	int bus, device, function, vendor;
+	char name[256], display_name[256];
+	int present, exist;
+	char driver_path[256], driver_path_ext[256], pnp[256];
+	int os_display_index;
+};
+struct AmdDisplay // ADLDisplayInfo
+{
+	int logical_index, physical_index, logical_adapter, physical_adapter;
+	int controller;
+	char name[256], maker[256];
+	int type, output_type, connector, mask, value;
+};
+struct AmdEdid // ADLDisplayEDIDData
+{
+	int size, flag, edid_size, block;
+	char data[256];
+	int reserved[4];
+};
+constexpr int AMD_IS_CONNECTED = 1;
+
+void *__stdcall
+amd_allocate(int size)
+{
+	return calloc(1, (size_t)size);
+}
+
+bool
+hidden_by_amd()
+{
+	const HMODULE dll = LoadLibraryExW(L"atiadlxx.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (dll == nullptr) {
+		return false;
+	}
+	const auto create =
+	    (int(__cdecl *)(void *(__stdcall *)(int), int))GetProcAddress(dll, "ADL_Main_Control_Create");
+	const auto destroy = (int(__cdecl *)())GetProcAddress(dll, "ADL_Main_Control_Destroy");
+	const auto count_adapters = (int(__cdecl *)(int *))GetProcAddress(dll, "ADL_Adapter_NumberOfAdapters_Get");
+	const auto get_adapters = (int(__cdecl *)(AmdAdapter *, int))GetProcAddress(dll, "ADL_Adapter_AdapterInfo_Get");
+	const auto get_displays =
+	    (int(__cdecl *)(int, int *, AmdDisplay **, int))GetProcAddress(dll, "ADL_Display_DisplayInfo_Get");
+	const auto get_edid = (int(__cdecl *)(int, int, AmdEdid *))GetProcAddress(dll, "ADL_Display_EdidData_Get");
+
+	bool hidden = false;
+	if (create != nullptr && destroy != nullptr && count_adapters != nullptr && get_adapters != nullptr &&
+	    get_displays != nullptr && get_edid != nullptr && create(amd_allocate, 1) == 0) {
+		int count = 0;
+		std::vector<AmdAdapter> adapters;
+		if (count_adapters(&count) == 0 && count > 0 && count < 1000) {
+			adapters.resize((size_t)count);
+			adapters[0].size = sizeof(AmdAdapter);
+			if (get_adapters(adapters.data(), (int)(adapters.size() * sizeof(AmdAdapter))) != 0) {
+				adapters.clear();
+			}
+		}
+		// One card can be there several times, each time with the same displays.
+		for (const AmdAdapter &adapter : adapters) {
+			int display_count = 0;
+			AmdDisplay *displays = nullptr;
+			if (hidden || get_displays(adapter.index, &display_count, &displays, 0) != 0) {
+				continue;
+			}
+			for (int i = 0; displays != nullptr && i < display_count; i++) {
+				AmdEdid edid = {};
+				edid.size = sizeof(edid);
+				hidden = hidden || ((displays[i].value & AMD_IS_CONNECTED) != 0 &&
+				                    get_edid(adapter.index, displays[i].logical_index, &edid) == 0 &&
+				                    is_ps_vr2((const uint8_t *)edid.data,
+				                              (uint32_t)std::clamp(edid.edid_size, 0, (int)sizeof(edid.data))));
+			}
+			free(displays);
+		}
+		destroy();
+	}
+	FreeLibrary(dll);
+	return hidden;
+}
+
+
+/*
+ *
+ * What a log from another PC has to say.
+ *
+ */
+
+void
+add(std::string &text, const char *format, ...)
+{
+	char part[512];
+	va_list args;
+	va_start(args, format);
+	vsnprintf(part, sizeof(part), format, args);
+	va_end(args);
+	text += part;
+}
+
+std::string
+registry_text(const wchar_t *name)
+{
+	wchar_t value[64] = {};
+	DWORD size = sizeof(value) - sizeof(value[0]);
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", name, RRF_RT_REG_SZ, nullptr,
+	                 value, &size) != ERROR_SUCCESS) {
+		return "?";
+	}
+	return winrt::to_string(value);
+}
+
+void
+add_windows(std::string &text)
+{
+	DWORD revision = 0;
+	DWORD size = sizeof(revision);
+	RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"UBR", RRF_RT_REG_DWORD, nullptr,
+	             &revision, &size);
+	add(text, "Windows %s, build %s.%lu, %s\n", registry_text(L"DisplayVersion").c_str(),
+	    registry_text(L"CurrentBuildNumber").c_str(), revision, registry_text(L"EditionID").c_str());
+}
+
+void
+add_cards(std::string &text)
+{
+	winrt::com_ptr<IDXGIFactory1> factory;
+	HRESULT hr = CreateDXGIFactory1(__uuidof(IDXGIFactory1), factory.put_void());
+	if (FAILED(hr)) {
+		add(text, "Graphics cards: Windows didn't list them (0x%08x)\n", (unsigned)hr);
+		return;
+	}
+	winrt::com_ptr<IDXGIAdapter1> adapter;
+	for (UINT i = 0; factory->EnumAdapters1(i, adapter.put()) == S_OK; i++, adapter = nullptr) {
+		DXGI_ADAPTER_DESC1 desc = {};
+		if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+			continue;
+		}
+		add(text, "Graphics card %08lx:%08lx: %s (%04x:%04x), driver ", (unsigned long)desc.AdapterLuid.HighPart,
+		    desc.AdapterLuid.LowPart, winrt::to_string(desc.Description).c_str(), desc.VendorId, desc.DeviceId);
+		LARGE_INTEGER v = {};
+		hr = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &v);
+		if (SUCCEEDED(hr)) {
+			add(text, "%d.%d.%d.%d\n", HIWORD(v.HighPart), LOWORD(v.HighPart), HIWORD(v.LowPart), LOWORD(v.LowPart));
+		} else {
+			add(text, "unknown (0x%08x)\n", (unsigned)hr);
+		}
+	}
+}
+
+//! Everything about this PC that decides how the headset's display can be used. Again only if something has changed.
+void
+log_system(const std::vector<mswin_headset_display> &displays, bool listed)
+{
+	std::string text;
+	add_windows(text);
+	add_cards(text);
+	for (const mswin_headset_display &d : displays) {
+		char display[256];
+		mswin_headset_describe(&d, display, sizeof(display));
+		add(text, "%s: %s\n", mswin_headset_choose(&d, 1) == 0 ? "Display, the PS VR2" : "Display", display);
+	}
+	if (displays.empty()) {
+		text += listed ? "Displays: Windows lists none\n" : "Displays: Windows didn't list them\n";
+	}
+
+	static std::mutex mutex;
+	static std::string last;
+	const std::lock_guard<std::mutex> lock(mutex);
+	if (text != last) {
+		last = text;
+		text.pop_back();
+		U_LOG_I("This PC, as Windows describes it:\n%s", text.c_str());
+	}
+}
+
 mswin_headset_find_fn replaced_find = nullptr;
 
 } // namespace
@@ -183,6 +372,50 @@ mswin_headset_choose(const struct mswin_headset_display *displays, uint32_t coun
 		}
 	}
 	return -1;
+}
+
+extern "C" uint8_t
+mswin_headset_read_mark(const uint8_t *edid, uint32_t size)
+{
+	// learn.microsoft.com/windows-hardware/drivers/display/specialized-monitors-edid-extension: a vendor's data block of a
+	// CTA-861 extension, with Microsoft's number, then the version.
+	constexpr uint8_t CTA = 0x02;
+	constexpr uint8_t VENDOR = 3;
+	constexpr uint8_t MICROSOFT[3] = {0x5c, 0x12, 0xca};
+
+	for (uint32_t block = 128; block + 128 <= size; block += 128) {
+		const uint8_t *b = edid + block;
+		const uint32_t end = (std::min)((uint32_t)b[2], 127u);
+		for (uint32_t at = 4; b[0] == CTA && at < end; at += 1 + (b[at] & 0x1f)) {
+			const uint32_t length = b[at] & 0x1f;
+			if ((b[at] >> 5) == VENDOR && length >= 4 && at + length < end &&
+			    memcmp(b + at + 1, MICROSOFT, sizeof(MICROSOFT)) == 0) {
+				return b[at + 4];
+			}
+		}
+	}
+	return 0;
+}
+
+extern "C" void
+mswin_headset_describe(const struct mswin_headset_display *d, char *out_text, uint32_t size)
+{
+	static const char *const usage[] = {"a monitor", "a headset", "not for the desktop"};
+	static const char *const marks[] = {"an ordinary monitor", "a headset for Windows Mixed Reality",
+	                                    "a headset for other programs", "a special display"};
+
+	uint32_t card[2] = {};
+	static_assert(sizeof(card) == sizeof(d->adapter_luid));
+	memcpy(card, d->adapter_luid, sizeof(card));
+
+	// Three letters of 5 bits.
+	const uint32_t maker = d->edid_size >= 12 ? (uint32_t)(d->edid[8] << 8 | d->edid[9]) : 0;
+	const uint32_t product = d->edid_size >= 12 ? (uint32_t)(d->edid[11] << 8 | d->edid[10]) : 0;
+	const auto letter = [&](uint32_t shift) { return (char)('@' + ((maker >> shift) & 0x1f)); };
+
+	snprintf(out_text, size, "%c%c%c %04x, output %u of graphics card %08x:%08x, for Windows it's %s, by itself %s (mark %u)",
+	         letter(10), letter(5), letter(0), product, d->target_id,
+	         card[1], card[0], usage[d->usage], d->mark < std::size(marks) ? marks[d->mark] : "something unknown", d->mark);
 }
 
 extern "C" void
@@ -223,6 +456,11 @@ mswin_headset_find(struct mswin_headset_display *out_display)
 			winrt::uninit_apartment();
 		}).join();
 
+		try {
+			log_system(displays, listed);
+		} catch (const winrt::hresult_error &) {
+			// Only the log would have been better.
+		}
 		if (!listed) {
 			return MSWIN_HEADSET_NO_LIST;
 		}
@@ -233,6 +471,9 @@ mswin_headset_find(struct mswin_headset_display *out_display)
 		}
 		if (hidden_by_nvidia()) {
 			return MSWIN_HEADSET_HIDDEN;
+		}
+		if (hidden_by_amd()) {
+			return MSWIN_HEADSET_HIDDEN_BY_AMD;
 		}
 	} catch (const std::exception &e) {
 		U_LOG_W("Looking for the PS VR2's display failed: %s", e.what());
