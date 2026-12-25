@@ -6,7 +6,9 @@
  *
  * A connecting overlay starts whatever of SteamVR isn't running yet. While SteamVR itself is still starting that is its
  * window (vrmonitor) and web helpers, as our children and in our environment instead of SteamVR's (2026-11-29 19:20: we
- * connected 0.4 s into the start). So: the driver writes, and the compositor and the window have run for a while.
+ * connected 0.4 s into the start). So: the driver writes, and the compositor and the window have run for a while, or, where
+ * SteamVR is asked (Windows), it has them connected. That comes about 5 s sooner (2026-12-25 15:02: connected at 10.74 s,
+ * we at 15.95 s, the first hand seen at 12.69 s and not drawn until then).
  */
 #pragma once
 
@@ -27,8 +29,9 @@ class Ready
 public:
 	static constexpr int64_t kSettleNs = 5000000000;
 
+	//! @p connected SteamVR says its programs are connected (steamvrUp). False if it isn't asked: the whole wait.
 	bool
-	update(int64_t now, bool driver, bool compositor, bool window)
+	update(int64_t now, bool driver, bool compositor, bool window, bool connected = false)
 	{
 		if (!driver || !compositor || !window) {
 			m_since = -1;
@@ -37,12 +40,21 @@ public:
 		if (m_since < 0) {
 			m_since = now;
 		}
-		return now - m_since >= kSettleNs;
+		return connected || now - m_since >= kSettleNs;
 	}
 
 private:
 	int64_t m_since = -1;
 };
+
+//! Whether everything a connecting overlay would start is connected. @p pid_of a program's process id by its key, 0: isn't.
+template <typename PidOf>
+bool
+steamvrUp(PidOf &&pid_of)
+{
+	return pid_of("openvr.component.vrcompositor") != 0 && pid_of("openvr.component.vrwebhelper") != 0 &&
+	       pid_of("openvr.component.vrmonitor") != 0;
+}
 
 #ifdef _WIN32
 } // namespace hv
