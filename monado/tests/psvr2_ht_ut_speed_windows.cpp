@@ -7,7 +7,8 @@
  *     psvr2_ht_ut_speed <...\models\umetrack\backbone.onnx>
  *
  * 1. The two innermost calculations as MSVC compiles them, against the same ones with their loops written out by hand. The
- *    source asks for that with "#pragma GCC unroll", which MSVC doesn't know: the difference is what that costs here.
+ *    source asks for that with "#pragma GCC unroll", which MSVC doesn't know, or with templates: about 1.0 times as long when
+ *    MSVC does it as well.
  * 2. The whole network with the real weights: one picture on one thread, and a moment's pictures on several, as in the driver.
  * 3. The same with onnxruntime, which did it before, and how far the results are apart.
  *
@@ -98,7 +99,7 @@ six_compiled(const float *a, size_t a_row, const float *b, float *c, size_t c_ro
 __declspec(noinline) void
 change_compiled(const float *in, size_t in_step, float *out, size_t out_step, int channels)
 {
-	change(k_in4, in, in_step, out, out_step, channels);
+	change<k_in4>(in, in_step, out, out_step, channels);
 }
 
 //! change(k_in4, ...) with its loops written out and the zeros left out, the sums in the same order.

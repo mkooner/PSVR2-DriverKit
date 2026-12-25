@@ -33,9 +33,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <new>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #ifndef UT_FAST // MSVC: psvr2_ht_ut_net_windows.hpp
@@ -369,29 +371,45 @@ constexpr float k_in2[4][4] = {{1, 0, -1, 0}, {0, 1, 1, 0}, {0, -1, 1, 0}, {0, -
 constexpr float k_out2[2][4] = {{1, 1, 1, 0}, {0, 1, -1, 1}};
 constexpr double k_filter2[4][3] = {{1, 0, 0}, {.5, .5, .5}, {.5, -.5, .5}, {0, 0, 1}};
 
-//! out[i] = the sum of m[i][j] in[j], each a row of @p channels; the steps between rows in floats.
-template <int I, int J>
+//! s + m[i][j] x, or s where that's 0: decided when it's compiled.
+template <const auto &m, size_t i, size_t j>
+UT_FAST_INLINE __m256
+plus(__m256 s, __m256 x)
+{
+	if constexpr (m[i][j] != 0) {
+		s = _mm256_fmadd_ps(_mm256_set1_ps(m[i][j]), x, s);
+	}
+	return s;
+}
+
+template <const auto &m, size_t i, size_t... j>
+UT_FAST_INLINE __m256
+sum(const __m256 *x, std::index_sequence<j...>)
+{
+	__m256 s = _mm256_setzero_ps();
+	((s = plus<m, i, j>(s, x[j])), ...);
+	return s;
+}
+
+template <const auto &m, size_t... i, size_t... j>
 UT_FAST_INLINE void
-change(const float (&m)[I][J], const float *in, size_t in_step, float *out, size_t out_step, int channels)
+change(const float *in, size_t in_step, float *out, size_t out_step, int channels, std::index_sequence<i...>, std::index_sequence<j...> all)
 {
 	for (int c = 0; c < channels; c += 8) {
-		__m256 x[J];
-#pragma GCC unroll 6
-		for (int j = 0; j < J; j++) {
-			x[j] = _mm256_loadu_ps(in + j * in_step + c);
-		}
-#pragma GCC unroll 6
-		for (int i = 0; i < I; i++) {
-			__m256 s = _mm256_setzero_ps();
-#pragma GCC unroll 6
-			for (int j = 0; j < J; j++) {
-				if (m[i][j] != 0) {
-					s = _mm256_fmadd_ps(_mm256_set1_ps(m[i][j]), x[j], s);
-				}
-			}
-			_mm256_storeu_ps(out + i * out_step + c, s);
-		}
+		const __m256 x[] = {_mm256_loadu_ps(in + j * in_step + c)...};
+		(_mm256_storeu_ps(out + i * out_step + c, sum<m, i>(x, all)), ...);
 	}
+}
+
+/*!
+ * out[i] = the sum of m[i][j] in[j], each a row of @p channels; the steps between rows in floats. Templates write the sums
+ * out: MSVC, which doesn't know "GCC unroll", kept the loops and looked at every number of @p m again for every 8 channels.
+ */
+template <const auto &m>
+UT_FAST_INLINE void
+change(const float *in, size_t in_step, float *out, size_t out_step, int channels)
+{
+	change<m>(in, in_step, out, out_step, channels, std::make_index_sequence<std::size(m)>(), std::make_index_sequence<std::size(m[0])>());
 }
 //! @}
 
@@ -481,27 +499,27 @@ with_edge(const Picture &p, const float *in, int edge, int rows, int cols, float
 }
 
 //! Winograd's first step: @p n tiles of @p in (with its edge: @p cols wide) from tile @p first on, as rows @p at .. of every part, @p all rows each.
-template <int M, int P>
+template <int M, int P, const float (&to)[P][P]>
 UT_FAST void
-to_parts(const float (&to)[P][P], const float *edged, int cols, int ci, int across, int first, int n, float *before, int at, int all)
+to_parts(const float *edged, int cols, int ci, int across, int first, int n, float *before, int at, int all)
 {
 	alignas(32) float half[P * P * k_most];
 	for (int t = 0; t < n; t++) {
 		const int y = (first + t) / across * M, x = (first + t) % across * M;
 		const float *from = edged + ((size_t)y * cols + x) * ci;
 		for (int r = 0; r < P; r++) {
-			change(to, from + (size_t)r * cols * ci, ci, half + r * P * ci, ci, ci);
+			change<to>(from + (size_t)r * cols * ci, ci, half + r * P * ci, ci, ci);
 		}
 		for (int q = 0; q < P; q++) {
-			change(to, half + q * ci, P * ci, before + ((size_t)q * all + at + t) * ci, (size_t)P * all * ci, ci);
+			change<to>(half + q * ci, P * ci, before + ((size_t)q * all + at + t) * ci, (size_t)P * all * ci, ci);
 		}
 	}
 }
 
 //! And its last one: the picture's tiles from those rows of every part.
-template <int M, int P>
+template <int M, int P, const float (&back)[M][P]>
 UT_FAST void
-from_parts(const float (&back)[M][P], const float *after, int at, int all, const Picture &po, int across, int first, int n, float *out,
+from_parts(const float *after, int at, int all, const Picture &po, int across, int first, int n, float *out,
            const float *bias, bool relu)
 {
 	const int co = po.wide();
@@ -510,10 +528,10 @@ from_parts(const float (&back)[M][P], const float *after, int at, int all, const
 	for (int t = 0; t < n; t++) {
 		const int y = (first + t) / across * M, x = (first + t) % across * M;
 		for (int q = 0; q < P; q++) {
-			change(back, after + ((size_t)q * all + at + t) * co, (size_t)P * all * co, half + q * co, P * co, co);
+			change<back>(after + ((size_t)q * all + at + t) * co, (size_t)P * all * co, half + q * co, P * co, co);
 		}
 		for (int r = 0; r < M; r++) {
-			change(back, half + r * P * co, co, done + r * M * co, co, co);
+			change<back>(half + r * P * co, co, done + r * M * co, co, co);
 		}
 		for (int r = 0; r < M && y + r < po.rows; r++) {
 			for (int q = 0; q < M && x + q < po.cols; q++) {
@@ -523,10 +541,10 @@ from_parts(const float (&back)[M][P], const float *after, int at, int all, const
 	}
 }
 
-template <int M, int P>
+template <int M, int P, const float (&to)[P][P], const float (&back)[M][P]>
 void
 winograd(const Picture &pi, const Picture &po, const float *in, float *out, const float *weights, const float *bias, bool relu,
-         const float (&to)[P][P], const float (&back)[M][P], ScratchImpl &s)
+         ScratchImpl &s)
 {
 	const int ci = pi.wide(), co = po.wide(), down = (po.rows + M - 1) / M, across = (po.cols + M - 1) / M, all = down * across;
 	const int cols = across * M + 2;
@@ -534,11 +552,11 @@ winograd(const Picture &pi, const Picture &po, const float *in, float *out, cons
 	with_edge(pi, in, 1, down * M + 2, cols, s.edged.get());
 	for (int first = 0; first < all; first += k_tiles) {
 		const int n = std::min(k_tiles, all - first);
-		to_parts<M, P>(to, s.edged.get(), cols, ci, across, first, n, before, 0, n);
+		to_parts<M, P, to>(s.edged.get(), cols, ci, across, first, n, before, 0, n);
 		for (int p = 0; p < P * P; p++) {
 			multiply(before + (size_t)p * n * ci, ci, weights + (size_t)p * ci * co, after + (size_t)p * n * co, co, n, ci, co);
 		}
-		from_parts<M, P>(back, after, 0, n, po, across, first, n, out, bias, relu);
+		from_parts<M, P, back>(after, 0, n, po, across, first, n, out, bias, relu);
 	}
 }
 
@@ -1042,9 +1060,9 @@ NetImpl::layer(const Layer &l, ScratchImpl &s) const
 	switch (l.kind) {
 	case Layer::FILTER:
 		if (l.tile == 4) {
-			winograd<4, 6>(pi, po, from, to, w, bias, l.relu, k_in4, k_out4, s);
+			winograd<4, 6, k_in4, k_out4>(pi, po, from, to, w, bias, l.relu, s);
 		} else if (l.tile == 2) {
-			winograd<2, 4>(pi, po, from, to, w, bias, l.relu, k_in2, k_out2, s);
+			winograd<2, 4, k_in2, k_out2>(pi, po, from, to, w, bias, l.relu, s);
 		} else {
 			plain(l, pi, po, from, to, w, bias, s);
 		}
@@ -1077,17 +1095,17 @@ NetImpl::own_part(const Layer &l, RoundImpl &r, int picture, bool last) const
 		const float *bias = m_weights.get() + l.bias;
 		float *out = buffer(s, po);
 		if (l.tile == 4) {
-			from_parts<4, 6>(k_out4, r.after.get(), at, all, po, across, 0, n, out, bias, l.relu);
+			from_parts<4, 6, k_out4>(r.after.get(), at, all, po, across, 0, n, out, bias, l.relu);
 		} else {
-			from_parts<2, 4>(k_out2, r.after.get(), at, all, po, across, 0, n, out, bias, l.relu);
+			from_parts<2, 4, k_out2>(r.after.get(), at, all, po, across, 0, n, out, bias, l.relu);
 		}
 		return;
 	}
 	with_edge(pi, buffer(s, pi), 1, n / across * l.tile + 2, cols, s.edged.get());
 	if (l.tile == 4) {
-		to_parts<4, 6>(k_in4, s.edged.get(), cols, pi.wide(), across, 0, n, r.before.get(), at, all);
+		to_parts<4, 6, k_in4>(s.edged.get(), cols, pi.wide(), across, 0, n, r.before.get(), at, all);
 	} else {
-		to_parts<2, 4>(k_in2, s.edged.get(), cols, pi.wide(), across, 0, n, r.before.get(), at, all);
+		to_parts<2, 4, k_in2>(s.edged.get(), cols, pi.wide(), across, 0, n, r.before.get(), at, all);
 	}
 }
 
