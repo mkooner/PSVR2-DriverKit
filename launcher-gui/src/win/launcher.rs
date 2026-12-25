@@ -319,6 +319,8 @@ pub struct State {
     pub headset: headset::Headset,
     /// Launch app was pressed, and goes on once monado-service is started.
     launch_waits: bool,
+    /// The last run's logs, for a tester to send.
+    report: super::report::Report,
     /// monado-services that were asked to end and didn't.
     stuck: Arc<Mutex<Vec<u32>>>,
     /// What the service started here says of itself.
@@ -347,6 +349,13 @@ impl Launcher {
         super::icon::keep_on_window();
         self.app_launched();
         self.headset_switched();
+        // (Not in tests: they look at what is in the folder.)
+        if !cfg!(test) && self.screenshot.is_none() && tray::the_one() {
+            // The switch's program writes its last lines after monado-service's end.
+            let running = self.openxr_on() || headset::runs() || self.status.lock().unwrap().service;
+            // Not logs_dir, which makes the folder: a folder with one counts as DriverKit's (package::may_install).
+            self.win.report.look(&Path::new(&self.cfg.test_kit).join("logs"), running);
+        }
         if !std::mem::replace(&mut self.win.looked_after, true) {
             // What a crash left half done, before anything of it is used. To another DriverKit's work it looks the same:
             // only the one that runs does it, not one beside it (--screenshot can be).
@@ -572,7 +581,9 @@ impl Launcher {
         }
         if headset::nvidia_card() {
             let log = self.logs_dir().join(format!("headset-{}.log", stamp()));
-            self.win.headset.begin(Path::new(&self.cfg.monado_build).join(headset::PROGRAM), log);
+            // On (it answers over USB), and there is another card that it can be on.
+            let elsewhere = status.headset && headset::other_card();
+            self.win.headset.begin(Path::new(&self.cfg.monado_build).join(headset::PROGRAM), log, elsewhere);
             self.message = texts::SWITCHING.into();
             return true;
         }
@@ -672,6 +683,17 @@ impl Launcher {
         });
         self.win.headset.end();
         self.message = "Stopping monado-service...".into();
+    }
+
+    /// Under the buttons, on a PC with an AMD or Intel card: the file that helps us, as we have none to try it on.
+    pub fn report_to_send(&mut self, ui: &mut egui::Ui) {
+        let Some(file) = self.win.report.file().filter(|_| headset::other_card()) else { return };
+        ui.horizontal(|ui| {
+            theme::note(ui, &format!("For testers with an AMD or Intel card: {} says what happened, without personal data.", file.file_name().unwrap_or_default().to_string_lossy()));
+            if ui.button("Open its folder").clicked() {
+                self.win.report.show();
+            }
+        });
     }
 
     /// Under the buttons: a monado-service that didn't end.
@@ -1230,28 +1252,28 @@ pub mod tests {
         let before = |own: Option<&String>| [&advice, &asked_for].map(|then| own.into_iter().chain([then]).cloned().collect::<Vec<String>>());
         let after = |own: Option<&String>| own.into_iter().chain([&swapchain]).cloned().collect::<Vec<String>>();
         let mut tries: Vec<(String, Vec<String>)> = vec![];
-        for why in reasons(&nvidia, &["comp_window_direct_mswin_init"]) {
+        for why in reasons(&nvidia, &["comp_window_direct_mswin_find", "comp_window_direct_mswin_init"]) {
             tries.extend(before(None).map(|then| (why.clone(), then)));
         }
-        for why in reasons(&nvidia, &["log_other_gpu", "comp_window_direct_mswin_take", "comp_window_direct_mswin_init_swapchain"]) {
+        for why in reasons(&nvidia, &["log_other_gpu", "comp_window_direct_mswin_log_on_desktop", "comp_window_direct_mswin_take", "comp_window_direct_mswin_init_swapchain"]) {
             tries.push((why, after(None)));
         }
-        for why in reasons(&all, &["core_init_pre_vulkan", "log_why"]) {
+        // Both ways look for the display with the same function.
+        assert!(function(&nvidia, "comp_window_direct_mswin_init").contains("comp_window_direct_mswin_find(") && function(&all, "core_init_pre_vulkan").contains("comp_window_direct_mswin_find("));
+        for why in reasons(&nvidia, &["comp_window_direct_mswin_find"]).into_iter().chain(reasons(&all, &["core_init_pre_vulkan", "log_why"])) {
             tries.extend(before(Some(&own_advice)).map(|then| (why.clone(), then)));
         }
-        for why in reasons(&all, &["log_why", "check_gpu"]) {
+        for why in reasons(&nvidia, &["comp_window_direct_mswin_log_on_desktop"]).into_iter().chain(reasons(&all, &["log_why", "check_gpu"])) {
             tries.push((why, after(Some(&own_advice))));
         }
         for why in reasons(&all, &["core_init_post_vulkan"]) {
             tries.push((why, after(None)));
         }
-        for known in ["NVIDIA's driver keeps", "as a monitor of the desktop", "needs Windows 11", "Remote Desktop", "vkAcquireWinrtDisplayNV", "no display plane", "create surface"] {
+        for known in ["NVIDIA's driver keeps", "AMD's driver knows it", "PlayStation VR2 App", "Restart the PC", "as a monitor of the desktop", "needs Windows 11", "Remote Desktop", "vkAcquireWinrtDisplayNV", "no display plane", "create surface"] {
             assert!(tries.iter().any(|(why, _)| why.contains(known)), "the driver doesn't say it any more: {known}");
         }
-        // Each way says by itself that NVIDIA's driver hides the display, in words the app knows.
-        for (name, said) in [(&others[0], reasons(&nvidia, &["comp_window_direct_mswin_init"])), (&others[1], reasons(&all, &["core_init_pre_vulkan", "log_why"]))] {
-            assert!(said.iter().any(|why| texts::no_picture(why).contains("Nothing is wrong with your headset")), "{name} says it in other words than the app knows");
-        }
+        // That NVIDIA's driver hides the display is said in words the app knows.
+        assert!(reasons(&nvidia, &["comp_window_direct_mswin_find"]).iter().any(|why| texts::no_picture(why).contains("Nothing is wrong with your headset")));
 
         let d = folder("driver's words");
         let log = d.join("monado.log");

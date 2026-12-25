@@ -82,6 +82,7 @@ pub fn not_switched(said: &str) -> String {
     let why = match what {
         "refused" => format!("NVIDIA's driver refused to hand over the headset ({rest}). Nothing was changed. SteamVR with our driver still works."),
         "error" => format!("NVIDIA's driver answered with an error ({rest}). Is the headset on, and plugged into the NVIDIA card?"),
+        // (With another maker's card and the headset on, monado-service starts all the same: headset.rs.)
         "no-headset" => "the headset is off, or not plugged into the NVIDIA card. Turn it on, then press Start Monado OpenXR again.".into(),
         "not-hidden" => "NVIDIA's driver says the headset isn't hidden, but Windows doesn't list its display. Turn the headset off and on, then try again.".into(),
         "several" => "there is more than one Sony display on the NVIDIA card. Unplug the others, then try again.".into(),
@@ -103,7 +104,7 @@ pub fn settings(mut all: Vec<Setting>) -> Vec<Setting> {
     all.push(crate::toggle(
         "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE",
         "Picture through Windows",
-        "Off (default): Monado OpenXR sends its picture to the headset through the graphics card's driver. On: through Windows' own display functions, which needs Windows 11. Try it if Monado OpenXR runs but the headset stays dark. Used from the next Start Monado OpenXR.",
+        "Off (default): Monado OpenXR sends its picture to the headset through the graphics card's driver, or on an AMD or Intel card through Windows by itself. On: always through Windows' own display functions, which needs Windows 11. Try it if Monado OpenXR runs but the headset stays dark. Used from the next Start Monado OpenXR.",
         false,
     ).monado());
     let hands = "Known limitations: background clutter and noise make tracking less reliable (shelves, cables, plants, busy patterns, people or things moving behind your hands, a dim room's grainy camera picture). Use a clear area with a plain background for the best results.";

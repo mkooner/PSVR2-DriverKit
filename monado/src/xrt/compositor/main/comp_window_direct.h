@@ -12,6 +12,10 @@
 
 #include "main/comp_window.h"
 
+#ifdef XRT_HAVE_WINRT
+#include "main/comp_mswin_headset.h"
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -39,7 +43,26 @@ comp_window_direct_init_swapchain(
 
 #ifdef XRT_HAVE_WINRT
 
-struct mswin_headset_display;
+/*!
+ * Looks for the PS VR2's display, with the same words in the log whichever way it is used then. Logs why if there is none.
+ */
+bool
+comp_window_direct_mswin_find(struct comp_compositor *c, struct mswin_headset_display *out_headset);
+
+//! Logs that the desktop has @p headset, and what can be done about it.
+void
+comp_window_direct_mswin_log_on_desktop(struct comp_compositor *c, const struct mswin_headset_display *headset);
+
+//! Logs what became of the graphics card's output to the PS VR2 once this service was done with it.
+void
+comp_window_direct_mswin_log_output(struct comp_compositor *c, enum mswin_headset_output output);
+
+/*!
+ * Has the compositor use the graphics card that @p headset is plugged into, unless the user has chosen one. Before there
+ * is Vulkan. Logs what that card's driver offers.
+ */
+void
+comp_window_direct_mswin_choose_gpu(struct comp_compositor *c, const struct mswin_headset_display *headset);
 
 /*!
  * Takes @p headset, found with mswin_headset_find, for this process and sets it as the target's display. Logs why if it

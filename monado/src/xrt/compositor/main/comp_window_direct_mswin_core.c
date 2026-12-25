@@ -120,12 +120,19 @@ struct comp_window_direct_mswin_core
 	//! The headset has turned its display off, and that was said.
 	bool powered_off;
 
-	//! For the log.
+	//! Taken and not yet given back, for the log.
+	bool has_display;
+	//! It was lost to the desktop, whose picture isn't switched off.
+	bool on_desktop;
+
+	//! For the log: all pictures, and whether it was said that the first one is on the display.
+	uint64_t shown;
+	bool said_shown;
 	struct
 	{
 		uint32_t count;
 		int64_t sum_ns, max_ns;
-	} copies;
+	} copies, all_copies;
 };
 
 
@@ -192,11 +199,7 @@ log_why(struct comp_window_direct_mswin_core *w, enum mswin_scanout_result resul
 		              "then start monado-service again.",
 		           detail);
 		break;
-	case MSWIN_SCANOUT_ON_DESKTOP:
-		COMP_ERROR(c, "Windows uses the PS VR2's display as a monitor of the desktop, so it isn't taken. \"Remove "
-		              "display from desktop\" in Windows' display settings would take it off there, but Windows has that "
-		              "only in Enterprise, IoT Enterprise and Pro for Workstations.");
-		break;
+	case MSWIN_SCANOUT_ON_DESKTOP: comp_window_direct_mswin_log_on_desktop(c, &w->headset); break;
 	case MSWIN_SCANOUT_DENIED:
 		COMP_ERROR(c, "Windows doesn't give the PS VR2's display (%s). Another program may have it: check that SteamVR "
 		              "is closed.",
@@ -204,7 +207,7 @@ log_why(struct comp_window_direct_mswin_core *w, enum mswin_scanout_result resul
 		break;
 	case MSWIN_SCANOUT_NO_MODE:
 		COMP_ERROR(c, "The PS VR2's display has no mode that fits: full size, in a format that this graphics card can "
-		              "both render and show. XRT_COMPOSITOR_PRINT_MODES=true lists what it has.");
+		              "both render and show. The log says what it has.");
 		break;
 	case MSWIN_SCANOUT_CHANGED:
 		COMP_ERROR(c, "Windows' displays keep changing, so the PS VR2's can't be used (%s). Start monado-service "
@@ -304,9 +307,62 @@ comp_window_direct_mswin_core_replace_look(comp_window_direct_mswin_core_look_fn
 	replaced_look = look;
 }
 
-//! The same before the compositor has its Vulkan, with an instance only for this question.
+static const char *
+yes_no(const VkExtensionProperties *props, uint32_t count, const char *name)
+{
+	for (uint32_t i = 0; i < count; i++) {
+		if (strcmp(props[i].extensionName, name) == 0) {
+			return "yes";
+		}
+	}
+	return "no";
+}
+
+//! What showing a picture can need, of all drivers together and of the headset's card. For the log.
+static void
+log_extensions(struct comp_compositor *c, struct vk_bundle *vk, uint32_t index)
+{
+	VkExtensionProperties *props = NULL;
+	uint32_t count = 0;
+	VkResult ret = vk_enumerate_instance_extensions_properties(vk, NULL, &count, &props);
+	if (ret == VK_SUCCESS) {
+		COMP_INFO(c, "Vulkan on this PC: " VK_KHR_DISPLAY_EXTENSION_NAME " %s, " VK_EXT_DIRECT_MODE_DISPLAY_EXTENSION_NAME " %s",
+		          yes_no(props, count, VK_KHR_DISPLAY_EXTENSION_NAME),
+		          yes_no(props, count, VK_EXT_DIRECT_MODE_DISPLAY_EXTENSION_NAME));
+		free(props);
+	}
+
+	VkPhysicalDevice *gpus = NULL;
+	uint32_t gpu_count = 0;
+	if (vk_enumerate_physical_devices(vk, &gpu_count, &gpus) != VK_SUCCESS) {
+		return;
+	}
+	props = NULL;
+	count = 0;
+	ret = index < gpu_count ? vk_enumerate_physical_device_extension_properties(vk, gpus[index], NULL, &count, &props)
+	                        : VK_ERROR_UNKNOWN;
+	free(gpus);
+	if (ret != VK_SUCCESS) {
+		return;
+	}
+	COMP_INFO(c,
+	          "Vulkan on the headset's graphics card: " VK_NV_ACQUIRE_WINRT_DISPLAY_EXTENSION_NAME
+	          " %s, " VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME " %s, " VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME
+	          " %s, " VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME " %s",
+	          yes_no(props, count, VK_NV_ACQUIRE_WINRT_DISPLAY_EXTENSION_NAME),
+	          yes_no(props, count, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME),
+	          yes_no(props, count, VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME),
+	          yes_no(props, count, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME));
+	free(props);
+}
+
+/*!
+ * The same before the compositor has its Vulkan, with an instance only for this question.
+ *
+ * @param c Whose log gets what the drivers offer, or NULL.
+ */
 static int
-find_gpu_before_vulkan(const struct mswin_headset_display *headset, bool *out_can_acquire)
+find_gpu_before_vulkan(struct comp_compositor *c, const struct mswin_headset_display *headset, bool *out_can_acquire)
 {
 	*out_can_acquire = false;
 	if (replaced_look != NULL) {
@@ -351,11 +407,33 @@ find_gpu_before_vulkan(const struct mswin_headset_display *headset, bool *out_ca
 	if (vk.vkEnumeratePhysicalDevices != NULL && vk.vkEnumerateDeviceExtensionProperties != NULL &&
 	    vk.vkGetPhysicalDeviceProperties2 != NULL) {
 		index = comp_window_direct_mswin_core_find_gpu(&vk, headset, out_can_acquire);
+		if (index >= 0 && c != NULL) {
+			log_extensions(c, &vk, (uint32_t)index);
+		}
 	}
 	if (vk.vkDestroyInstance != NULL) {
 		vk.vkDestroyInstance(vk.instance, NULL);
 	}
 	return index;
+}
+
+void
+comp_window_direct_mswin_choose_gpu(struct comp_compositor *c, const struct mswin_headset_display *headset)
+{
+	bool can_acquire = false;
+	const int index = find_gpu_before_vulkan(c, headset, &can_acquire);
+	const int wanted = c->settings.selected_gpu_index;
+
+	if (index < 0) {
+		COMP_WARN(c, "Vulkan doesn't list the graphics card that the PS VR2 is plugged into, or its driver doesn't tell "
+		             "what it can do");
+	} else if (wanted >= 0) {
+		COMP_INFO(c, "The PS VR2 is plugged into graphics card %d, XRT_COMPOSITOR_FORCE_GPU_INDEX asks for %d", index,
+		          wanted);
+	} else {
+		COMP_INFO(c, "The PS VR2 is plugged into graphics card %d, using that one", index);
+		c->settings.selected_gpu_index = index;
+	}
 }
 
 //! The textures can only be shared on one and the same graphics card.
@@ -386,7 +464,8 @@ check_gpu(struct comp_window_direct_mswin_core *w)
 		           index);
 	} else {
 		COMP_ERROR(c, "The PS VR2 is plugged into another graphics card than the one this service uses, and Vulkan "
-		              "doesn't list that card. Plug the headset into the other one.");
+		              "doesn't list that card. Install the newest driver for it from the card's maker, or plug the "
+		              "headset into the other card.");
 	}
 	return false;
 }
@@ -454,12 +533,12 @@ choose_mode(
 static void
 print_modes(struct comp_compositor *c, VkFormat format, const struct mswin_scanout_mode *modes, uint32_t count)
 {
-	COMP_PRINT_MODE(c, "Available Windows display modes for %s", format_name(format));
+	// Always: a few lines, and nobody here has seen what other graphics cards give.
+	COMP_INFO(c, "The PS VR2's display modes for %s: %u", format_name(format), count);
 	for (uint32_t i = 0; i < count; i++) {
-		COMP_PRINT_MODE(c, "| %2u | %ux%u@%.2f%s", i, modes[i].width, modes[i].height, mode_hz(&modes[i]),
-		                modes[i].interlaced ? " interlaced" : "");
+		COMP_INFO(c, "| %2u | %ux%u@%.2f%s", i, modes[i].width, modes[i].height, mode_hz(&modes[i]),
+		          modes[i].interlaced ? " interlaced" : "");
 	}
-	COMP_PRINT_MODE(c, "Listed %u modes", count);
 }
 
 
@@ -540,6 +619,62 @@ record_handover(struct comp_window_direct_mswin_core *w, uint32_t index)
 	return vk->vkEndCommandBuffer(w->handovers[index]);
 }
 
+//! Whether Vulkan can signal Direct3D's fence. vk_bundle::external also asks for the other direction, which isn't needed here.
+static bool
+can_import_fence(struct vk_bundle *vk)
+{
+	if (!vk->features.timeline_semaphore || vk->vkGetPhysicalDeviceExternalSemaphorePropertiesKHR == NULL) {
+		return false;
+	}
+	const VkSemaphoreTypeCreateInfo type = {
+	    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+	    .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+	};
+	const VkPhysicalDeviceExternalSemaphoreInfo info = {
+	    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
+	    .pNext = &type,
+	    .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT,
+	};
+	VkExternalSemaphoreProperties props = {
+	    .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
+	};
+	vk->vkGetPhysicalDeviceExternalSemaphorePropertiesKHR(vk->physical_device, &info, &props);
+	return (props.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT) != 0;
+}
+
+//! Not vk_create_timeline_semaphore_from_native: that takes another type of handle where the driver has one it prefers.
+static VkResult
+import_fence(struct vk_bundle *vk, void *fence, VkSemaphore *out_semaphore)
+{
+	const VkSemaphoreTypeCreateInfo type = {
+	    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+	    .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
+	};
+	const VkSemaphoreCreateInfo info = {
+	    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+	    .pNext = &type,
+	};
+	VkSemaphore semaphore = VK_NULL_HANDLE;
+	VkResult ret = vk->vkCreateSemaphore(vk->device, &info, NULL, &semaphore);
+	if (ret != VK_SUCCESS) {
+		return ret;
+	}
+	// The handle stays the scanout's: Vulkan doesn't take this type over.
+	const VkImportSemaphoreWin32HandleInfoKHR import = {
+	    .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR,
+	    .semaphore = semaphore,
+	    .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT,
+	    .handle = fence,
+	};
+	ret = vk->vkImportSemaphoreWin32HandleKHR(vk->device, &import);
+	if (ret != VK_SUCCESS) {
+		vk->vkDestroySemaphore(vk->device, semaphore, NULL);
+		return ret;
+	}
+	*out_semaphore = semaphore;
+	return VK_SUCCESS;
+}
+
 static VkResult
 import_images(struct comp_window_direct_mswin_core *w,
               const struct mswin_scanout_images *shared,
@@ -594,17 +729,17 @@ import_images(struct comp_window_direct_mswin_core *w,
 		}
 	}
 
-	// Only this type fits an ID3D11Fence, vk_create_timeline_semaphore_from_native would also take another.
 	w->rendered = VK_NULL_HANDLE;
-	if (vk->features.timeline_semaphore && vk->external.timeline_semaphore_d3d12_fence) {
-		ret = vk_create_timeline_semaphore_from_native(
-		    vk, (xrt_graphics_sync_handle_t)shared->rendered_fence, &w->rendered);
-		if (ret != VK_SUCCESS) {
-			w->rendered = VK_NULL_HANDLE;
-		}
+	const bool can_import = can_import_fence(vk);
+	if (can_import) {
+		ret = import_fence(vk, shared->rendered_fence, &w->rendered);
 	}
 	if (w->rendered == VK_NULL_HANDLE) {
-		COMP_WARN(c, "This Vulkan driver can't share a Direct3D fence: each picture is waited for, which takes longer");
+		COMP_WARN(c, "This Vulkan driver can't share a Direct3D fence (timeline semaphores %s, for Direct3D %s, %s): each "
+		             "picture is waited for, which takes longer",
+		          vk->features.timeline_semaphore ? "yes" : "no", can_import ? "yes" : "no", vk_str_result(ret));
+	} else {
+		COMP_INFO(c, "Vulkan shares the textures and the fence with Direct3D");
 	}
 	return VK_SUCCESS;
 }
@@ -615,6 +750,37 @@ import_images(struct comp_window_direct_mswin_core *w,
  * Taking the display.
  *
  */
+
+//! For the log also what came of it. Keeps Windows' words for the result before.
+static void
+release_display(struct comp_window_direct_mswin_core *w)
+{
+	char detail[sizeof(w->scanout->detail)];
+	memcpy(detail, w->scanout->detail, sizeof(detail));
+
+	enum mswin_headset_output output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+	const bool switch_off = w->has_display && !w->on_desktop;
+	if (switch_off) {
+		output = w->scanout->switch_off(w->scanout);
+		if (output != MSWIN_HEADSET_OUTPUT_UNKNOWN) {
+			comp_window_direct_mswin_log_output(w->base.c, output);
+		}
+	}
+
+	const bool ok = w->scanout->release(w->scanout);
+	if (w->has_display && ok) {
+		COMP_INFO(w->base.c, "Gave the PS VR2's display back");
+	} else if (!ok) {
+		COMP_WARN(w->base.c, "Giving the PS VR2's display back failed (%s)", w->scanout->detail);
+	}
+	if (switch_off && output == MSWIN_HEADSET_OUTPUT_UNKNOWN) {
+		// It wasn't taken any more, or Windows' displays have changed since: a new start, with the displays as they are now.
+		comp_window_direct_mswin_log_output(w->base.c, mswin_headset_switch_off(&w->headset));
+	}
+	w->has_display = false;
+
+	memcpy(w->scanout->detail, detail, sizeof(detail));
+}
 
 //! One try with one format. The display itself is only touched once everything else is ready.
 static enum mswin_scanout_result
@@ -632,6 +798,8 @@ try_format(struct comp_window_direct_mswin_core *w, VkFormat format, uint32_t wi
 	if (result != MSWIN_SCANOUT_OK) {
 		return result;
 	}
+	w->has_display = true;
+	COMP_INFO(c, "Windows gave the PS VR2's display, next: its modes");
 
 	const struct mswin_scanout_mode *modes = NULL;
 	uint32_t mode_count = 0;
@@ -642,13 +810,13 @@ try_format(struct comp_window_direct_mswin_core *w, VkFormat format, uint32_t wi
 	print_modes(c, format, modes, mode_count);
 	const int index = choose_mode(c, modes, mode_count, width, height);
 	if (index < 0) {
-		COMP_DEBUG(c, "No full-size display mode for %s", format_name(format));
+		COMP_INFO(c, "No full-size display mode for %s", format_name(format));
 		return MSWIN_SCANOUT_NO_MODE;
 	}
 	const struct mswin_scanout_mode mode = modes[index];
 
 	struct mswin_scanout_images shared = {0};
-	result = s->create_images(s, scanout_format, mode.width, mode.height, c->settings.use_compute, &shared);
+	result = s->create_images(s, &w->headset, scanout_format, mode.width, mode.height, c->settings.use_compute, &shared);
 	if (result == MSWIN_SCANOUT_FAILED) {
 		COMP_WARN(c, "No shared textures in %s (%s)", format_name(format), s->detail);
 		return MSWIN_SCANOUT_NO_MODE;
@@ -664,6 +832,7 @@ try_format(struct comp_window_direct_mswin_core *w, VkFormat format, uint32_t wi
 
 	result = s->set_mode(s, (uint32_t)index);
 	if (result != MSWIN_SCANOUT_OK) {
+		COMP_WARN(c, "Setting mode %d in %s didn't work (%s)", index, format_name(format), s->detail);
 		return result;
 	}
 
@@ -699,7 +868,7 @@ open_display(struct comp_window_direct_mswin_core *w, uint32_t width, uint32_t h
 
 		// Vulkan lets go of the textures before the next try frees them.
 		free_images(w);
-		w->scanout->release(w->scanout);
+		release_display(w);
 
 		if (result == MSWIN_SCANOUT_CHANGED && ++changes < MAX_CHANGES) {
 			// Microsoft's advice: from the start, with the displays as they are now.
@@ -714,14 +883,25 @@ open_display(struct comp_window_direct_mswin_core *w, uint32_t width, uint32_t h
 	return result;
 }
 
+static void
+log_summary(struct comp_window_direct_mswin_core *w)
+{
+	const uint32_t count = w->all_copies.count;
+	COMP_INFO(w->base.c,
+	          "Windows took %" PRIu64 " pictures for the PS VR2. Copying one on the graphics card: %.3f ms on average, "
+	          "%.3f ms at most, %u measured",
+	          w->shown, count > 0 ? time_ns_to_ms_f(w->all_copies.sum_ns / count) : 0.0,
+	          time_ns_to_ms_f(w->all_copies.max_ns), count);
+}
+
 //! For good, after a message why. The images stay for what still uses them.
 static void
 give_up(struct comp_window_direct_mswin_core *w)
 {
 	w->lost = true;
 	w->stopped = true;
-	w->scanout->release(w->scanout);
-	COMP_INFO(w->base.c, "Gave the PS VR2's display back");
+	release_display(w);
+	log_summary(w);
 }
 
 static void
@@ -731,6 +911,8 @@ lose_display(struct comp_window_direct_mswin_core *w, enum mswin_scanout_result 
 		return;
 	}
 	log_why(w, result);
+	// Then the picture on it is Windows' own.
+	w->on_desktop = result == MSWIN_SCANOUT_ON_DESKTOP;
 	give_up(w);
 }
 
@@ -831,6 +1013,9 @@ log_copy_time(struct comp_window_direct_mswin_core *w)
 		w->copies.count++;
 		w->copies.sum_ns += copy_ns;
 		w->copies.max_ns = MAX(w->copies.max_ns, copy_ns);
+		w->all_copies.count++;
+		w->all_copies.sum_ns += copy_ns;
+		w->all_copies.max_ns = MAX(w->all_copies.max_ns, copy_ns);
 		if (w->copies.count < COPIES_PER_LOG) {
 			continue;
 		}
@@ -853,25 +1038,13 @@ core_init_pre_vulkan(struct comp_target *ct)
 	struct comp_window_direct_mswin_core *w = get_core(ct);
 	struct comp_compositor *c = ct->c;
 
-	switch (mswin_headset_find(&w->headset)) {
-	case MSWIN_HEADSET_FOUND: break;
-	case MSWIN_HEADSET_NOT_FOUND:
-		COMP_ERROR(c, "The PS VR2's display wasn't found. Check that the headset is on and its DisplayPort cable is "
-		              "plugged into the graphics card.");
-		log_no_picture(c);
-		return false;
-	case MSWIN_HEADSET_HIDDEN:
-		COMP_ERROR(c, "The PS VR2 is connected, but NVIDIA's driver keeps its display from Windows, so this service "
-		              "can't take it. What can be done about it: windows/headset-display.md.");
-		log_no_picture(c);
-		return false;
-	case MSWIN_HEADSET_NO_LIST:
-		COMP_ERROR(c, "Windows didn't list its displays, so the PS VR2's couldn't be looked for.");
+	if (!comp_window_direct_mswin_find(c, &w->headset)) {
 		log_no_picture(c);
 		return false;
 	}
+	COMP_INFO(c, "Using the PS VR2's display through Windows' own display functions, not through Vulkan");
 
-	w->scanout = mswin_scanout_create(c->settings.log_level <= U_LOGGING_DEBUG);
+	w->scanout = mswin_scanout_create();
 	if (w->scanout == NULL) {
 		COMP_ERROR(c, "Windows' display functions couldn't be started.");
 		log_no_picture(c);
@@ -884,15 +1057,7 @@ core_init_pre_vulkan(struct comp_target *ct)
 		return false;
 	}
 
-	// The card that the headset is plugged into, unless the user has chosen one.
-	if (c->settings.selected_gpu_index < 0) {
-		bool can_acquire = false;
-		const int index = find_gpu_before_vulkan(&w->headset, &can_acquire);
-		if (index >= 0) {
-			COMP_INFO(c, "The PS VR2 is plugged into graphics card %d, using that one", index);
-			c->settings.selected_gpu_index = index;
-		}
-	}
+	comp_window_direct_mswin_choose_gpu(c, &w->headset);
 	return true;
 }
 
@@ -977,6 +1142,10 @@ core_acquire(struct comp_target *ct, uint32_t *out_index)
 			u_pc_update_vblank_from_display_control(w->upc, now_ns);
 		}
 		log_copy_time(w);
+		if (w->shown > 0 && !w->said_shown) {
+			w->said_shown = true;
+			COMP_INFO(w->base.c, "The first picture is on the PS VR2's display");
+		}
 		return VK_SUCCESS;
 	case MSWIN_SCANOUT_POWERED_OFF: note_power(w, true); return VK_SUCCESS;
 	default: lose_display(w, result); return VK_ERROR_SURFACE_LOST_KHR;
@@ -1040,6 +1209,7 @@ core_present(struct comp_target *ct,
 	switch (result) {
 	case MSWIN_SCANOUT_OK:
 		note_power(w, false);
+		w->shown++;
 		if (++w->pictures >= PICTURES_FOR_GOOD) {
 			w->retakes = 0;
 		}
@@ -1178,8 +1348,8 @@ core_destroy(struct comp_target *ct)
 		vk_queue_unlock(vk->main_queue);
 
 		if (!w->lost) {
-			w->scanout->release(w->scanout);
-			COMP_INFO(ct->c, "Gave the PS VR2's display back");
+			release_display(w);
+			log_summary(w);
 		}
 		// Before the textures: this kind of handle doesn't keep them.
 		free_images(w);
@@ -1247,7 +1417,7 @@ detect(const struct comp_target_factory *ctf, struct comp_compositor *c)
 		return false;
 	}
 	bool can_acquire = false;
-	return find_gpu_before_vulkan(&headset, &can_acquire) >= 0 && !can_acquire;
+	return find_gpu_before_vulkan(NULL, &headset, &can_acquire) >= 0 && !can_acquire;
 }
 
 static bool

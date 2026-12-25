@@ -163,6 +163,7 @@ impl Launcher {
                 ui.colored_label(theme::FAULT, why);
             }
             self.stuck_service(ui, st.service);
+            self.report_to_send(ui);
             ui.horizontal(|ui| {
                 let why = "Not available on Windows yet. Xrizer runs OpenVR (SteamVR) games on Monado.";
                 ui.add_enabled(false, egui::Button::new("Detect Xrizer")).on_disabled_hover_text(why);

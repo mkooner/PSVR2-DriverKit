@@ -213,7 +213,7 @@ The same driver also runs on Windows 11, for testing. It has been used on one PC
 | | Status |
 |---|---|
 | SteamVR with our driver, both Sense controllers | Works on NVIDIA |
-| OpenXR apps on our own service (`monado-service`), without SteamVR | Works on NVIDIA, new: one game so far. Open: the next start of SteamVR after it didn't get the headset's display |
+| OpenXR apps on our own service (`monado-service`), without SteamVR | Works on NVIDIA, new: one game so far. Stop gave the headset back to SteamVR once on a real headset (2026-12-25) |
 | Bare-hand tracking | Still being worked on: hands can be lost and run off |
 | AMD and Intel cards | Never tried with a PS VR2; testers welcome |
 

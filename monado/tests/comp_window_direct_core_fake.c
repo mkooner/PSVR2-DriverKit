@@ -116,6 +116,7 @@ scanout_get_modes(struct mswin_scanout *s,
 
 static enum mswin_scanout_result
 scanout_create_images(struct mswin_scanout *s,
+                      const struct mswin_headset_display *headset,
                       enum mswin_scanout_format format,
                       uint32_t width,
                       uint32_t height,
@@ -124,7 +125,7 @@ scanout_create_images(struct mswin_scanout *s,
 {
 	note("images ");
 	free_textures();
-	fake->wrong = fake->wrong || format != fake->chosen_format;
+	fake->wrong = fake->wrong || format != fake->chosen_format || headset->adapter_luid[0] != 7;
 	fake->storage = storage;
 	if (fake->no_10_bit_texture && format == MSWIN_SCANOUT_FORMAT_R10G10B10A2) {
 		return answer(s, MSWIN_SCANOUT_FAILED);
@@ -210,14 +211,36 @@ scanout_get_copy_time(struct mswin_scanout *s, int64_t *out_copy_ns)
 	*out_copy_ns = fake->copy_ns;
 	// One for each picture.
 	static uint32_t calls;
-	return fake->measured && fake->copy_ns > 0 && ++calls % 2 == 1;
+	return fake->copy_ns > 0 && ++calls % 2 == 1;
 }
 
-static void
+static enum mswin_headset_output
+scanout_switch_off(struct mswin_scanout *s)
+{
+	note("off ");
+	// Windows' words why there is no picture are still needed.
+	snprintf(s->detail, sizeof(s->detail), "from switching off");
+	return fake->display_taken ? fake->output : MSWIN_HEADSET_OUTPUT_UNKNOWN;
+}
+
+//! The one for a display that is given back.
+static enum mswin_headset_output
+switch_off_headset(const struct mswin_headset_display *headset)
+{
+	note("off-afterwards ");
+	fake->wrong = fake->wrong || fake->display_taken || headset->target_id != 45317 || headset->adapter_luid[0] != 7;
+	return fake->output_afterwards;
+}
+
+static bool
 scanout_release(struct mswin_scanout *s)
 {
 	note("release ");
 	fake->display_taken = false;
+	if (fake->release_fails) {
+		snprintf(s->detail, sizeof(s->detail), "not given back, 0x80070005");
+	}
+	return !fake->release_fails;
 }
 
 static void
@@ -230,10 +253,9 @@ scanout_destroy(struct mswin_scanout *s)
 }
 
 static struct mswin_scanout *
-scanout_create(bool measure_copy)
+scanout_create(void)
 {
 	struct mswin_scanout *s = U_TYPED_CALLOC(struct mswin_scanout);
-	fake->measured = measure_copy;
 	s->check = scanout_check;
 	s->take = scanout_take;
 	s->get_modes = scanout_get_modes;
@@ -243,6 +265,7 @@ scanout_create(bool measure_copy)
 	s->wait_shown = scanout_wait_shown;
 	s->check_alive = scanout_check_alive;
 	s->get_copy_time = scanout_get_copy_time;
+	s->switch_off = scanout_switch_off;
 	s->release = scanout_release;
 	s->destroy = scanout_destroy;
 	return s;
@@ -256,6 +279,7 @@ fill_headset(struct mswin_headset_display *out_display)
 	out_display->target_id = 45317;
 	out_display->connected = true;
 	out_display->usage = MSWIN_HEADSET_USAGE_HEADSET;
+	out_display->mark = fake->mark;
 }
 
 static enum mswin_headset_result
@@ -412,6 +436,20 @@ destroy_image_view(VkDevice device, VkImageView view, const VkAllocationCallback
 	fake->vulkan_objects_alive--;
 }
 
+static VKAPI_ATTR void VKAPI_CALL
+get_semaphore_properties(VkPhysicalDevice gpu,
+                         const VkPhysicalDeviceExternalSemaphoreInfo *info,
+                         VkExternalSemaphoreProperties *props)
+{
+	const VkSemaphoreTypeCreateInfo *type = info->pNext;
+	fake->wrong = fake->wrong || type == NULL || type->semaphoreType != VK_SEMAPHORE_TYPE_TIMELINE;
+	// Only this direction: from Direct3D to Vulkan.
+	props->externalSemaphoreFeatures =
+	    !fake->no_fence && info->handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT
+	        ? VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT
+	        : 0;
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL
 create_semaphore(VkDevice device,
                  const VkSemaphoreCreateInfo *info,
@@ -554,7 +592,7 @@ begin(struct core_fake *f)
 	struct comp_settings *settings = &comp->settings;
 	settings->log_level = fake->debug ? U_LOGGING_DEBUG : U_LOGGING_INFO;
 	settings->desired_mode = fake->desired_mode - 1;
-	settings->selected_gpu_index = 0;
+	settings->selected_gpu_index = fake->choose_gpu ? -1 : 0;
 	settings->use_compute = !fake->graphics;
 	if (fake->graphics) {
 		settings->formats[settings->format_count++] = VK_FORMAT_B8G8R8A8_SRGB;
@@ -574,7 +612,6 @@ begin(struct core_fake *f)
 	vk->main_queue->family_index = 2;
 	os_mutex_init(&vk->main_queue->mutex);
 	vk->features.timeline_semaphore = true;
-	vk->external.timeline_semaphore_d3d12_fence = !fake->no_fence;
 	// Must not be taken instead: it doesn't fit a Direct3D fence.
 	vk->external.timeline_semaphore_win32_handle = true;
 	vk->device_memory_props.memoryTypeCount = 1;
@@ -592,6 +629,7 @@ begin(struct core_fake *f)
 	vk->vkBindImageMemory = bind_image_memory;
 	vk->vkCreateImageView = create_image_view;
 	vk->vkDestroyImageView = destroy_image_view;
+	vk->vkGetPhysicalDeviceExternalSemaphorePropertiesKHR = get_semaphore_properties;
 	vk->vkCreateSemaphore = create_semaphore;
 	vk->vkImportSemaphoreWin32HandleKHR = import_semaphore;
 	vk->vkDestroySemaphore = destroy_semaphore;
@@ -614,15 +652,29 @@ end(void)
 	fake = NULL;
 }
 
+static int
+look(const struct mswin_headset_display *headset, bool *out_can_acquire)
+{
+	return comp_window_direct_mswin_core_find_gpu(&comp->base.vk, headset, out_can_acquire);
+}
+
 bool
 core_fake_open(struct core_fake *f)
 {
 	begin(f);
 	mswin_headset_replace_find(find_headset);
+	mswin_headset_replace_switch_off(switch_off_headset);
 	mswin_scanout_replace_create(scanout_create);
+	comp_window_direct_mswin_core_replace_look(look);
 
 	target = comp_window_direct_mswin_core_create(comp);
-	if (!comp_target_init_pre_vulkan(target) || !comp_target_init_post_vulkan(target, 4000, 2040)) {
+	const bool found = comp_target_init_pre_vulkan(target);
+	fake->gpu = comp->settings.selected_gpu_index;
+	if (found && fake->choose_gpu && fake->gpu >= 0) {
+		// As comp_vulkan.c does it.
+		comp->base.vk.physical_device = FAKE_GPU(fake->gpu);
+	}
+	if (!found || !comp_target_init_post_vulkan(target, 4000, 2040)) {
 		return false;
 	}
 
@@ -686,7 +738,9 @@ core_fake_close(struct core_fake *f)
 {
 	target->destroy(target);
 	target = NULL;
+	comp_window_direct_mswin_core_replace_look(NULL);
 	mswin_scanout_replace_create(NULL);
+	mswin_headset_replace_switch_off(NULL);
 	mswin_headset_replace_find(NULL);
 	end();
 }
@@ -702,10 +756,17 @@ core_fake_find_gpu(struct core_fake *f, bool *out_can_acquire)
 	return index;
 }
 
-static int
-look(const struct mswin_headset_display *headset, bool *out_can_acquire)
+void
+core_fake_choose_gpu(struct core_fake *f)
 {
-	return comp_window_direct_mswin_core_find_gpu(&comp->base.vk, headset, out_can_acquire);
+	begin(f);
+	comp_window_direct_mswin_core_replace_look(look);
+	struct mswin_headset_display headset;
+	fill_headset(&headset);
+	comp_window_direct_mswin_choose_gpu(comp, &headset);
+	fake->gpu = comp->settings.selected_gpu_index;
+	comp_window_direct_mswin_core_replace_look(NULL);
+	end();
 }
 
 bool

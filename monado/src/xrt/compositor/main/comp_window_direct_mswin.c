@@ -94,15 +94,7 @@ give_back(struct comp_window_direct_mswin *w)
 		COMP_INFO(w->base.base.c, "Gave the PS VR2's display back");
 
 		// Now, while Windows still lists the display: once it's hidden again, only the graphics driver could.
-		switch (mswin_headset_switch_off(&w->headset)) {
-		case MSWIN_HEADSET_OUTPUT_OFF: COMP_INFO(w->base.base.c, "The PS VR2's output is off"); break;
-		case MSWIN_HEADSET_OUTPUT_GONE:
-			COMP_INFO(w->base.base.c, "The PS VR2's display isn't connected any more: nothing to switch off");
-			break;
-		case MSWIN_HEADSET_OUTPUT_UNKNOWN:
-			COMP_WARN(w->base.base.c, "The PS VR2's output may still be on: SteamVR may get no picture");
-			break;
-		}
+		comp_window_direct_mswin_log_output(w->base.base.c, mswin_headset_switch_off(&w->headset));
 	}
 }
 
@@ -281,6 +273,67 @@ is_on_gpu(struct vk_bundle *vk, VkPhysicalDevice gpu, const struct mswin_headset
 	       memcmp(id.deviceLUID, headset->adapter_luid, sizeof(headset->adapter_luid)) == 0;
 }
 
+bool
+comp_window_direct_mswin_find(struct comp_compositor *c, struct mswin_headset_display *out_headset)
+{
+	switch (mswin_headset_find(out_headset)) {
+	case MSWIN_HEADSET_FOUND: break;
+	case MSWIN_HEADSET_NOT_FOUND:
+		// Only asked for once the headset has answered over USB.
+		COMP_ERROR(c, "The PS VR2's display wasn't found: the headset answers over USB, but Windows lists no display for "
+		              "it. Check that its DisplayPort cable is plugged into the graphics card itself, not into the "
+		              "mainboard, then turn the headset off and on. If that is so, the graphics card's driver keeps the "
+		              "display from Windows.");
+		return false;
+	case MSWIN_HEADSET_HIDDEN:
+		COMP_ERROR(c, "The PS VR2 is connected, but NVIDIA's driver keeps its display from Windows, so this service "
+		              "can't take it. What can be done about it: windows/headset-display.md.");
+		return false;
+	case MSWIN_HEADSET_HIDDEN_BY_AMD:
+		COMP_ERROR(c, "The PS VR2 is connected, and AMD's driver knows it, but keeps its display from Windows, so this "
+		              "service can't take it. Nothing is wrong with the headset or its cable.");
+		return false;
+	case MSWIN_HEADSET_NO_LIST:
+		COMP_ERROR(c, "Windows didn't list its displays, so the PS VR2's couldn't be looked for.");
+		return false;
+	}
+
+	char text[256];
+	mswin_headset_describe(out_headset, text, sizeof(text));
+	COMP_INFO(c, "Found the PS VR2's display: %s", text);
+	return true;
+}
+
+void
+comp_window_direct_mswin_log_output(struct comp_compositor *c, enum mswin_headset_output output)
+{
+	switch (output) {
+	case MSWIN_HEADSET_OUTPUT_OFF: COMP_INFO(c, "The PS VR2's output is off"); break;
+	case MSWIN_HEADSET_OUTPUT_GONE:
+		COMP_INFO(c, "The PS VR2's display isn't connected any more: nothing to switch off");
+		break;
+	case MSWIN_HEADSET_OUTPUT_UNKNOWN:
+		COMP_WARN(c, "The PS VR2's output may still be on: SteamVR may get no picture");
+		break;
+	}
+}
+
+void
+comp_window_direct_mswin_log_on_desktop(struct comp_compositor *c, const struct mswin_headset_display *headset)
+{
+	if (headset->mark == 0) {
+		COMP_ERROR(c, "Windows uses the PS VR2's display as a monitor of the desktop, so it can't be taken. The headset "
+		              "itself doesn't say that it is a headset, as with software from before Sony's PC support: update it "
+		              "with Sony's PlayStation VR2 App on Steam, then start Monado OpenXR again. \"Remove display from "
+		              "desktop\" in Windows' display settings would take it off there too, but Windows has that only in "
+		              "Enterprise, IoT Enterprise and Pro for Workstations. More: windows/headset-display.md.");
+	} else {
+		COMP_ERROR(c, "Windows uses the PS VR2's display as a monitor of the desktop although the headset says that it "
+		              "isn't one, so it can't be taken. Restart the PC, then start Monado OpenXR again. If the headset's "
+		              "entry in Windows was changed, undo that: windows/headset-display.md.");
+	}
+}
+
 static void
 log_other_gpu(struct comp_compositor *c, struct vk_bundle *vk, const struct mswin_headset_display *headset)
 {
@@ -301,7 +354,8 @@ log_other_gpu(struct comp_compositor *c, struct vk_bundle *vk, const struct mswi
 		           index);
 	} else {
 		COMP_ERROR(c, "The PS VR2 is plugged into another graphics card than the one this service uses, and "
-		              "Vulkan doesn't list that card. Plug the headset into the other one.");
+		              "Vulkan doesn't list that card. Install the newest driver for it from the card's maker, or plug the "
+		              "headset into the other card.");
 	}
 }
 
@@ -350,14 +404,15 @@ comp_window_direct_mswin_take(struct comp_target_swapchain *cts, const struct ms
 		}
 		os_nanosleep(50 * U_TIME_1MS_IN_NS);
 	}
+	if (ret != VK_SUCCESS && headset->usage == MSWIN_HEADSET_USAGE_DESKTOP) {
+		COMP_INFO(c, "vkAcquireWinrtDisplayNV: %s", vk_str_result(ret));
+		comp_window_direct_mswin_log_on_desktop(c, headset);
+		return false;
+	}
 	if (ret != VK_SUCCESS) {
-		COMP_ERROR(c, "The PS VR2's display couldn't be taken (vkAcquireWinrtDisplayNV: %s). %s",
-		           vk_str_result(ret),
-		           headset->usage == MSWIN_HEADSET_USAGE_DESKTOP
-		               ? "Windows uses it as a monitor of the desktop. \"Remove display from desktop\" in Windows' display "
-		                 "settings would take it off there, but Windows has that only in Enterprise, IoT Enterprise and Pro "
-		                 "for Workstations. What else can be done: windows/headset-display.md."
-		               : "Another program may have it: check that SteamVR is closed.");
+		COMP_ERROR(c, "The PS VR2's display couldn't be taken (vkAcquireWinrtDisplayNV: %s). Another program may have "
+		              "it: check that SteamVR is closed.",
+		           vk_str_result(ret));
 		return false;
 	}
 
@@ -370,18 +425,7 @@ comp_window_direct_mswin_init(struct comp_target *ct)
 {
 	struct comp_window_direct_mswin *w = (struct comp_window_direct_mswin *)ct;
 
-	switch (mswin_headset_find(&w->headset)) {
-	case MSWIN_HEADSET_FOUND: break;
-	case MSWIN_HEADSET_NOT_FOUND:
-		COMP_ERROR(ct->c, "The PS VR2's display wasn't found. Check that the headset is on and its DisplayPort "
-		                  "cable is plugged into the graphics card.");
-		return false;
-	case MSWIN_HEADSET_HIDDEN:
-		COMP_ERROR(ct->c, "The PS VR2 is connected, but NVIDIA's driver keeps its display from Windows, so this "
-		                  "service can't take it. What can be done about it: windows/headset-display.md.");
-		return false;
-	case MSWIN_HEADSET_NO_LIST:
-		COMP_ERROR(ct->c, "Windows didn't list its displays, so the PS VR2's couldn't be looked for.");
+	if (!comp_window_direct_mswin_find(ct->c, &w->headset)) {
 		return false;
 	}
 
@@ -391,9 +435,7 @@ comp_window_direct_mswin_init(struct comp_target *ct)
 		return false;
 	}
 
-	static const char *const usage[] = {"a monitor", "a headset", "not for the desktop"};
-	COMP_INFO(ct->c, "Found the PS VR2's display: output %u, for Windows it's %s", w->headset.target_id,
-	          usage[w->headset.usage]);
+	comp_window_direct_mswin_choose_gpu(ct->c, &w->headset);
 
 	return true;
 }
