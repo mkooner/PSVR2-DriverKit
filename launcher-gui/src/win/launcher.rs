@@ -76,7 +76,7 @@ struct Watch {
     at: u64,
     /// The last error that says something.
     error: String,
-    /// In this try it said that it can't use the headset's display.
+    /// In this try it gave up the headset's display: the error before that is the reason, and stays it.
     dark: bool,
     /// Why nothing can be shown, after the last try.
     trouble: Option<String>,
@@ -92,8 +92,12 @@ struct Watch {
 /// The line that says so (ipc_server_process.c), and those around it that only repeat that something failed.
 const NO_SYSTEM: &str = "xrt_instance_create_system failed";
 const NO_REASON: [&str; 2] = ["Failed to init compositor", "ipc_server_init_system_if_available_locked failed"];
-/// What the driver says after the reason why it can't use the headset's display (comp_compositor.c), with advice for a terminal.
-const NO_PICTURE: &str = "No picture in the PS VR2 itself";
+/// What the driver says after the reason why it can't use the headset's display (comp_compositor.c): advice for a terminal, or
+/// only that it failed.
+fn gave_up(said: &str) -> bool {
+    let one_was_asked_for = said.starts_with("Failed to init ") && said.trim_end().ends_with(" backend!");
+    said.contains("No picture in the PS VR2 itself") || said.contains("Window init_swapchain failed!") || one_was_asked_for
+}
 /// One of the last lines of every try that works (comp_vulkan.c), with or without a display; it has none that says "done".
 /// What still fails after it does so at once.
 const NEARLY: &str = "] Supported formats:";
@@ -134,9 +138,9 @@ impl Watch {
                 let why = if self.error.is_empty() { said } else { &self.error };
                 self.trouble = Some(if self.dark { texts::no_picture(&self.error) } else { texts::no_headset(why) });
                 self.nearly = None;
-            } else if said.contains(NO_PICTURE) {
+            } else if gave_up(said) {
                 self.dark = true;
-            } else if !NO_REASON.iter().any(|n| said.contains(n)) {
+            } else if !self.dark && !NO_REASON.iter().any(|n| said.contains(n)) {
                 self.error = said.trim().into();
             }
         }
@@ -872,6 +876,8 @@ pub mod tests {
                 assert!(said.contains("SteamVR isn't running or refused") || said.contains("VR_Init failed: "), "{t}: {said}");
             }
             assert!(steamvr_programs().is_empty(), "they started SteamVR");
+        } else {
+            println!("NOT RUN: with SteamVR installed but not running. For that set DRIVERKIT_TEST_STEAMVR to SteamVR's folder.");
         }
         assert!(!d.join("out.csv").exists());
         let _ = fs::remove_dir_all(&d);
@@ -1061,43 +1067,80 @@ pub mod tests {
         code.split("COMP_ERROR(").skip(1).map(one).collect()
     }
 
-    /// The driver's own words, from its source, for a headset without a picture: the app says the reason, not the advice for a
-    /// terminal behind it.
+    /// The driver's own words, from its source, for a headset without a picture: every reason it can give at the start, with the
+    /// lines that follow it there, in their order. The app says the reason, not what comes after it.
     #[test]
     fn the_drivers_words_for_no_picture() {
         let main = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\monado\src\xrt\compositor\main");
-        let d = folder("driver's words");
-        let advice = |code: &str| errors_in(code).into_iter().find(|e| e.contains("XRT_COMPOSITOR_FORCE_MSWIN=true"));
-        let general = advice(&fs::read_to_string(main.join("comp_compositor.c")).unwrap()).unwrap();
-        let mut looked_at = 0;
-        for f in fs::read_dir(&main).unwrap().flatten().map(|e| e.path()) {
-            let name = f.file_name().unwrap().to_string_lossy().to_string();
-            // One way to the display, or two.
-            if !name.starts_with("comp_window_direct_mswin") || !name.ends_with(".c") {
-                continue;
-            }
-            let code = fs::read_to_string(&f).unwrap();
-            let of = |case: &str| code.split_once(case).map(|(_, rest)| errors_in(rest).remove(0));
-            let (Some(hidden), Some(not_found)) = (of("case MSWIN_HEADSET_HIDDEN:"), of("case MSWIN_HEADSET_NOT_FOUND:")) else { continue };
-            looked_at += 1;
-            let after = advice(&code).unwrap_or_else(|| general.clone());
-            let says = |why: &str| {
-                let log = d.join("monado.log");
-                let why = if why.is_empty() { String::new() } else { format!("[1] ERROR [a] {why}\n") };
-                fs::write(&log, format!("{why}[1] ERROR [b] {after}\n[1] ERROR [c] Failed to init compositor 0\n[1] ERROR [x] {NO_SYSTEM}: XRT_ERROR_VULKAN\n")).unwrap();
-                let mut w = Watch::new(&log);
-                w.look();
-                let said = w.trouble.unwrap();
-                assert!(said.starts_with("Monado OpenXR can't show a picture in the PS VR2: ") && said.contains("Stop Monado OpenXR") && !said.contains("XRT_"), "{name}: {said}");
-                said
-            };
-            let said = says(&hidden);
-            assert!(said.contains("NVIDIA's driver keeps") && said.contains("Nothing is wrong with your headset") && !said.contains(".md"), "{name}: {said}");
-            let said = says(&not_found);
-            assert!(said.contains(&not_found) && not_found.contains("cable") && !said.contains("Nothing is wrong"), "{name}: {said}");
-            says("");
+        let source = |name: &str| fs::read_to_string(main.join(name)).unwrap_or_else(|e| panic!("{name}: {e}")).replace("\r\n", "\n");
+        // A function of a source file: from its name to the brace that ends it.
+        let function = |code: &str, name: &str| {
+            let start = format!("\n{name}(");
+            // (Not where it's only declared.)
+            let body = code.split(start.as_str()).skip(1).find(|rest| rest.find('{') < rest.find(';'));
+            body.and_then(|rest| rest.split_once("\n}\n")).unwrap_or_else(|| panic!("the driver has no {name} any more")).0.to_string()
+        };
+        let compositor = source("comp_compositor.c");
+        let line = |function_name: &str, has: &str| errors_in(&function(&compositor, function_name)).into_iter().find(|e| e.contains(has)).unwrap_or_else(|| panic!("{function_name} doesn't say {has} any more"));
+        let advice = line("compositor_init_window_pre_vulkan", "XRT_COMPOSITOR_FORCE_MSWIN=true");
+        let asked_for = line("compositor_init_window_pre_vulkan", "backend!").replace("%s", "direct");
+        let swapchain = line("compositor_init_swapchain", "init_swapchain");
+        let mut others: Vec<String> = fs::read_dir(&main).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with("comp_window_direct_mswin") && n.ends_with(".c")).collect();
+        others.sort();
+        assert_eq!(others, ["comp_window_direct_mswin.c", "comp_window_direct_mswin_core.c"], "the driver has another way to the display: it belongs in this test");
+
+        let (nvidia, all) = (source(&others[0]), source(&others[1]));
+        let own_advice = errors_in(&function(&all, "log_no_picture")).remove(0);
+        let reasons = |code: &str, names: &[&str]| -> Vec<String> { names.iter().flat_map(|n| errors_in(&function(code, n))).collect() };
+        // Before there is Vulkan: another way isn't looked for (or one was asked for). After: no picture for its display.
+        let before = |own: Option<&String>| [&advice, &asked_for].map(|then| own.into_iter().chain([then]).cloned().collect::<Vec<String>>());
+        let after = |own: Option<&String>| own.into_iter().chain([&swapchain]).cloned().collect::<Vec<String>>();
+        let mut tries: Vec<(String, Vec<String>)> = vec![];
+        for why in reasons(&nvidia, &["comp_window_direct_mswin_init"]) {
+            tries.extend(before(None).map(|then| (why.clone(), then)));
         }
-        assert!(looked_at > 0, "the driver says it somewhere else now");
+        for why in reasons(&nvidia, &["log_other_gpu", "comp_window_direct_mswin_take", "comp_window_direct_mswin_init_swapchain"]) {
+            tries.push((why, after(None)));
+        }
+        for why in reasons(&all, &["core_init_pre_vulkan", "log_why"]) {
+            tries.extend(before(Some(&own_advice)).map(|then| (why.clone(), then)));
+        }
+        for why in reasons(&all, &["log_why", "check_gpu"]) {
+            tries.push((why, after(Some(&own_advice))));
+        }
+        for why in reasons(&all, &["core_init_post_vulkan"]) {
+            tries.push((why, after(None)));
+        }
+        for known in ["NVIDIA's driver keeps", "as a monitor of the desktop", "needs Windows 11", "Remote Desktop", "vkAcquireWinrtDisplayNV", "no display plane", "create surface"] {
+            assert!(tries.iter().any(|(why, _)| why.contains(known)), "the driver doesn't say it any more: {known}");
+        }
+
+        let d = folder("driver's words");
+        let log = d.join("monado.log");
+        let says = |why: &str, then: &[String]| {
+            let mut lines = vec!["The display mode 9 that was asked for can't be used, there are 2. Choosing one."];
+            lines.push(why);
+            lines.extend(then.iter().map(String::as_str));
+            lines.extend(["Something that fails while it ends", "Failed to init compositor 0", "xrt_instance_create_system failed: XRT_ERROR_VULKAN"]);
+            fs::write(&log, lines.iter().map(|l| format!("[    0.146] ERROR [f] {l}\n")).collect::<String>()).unwrap();
+            let mut w = Watch::new(&log);
+            w.look();
+            w.trouble.unwrap()
+        };
+        for (why, then) in &tries {
+            let said = says(why, then);
+            assert!(said.starts_with("Monado OpenXR can't show a picture in the PS VR2: ") && said.ends_with("press Stop Monado OpenXR."), "{said}");
+            assert!(said.contains(". OpenXR apps won't start") && !said.contains(".."), "{said}");
+            for not in ["XRT_", ".md", "init_swapchain", "backend!", "while it ends", "Choosing one"] {
+                assert!(!said.contains(not), "{not}: {said}");
+            }
+            let hidden = why.contains("NVIDIA's driver keeps");
+            assert_eq!(said.contains("Nothing is wrong with your headset"), hidden, "{said}");
+            // Up to what is filled in, its first sentence.
+            let start = why.split('%').next().unwrap().split(". ").next().unwrap();
+            assert!(hidden || said.contains(start), "{start}: {said}");
+        }
+        assert!(texts::no_picture("").contains("it can't use the headset's display."));
         let _ = fs::remove_dir_all(&d);
     }
 
