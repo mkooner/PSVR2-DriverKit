@@ -7,7 +7,7 @@
 
 #include "catch_amalgamated.hpp"
 
-#include "psvr2_ht_ut_net.hpp"
+#include "psvr2_ht_ut_net.cpp" // not only its interface: Winograd's change is tested by itself too
 
 #include <cmath>
 #include <cstdint>
@@ -302,6 +302,68 @@ TEST_CASE("UmeTrack's picture network: every kind of layer, against the plain wa
 		CHECK(left == 0);
 	}
 }
+
+#ifdef UT_FAST
+namespace {
+
+//! Winograd's change against its sums one number at a time: each step rounded once, in the same order, so the same to the last bit.
+template <int I, int J>
+void
+check_change(const float (&m)[I][J], void (*change)(const float *, size_t, float *, size_t, int))
+{
+	std::mt19937 rng(I * 10 + J);
+	std::uniform_int_distribution<uint32_t> bits;
+	std::normal_distribution<float> usual(0.0f, 1.0f);
+	const float edges[] = {0.0f, -0.0f, 1e-45f, -1e-45f, 1.1754944e-38f, 3.4028235e38f, -3.4028235e38f, INFINITY, -INFINITY, NAN};
+	for (int channels = 16; channels <= 256; channels += 16) {
+		for (int kind = 0; kind < 3; kind++) { // as in the network, any bits at all, the edges of what a float can be
+			const size_t in_step = (size_t)channels * (1 + kind), out_step = (size_t)channels * (3 - kind);
+			std::vector<float> in(J * in_step), out(I * out_step, 7.0f), want = out;
+			for (float &v : in) {
+				const uint32_t b = bits(rng);
+				memcpy(&v, &b, sizeof(v));
+				v = kind == 0 ? usual(rng) : kind == 1 ? v : edges[b % 10];
+			}
+			for (int c = 0; c < channels; c++) {
+				for (int i = 0; i < I; i++) {
+					float s = 0.0f;
+					for (int j = 0; j < J; j++) {
+						s = m[i][j] != 0 ? fmaf(m[i][j], in[j * in_step + c], s) : s;
+					}
+					want[i * out_step + c] = s;
+				}
+			}
+			change(in.data(), in_step, out.data(), out_step, channels);
+			size_t differ = 0;
+			for (size_t i = 0; i < out.size(); i++) {
+				differ += std::isnan(want[i]) ? !std::isnan(out[i]) : memcmp(&out[i], &want[i], sizeof(float)) != 0;
+			}
+			INFO(I << " x " << J << ", " << channels << " channels, numbers of kind " << kind);
+			CHECK(differ == 0);
+		}
+	}
+}
+
+template <const auto &m>
+UT_FAST void
+changed(const float *in, size_t in_step, float *out, size_t out_step, int channels)
+{
+	psvr2_ut::change<m>(in, in_step, out, out_step, channels);
+}
+
+} // namespace
+
+TEST_CASE("UmeTrack's picture network: Winograd's change is its sums to the last bit, whatever the numbers")
+{
+	if (!can()) {
+		return;
+	}
+	check_change(psvr2_ut::k_in4, changed<psvr2_ut::k_in4>);
+	check_change(psvr2_ut::k_out4, changed<psvr2_ut::k_out4>);
+	check_change(psvr2_ut::k_in2, changed<psvr2_ut::k_in2>);
+	check_change(psvr2_ut::k_out2, changed<psvr2_ut::k_out2>);
+}
+#endif
 
 TEST_CASE("UmeTrack's picture network: several pictures at once, by any number of threads, give what each gives by itself")
 {
