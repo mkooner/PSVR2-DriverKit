@@ -3,6 +3,7 @@
 //! What DriverKit asks of Windows, where the rest of the app asks Linux (pgrep, /sys, bluetoothctl, kill, date, fc-match).
 //! Nothing here opens the headset, and only shell.rs writes to the registry: our own line in Installed apps.
 
+pub mod before;
 pub mod checks;
 pub mod driver_tab;
 pub mod drops;
@@ -12,6 +13,7 @@ pub mod hid;
 pub mod icon;
 pub mod launcher;
 pub mod package;
+pub mod setup;
 pub mod shell;
 pub mod steamvr;
 pub mod tabs;
@@ -25,7 +27,6 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::Ordering;
 use windows_sys::Win32::Devices::Bluetooth::*;
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Foundation::*;
@@ -50,7 +51,6 @@ pub fn start(args: &[String]) -> Option<i32> {
     }
     use_callers_console();
     shell::say_who_we_are();
-    tray::ASKED_TO_UNINSTALL.store(args.iter().any(|a| a == shell::UNINSTALL), Ordering::SeqCst);
     // The window library says this too, but only with its first window: the tray's icon would have the wrong size.
     // SAFETY: a constant.
     unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };

@@ -5,7 +5,7 @@
 //! administrator can change it, so DriverKit only shows it and gives its own apps XR_RUNTIME_JSON.
 
 use super::{active_openxr_runtime, checks, files, headset, package, press_key, processes_of, quiet, service_listens, shell, stamp, steamvr, texts, tray};
-use crate::{background, controllers_warning, copy_row, theme, Config, Launcher, Tab, Target};
+use crate::{background, controllers_warning, copy_row, theme, Config, Launcher, Target};
 use eframe::egui;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -306,12 +306,10 @@ pub struct State {
     pub release: Arc<Mutex<Option<Result<package::Release, String>>>>,
     /// The checks, and whether they're running.
     pub checks: Arc<Mutex<(bool, Option<Vec<checks::Check>>)>>,
-    /// Uninstall was pressed: asked once more.
-    pub uninstall_asked: bool,
+    /// Uninstall was pressed: this app ends, and starts as setup.rs's window that asks about it.
+    pub uninstall: bool,
     /// Register was pressed with these other PS VR2 drivers on SteamVR's list (their folders): asked about.
     pub register_asked: Option<Vec<String>>,
-    /// The install folder of the last uninstall: this app goes from it when it ends.
-    pub removed: Option<PathBuf>,
     /// This program as it was at the start, to know when it was replaced.
     app_hash: Option<String>,
     looked_after: bool,
@@ -347,15 +345,6 @@ impl Launcher {
     /// With every frame, and twice a second without a window: what threads have finished.
     pub fn look_after(&mut self) {
         super::icon::keep_on_window();
-        // From Installed apps: asked about on the Driver tab, as its own button does.
-        if tray::ASKED_TO_UNINSTALL.swap(false, Ordering::SeqCst) {
-            self.tab = Tab::Compile;
-            if let Some(dir) = shell::installed_in() {
-                self.cfg.install_dir = dir;
-                self.win.installed = None;
-            }
-            self.win.uninstall_asked = true;
-        }
         self.app_launched();
         self.headset_switched();
         if !std::mem::replace(&mut self.win.looked_after, true) {
@@ -829,7 +818,7 @@ impl Drop for Launcher {
             }
         }
         self.win.headset.end();
-        for dir in self.win.removed.take().into_iter().chain(package::own()) {
+        if let Some(dir) = package::own() {
             package::clean_after_us(&dir);
         }
     }
@@ -883,9 +872,9 @@ fn start_app(path: &str, args: &str, manifest: &Path) -> std::io::Result<Child> 
 
 const AFTER: &str = "--after";
 
-/// Starts @p app in this DriverKit's place: it waits until this one has ended (after_the_other).
-pub fn start_after(app: &Path) -> std::io::Result<()> {
-    Command::new(app).args([AFTER, &std::process::id().to_string()]).spawn().map(|_| ())
+/// Starts @p app in this DriverKit's place, to @p uninstall it or as ever: it waits until this one has ended (after_the_other).
+pub fn start_after(app: &Path, uninstall: bool) -> std::io::Result<()> {
+    Command::new(app).args([AFTER, &std::process::id().to_string()]).args(uninstall.then_some(shell::UNINSTALL)).spawn().map(|_| ())
 }
 
 /// main: started by a DriverKit that is ending, waits for that.
@@ -1187,7 +1176,7 @@ pub mod tests {
         after_the_other(&["app".into(), AFTER.into(), old.id().to_string()]);
         assert!(t0.elapsed() > Duration::from_secs(1) && matches!(old.try_wait(), Ok(Some(_))));
         after_the_other(&["app".into()]); // nobody to wait for
-        assert_eq!(start_after(Path::new(r"C:\not there\x.exe")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(start_after(Path::new(r"C:\not there\x.exe"), false).unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
 
     /// The errors in a source file of the driver, as the log has them (but for what is filled in).
