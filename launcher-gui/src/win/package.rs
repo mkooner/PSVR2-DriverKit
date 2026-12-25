@@ -4,8 +4,8 @@
 //! SHA-256. Installing copies it into place, or uses it where it is; everything is checked before it's used. Nothing here
 //! needs an administrator.
 
-use super::{files, launcher::Task, local_app_data, quiet, replace_file, same_path, shell, steamvr, SERVICE};
-use crate::{config_dir, driver_env, external_drivers, openvrpaths_file, version_key, CheckResult, Config};
+use super::{before, files, launcher::Task, local_app_data, quiet, replace_file, same_path, shell, steamvr, SERVICE};
+use crate::{config_dir, driver_env, version_key, CheckResult, Config};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read;
@@ -135,7 +135,10 @@ pub fn for_a_terminal(mine: &Path) -> Option<String> {
 
 /// SHA-256 of a file, in hexadecimal.
 pub fn hash_of(file: &Path) -> std::io::Result<String> {
-    let mut f = fs::File::open(file)?;
+    hash(fs::File::open(file)?)
+}
+
+pub fn hash(mut f: impl Read) -> std::io::Result<String> {
     let mut buf = vec![0u8; 1 << 20];
     let mut sum = [0u8; 32];
     let failed = || std::io::Error::other("Windows couldn't calculate a SHA-256");
@@ -193,7 +196,7 @@ fn make_ready(dir: &Path, task: &Task) -> Result<(), String> {
 }
 
 /// A new file of our own beside @p file: nobody else's can be written over.
-fn beside(file: &Path) -> std::io::Result<PathBuf> {
+pub fn beside(file: &Path) -> std::io::Result<PathBuf> {
     if let Some(d) = file.parent() {
         fs::create_dir_all(d)?;
     }
@@ -404,11 +407,14 @@ fn record(file: &Path, dir: &Path, p: &Package) -> Result<(), String> {
     replace_file(file, &format!("# Written by PSVR2-DriverKit's Driver tab: where the PS VR2 driver is.\n{text}")).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// Takes the installed driver away again: only files its list names (its logs, and what others put there, stay), folders that
-/// are empty then, the models this app put there, and driver.env. The settings stay. This app and the list go last: cut off
-/// anywhere before that, it can be done again. @p told: the damaged records (steamvr::set_aside) whose steps by hand the user
-/// has seen.
-pub fn uninstall(dir: &Path, told: &[PathBuf], task: &Task) -> Result<String, String> {
+/// The links to Sony's pictures and models that launch-steamvr.ps1 makes in our plugin.
+const LINKS: [&str; 3] = ["rendermodels/playstation_vr2_sense_left", "rendermodels/playstation_vr2_sense_right", "icons/playstation_vr2"];
+
+/// Takes the installed driver away again, and puts SteamVR back as it was before it (before.rs). Of the files only those its list
+/// names (what others put there stays), folders that are empty then, the models this app put there, and driver.env. The settings
+/// and logs stay if @p keep. This app and the list go last: cut off anywhere before that, it can be done again. @p told: the
+/// damaged records (steamvr::set_aside) whose steps by hand the user has seen. What was done, a line each.
+pub fn uninstall(dir: &Path, told: &[PathBuf], keep: bool, task: &Task) -> Result<String, String> {
     if let Some(said) = files::recover(dir)? {
         task.say(&said);
     }
@@ -425,10 +431,16 @@ pub fn uninstall(dir: &Path, told: &[PathBuf], task: &Task) -> Result<String, St
     if let Some(steps) = steamvr::by_hand(&new) {
         return Err(format!("Nothing was removed yet. {steps} Then press Uninstall again."));
     }
-    not_registered()?;
+    let mut said = before::put_back(&steamvr::runs).map_err(|e| format!("Nothing was removed: {e}"))?;
+    said.iter().for_each(|l| task.say(l));
+    files::step()?;
     task.say(&format!("Removing PSVR2-DriverKit {} from {}", p.title(), dir.display()));
     let last = |f: &&str| [MANIFEST, APP].iter().any(|l| f.eq_ignore_ascii_case(l));
-    let paths = || p.files.iter().map(|f| f.path.as_str());
+    let links = LINKS.map(|l| format!("steamvr-monado-psvr2/resources/{l}"));
+    for l in links.iter().filter(|l| files::no_links(dir, l).is_ok() && files::is_link(&dir.join(l))) {
+        let _ = fs::remove_dir(dir.join(l)); // only the link
+    }
+    let paths = || p.files.iter().map(|f| f.path.as_str()).chain(links.iter().map(String::as_str));
     let first = going(dir, paths().filter(|f| !last(f)))?;
     if !first.is_empty() {
         files::Work::new(dir, first)?.swap()?;
@@ -466,13 +478,40 @@ pub fn uninstall(dir: &Path, told: &[PathBuf], task: &Task) -> Result<String, St
     if !files::is_link(&models) {
         let _ = fs::remove_file(put_list());
     }
+    before::forget();
+    if !keep {
+        forget_settings(dir);
+    }
     shell::remove(dir);
     files::step()?;
     // The list before this app: while the app is there, its next start puts the list back.
     files::Work::new(dir, going(dir, [MANIFEST, APP].into_iter())?)?.swap().map_err(|e| format!("{e} The rest is gone: press Uninstall again."))?;
     files::remove_empty(dir, paths());
+    let kept = if keep { format!(" Your settings are kept in {}.", config_dir().display()) } else { String::new() };
     let rest = if files::left(dir).0.is_empty() { "" } else { " This app goes when you close it." };
-    Ok(format!("PSVR2-DriverKit {} was removed. Your settings are kept in {}.{rest}", p.title(), config_dir().display()))
+    said.insert(0, format!("PSVR2-DriverKit {} was removed.{kept}{rest}", p.title()));
+    Ok(said.join("\n"))
+}
+
+/// Our settings and logs, and what the driver has measured and noted. Only files with our names.
+fn forget_settings(dir: &Path) {
+    let clear = |dir: &Path, ours: &dyn Fn(&str) -> bool| {
+        if files::is_link(dir) {
+            return;
+        }
+        for e in fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| ours(&e.file_name().to_string_lossy())) {
+            let _ = fs::remove_file(e.path());
+        }
+        files::remove_if_empty(dir);
+    };
+    let begins = |name: &str, with: &[&str]| with.iter().any(|w| name.starts_with(w));
+    clear(&config_dir(), &|n| begins(n, &["settings.damaged-"]) || ["settings.json", "settings.conf", "driver-settings.env", "hand-view.conf", "install.log"].contains(&n));
+    clear(&local_app_data().join("monado"), &|n| begins(n, &["psvr2-calibration-", "psvr2-camera-views-", "psvr2-eye-calibration", "constellation_head_rig_", "ovrd_room"]) || ["app_render_sizes.json", "apps_seen.json"].contains(&n));
+    let logs = dir.join("kit").join("logs");
+    if files::no_links(dir, "kit/logs/x").is_ok() {
+        let _ = fs::remove_dir_all(&logs);
+        files::remove_if_empty(&dir.join("kit"));
+    }
 }
 
 /// What a running program can't do for itself: deletes the files that were in use, and their folders if they're empty, once
@@ -748,30 +787,6 @@ pub fn sweep(dir: &Path) {
     }
 }
 
-/// Err: our driver, whichever copy, is on SteamVR's list, or it can't be told. As Unregister finds it, however the list spells it.
-fn not_registered() -> Result<(), String> {
-    let file = openvrpaths_file();
-    let text = match fs::read_to_string(&file) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("Nothing was removed: SteamVR's list of drivers can't be read, so it isn't known whether our driver is on it. {}: {e}. Close SteamVR and press Uninstall again. If that doesn't help, repair the file in a text editor, or save it there as UTF-8.", file.display())),
-    };
-    match external_drivers() {
-        Ok((_, list)) => {
-            let ours: Vec<String> = list.into_iter().filter(|p| steamvr::is_a_copy_of_ours(p)).collect();
-            if !ours.is_empty() {
-                return Err(format!("Our driver is still registered with SteamVR, in {}: press Unregister first (below).", ours.join(" and ")));
-            }
-        }
-        // Unregister can't change that one either.
-        Err(e) if text.to_lowercase().contains("steamvr-monado-psvr2") => {
-            return Err(format!("Nothing was removed: SteamVR's list of drivers is damaged, and our driver is still named in it. Close SteamVR and repair {} in a text editor, without our driver's line (steamvr-monado-psvr2), then press Uninstall again. What is wrong with it: {e}", file.display()));
-        }
-        Err(_) => {}
-    }
-    Ok(())
-}
-
 fn is_number(text: &str) -> bool {
     text.parse::<u32>().is_ok()
 }
@@ -862,7 +877,7 @@ pub mod tests {
 
     /// The user was told nothing.
     fn uninstall(dir: &Path, task: &Task) -> Result<String, String> {
-        super::uninstall(dir, &[], task)
+        super::uninstall(dir, &[], true, task)
     }
 
     pub fn make(dir: &Path, version: &str, files: &[(&str, &str)]) -> Package {
@@ -1207,7 +1222,7 @@ pub mod tests {
             assert!(e.contains("Nothing was removed") && e.contains("playstation_vr2") && e.contains(".unreadable-20261224-120000"), "{when}: {e}");
             assert!(files::tests::all(&to) == before && !record.exists(), "{when}");
         }
-        super::uninstall(&to, &steamvr::set_aside(), &task).unwrap();
+        super::uninstall(&to, &steamvr::set_aside(), true, &task).unwrap();
         assert!(!to.exists() && steamvr::set_aside().len() == 1);
     }
 
@@ -1322,7 +1337,7 @@ pub mod tests {
         let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
         let h = Home::new("own folder");
         let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
-        let parts = STEAMVR_PARTS.map(|p| p.replace('\\', "/"));
+        let parts: Vec<String> = STEAMVR_PARTS.iter().chain([&OPENXR_PARTS[2]]).map(|p| p.replace('\\', "/")).collect();
         let whole: Vec<(&str, &str)> = ONE.into_iter().chain(parts.iter().map(|p| (p.as_str(), "{}"))).collect();
         make(&one, "0.5", &whole);
         install(&one, &to, &task).unwrap();
@@ -1408,11 +1423,6 @@ pub mod tests {
         fs::write(one.join("bin/old.dll"), "changed").unwrap();
         assert!(install(&one, &to, &task).unwrap_err().contains("damaged"));
         assert_eq!(Package::read(&to).unwrap().version, "0.6");
-        // Not while SteamVR would still look for it.
-        fs::create_dir_all(openvrpaths_file().parent().unwrap()).unwrap();
-        fs::write(openvrpaths_file(), r#"{"external_drivers":["C:\\x\\steamvr-monado-psvr2"]}"#).unwrap();
-        assert!(uninstall(&to, &task).unwrap_err().contains("Unregister"));
-        fs::write(openvrpaths_file(), "{}").unwrap();
         fs::write(models_folder().join("mine.onnx"), "mine").unwrap();
         uninstall(&to, &task).unwrap();
         assert!(!to.join("bin").exists() && !to.join(MANIFEST).exists() && driver_env().is_empty());
@@ -1421,29 +1431,30 @@ pub mod tests {
         assert!(!models_folder().join("backbone.onnx").exists());
     }
 
-    /// Uninstall knows our driver on SteamVR's list as Unregister does, in whatever spelling, and takes nothing away before it's off.
+    /// Uninstall takes our driver off SteamVR's list, in whatever spelling, and nothing goes if it can't.
     #[test]
-    fn no_uninstall_while_our_driver_is_registered() {
+    fn uninstall_takes_our_driver_off_the_list() {
+        use crate::{external_drivers, openvrpaths_file};
         let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
         let h = Home::new("registered");
         let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
         make(&one, "0.5", &ONE);
-        install(&one, &to, &task).unwrap();
         let by_name = h.1.join("my copy");
         fs::create_dir_all(&by_name).unwrap();
         fs::write(by_name.join("driver.vrdrivermanifest"), r#"{"name": "monado_psvr2"}"#).unwrap();
         let by_name = by_name.display().to_string();
         for ours in [r"C:\DK\STEAMVR-MONADO-PSVR2", r"C:\dk\SteamVR-Monado-PSVR2\", "C:/dk/steamvr-monado-psvr2/", by_name.as_str()] {
+            install(&one, &to, &task).unwrap();
             steamvr::tests::listed(&[r"C:\other\driver", ours]);
-            let said = uninstall(&to, &task);
-            assert!(said.as_ref().is_err_and(|e| e.contains("press Unregister") && e.contains(&format!("in {ours}:")) && !e.contains(r"C:\other")), "{ours}: {said:?}");
-            assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty(), "{ours}: something is gone");
+            uninstall(&to, &task).unwrap();
+            assert_eq!(external_drivers().unwrap().1, [r"C:\other\driver"], "{ours}");
         }
+        install(&one, &to, &task).unwrap();
         // One that can't be read, or is damaged: said as that, with the file, as Unregister can't help there.
         let file = openvrpaths_file();
         let refused = |why: &str| {
             let said = uninstall(&to, &task).unwrap_err();
-            assert!(said.contains(why) && said.contains(&file.display().to_string()) && !said.contains("press Unregister"), "{why}: {said}");
+            assert!(said.contains(why) && said.contains(&file.display().to_string()) && said.starts_with("Nothing was removed"), "{why}: {said}");
             assert!(Package::read(&to).unwrap().problems(&to, &|_, _| {}).is_empty(), "{why}: something is gone");
         };
         fs::write(&file, r#"{"external_drivers":["C:\\DK\\SteamVR-Monado-PSVR2""#).unwrap();
@@ -1452,7 +1463,7 @@ pub mod tests {
         refused("save it there as UTF-8");
         steamvr::tests::listed(&[]);
         let in_use = std::os::windows::fs::OpenOptionsExt::share_mode(fs::OpenOptions::new().read(true), 0).open(&file).unwrap();
-        refused("Close SteamVR and press Uninstall again");
+        refused("Close SteamVR and try again");
         drop(in_use);
         steamvr::tests::listed(&[r"C:\other\driver", r"D:\Steam\steamapps\common\PlayStation VR2 App\SteamVR_Plug-In"]);
         uninstall(&to, &task).unwrap();

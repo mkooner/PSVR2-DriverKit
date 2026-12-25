@@ -5,7 +5,7 @@
 //! the record is still there and Sony's driver still off: the app then has the script put it all back. What the app changes
 //! in those files itself waits for that, and takes the scripts' own locks.
 
-use super::{container_problems, launcher::powershell, process_running, same_path};
+use super::{before, container_problems, launcher::powershell, process_running, same_path};
 use crate::{external_drivers, openvrpaths_file, runtime_problem, write_external_drivers};
 use std::ffi::OsString;
 use std::fs;
@@ -187,7 +187,7 @@ pub const NOT_NOW: &str = "SteamVR's setup is being put back, try again in a mom
 const RUNS: &str = "Nothing was changed: SteamVR runs now. Close it, then try again.";
 
 /// Why [`turn`] gave none.
-fn not_now(steamvr_runs: &dyn Fn() -> bool) -> &'static str {
+pub fn not_now(steamvr_runs: &dyn Fn() -> bool) -> &'static str {
     if steamvr_runs() { RUNS } else { NOT_NOW }
 }
 
@@ -346,6 +346,9 @@ pub fn register(plugin: &Path, shown: &[String], steamvr_runs: &dyn Fn() -> bool
     let off = others(&list, plugin);
     if off.iter().any(|o| !shown.iter().any(|s| same_path(s, o))) {
         return Registered::Ask(off);
+    }
+    if let Err(e) = before::at_register(&list, &off) {
+        return failed(e);
     }
     let mut new: Vec<String> = list.into_iter().filter(|p| !same_path(p, plugin) && !off.contains(p)).collect();
     new.push(plugin.display().to_string());
