@@ -539,9 +539,7 @@ run_backbone(struct psvr2_ht_ut *ut, int n)
 {
 	const auto cut_out = [ut](int i) {
 		if (ut->cut[i].img != nullptr) {
-			const Camera &from = ut->cut[i].from;
-			warp_view_to_crop(from, ut->cut[i].img, from.width, from.height, ut->cut[i].stride, ut->cut[i].to, ut->crop_img[i], k_crop,
-			                  k_crop);
+			cut_out_hand(ut->cut[i].from, ut->cut[i].img, ut->cut[i].stride, ut->cut[i].to, ut->crop_img[i]);
 		}
 	};
 	if (ut->net) {
