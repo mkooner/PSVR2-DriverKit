@@ -851,10 +851,18 @@ $tests['summarize'] = {
         'USB shutdown: ep 8 had already stopped', 'Found pose for device 0', 'LEDs per camera [3 0 0 0]')
     [IO.File]::WriteAllLines($log, [string[]] $l)
     $ours = Invoke-Script "$kit\summarize.ps1" @($log); Test-That ($code -eq 0 -and $ours -match 'device 0: 140 poses/s') 'summary of a made-up log'
+    # The tracker's report as the driver writes it now (t_constellation_tracker.cpp): more after "found" and after "accepted".
+    $now = "$root\20261224-120002.log"
+    [IO.File]::WriteAllLines($now, [string[]] @(' INFO [log] ovrn: driver build v0.6', " INFO [diag_maybe_report] Tracker report device 0: searches 6 found 1 (1 by the gyro's rotation), fast path 2, refinement failed 0, rejected by IMU up 0 / gyro 0, accepted 0 (multi-camera 0, 0 of them searched, 0 from 2-3 lights)",
+        " INFO [diag_maybe_report] Tracker report device 1: searches 0 found 0 (0 by the gyro's rotation), fast path 0, refinement failed 0, rejected by IMU up 0 / gyro 0, accepted 300 (multi-camera 300, 0 of them searched, 0 from 2-3 lights)",
+        " INFO [diag_maybe_report] Tracker report device 1: searches 3 found 2 (0 by the gyro's rotation), fast path 4, refinement failed 1, rejected by IMU up 5 / gyro 6, accepted 200 (multi-camera 150, 7 of them searched, 9 from 2-3 lights)"))
+    $say = Invoke-Script "$kit\summarize.ps1" @($now)
+    Test-That ($say -match 'device 0: 0 poses/s accepted on average, poses in 0 of 1 reports' -and $say -match 'device 1: 50 poses/s accepted on average, poses in 2 of 2 reports') 'poses a second from the number after "accepted"'
+    Test-That ($say -match 'device 0: searches 6 found 1, fast path 2, .* accepted 0' -and $say -match 'device 1: searches 3 found 2, fast path 4, refinement failed 1, rejected up 5 / gyro 6, accepted 500') "each controller's totals over the run"
     $bash = @("$env:ProgramFiles\Git\bin\bash.exe", "$env:LOCALAPPDATA\Programs\Git\bin\bash.exe") | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if ($bash) {
         $n = "$root\20261224-120001.log"; [IO.File]::WriteAllLines($n, [string[]] @('Not loading driver monado_psvr2 because it is disabled in settings', 'Using safe mode', 'WARN a', 'WARN a', 'ERROR b'))
-        foreach ($f in $log, $n) {
+        foreach ($f in $log, $n, $now) {
             [IO.File]::WriteAllText($f, (Text $f).Replace("`r`n", "`n"))
             $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $env:LC_ALL = 'C'
             $linux = @(& $bash "$repo\summarize.sh" $f.Replace('\', '/') 2>$null) | ForEach-Object { "$_" }; $env:LC_ALL = $null; $ErrorActionPreference = $old
