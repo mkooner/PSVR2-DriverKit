@@ -13,6 +13,20 @@
 #include <cstring>
 #include <string>
 
+#ifdef _WIN32
+#include "os/os_path_windows.hpp"
+
+/*
+ * POSIX's, for everything in this driver. An empty value takes the variable away on Windows, where it can't be empty;
+ * this driver's readers treat the two alike.
+ */
+static inline int
+setenv(const char *name, const char *value, int overwrite)
+{
+	return !overwrite && getenv(name) != NULL ? 0 : _putenv_s(name, value);
+}
+#endif
+
 namespace ovrn {
 
 /*!
@@ -22,7 +36,11 @@ namespace ovrn {
 inline std::string
 driverkit_config_dir()
 {
+#ifdef _WIN32
+	const char *xdg = getenv("LOCALAPPDATA"); // where the DriverKit app has them too
+#else
 	const char *xdg = getenv("XDG_CONFIG_HOME");
+#endif
 	const char *home = getenv("HOME");
 	const std::string base = xdg != NULL && *xdg != '\0' ? std::string(xdg)
 	                         : home != NULL           ? std::string(home) + "/.config"
@@ -70,6 +88,9 @@ apply_kept_settings(const std::string &path, std::string *out_skipped)
 		while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) {
 			s.pop_back();
 		}
+#ifdef _WIN32
+		s = xrt::auxiliary::os::path_from_utf8(s); // PSVR2_DRIVER_LOG_DIR and other folders
+#endif
 		const size_t eq = s.find('=');
 		if (s.empty() || s[0] == '#' || eq == std::string::npos || eq == 0) {
 			continue;
@@ -113,6 +134,9 @@ driverkit_setting(const char *key)
 		}
 	}
 	fclose(f);
+#ifdef _WIN32
+	value = xrt::auxiliary::os::path_from_utf8(value);
+#endif
 	return value;
 }
 
@@ -130,6 +154,25 @@ apply_tracking_switches()
 		const std::string v = driverkit_setting(key);
 		if ((v == "0" || v == "1") && getenv(key) == NULL && setenv(key, v.c_str(), 0) == 0) {
 			applied += (applied.empty() ? "" : " ") + std::string(key) + "=" + v;
+		}
+	}
+	return applied;
+}
+
+/*!
+ * How hands are tracked, from the settings file (the dropdowns at DriverKit's "Hand tracking"): PSVR2_HAND_RATE 60 or 30 times a
+ * second, PSVR2_HAND_CAMERAS 4 or 2. Into this process's environment as the switches above, and before the kept settings for the
+ * same reason. Returns what was applied, "PSVR2_HAND_RATE=30 PSVR2_HAND_CAMERAS=2".
+ */
+inline std::string
+apply_hand_modes()
+{
+	static const char *const modes[2][3] = {{"PSVR2_HAND_RATE", "60", "30"}, {"PSVR2_HAND_CAMERAS", "4", "2"}};
+	std::string applied;
+	for (const auto &m : modes) {
+		const std::string v = driverkit_setting(m[0]);
+		if ((v == m[1] || v == m[2]) && getenv(m[0]) == NULL && setenv(m[0], v.c_str(), 0) == 0) {
+			applied += (applied.empty() ? "" : " ") + std::string(m[0]) + "=" + v;
 		}
 	}
 	return applied;
@@ -208,6 +251,14 @@ camera_mode(std::string *out_source, std::string *out_invalid)
 inline bool
 direct_mode_wanted(std::string *out_source)
 {
+#ifdef _WIN32
+	// ovrn_direct_mode_windows.hpp
+	const char *asked = getenv("OVRN_DIRECT_MODE");
+	const bool by_env = asked != nullptr && asked[0] != '\0';
+	const bool on = by_env ? strcmp(asked, "1") == 0 : driverkit_setting("DIRECT_MODE") == "1";
+	*out_source = on ? "it's on, but not available on Windows yet" : by_env ? "OVRN_DIRECT_MODE" : "DriverKit's setting";
+	return false;
+#else
 	const char *env = getenv("OVRN_DIRECT_MODE");
 	if (env != nullptr && env[0] != '\0') {
 		*out_source = "OVRN_DIRECT_MODE";
@@ -215,6 +266,7 @@ direct_mode_wanted(std::string *out_source)
 	}
 	*out_source = "DriverKit's setting";
 	return driverkit_setting("DIRECT_MODE") == "1";
+#endif
 }
 
 /*!
@@ -254,5 +306,22 @@ direct_mode_camera_test()
 	const char *e = getenv("OVRN_DIRECT_MODE_CAMERA");
 	return e != nullptr && strcmp(e, "1") == 0;
 }
+
+#ifdef _WIN32
+/*!
+ * SteamVR's unpublished interfaces (ovrn_steamvr_internal.hpp) and its camera clock on Windows: on, as on Linux, but the
+ * interfaces are checked before each session's first use (ovrn_steamvr_check_windows.hpp). OVRN_STEAMVR_INTERNAL=0
+ * turns them off, 1 on; without it STEAMVR_INTERNAL=0 in DriverKit's settings file turns them off.
+ */
+inline bool
+steamvr_internal_wanted()
+{
+	const char *env = getenv("OVRN_STEAMVR_INTERNAL");
+	if (env != nullptr && env[0] != '\0') {
+		return strcmp(env, "0") != 0;
+	}
+	return driverkit_setting("STEAMVR_INTERNAL") != "0";
+}
+#endif
 
 } // namespace ovrn

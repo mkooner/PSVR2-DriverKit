@@ -26,6 +26,10 @@
 #include <thread>
 
 #include <unistd.h>
+#ifdef _WIN32
+#include "ovrn_test_windows.hpp"
+#include "ovrn_camera_place_windows.hpp"
+#endif
 
 using Catch::Approx;
 
@@ -1090,7 +1094,12 @@ TEST_CASE("ovrn camera: the camera mode setting (OVRN_CAMERA_MODE, else DriverKi
 {
 	std::string source, invalid;
 	unsetenv("OVRN_CAMERA");
-	setenv("XDG_CONFIG_HOME", "/nonexistent-ovrn-test", 1); // no settings file
+#ifdef _WIN32
+	const char *const config = "LOCALAPPDATA"; // its counterpart there
+#else
+	const char *const config = "XDG_CONFIG_HOME";
+#endif
+	setenv(config, "/nonexistent-ovrn-test", 1); // no settings file
 	unsetenv("OVRN_CAMERA_MODE");
 	CHECK(ovrn::camera_mode(&source, &invalid) == ovrn::CameraMode::On);
 	CHECK(source == "default");
@@ -1106,7 +1115,7 @@ TEST_CASE("ovrn camera: the camera mode setting (OVRN_CAMERA_MODE, else DriverKi
 	setenv("OVRN_CAMERA", "0", 1); // the older switch
 	CHECK(ovrn::camera_mode(&source, &invalid) == ovrn::CameraMode::Off);
 	unsetenv("OVRN_CAMERA");
-	unsetenv("XDG_CONFIG_HOME");
+	unsetenv(config);
 }
 
 TEST_CASE("ovrn camera: the passthrough cameras' true placement from a calibration block (OVRN_CAMERA_TEST_BLOCK)")
@@ -1237,6 +1246,60 @@ TEST_CASE("ovrn camera: undistortion table, fitted model vs the camera's own (OV
 	}
 }
 
+#ifdef _WIN32
+TEST_CASE("ovrn camera: the cameras' place in the headset (Windows)")
+{
+	// As psvr2_bottom_cameras_in_head() gives them: the head origin midway, 79 mm apart, each looking its own way.
+	ovrn::Pose cams[2];
+	cams[0].position = {-0.0395, 0.0004, -0.0002};
+	cams[1].position = {0.0395, -0.0004, 0.0002};
+	cams[0].orientation = {-0.25, 0.15, 0.04, 0.95};
+	cams[1].orientation = {-0.25, -0.15, -0.04, 0.95};
+	const ovrn::Pose before[2] = {cams[0], cams[1]};
+	REQUIRE(ovrn::place_cameras_in_head(cams));
+	// Near where the resting controllers of the Windows recording have them (10.7 to 12.4 cm forward, 0.3 to 1.4 cm down).
+	// The driver's call isn't covered here: its log line shows the place, and SteamVR's camera poses were measured.
+	const double mx = (cams[0].position.x + cams[1].position.x) / 2, my = (cams[0].position.y + cams[1].position.y) / 2,
+	             mz = (cams[0].position.z + cams[1].position.z) / 2;
+	CHECK(mx == Approx(0.0).margin(1e-9));
+	CHECK(my == Approx(-0.0085).margin(0.008));
+	CHECK(mz == Approx(-0.1155).margin(0.009));
+	// Nothing else changes: their distance and directions are the calibration's.
+	CHECK(cams[1].position.x - cams[0].position.x == Approx(0.079).margin(1e-9));
+	CHECK(cams[1].position.y - cams[0].position.y == Approx(before[1].position.y - before[0].position.y).margin(1e-9));
+	CHECK(cams[1].position.z - cams[0].position.z == Approx(before[1].position.z - before[0].position.z).margin(1e-9));
+	for (int c = 0; c < 2; c++) {
+		CHECK(cams[c].orientation.x == before[c].orientation.x);
+		CHECK(cams[c].orientation.y == before[c].orientation.y);
+		CHECK(cams[c].orientation.z == before[c].orientation.z);
+		CHECK(cams[c].orientation.w == before[c].orientation.w);
+	}
+	// Never twice, and not on the controller tracker's poses: with its own place, or camera 0 on the head origin.
+	const ovrn::Vec3 once = cams[0].position;
+	CHECK_FALSE(ovrn::place_cameras_in_head(cams));
+	CHECK(cams[0].position.z == once.z);
+	cams[0].position = {0.0, 0.0, 0.0};
+	cams[1].position = {0.079, 0.0, 0.0};
+	CHECK_FALSE(ovrn::place_cameras_in_head(cams));
+	CHECK(cams[0].position.z == 0.0);
+}
+
+//! Before anything asks for it (once per process): the clock is off on Windows otherwise.
+static const int g_internal = setenv("OVRN_STEAMVR_INTERNAL", "1", 1);
+
+TEST_CASE("ovrn camera: picture time stamps in Windows' ticks (QueryPerformanceCounter)")
+{
+	REQUIRE(g_internal == 0);
+	LARGE_INTEGER ticks, per_s;
+	QueryPerformanceFrequency(&per_s);
+	const int64_t mono = ovrn::now_ns();
+	QueryPerformanceCounter(&ticks);
+	const int64_t got = ovrn::Camera::steamvr_ticks(mono);
+	CHECK(std::llabs(got - ticks.QuadPart) < per_s.QuadPart / 500); // within 2 ms
+	// 30 ms ago in our clock is 30 ms ago in SteamVR's.
+	CHECK(std::llabs((ovrn::Camera::steamvr_ticks(mono - 30000000) - got) + per_s.QuadPart * 30 / 1000) <= 1);
+}
+#else
 TEST_CASE("ovrn camera: picture time stamps in SteamVR's clock (CLOCK_MONOTONIC_RAW ns)")
 {
 	// SteamVR reads /server_time_ticks against clock_gettime(CLOCK_MONOTONIC_RAW) (vrcompositor 0x2e7eb0): a stamp
@@ -1250,6 +1313,7 @@ TEST_CASE("ovrn camera: picture time stamps in SteamVR's clock (CLOCK_MONOTONIC_
 	// 30 ms ago in our clock is 30 ms ago in SteamVR's.
 	CHECK(std::llabs((ovrn::Camera::steamvr_ticks(mono - 30000000) - got) + 30000000) < 1000);
 }
+#endif
 
 namespace {
 

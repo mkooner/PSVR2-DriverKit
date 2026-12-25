@@ -13,6 +13,9 @@
 #include "ovrn_backend.hpp"
 #include "ovrn_brightness.hpp"
 #include "ovrn_settings.hpp"
+#ifdef _WIN32
+#include "ovrn_steamvr_check_windows.hpp"
+#endif
 #include "ovrn_bluetooth.hpp"
 
 // The room calibration (ovrn_room*, from the previous plugin, removed 2026-11-18): the saved room and its files stay valid.
@@ -66,6 +69,14 @@ comp_recolor_host_destroy(struct comp_recolor_host **host_ptr) __attribute__((we
 #include <chrono>
 #include <condition_variable>
 #include <thread>
+#endif
+
+#include "os/os_rename.h"
+#ifdef _WIN32
+#include "ovrn_camera_place_windows.hpp"
+#include "ovrn_display_edid_windows.hpp"
+
+#include <unistd.h> // clock_gettime, localtime_r, mkdir
 #endif
 
 #include <algorithm>
@@ -183,6 +194,30 @@ namespace ovrn {
 
 namespace {
 
+#ifdef _WIN32
+/*!
+ * Which libusb the headset is read with. Windows gives a program one DLL per name: if another SteamVR driver has loaded its
+ * libusb-1.0.dll before us (PSVR2 Toolkit has one), ours is that one too.
+ */
+void
+logLibusb()
+{
+	struct Version // libusb.h's libusb_version
+	{
+		uint16_t major, minor, micro, nano;
+	};
+	void *const lib = (void *)GetModuleHandleA("libusb-1.0.dll");
+	const auto get = lib != nullptr ? (const Version *(__stdcall *)())dlsym(lib, "libusb_get_version") : nullptr;
+	Dl_info info = {};
+	if (get == nullptr || dladdr((void *)get, &info) == 0) {
+		ovrd_log("ovrn: libusb: version not known\n");
+		return;
+	}
+	const Version *v = get();
+	ovrd_log("ovrn: libusb %u.%u.%u from %s\n", v->major, v->minor, v->micro, info.dli_fname);
+}
+#endif
+
 //! One SteamVR input component of a controller and the Monado input it reads.
 struct InputMap
 {
@@ -253,6 +288,19 @@ public:
 		 */
 		setenv("PSVR2_ACCEL_FUSION", "1", 0);
 		ovrd_log_init(vr::VRDriverLog());
+#ifdef _WIN32
+		if (xrt::auxiliary::os::env_path_lost("LOCALAPPDATA")) {
+			ovrd_log("ovrn: your user folder has letters that Windows' code page %u doesn't have: settings, calibrations and "
+			         "the saved playspace in it can't be found or saved\n",
+			         GetACP());
+		}
+		logLibusb();
+		ovrd_log("ovrn: SteamVR's unpublished interfaces: %s\n",
+		         steamvr_internal_wanted()
+		             ? "used if this SteamVR's are as known (checked once per session, see the check's line)"
+		             : "off (STEAMVR_INTERNAL=0 in DriverKit's settings or OVRN_STEAMVR_INTERNAL=0): Room View may stay "
+		               "without a picture, and a playspace drawn in SteamVR isn't saved");
+#endif
 		/*
 		 * The room, before any device is added: playspace mode (see OvrdRoom::init), the playspace handed to SteamVR as
 		 * JSON as the Steam Frame's PC driver does, SteamVR's own chaperone file left alone. Before that (until
@@ -270,7 +318,7 @@ public:
 				const std::string room_id = std::to_string(kRoomUniverse);
 				ovrd_room_migrate_universe(old_file, global, room_id.c_str(), &note);
 				const std::string done = old_file + ".moved-to-steamvr";
-				const bool renamed = rename(old_file.c_str(), done.c_str()) == 0;
+				const bool renamed = XRT_RENAME(old_file.c_str(), done.c_str()) == 0;
 				ovrd_log("Room: the driver's old chaperone file: %s; %s\n", note.c_str(),
 				         renamed ? ("renamed to " + done).c_str() : "could not rename it");
 			}
@@ -570,10 +618,23 @@ public:
 				d.int_props.push_back({2111, 4});
 				d.int_props.push_back({2112, 160});
 			}
+#ifdef _WIN32
+			// Whatever OVRN_SONY_PROPS says: SteamVR on Windows finds the headset's display by these.
+			static const edid::Ids ids = [] {
+				std::string source;
+				const edid::Ids i = edid::headset(&source);
+				ovrd_log("ovrn: the headset's display is Vid=0x%04X Pid=0x%04X (%s)\n", i.vendor, i.product,
+				         source.c_str());
+				return i;
+			}();
+			d.int_props.push_back({vr::Prop_EdidVendorID_Int32, ids.vendor});
+			d.int_props.push_back({vr::Prop_EdidProductID_Int32, ids.product});
+#else
 			if (want("edid")) {
 				d.int_props.push_back({vr::Prop_EdidVendorID_Int32, 55629});
 				d.int_props.push_back({vr::Prop_EdidProductID_Int32, 49671});
 			}
+#endif
 			if (want("display")) {
 				d.bool_props.push_back({vr::Prop_DisplayAllowNightMode_Bool, true});
 				d.bool_props.push_back({vr::Prop_DisplaySupportsAnalogGain_Bool, true});
@@ -588,7 +649,11 @@ public:
 			if (want("mask")) {
 				// Sony's hidden-area mask (22.3% of each eye's render target), saved from that dump.
 				const char *env = debug_get_option_ovrn_hidden_area_file();
+#ifdef _WIN32
+				const char *xdg = getenv("LOCALAPPDATA"); // its counterpart, as u_file.cpp
+#else
 				const char *xdg = getenv("XDG_CONFIG_HOME");
+#endif
 				const char *home = getenv("HOME");
 				if (env != NULL && env[0] != '\0') {
 					d.hidden_area_file = strcmp(env, "none") == 0 ? "" : env;
@@ -1282,6 +1347,12 @@ public:
 			info.cam_in_head[c] = toPose(poses[c]);
 			info.fit_rms_px[c] = fit_ftheta(cams[c], info.ftheta[c]);
 		}
+#ifdef _WIN32
+		const bool placed = place_cameras_in_head(info.cam_in_head);
+		log("ovrn: passthrough cameras' place in the headset: %s, camera 0 at %.1f %.1f %.1f cm (right, up, back)\n",
+		    placed ? "front of the visor" : "as the controller tracker has it", info.cam_in_head[0].position.x * 100.0,
+		    info.cam_in_head[0].position.y * 100.0, info.cam_in_head[0].position.z * 100.0);
+#endif
 		// Half-size picture for slower PCs: OVRN_CAMERA_HALF (DriverKit's launch), else DriverKit's settings file.
 		const char *half = getenv("OVRN_CAMERA_HALF");
 		if (half != nullptr && *half != '\0') {
@@ -1435,6 +1506,11 @@ public:
 		         now / 1e9, head, g[0], a[0], trig[0], g[1], a[1], trig[1], root[0], root[1]);
 		if (now - m_traceOriginsNs > U_TIME_1S_IN_NS && m_room.playspace()) {
 			m_traceOriginsNs = now;
+#ifdef _WIN32
+			if (!steamvr_internal_usable()) {
+				return;
+			}
+#endif
 			if (m_paths == nullptr) {
 				vr::EVRInitError e = vr::VRInitError_None;
 				m_paths = static_cast<steamvr::Paths *>(
@@ -1468,6 +1544,14 @@ public:
 		if (!m_room.playspace()) {
 			return;
 		}
+#ifdef _WIN32
+		if (!steamvr_internal_usable()) {
+			ovrd_log("Room: %s: can't read the playspace without SteamVR's unpublished interfaces "
+			         "(off, or not as known: see the check's line): not saved, SteamVR keeps its own\n",
+			         why);
+			return;
+		}
+#endif
 		if (m_paths == nullptr) {
 			vr::EVRInitError e = vr::VRInitError_None;
 			m_paths = static_cast<steamvr::Paths *>(

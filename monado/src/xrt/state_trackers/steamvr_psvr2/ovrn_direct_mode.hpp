@@ -38,11 +38,15 @@
 #include "xrt/xrt_compositor.h"
 #include "xrt/xrt_device.h"
 #include "math/m_api.h"
+#ifndef _WIN32
 #include "ovrn_steamvr_sync.hpp"
 #include "ovrn_vk_wait.hpp"
 #include "ovrn_frame_recorder.hpp"
+#endif
 #include "ovrn_direct_room.hpp"
+#ifndef _WIN32
 #include "ovrn_xr_link.h"
+#endif
 
 #include <pthread.h>
 #include <algorithm>
@@ -94,6 +98,10 @@ private:
 	int64_t m_target = 0;
 	vr::DriverPose_t m_pose = {};
 };
+
+#ifdef _WIN32
+#include "ovrn_direct_mode_windows.hpp"
+#else
 
 /*!
  * SteamVR's pipeline after a declared vsync: how long after the display time a vsync stands for (declared vsync +
@@ -2427,3 +2435,5 @@ private:
 		return ok && strncmp(comm, "vrcompositor", 12) == 0;
 	}
 };
+
+#endif // _WIN32

@@ -26,6 +26,9 @@
 #include <string>
 
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <unistd.h> // S_ISDIR, localtime_r
+#endif
 
 namespace ovrn {
 
@@ -95,7 +98,9 @@ public:
 			if (m_file == nullptr) {
 				return false;
 			}
+#ifndef _WIN32 // no line buffering there: sink() flushes
 			setvbuf(m_file, nullptr, _IOLBF, 0);
+#endif
 		}
 		u_log_set_sink(&DriverLog::sink, this);
 		if (out_path != nullptr) {
@@ -132,6 +137,9 @@ public:
 		if (self->m_file != nullptr) {
 			fputs(text.c_str(), self->m_file);
 			fputc('\n', self->m_file);
+#ifdef _WIN32
+			fflush(self->m_file);
+#endif
 		}
 	}
 

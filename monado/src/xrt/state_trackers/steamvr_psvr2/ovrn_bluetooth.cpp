@@ -56,7 +56,11 @@ bluetooth_disconnect(const std::string &address, std::string *why)
 		return false;
 	}
 #ifndef XRT_HAVE_DBUS
+#ifdef _WIN32
+	*why = "not available on Windows yet, it stays connected";
+#else
 	*why = "built without D-Bus support";
+#endif
 	return false;
 #else
 	DBusError err;
@@ -202,7 +206,11 @@ bluetooth_disconnect_and_wait(const std::string &address, std::string *why)
 		return false;
 	}
 #ifndef XRT_HAVE_DBUS
+#ifdef _WIN32
+	*why = "not available on Windows yet, it stays connected";
+#else
 	*why = "built without D-Bus support";
+#endif
 	return false;
 #else
 	dbus_threads_init_default(); // both controllers at once

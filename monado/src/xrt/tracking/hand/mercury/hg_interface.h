@@ -84,6 +84,14 @@ t_hand_tracking_sync_mercury_set_small_view(struct t_hand_tracking_sync *ht_sync
 
 #define T_HAND_FOLLOW_NOT_HERE 4
 
+/*!
+ * Frames may come without their view: @p make puts it into the frame's rows, and is called at most once a frame, only when
+ * something reads the view (the detector, a crop of a hand up close). From any thread, while the frame is being processed.
+ * Before the first frame. NULL, as at the start: frames have their view.
+ */
+void
+t_hand_tracking_sync_mercury_set_view_maker(struct t_hand_tracking_sync *ht_sync, void (*make)(struct xrt_frame *frame));
+
 //! What Mercury does about one hand in the coming frames (t_hand_tracking_sync_mercury_set_follow).
 struct t_hand_follow
 {

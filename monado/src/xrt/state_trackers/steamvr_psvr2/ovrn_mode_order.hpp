@@ -14,6 +14,10 @@
 
 #pragma once
 
+#ifdef _WIN32
+#include "ovrn_mode_order_windows.hpp"
+#else
+
 #include "ovrn_log.hpp"
 
 #include <dlfcn.h>
@@ -275,3 +279,5 @@ theater_feed_setup(bool full_rate, bool watch)
 }
 
 } // namespace ovrn
+
+#endif // _WIN32

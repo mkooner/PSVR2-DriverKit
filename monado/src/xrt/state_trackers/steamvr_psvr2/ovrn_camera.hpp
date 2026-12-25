@@ -34,6 +34,11 @@
 #include "ovrn_steamvr_internal.hpp"
 
 #include "openvr_driver.h"
+#ifdef _WIN32
+#include "ovrn_settings.hpp"
+#include "ovrn_steamvr_check_windows.hpp"
+#include "os/os_time.h"
+#endif
 #ifdef XRT_FEATURE_RECOLOR_CAMERA
 #include "../../compositor/main/comp_recolor_chroma.h"
 #include "os/os_time.h"
@@ -48,9 +53,12 @@ comp_recolor_chroma_get(uint8_t *uv, size_t size, uint32_t *out_w, uint32_t *out
 #define BCDEC_BC4BC5_PRECISE
 #include "bcdec.h"
 
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64)
 #include <pthread.h>
 #include <immintrin.h>
+#endif
+#ifdef _MSC_VER
+#include <intrin.h>
 #endif
 
 #include <algorithm>
@@ -284,6 +292,12 @@ public:
 		    vr::VRDriverContext()->GetGenericInterface(steamvr::kFrameQueueVersion, &e));
 		m_paths = static_cast<steamvr::Paths *>(
 		    vr::VRDriverContext()->GetGenericInterface(steamvr::kPathsVersion, &e));
+#ifdef _WIN32
+		if (!steamvr_internal_usable()) {
+			m_queue = nullptr; // SteamVR gets the cameras by the published IVRCameraComponent only
+			m_paths = nullptr;
+		}
+#endif
 		if (m_queue != nullptr && m_paths != nullptr &&
 		    m_queue->Create(&m_queueHandle, "/lighthouse/camera/raw_frames", (uint32_t)m_frameBytes, 512, 8) ==
 		        steamvr::QueueResult::Ok) {
@@ -694,7 +708,7 @@ public:
 		const uint8_t *src = pair + cam * image_bytes;
 		for (uint32_t by = 0; by < h / 4; by++) {
 			uint8_t *out = nv12 + (size_t)(by * 4 / m_scale) * m_w + cam * ow;
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64)
 			if (shuffle) {
 				decode_row_ssse3(src + by * row_bytes, out);
 				continue;
@@ -793,9 +807,13 @@ public:
 		}
 	}
 
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64)
 	//! decode_row_plain with the 16 pixels picked by one byte shuffle (SSSE3).
+#ifdef _MSC_VER // has every instruction set's intrinsics anywhere
+	void
+#else
 	__attribute__((target("ssse3"))) void
+#endif
 	decode_row_ssse3(const uint8_t *row, uint8_t *out) const
 	{
 		const uint32_t *t = index_bytes();
@@ -844,7 +862,7 @@ public:
 	static void
 	bc4_average_2x2(const uint8_t px[16], uint8_t avg[4])
 	{
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64)
 		// SSE2 (every x86-64 CPU): rows summed in pairs, then neighbouring columns.
 		const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(px));
 		const __m128i z = _mm_setzero_si128();
@@ -866,7 +884,7 @@ public:
 #endif
 	}
 
-#if defined(__x86_64__) || defined(__i386__)
+#if defined(__x86_64__) || defined(__i386__) || defined(_M_X64)
 	//! Four 3-bit indices (12 bits) as four index bytes.
 	static const uint32_t *
 	index_bytes()
@@ -887,7 +905,13 @@ public:
 	static bool
 	has_ssse3()
 	{
+#ifdef _MSC_VER
+		int regs[4] = {};
+		__cpuid(regs, 1);
+		return (regs[2] & (1 << 9)) != 0;
+#else
 		return __builtin_cpu_supports("ssse3");
+#endif
 	}
 #else
 	static bool
@@ -910,6 +934,15 @@ public:
 	static int64_t
 	steamvr_ticks(int64_t mono_ns)
 	{
+#ifdef _WIN32
+		/*
+		 * Windows: taken to be QueryPerformanceCounter's, the only system tick there, which our clock is made of too. Not
+		 * compared with SteamVR's own yet (a wrong one would make the picture swim when the head turns).
+		 * OVRN_STEAMVR_INTERNAL=0: no time.
+		 */
+		static const bool on = steamvr_internal_wanted();
+		return on ? mono_ns / os_ns_per_qpc_tick_get() : 0;
+#else
 		struct timespec a, raw, b;
 		clock_gettime(CLOCK_MONOTONIC, &a);
 		clock_gettime(CLOCK_MONOTONIC_RAW, &raw);
@@ -919,6 +952,7 @@ public:
 		                     2;
 		const int64_t r = (int64_t)raw.tv_sec * 1000000000LL + raw.tv_nsec;
 		return mono_ns - (mono - r);
+#endif
 	}
 
 private:

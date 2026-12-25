@@ -38,7 +38,9 @@ namespace xrt::auxiliary::onnx {
  *
  * Looked for: libonnxruntime.so.1 (the name every 1.x release has) the normal way (the program's RPATH, the system's
  * library folders), then in the folder the build found it in (XRT_ONNXRUNTIME_LIBDIR), then libonnxruntime.so.
- * On Windows the same search with DLL names: onnxruntime.dll, then the build's folder (XRT_ONNXRUNTIME_LIBDIR).
+ * On Windows the same search with DLL names: onnxruntime.dll, then the build's folder (XRT_ONNXRUNTIME_LIBDIR). Before
+ * them, by its full path, the one beside the program or DLL this code is in: in SteamVR that is our driver, the program is
+ * SteamVR's, and by name Windows' own older onnxruntime.dll in System32 came first (1.17, 2026-12-24).
  */
 namespace {
 
@@ -60,17 +62,41 @@ api_version_of(const char *version)
 }
 
 #ifdef XRT_OS_WINDOWS
-// LoadLibraryW wants a wide string; the names tried are ASCII (a DLL name and a build-system path).
+// Paths in char strings are in Windows' ANSI code page here (os_path_windows.hpp); LoadLibraryW and onnxruntime want wide.
 static std::wstring
-ascii_to_wide(const std::string &s)
+path_to_wide(const std::string &s)
 {
-	int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+	int n = MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, nullptr, 0);
 	if (n <= 0) {
 		return std::wstring();
 	}
 	std::vector<WCHAR> buf((size_t)n);
-	MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, buf.data(), n);
+	MultiByteToWideChar(CP_ACP, 0, s.c_str(), -1, buf.data(), n);
 	return std::wstring(buf.data());
+}
+
+//! onnxruntime.dll in the folder of the program or DLL this code is in; empty: Windows doesn't say where that is.
+static std::wstring
+beside_this_module()
+{
+	HMODULE self = nullptr;
+	std::vector<WCHAR> path(32768);
+	if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+	                        reinterpret_cast<LPCWSTR>(&beside_this_module), &self)) {
+		return {};
+	}
+	const DWORD n = GetModuleFileNameW(self, path.data(), (DWORD)path.size());
+	const std::wstring file(path.data(), n < path.size() ? n : 0);
+	const size_t slash = file.find_last_of(L"\\/");
+	return slash == std::wstring::npos ? std::wstring() : file.substr(0, slash + 1) + L"onnxruntime.dll";
+}
+
+static std::string
+for_log(const std::wstring &w)
+{
+	std::vector<char> a(w.size() * 3 + 1);
+	WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, a.data(), (int)a.size(), nullptr, nullptr);
+	return a.data();
 }
 
 // Why the load failed, for the same "why" list the Linux path builds from dlerror().
@@ -110,8 +136,20 @@ load_onnxruntime(enum u_logging_level log_level)
 	names.push_back(std::string(XRT_ONNXRUNTIME_LIBDIR) + "/onnxruntime.dll");
 #endif
 
+	const std::wstring beside = beside_this_module();
+	if (!beside.empty()) {
+		// What it needs itself is looked for in its folder too.
+		lib = LoadLibraryExW(beside.c_str(), nullptr,
+		                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+		if (lib != nullptr) {
+			from = for_log(beside);
+			names.clear();
+		} else {
+			tried += "\n\t" + for_log(beside) + ": " + load_error_string();
+		}
+	}
 	for (const std::string &name : names) {
-		const std::wstring wname = ascii_to_wide(name);
+		const std::wstring wname = path_to_wide(name);
 		lib = LoadLibraryW(wname.c_str());
 		if (lib != nullptr) {
 			from = name;
@@ -216,7 +254,7 @@ OnnxWrapper::OnnxWrapper(enum u_logging_level log_level, std::string path, std::
 	// ORT's C API takes the model path as ORTCHAR_T, which is wchar_t on Windows
 	// (onnxruntime_c_api.h; every other string parameter here — the env id, the config key/value — is plain
 	// char in that header). ORT copies the path while creating the session, so a wide local is enough.
-	const std::wstring wpath = ascii_to_wide(path);
+	const std::wstring wpath = path_to_wide(path);
 	ORT_SAFE(*this, CreateSession(this->env, wpath.c_str(), opts, &this->session));
 #else
 	ORT_SAFE(*this, CreateSession(this->env, path.c_str(), opts, &this->session));

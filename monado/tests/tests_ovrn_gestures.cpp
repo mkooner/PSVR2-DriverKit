@@ -1896,6 +1896,34 @@ TEST_CASE("the trained pinch: one finger straight after another is a pinch each"
 	CHECK(h.look() == -1);
 }
 
+TEST_CASE("the trained pinch: one that begins under a wrong name gets its right one and stays pressed")
+{
+	// The hand closes: the rules have the index finger, the network only half sees it (as above), and then the thumb is at another.
+	for (int f = 1; f < 4; f++) {
+		CAPTURE(f);
+		Led h;
+		h.look(5);
+		h.rules = true;
+		h.s.tip_fit[0] = 0.525f;
+		REQUIRE(h.look(4) == 0);
+		h.s.tip_fit[0] = 1.4f;
+		h.s.tip_fit[f] = 0.2f;
+		for (int i = 0; i < 12; i++) {
+			CHECK(h.look() >= 0);
+		}
+		CHECK(h.look() == f);
+		// From here on it's a finger like any other: the next one is a pinch of its own.
+		h.s.tip_fit[f] = 1.4f;
+		h.s.tip_fit[0] = 0.2f;
+		int open = 0;
+		for (int i = 0; i < 8; i++) {
+			open += h.look() < 0;
+		}
+		CHECK(open > 0);
+		CHECK(h.look() == 0);
+	}
+}
+
 TEST_CASE("the trained pinch: a late reading isn't a pinch let go, a missing hand is")
 {
 	Led h;

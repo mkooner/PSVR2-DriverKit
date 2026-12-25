@@ -38,14 +38,14 @@ public:
 	}
 
 	/*!
-	 * A pinch is on and this moment's reading is only missing or late: nothing is to change yet, reset() and the state machine's
+	 * A pinch or a fist is on and this moment's reading is only missing or late: nothing is to change yet, reset() and the state machine's
 	 * update() neither. One such moment let go of the trigger and pressed it again: 18 of the 25 breaks in VRChat were while the
 	 * other hand was looked for (2026-12-23). The hand being lost isn't this: that comes with reset().
 	 */
 	bool
 	waits(const Sample &s, int64_t now_ns) const
 	{
-		return !s.valid && m_finger >= 0 && now_ns - m_last_ns < kLateNs;
+		return !s.valid && (m_finger >= 0 || (m_trained && m_net.fist())) && now_ns - m_last_ns < kLateNs;
 	}
 
 	//! Sets @p s's rule_pinch and rule_fist (in: the rules engine's).

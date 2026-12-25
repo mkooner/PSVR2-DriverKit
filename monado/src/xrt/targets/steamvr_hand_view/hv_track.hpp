@@ -18,6 +18,7 @@ struct TrackConfig
 	float smooth_ms = 0; //!< extra smoothing (time constant); the driver's joints are smoothed already
 	float hold_ms = 120; //!< a lost hand stays where it was
 	float fade_ms = 150; //!< and then goes; it comes the same way
+	float dim_ms = 400;  //!< one the driver only keeps in place goes this slowly from the start: a short gap hardly shows
 	float scale = 1;
 };
 
@@ -25,11 +26,11 @@ class Track
 {
 public:
 	/*!
-	 * @p tracked: the joints are the driver's now; a joint not in @p valid (bits) stays where it was on the hand.
+	 * @p tracked: the joints are the driver's now, @p held: but only kept where the hand was lost; a joint not in @p valid (bits) stays where it was on the hand.
 	 * True: show @ref pose with @ref opacity.
 	 */
 	bool
-	update(int64_t now, bool tracked, uint32_t valid, const V joints[kJoints], const TrackConfig &c)
+	update(int64_t now, bool tracked, bool held, uint32_t valid, const V joints[kJoints], const TrackConfig &c)
 	{
 		const float dt = m_last == 0 ? 0 : std::clamp((now - m_last) * 1e-6f, 0.0f, 100.0f);
 		m_last = now;
@@ -37,7 +38,13 @@ public:
 		constexpr uint32_t need = 1u << 1 | 1u << 7 | 1u << 12 | 1u << 17 | 1u << 22;
 		Pose in;
 		tracked = tracked && (valid & need) == need && read(valid, joints, in);
-		if (tracked) {
+		if (tracked && held) {
+			// It stays as it was, and is on its way out; found again it comes back from here (the blend below).
+			if (opacity > 0) {
+				m_lost = true;
+				opacity = std::max(0.0f, opacity - dt / std::max(c.dim_ms, 1.0f));
+			}
+		} else if (tracked) {
 			if (opacity <= 0) {
 				pose = in; // not shown: straight there
 				m_blend_ms = 0;

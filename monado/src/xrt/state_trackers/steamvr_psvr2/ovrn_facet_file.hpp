@@ -8,6 +8,25 @@
  */
 #pragma once
 
+#ifdef _WIN32
+#include <cstdint>
+#include <string>
+
+namespace ovrn {
+
+//! Windows: our layer, which would fill them in, isn't there.
+inline uint64_t
+facet_find_file(const std::string &path, std::string *why)
+{
+	(void)path;
+	*why = "not on Windows";
+	return 0;
+}
+
+} // namespace ovrn
+
+#else
+
 #include "ovrn_facet_find.h"
 
 #include <elf.h>
@@ -109,3 +128,5 @@ facet_find_file(const std::string &path, std::string *why)
 }
 
 } // namespace ovrn
+
+#endif // _WIN32

@@ -22,6 +22,9 @@
 #include "ovrn_room.hpp"
 #include "math/m_api.h"
 #include "ovrn_theater_screen.hpp"
+#ifdef _WIN32
+#include "ovrn_timer_windows.hpp"
+#endif
 
 #include "util/u_git_tag.h"
 
@@ -37,8 +40,13 @@ namespace ovrn {
 
 //! SteamVR's room setup step (CVRChaperoneClient::NotifyRoomSetupStep; "VREvent_Reserved_0809" in openvr_driver.h).
 constexpr uint32_t kRoomSetupStepEvent = 809;
+#ifdef _WIN32
+// Windows: OpenVR's header leaves out its 4-byte packing of Linux, so the data (it has 64-bit members) starts at 16.
+static_assert(offsetof(vr::VREvent_t, data) == 16, "VREvent_t's data must start at byte 16, as OpenVR has it on Windows");
+#else
 // SteamVR writes the step at byte 12 of the event (vrclient 2.19); our header's VREvent_t must put its data there.
 static_assert(offsetof(vr::VREvent_t, data) == 12, "VREvent_t's data must start at byte 12, as SteamVR writes the step");
+#endif
 
 
 namespace {
@@ -52,6 +60,9 @@ public:
 		if (m_running.exchange(false) && m_poseThread.joinable()) {
 			m_poseThread.join();
 		}
+#ifdef _WIN32
+		m_poseReady.stop();
+#endif
 	}
 
 	vr::EVRInitError
@@ -62,6 +73,11 @@ public:
 		// Which build this is (git describe of the source at configure time), to compare users' logs.
 		log("ovrn: driver build %s\n", u_git_tag);
 		applyKeptSettings();
+#ifdef _WIN32
+		log("ovrn: 1 ms timers for the driver's threads: %s\n", m_timers.begin());
+		// The pose thread, long before it's needed: on a busy PC a new thread is held up for 10 ms and more, at any priority.
+		m_poseReady.start(THREAD_PRIORITY_HIGHEST);
+#endif
 		{
 			// Before the backend starts: from here every Monado line also goes to DriverKit's logs folder.
 			std::string path;
@@ -77,6 +93,10 @@ public:
 		if (!m_backend->start(&why)) {
 			log("ovrn: backend %s didn't start: %s\n", m_backend->name(), why.c_str());
 			m_backend.reset();
+#ifdef _WIN32
+			m_poseReady.stop();
+			m_timers.end();
+#endif
 			VR_CLEANUP_SERVER_DRIVER_CONTEXT();
 			return vr::VRInitError_Driver_HmdUnknown;
 		}
@@ -91,8 +111,16 @@ public:
 				log("ovrn: theater gamepad: %s: %s\n", kHideHalvesFlag, strerror(errno));
 			}
 			theater_feed_setup(theater_full_rate_wanted(), m_padWanted);
+#ifdef _WIN32
+			if (m_padWanted) {
+				log("ovrn: theater gamepad: it's on, but not available on Windows yet: the controllers stay SteamVR's\n");
+				m_padWanted = false;
+			}
+#endif
 		} else if (getenv("OVRN_SIM_SENSE") != nullptr) {
+#ifndef _WIN32
 			m_padWanted = theater_gamepad_wanted(); // the harness's gamepad test
+#endif
 		}
 		// After the backend: in driver direct mode there's no camera for SteamVR (ovrn_hmd.hpp setupCamera).
 		applySeeThroughSettings(m_backend->directMode() != nullptr && !Hmd::directCameraPage(m_backend.get()) &&
@@ -112,7 +140,15 @@ public:
 		m_universe = m_backend->universe();
 		m_chaperoneVersion = m_backend->chaperoneVersion(); // the headset's activate() hands SteamVR this one
 		m_running = true;
+#ifdef _WIN32
+		// Started at the top. The poses flow from the moment SteamVR activates a device, so it has to be there by then.
+		if (!m_poseReady.in(1000)) {
+			log("ovrn: the pose thread hasn't started after 1 s: the first poses come late\n");
+		}
+		m_poseReady.go([this] { poseLoop(); });
+#else
 		m_poseThread = std::thread(&Provider::poseLoop, this);
+#endif
 		log("ovrn: started, backend %s, %zu controllers, %zu tracked hands\n", m_backend->name(), m_controllers.size(),
 		    m_hands.size());
 		u_startup_mark("driver: Init done (devices added)");
@@ -125,6 +161,9 @@ public:
 		if (m_running.exchange(false) && m_poseThread.joinable()) {
 			m_poseThread.join();
 		}
+#ifdef _WIN32
+		m_poseReady.stop();
+#endif
 		m_gamepad.remove("SteamVR is closing");
 		m_padShare.reset();
 		m_live[0] = m_live[1] = nullptr;
@@ -148,6 +187,9 @@ public:
 		restoreCompositorDefaults();
 		restoreSeeThroughSettings();
 		m_driverLog.stop(); // after the backend: its shutdown lines are in the file too
+#ifdef _WIN32
+		m_timers.end();
+#endif
 		VR_CLEANUP_SERVER_DRIVER_CONTEXT();
 	}
 
@@ -578,6 +620,10 @@ private:
 		if (!switches.empty()) {
 			log("ovrn: controller tracking switches from DriverKit's settings: %s\n", switches.c_str());
 		}
+		const std::string hands = apply_hand_modes();
+		if (!hands.empty()) {
+			log("ovrn: hand tracking modes from DriverKit's settings: %s\n", hands.c_str());
+		}
 		const std::string path = driverkit_kept_settings_path();
 		std::string skipped;
 		const std::string applied = apply_kept_settings(path, &skipped);
@@ -611,16 +657,19 @@ private:
 	void
 	applyCompositorDefaults()
 	{
+#ifndef _WIN32 // both are for SteamVR on Linux (windows/steamvr-plugin.md)
 		const char *fixes = getenv("OVRN_LINUX_FIXES");
 		if (fixes == nullptr || strcmp(fixes, "1") != 0) {
 			setenv("DISABLE_STEAMVR_LINUX_FIXES", "1", 1);
 			log("ovrn: SteamVRLinuxFixes layer off for the compositor (OVRN_LINUX_FIXES=1 keeps it)\n");
 		}
+#endif
 		vr::IVRSettings *settings = vr::VRSettings();
 		if (settings == nullptr) {
 			return;
 		}
 		applyFacetOff(settings);
+#ifndef _WIN32
 		vr::EVRSettingsError err = vr::VRSettingsError_None;
 		const bool noted = settings->GetBool(kOwnSection, kAsyncNoteKey, &err) && err == vr::VRSettingsError_None;
 		const char *async = getenv("OVRN_ASYNC");
@@ -644,6 +693,7 @@ private:
 		settings->SetBool(kOwnSection, kAsyncNoteKey, true);
 		m_asyncSet = true;
 		log("ovrn: SteamVR async reprojection on for this session (OVRN_ASYNC=1)\n");
+#endif
 	}
 
 	static constexpr const char *kFacetKey = "useFacetRenderer";
@@ -792,9 +842,16 @@ private:
 		pthread_setname_np(pthread_self(), "OVRN poses");
 		const int64_t step = 1000000;
 		int64_t next = now_ns() + step;
+#ifdef _WIN32
+		SleepUntil sleep_until;
+#endif
 		while (m_running) {
+#ifdef _WIN32
+			sleep_until(next);
+#else
 			struct timespec ts = {(time_t)(next / 1000000000LL), (long)(next % 1000000000LL)};
 			clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+#endif
 			const int64_t now = now_ns();
 			if (m_hmd && m_hmd->active()) {
 				m_hmd->updatePose(now);
@@ -819,6 +876,9 @@ private:
 		}
 	}
 
+#ifdef _WIN32
+	TimerResolution m_timers;
+#endif
 	DriverLog m_driverLog; //!< the driver's own log file (ovrn_driver_log.hpp)
 	std::unique_ptr<Backend> m_backend;
 	/*!
@@ -970,6 +1030,9 @@ private:
 	uint32_t m_laserDevice = share::kNoDevice; //!< (RunFrame thread) as last logged
 	std::atomic<bool> m_running{false};
 	std::thread m_poseThread;
+#ifdef _WIN32
+	ReadyThread m_poseReady; //!< there it is this one
+#endif
 };
 
 Provider g_provider;

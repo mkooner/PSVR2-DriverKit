@@ -291,6 +291,9 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 	u_var_remove_root(hmd);
 
 	m_ff_vec3_f32_free(&hmd->ff_gyro);
+#ifdef _WIN32
+	m_ff_vec3_f32_free(&hmd->ff_accel);
+#endif
 	m_relation_history_destroy(&hmd->slam_relation_history);
 	if (hmd->ld_clock != NULL) {
 		m_clock_windowed_skew_tracker_destroy(hmd->ld_clock);
@@ -564,6 +567,9 @@ process_imu_record(struct psvr2_hmd *hmd, size_t index, struct imu_usb_record *i
 	};
 
 	m_ff_vec3_f32_push(hmd->ff_gyro, &hmd->last_gyro, sample.timestamp_ns);
+#ifdef _WIN32
+	m_ff_vec3_f32_push(hmd->ff_accel, &hmd->last_accel, sample.timestamp_ns);
+#endif
 	psvr2_pose_filter_push_gyro(&hmd->pose_filter, sample.timestamp_ns, &hmd->last_gyro);
 	psvr2_pose_filter_push_accel(&hmd->pose_filter, sample.timestamp_ns, &hmd->last_accel);
 	position_lost_locked(hmd, sample.timestamp_ns);
@@ -916,7 +922,7 @@ img_xfer_cb(struct libusb_transfer *xfer)
 		// Whatever mode the headset sends: with mode 10 requested it streamed 819456 byte (mode 1) transfers at
 		// 120/s (19:58 run), which the mode 10 only hook never saw.
 		os_mutex_lock(&hmd->data_lock);
-		const bool hands_on = hmd->proximity_sensor != 0 && hmd->camera_wants[PSVR2_CAMERA_HANDS] == PSVR2_CAMERA_WANT_ALL;
+		const bool hands_on = hmd->proximity_sensor != 0 && hmd->camera_wants[PSVR2_CAMERA_HANDS] != PSVR2_CAMERA_WANT_NONE;
 		os_mutex_unlock(&hmd->data_lock);
 		if (hmd->camera_recorder != NULL && (hands_on || !hmd->camera_recorder_hands)) {
 			struct psvr2_camera_note note = {.exposure_ns = picture_ns, .before_ns = hmd->camera_noted_ns};
@@ -3168,6 +3174,9 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	};
 
 	m_ff_vec3_f32_alloc(&hmd->ff_gyro, 1024);
+#ifdef _WIN32
+	m_ff_vec3_f32_alloc(&hmd->ff_accel, 1024);
+#endif
 
 	struct psvr2_pose_filter_params pose_filter_params;
 	psvr2_pose_filter_default_params(&pose_filter_params);
@@ -3437,6 +3446,7 @@ psvr2_camera_want(struct xrt_device *xdev, enum psvr2_camera_user user, enum psv
 		           room && hands == PSVR2_CAMERA_WANT_ALL ? "the bottom pair at full size, for passthrough: hands have no top cameras"
 		           : room                                 ? "the bottom pair at full size, for passthrough"
 		           : hands == PSVR2_CAMERA_WANT_ALL       ? "all four cameras, for hand tracking"
+		           : hands == PSVR2_CAMERA_WANT_BOTTOM    ? "the bottom pair at full size, for hand tracking with 2 cameras"
 		           : mode == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4 ? "the bottom pair at full size, for SteamVR's camera"
 		                                                  : "back to the default");
 		if (hmd->camera_enable) {

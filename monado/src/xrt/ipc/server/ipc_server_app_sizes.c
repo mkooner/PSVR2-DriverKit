@@ -31,12 +31,7 @@
 #endif
 
 #ifdef XRT_OS_WINDOWS
-// Windows' rename() refuses to replace an existing destination (MS's rename() doc:
-// EACCES when the new name exists; CERT FIO10-C), but writing to a .new file and
-// renaming it into place needs replace. MoveFileEx with MOVEFILE_REPLACE_EXISTING
-// replaces; the ternary maps its nonzero-for-success BOOL onto rename()'s
-// zero-for-success, so the write below reads the same on both platforms.
-#define XRT_RENAME(from, to) ((MoveFileExA((from), (to), MOVEFILE_REPLACE_EXISTING)) ? 0 : -1)
+#include "os/os_rename.h"
 #else
 // POSIX rename() replaces the destination atomically.
 #define XRT_RENAME(from, to) rename(from, to)

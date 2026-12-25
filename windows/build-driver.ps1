@@ -93,10 +93,8 @@ param (
     [switch] $SkipModels,     # skip hand-tracking model deployment
     [switch] $RunTests,       # -DBUILD_TESTING=ON + run the test target after build
     [switch] $Install,        # run the install target after build
-    [switch] $SteamVRPlugin   # Phase 10: build the native SteamVR plugin target
-                              # (OFF by default — the fork's steamvr_psvr2 target is
-                              #  Linux-shaped and must stay off until Phase 10;
-                              #  supplement §6.3, plan §F/§I Phase 1/§L step 5)
+    [switch] $SteamVRPlugin   # also build the SteamVR plugin, the hand renderer and the eye
+                              # calibration (windows\steamvr-plugin.md; install folder there)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -308,11 +306,7 @@ $cmakeArgs = @(
     # --- dependencies: vcpkg toolchain and/or build_tools-style prefix ---
     # (either, both, or neither = plain system find_package)
     # vcpkg manifest mode: vcpkg.json drives dependency install (winbuild.html).
-    "-DXRT_FEATURE_STEAMVR_PLUGIN=OFF",              # FORK-ONLY flag: the fork's steamvr_psvr2 target is
-                                                     # Linux-shaped (xcb/BlueZ CMake) and breaks a Windows
-                                                     # configure — keep OFF until Phase 10 (supplement §6.3;
-                                                     # plan §F, §I Phase 1, §L step 5). The -SteamVRPlugin
-                                                     # switch below flips it.
+    "-DXRT_FEATURE_STEAMVR_PLUGIN=OFF",              # -SteamVRPlugin turns it on, below
     "-DXRT_FEATURE_SLAM=OFF",                        # tracking-first path (supplement §6.5 step 3 recipe)
     "-DXRT_BUILD_DRIVER_PSVR2=ON",                   # the headset driver (gate opened for Windows by T2's
                                                      # disjunction, monado/CMakeLists.txt:383,385)
@@ -343,9 +337,6 @@ $cmakeArgs = @(
 )
 
 if ($SteamVRPlugin) {
-    # Replace the OFF entry above: Phase 10 turns the native SteamVR target on.
-    # NOTE: this only makes sense once T11's win64 CMake branch has landed; the
-    # target then emits bin/win64/driver_monado_psvr2.dll (T11 report).
     $cmakeArgs = $cmakeArgs | Where-Object { $_ -notlike "*XRT_FEATURE_STEAMVR_PLUGIN=OFF*" }
     $cmakeArgs += "-DXRT_FEATURE_STEAMVR_PLUGIN=ON"
     Write-Host "== SteamVR plugin: ON (Phase 10)"
@@ -421,6 +412,16 @@ if ($Install) {
         Write-Host "  ONNX Runtime $ORT_VERSION copied into $InstallDir\bin"
     } else {
         Write-Warning "-SkipOrt: put onnxruntime.dll $ORT_VERSION into $InstallDir\bin yourself, or hand tracking may load an older one from System32."
+    }
+
+    if ($SteamVRPlugin) {
+        # What launch-steamvr.ps1, the app and package.ps1 look for. The build puts ONNX Runtime beside the plugin itself.
+        $need = 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe', 'steamvr-monado-psvr2\driver.vrdrivermanifest',
+            'steamvr-monado-psvr2\resources\driver.vrresources', 'steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll'
+        if ($null -ne $ortRoot) { $need += 'steamvr-monado-psvr2\bin\win64\onnxruntime.dll' }
+        $missing = @($need | Where-Object { -not (Test-Path -LiteralPath (Join-Path $InstallDir $_)) })
+        if ($missing.Count) { throw "the install folder $InstallDir has no $($missing -join ', ')" }
+        Write-Host "  SteamVR plugin: $InstallDir\steamvr-monado-psvr2 (not registered with SteamVR: launch-steamvr.ps1 does that)"
     }
 }
 
