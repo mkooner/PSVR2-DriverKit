@@ -75,7 +75,7 @@ impl Launcher {
         self.take_dropped_app();
         self.fill_arguments();
         let steamvr = st.steamvr || self.steamvr.is_some();
-        let service = st.service || self.service.is_some();
+        let service = st.service || self.openxr_on();
         self.headset_modes(ui, steamvr, service);
         let no_steamvr = self.no_steamvr();
         let ready = no_steamvr.is_none();
@@ -155,7 +155,7 @@ impl Launcher {
                 if ui.add_enabled(service, egui::Button::new("Stop Monado OpenXR")).clicked() {
                     self.stop_service();
                 }
-                let state = if trouble.is_some() { "Not working" } else if st.service { "Running" } else if self.service.is_some() { "Starting" } else { "Stopped" };
+                let state = if trouble.is_some() { "Not working" } else if st.service { "Running" } else if self.openxr_on() { "Starting" } else { "Stopped" };
                 let colour = if trouble.is_some() { theme::FAULT } else if st.service { theme::LIT } else { theme::SLATE };
                 ui.label(egui::RichText::new(state).color(colour).font(theme::bold(14.0)));
             });

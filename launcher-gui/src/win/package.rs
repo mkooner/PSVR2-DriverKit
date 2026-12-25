@@ -117,7 +117,7 @@ pub fn use_own_folder(cfg: &mut Config) {
 }
 
 /// What has to be beside this program for OpenXR apps, and for SteamVR.
-pub const OPENXR_PARTS: [&str; 2] = [r"bin\monado-service.exe", "openxr_monado.json"];
+pub const OPENXR_PARTS: [&str; 3] = [r"bin\monado-service.exe", "openxr_monado.json", super::headset::PROGRAM];
 pub const STEAMVR_PARTS: [&str; 4] =
     [r"steamvr-monado-psvr2\driver.vrdrivermanifest", r"steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll", r"kit\launch-steamvr.ps1", r"kit\tools\stop-steamvr.ps1"];
 
@@ -820,6 +820,8 @@ pub fn keep_damaged(file: &Path) -> Option<String> {
 pub fn in_use() -> Option<&'static str> {
     if !super::process_ids(SERVICE).is_empty() {
         Some("Stop Monado OpenXR first: it uses the driver.")
+    } else if super::headset::runs() {
+        Some("Monado OpenXR is still giving the headset back: try again in a moment.")
     } else if super::process_running("vrserver") {
         Some("Close SteamVR first: it can have the driver loaded.")
     } else {
@@ -832,7 +834,7 @@ pub mod tests {
     use super::*;
     use crate::win::tests::PROFILE;
 
-    pub struct Home(Option<String>, pub PathBuf);
+    pub struct Home(pub Option<String>, pub PathBuf);
 
     impl Home {
         /// A profile of its own, given back at the end. (Under PROFILE.)

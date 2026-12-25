@@ -4,7 +4,7 @@
 //! when its stdin is closed (older ones: on a key in their console); the active OpenXR runtime is the whole PC's and only an
 //! administrator can change it, so DriverKit only shows it and gives its own apps XR_RUNTIME_JSON.
 
-use super::{active_openxr_runtime, checks, files, package, press_key, processes_of, quiet, service_listens, shell, stamp, steamvr, texts, tray};
+use super::{active_openxr_runtime, checks, files, headset, package, press_key, processes_of, quiet, service_listens, shell, stamp, steamvr, texts, tray};
 use crate::{background, controllers_warning, copy_row, theme, Config, Launcher, Tab, Target};
 use eframe::egui;
 use std::fs;
@@ -55,9 +55,9 @@ fn wait_for_end(process: &OwnedHandle, time: Duration) -> bool {
     unsafe { WaitForSingleObject(process.as_raw_handle(), time.as_millis() as u32) == WAIT_OBJECT_0 }
 }
 
-/// Whether a service of ours runs, for Windows' question whether the session may end.
+/// Whether a service of ours runs, or the headset is switched over, for Windows' question whether the session may end.
 pub fn service_runs() -> bool {
-    RUNS.lock().unwrap().as_ref().is_some_and(|(_, p)| !wait_for_end(p, Duration::ZERO))
+    headset::runs() || RUNS.lock().unwrap().as_ref().is_some_and(|(_, p)| !wait_for_end(p, Duration::ZERO))
 }
 
 /// The user logs off, or the PC is turned off: ends the service properly, and waits for it.
@@ -67,6 +67,7 @@ pub fn end_with_windows() {
         line.lock().unwrap().take();
         wait_for_end(&process, ENDS_WITHIN);
     }
+    headset::end_with_windows();
 }
 
 /// The log of the service started here, read as it grows: a service that couldn't set up the headset doesn't end, it waits
@@ -277,6 +278,10 @@ pub struct State {
     looked_after: bool,
     /// Launch app: on its way (waiting for monado-service), and what came of it.
     launching: Arc<Mutex<(bool, Option<Result<(Child, String), String>>)>>,
+    /// On an NVIDIA card: the headset's display, which monado-service needs.
+    pub headset: headset::Headset,
+    /// Launch app was pressed, and goes on once monado-service is started.
+    launch_waits: bool,
     /// monado-services that were asked to end and didn't.
     stuck: Arc<Mutex<Vec<u32>>>,
     /// What the service started here says of itself.
@@ -312,6 +317,7 @@ impl Launcher {
             self.win.uninstall_asked = true;
         }
         self.app_launched();
+        self.headset_switched();
         if !std::mem::replace(&mut self.win.looked_after, true) {
             // What a crash left half done, before anything of it is used. To another DriverKit's work it looks the same:
             // only the one that runs does it, not one beside it (--screenshot can be).
@@ -349,6 +355,36 @@ impl Launcher {
                 self.message = r.unwrap_or_else(|e| e);
             }
         }
+    }
+
+    /// The headset is switched over: monado-service can start, and Launch app go on. Or it isn't, or no more.
+    fn headset_switched(&mut self) {
+        match self.win.headset.ready() {
+            Some(Ok(())) => {
+                let launch = std::mem::take(&mut self.win.launch_waits);
+                if !self.run_service() {
+                    self.win.headset.end();
+                } else if launch {
+                    self.launch_app();
+                }
+            }
+            Some(Err(why)) => {
+                self.win.launch_waits = false;
+                self.message = why;
+            }
+            None => {}
+        }
+        if self.service.is_none() && !self.win.headset.switching() {
+            self.win.headset.end();
+        }
+        if let Some(said) = self.win.headset.ended() {
+            self.message = said;
+        }
+    }
+
+    /// The service started here runs, or will in a moment.
+    pub fn openxr_on(&self) -> bool {
+        self.service.is_some() || self.win.headset.switching()
     }
 
     /// The service runs, but can't show anything in the headset: why.
@@ -421,7 +457,7 @@ impl Launcher {
             self.message = why.into();
             return;
         }
-        if self.status.lock().unwrap().service {
+        if self.status.lock().unwrap().service || self.win.headset.switching() {
             self.message = "Stop Monado OpenXR first: it holds the headset.".into();
             return;
         }
@@ -490,7 +526,7 @@ impl Launcher {
             self.message = "Stop SteamVR first: it holds the headset.".into();
             return false;
         }
-        if self.service.is_some() || status.service {
+        if self.openxr_on() || status.service {
             return true;
         }
         if self.win.task.changes_files() {
@@ -501,6 +537,18 @@ impl Launcher {
             self.message = what;
             return false;
         }
+        if headset::nvidia_card() {
+            let log = self.logs_dir().join(format!("headset-{}.log", stamp()));
+            self.win.headset.begin(Path::new(&self.cfg.monado_build).join(headset::PROGRAM), log);
+            self.message = texts::SWITCHING.into();
+            return true;
+        }
+        self.run_service()
+    }
+
+    /// monado-service itself, once the headset's display is there for it.
+    fn run_service(&mut self) -> bool {
+        let status = self.status.lock().unwrap().clone();
         let bin = self.cfg.service_program();
         let log = self.logs_dir().join(format!("monado-{}.log", stamp()));
         let Ok(f) = fs::File::create(&log) else {
@@ -524,6 +572,7 @@ impl Launcher {
         match quiet(&mut cmd).spawn() {
             Ok(mut c) => {
                 let line = Lifeline::of(&mut c);
+                self.win.headset.service_runs(line.0.clone());
                 self.service = Some((c, line));
                 self.win.watch = Some(Arc::new(Mutex::new(Watch::new(&log))));
                 self.message = format!("monado-service starting (log {})", log.display());
@@ -548,6 +597,12 @@ impl Launcher {
     /// the user's choice (stuck_service). Only the one started here, or one of this same driver that a DriverKit before this
     /// one left; another's is left alone.
     pub fn stop_service(&mut self) {
+        self.win.launch_waits = false;
+        if self.win.headset.switching() {
+            self.win.headset.end();
+            self.message = "Stopped: Monado OpenXR wasn't started.".into();
+            return;
+        }
         let (mut ours, line) = self.service.take().map_or((None, None), |(c, l)| (Some(c), Some(l)));
         let program = self.cfg.service_program();
         let pids = ours.as_ref().map_or_else(|| processes_of(&program), |c| vec![c.id()]);
@@ -582,6 +637,7 @@ impl Launcher {
                 thread::sleep(Duration::from_millis(100));
             }
         });
+        self.win.headset.end();
         self.message = "Stopping monado-service...".into();
     }
 
@@ -617,7 +673,12 @@ impl Launcher {
             self.message = e;
             return;
         }
-        if self.win.launching.lock().unwrap().0 || !self.start_service() {
+        if self.app_launching() || !self.start_service() {
+            return;
+        }
+        if self.win.headset.switching() {
+            self.win.launch_waits = true;
+            self.message = format!("{} Then {path} starts.", texts::SWITCHING);
             return;
         }
         let failed = self.no_picture().is_some();
@@ -655,7 +716,7 @@ impl Launcher {
     }
 
     pub fn app_launching(&self) -> bool {
-        self.win.launching.lock().unwrap().0
+        self.win.launch_waits || self.win.launching.lock().unwrap().0
     }
 
     /// How apps started elsewhere reach Monado.
@@ -723,6 +784,7 @@ impl Drop for Launcher {
                 press_key(c.id()); // an older driver's
             }
         }
+        self.win.headset.end();
         for dir in self.win.removed.take().into_iter().chain(package::own()) {
             package::clean_after_us(&dir);
         }
