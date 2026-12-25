@@ -6,6 +6,7 @@
 //! hides it when that program can't any more. With an AMD or Intel card alone, none of this happens.
 
 use super::{quiet, texts};
+use std::fs;
 use std::io::{BufRead, BufReader};
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
@@ -45,6 +46,10 @@ struct Said {
     closing: Option<String>,
     /// Some: it said at its end whether it's hidden.
     hidden: Option<bool>,
+    /// Hidden, but NVIDIA's driver doesn't give the display to SteamVR: why.
+    taken: Option<String>,
+    /// Hidden, but that couldn't be tried: why.
+    unchecked: Option<String>,
     /// It said its last word, or is gone.
     over: bool,
 }
@@ -83,7 +88,10 @@ impl Hold {
         match line.split_once(' ').unwrap_or((line, "")) {
             ("shown", _) => said.shown = true,
             ("closing", why) => said.closing = Some(why.into()),
-            ("hidden", _) => said.hidden = Some(true),
+            ("trying", _) => (said.hidden, said.unchecked) = (Some(true), Some("the check ended before its answer".into())),
+            ("hidden", _) => (said.hidden, said.unchecked) = (Some(true), None),
+            ("taken", why) => (said.hidden, said.taken) = (Some(true), Some(why.into())),
+            ("unchecked", why) => (said.hidden, said.unchecked) = (Some(true), Some(why.into())),
             ("visible", _) => said.hidden = Some(false),
             _ if !said.shown && said.why.is_none() => said.why = Some(line.into()),
             _ => {}
@@ -120,6 +128,8 @@ impl Hold {
             (Some(false), _) => Some(texts::STILL_SHOWN.into()),
             _ if !s.shown => None,
             (Some(true), Some("steamvr")) => Some(texts::HIDDEN_FOR_STEAMVR.into()),
+            _ if s.taken.is_some() => s.taken.as_deref().map(texts::still_taken),
+            _ if s.unchecked.is_some() => s.unchecked.as_deref().map(texts::unchecked),
             (Some(true), Some("asked")) => Some(texts::HIDDEN_AGAIN.into()),
             (Some(true), _) => Some(texts::SERVICE_AND_HIDDEN.into()),
             (None, _) => Some(texts::WATCHER_HIDES.into()),
@@ -194,7 +204,7 @@ impl Start {
             thread::sleep(Duration::from_millis(10));
         }
         Err(match hold.at_the_end() {
-            Some(end) if !self.cancelled() || end == texts::STILL_SHOWN => format!("{why} {end}"),
+            Some(end) if !self.cancelled() || hold.see(|s| s.hidden == Some(false) || s.taken.is_some()) => format!("{why} {end}"),
             _ => why,
         })
     }
@@ -334,7 +344,6 @@ mod tests {
     use super::*;
     use crate::win::{package::tests::Home, processes_of, tests::PROFILE};
     use crate::{background, Launcher};
-    use std::fs;
     use windows_sys::Win32::System::Threading::TerminateProcess;
 
     /// As if this PC had an NVIDIA card. (Under PROFILE.)
@@ -350,6 +359,9 @@ mod tests {
     fn the_programs_words() {
         let all = [("refused -212 NVAPI_INCORRECT_VENDOR", "-212"), ("error -1 NVAPI_ERROR", "-1 NVAPI_ERROR"), ("no-headset", "Turn it on"), ("not-hidden", "off and on"), ("several", "Unplug"), ("running vrserver.exe", "vrserver.exe is running"), ("busy", "in a moment"), ("failed NVIDIA's driver is older than 361.75", "older than 361.75."), ("failed", "unexpectedly")];
         let source = include_str!("../../../monado/src/xrt/targets/headset_visibility/headset_visibility.c");
+        for said in ["trying", "hidden", "unchecked", "taken"] {
+            assert!(source.contains(&format!("\n *   {said} ")) && source.contains(&format!("tell(\"{said}")), "the program doesn't say {said}");
+        }
         for (said, has) in all {
             let text = texts::not_switched(said);
             assert!(text.starts_with("Monado OpenXR wasn't started: ") && text.contains(has) && text.ends_with(['.', '?']) && !text.ends_with(".."), "{said}: {text}");
@@ -462,6 +474,7 @@ mod tests {
         t.l.stop_service();
         t.all_as_before();
         t.until("said", |t| t.l.message == texts::HIDDEN_AGAIN);
+        assert!(t.read("calls").contains(" give ") && !t.d.join("owned").exists(), "taken and given back: {}", t.read("calls"));
         // And once more.
         fs::remove_file(t.d.join("started")).unwrap();
         thread::sleep(Duration::from_millis(1100)); // another log
@@ -470,6 +483,62 @@ mod tests {
         t.l.stop_service();
         t.all_as_before();
         println!("start and stop: ok");
+
+        // After it, the driver is asked for the display as SteamVR asks for it.
+        let taken = |why: &str| texts::still_taken(why);
+        for (play, says, takes, gives) in [
+            ("no-hdcp", texts::HIDDEN_AGAIN.into(), 1, 1),
+            ("in-use-twice", texts::HIDDEN_AGAIN.into(), 3, 1),
+            ("in-use", taken("-213 NVAPI_DISPLAY_IN_USE"), 5, 0),
+            ("no-mode", taken("no 4000x2040"), 0, 0),
+            ("give-error", taken("-5 another one"), 1, 1),
+            ("hang-take", taken("NVIDIA's driver doesn't answer"), 1, 0),
+            ("crash-take", taken("the check crashed"), 1, 0),
+            ("no-take", texts::unchecked("NVIDIA's driver doesn't have the function for it"), 0, 0),
+            ("old-modes", texts::HIDDEN_AGAIN.into(), 1, 1),
+            ("list-fails", texts::unchecked("the driver doesn't list the headset"), 0, 0),
+            ("turned-off", texts::unchecked("the headset is off or unplugged"), 0, 0),
+            ("die-owning", texts::unchecked("the check ended before its answer"), 1, 0),
+            ("shutdown", texts::unchecked("Windows is shutting down"), 0, 0),
+        ] {
+            let mut t = Try::new(&h, &format!("check {play}"), play);
+            t.start();
+            t.running();
+            t.l.stop_service();
+            t.all_as_before();
+            t.until("said", |t| t.l.message == says);
+            let calls = t.read("calls");
+            let after = calls.split(" on maker").nth(1).unwrap();
+            let count = |what: &str| after.matches(what).count();
+            assert_eq!((calls.matches(" take ").count(), count(" take "), count(" give ")), (takes, takes, gives), "{play}: {calls}");
+            println!("check, {play}: ok");
+        }
+
+        // By hand, as the undo text says it.
+        let t = Try::new(&h, "hide", "good");
+        fs::write(t.d.join("state"), "0").unwrap();
+        let out = quiet(Command::new(t.d.join(PROGRAM)).arg("hide")).stdin(Stdio::null()).output().unwrap();
+        let words = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && words.contains("SteamVR can have the display") && t.read("state") == "1" && !t.d.join("owned").exists(), "{words}");
+        println!("hide: ok");
+
+        let steamvr = h.1.join("hv-steamvr.exe");
+        fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ping.exe"), &steamvr).unwrap();
+        let start_steamvr = || quiet(Command::new(&steamvr).args(["-n", "30", "127.0.0.1"])).stdout(Stdio::null()).spawn().unwrap();
+
+        let mut t = Try::new(&h, "SteamVR during the check", "in-use");
+        t.start();
+        t.running();
+        t.l.stop_service();
+        t.until("the first try", |t| t.read("calls").contains(" take "));
+        t.l.start_steamvr_with(&[]);
+        assert!(t.l.steamvr.is_none() && t.l.message == texts::SWITCHES_BACK, "{}", t.l.message);
+        let mut c = start_steamvr();
+        t.all_as_before();
+        t.until("said", |t| t.l.message == texts::unchecked("SteamVR was started"));
+        c.kill().unwrap();
+        c.wait().unwrap();
+        println!("SteamVR during the check: ok");
 
         let mut t = Try::new(&h, "launch app", "good");
         let app = t.d.join("app.cmd");
@@ -535,12 +604,11 @@ mod tests {
         let mut t = Try::new(&h, "steamvr", "good");
         t.start();
         t.running();
-        let steamvr = h.1.join("hv-steamvr.exe");
-        fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\ping.exe"), &steamvr).unwrap();
-        let mut c = quiet(Command::new(&steamvr).args(["-n", "30", "127.0.0.1"])).stdout(Stdio::null()).spawn().unwrap();
+        let mut c = start_steamvr();
         t.until("hidden for SteamVR", |t| t.read("state") == "1" && t.l.service.is_none() && t.l.message == texts::HIDDEN_FOR_STEAMVR);
         c.kill().unwrap();
         c.wait().unwrap();
+        assert!(!t.read("calls").contains(" take "), "SteamVR takes it itself");
         println!("SteamVR: ok");
 
         let me = std::env::current_exe().unwrap();

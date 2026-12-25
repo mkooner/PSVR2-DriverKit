@@ -57,7 +57,7 @@ if(WIN32)
 			ovrn_timer_windows.hpp
 		)
 	# The headset display's EDID; 1 ms timers.
-	target_link_libraries(st_ovrn PRIVATE setupapi winmm)
+	target_link_libraries(st_ovrn PRIVATE setupapi winmm bthprops)
 endif()
 
 # Gesture rules read Mercury's joint features (hg_gesture_geometry.hpp: header only, no dependencies).

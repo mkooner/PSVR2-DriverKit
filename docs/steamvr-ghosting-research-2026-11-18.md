@@ -31,7 +31,7 @@ image content or image handling.
   also shows SteamVR labels the game's frame with exactly its render pose. Not applicable.
 - Linux direct mode (master only): no fence on NVIDIA (dma-bufs carry no implicit fences; vrcompositor's own writes
   carry "pre-signaled placeholder fences"), so reads can mix two frames, often one eye. Fix in PR #3425 (closed, MIT
-  fork): reverse-engineered per-image timeline semaphore from SteamVR's shared memory, and not holding vrcompositor in
+  fork): per-image timeline semaphore from SteamVR's shared memory, and not holding vrcompositor in
   PostPresent (a full-frame hold made vrcompositor's WaitForAcquire time out and render into the image being read: a
   split, half-frozen image). **Applies to our direct-mode prototype only**, not to the normal SteamVR path.
 - Vulkan layer (main): invents a display for vrcompositor; irrelevant for a real DisplayPort headset.

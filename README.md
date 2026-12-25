@@ -147,7 +147,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | NVIDIA | Works |
 | Intel Arc | Runs; no async reprojection; Room View can crash SteamVR (set Headset cameras to `off`) |
 | AMD | Works |
-| Windows | Not supported |
+| Windows 11 | For testing, NVIDIA cards only; AMD and Intel untested. See [Windows](#windows-for-testing) |
 
 Full details: [docs/compatibility.md](docs/compatibility.md).
 
@@ -205,6 +205,29 @@ Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
    settings back.
 6. **Start SteamVR from Steam** (or start a VR game). On the first start, set up your room from the dashboard's
    Playspace menu.
+
+## Windows (for testing)
+
+The same driver also runs on Windows 11, for testing. It has been used on one PC, with an NVIDIA RTX 5080.
+
+| | Status |
+|---|---|
+| SteamVR with our driver, both Sense controllers | Works on NVIDIA |
+| OpenXR apps on our own service (`monado-service`), without SteamVR | Works on NVIDIA, new: one game so far. Open: the next start of SteamVR after it didn't get the headset's display |
+| Bare-hand tracking | Still being worked on: hands can be lost and run off |
+| AMD and Intel cards | Never tried with a PS VR2; testers welcome |
+
+1. Install Sony's PlayStation VR2 App from Steam (it brings the headset's USB driver) and pair both Sense controllers in
+   Windows' Bluetooth settings.
+2. Unpack the whole `PSVR2-DriverKit-<version>-windows-x64.zip` into one folder and keep everything in it together. If the
+   [releases](https://github.com/mkooner/PSVR2-DriverKit/releases) don't have one yet, it can be built from source.
+3. Open `PSVR2-DriverKit.exe` in that folder and press **Start SteamVR**. Our driver is used for that session, even if
+   Sony's is installed; Sony's is back afterwards.
+4. To start SteamVR from Steam instead, press **Register our driver** once (Driver tab).
+
+More, with what has been tried and what hasn't, and how to build it: [windows/README.md](windows/README.md). Results from
+other PCs are welcome on [Discord](https://discord.gg/hBH6unnwT) or as a
+[report](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose).
 
 ## Configuration
 
@@ -283,7 +306,7 @@ Planned, not available yet:
 - steadier room anchoring;
 - more robust bare-hand tracking.
 
-Windows support isn't planned until the Linux version is stable.
+Windows runs for testing ([above](#windows-for-testing)).
 
 ## Contributing
 
@@ -333,6 +356,7 @@ This project is independent and not affiliated with or endorsed by either.
 | `build-driver.sh` | What Compile Driver runs: clone/update, build, bundle the libraries for Steam's runtime, copy Sony's models and icons, install. |
 | `launch-steamvr.sh`, `launch-openxr.sh`, `launch-dev.sh` | Run SteamVR or an OpenXR app with the driver, with logging; `launch-dev.sh` uses a development build without registering it. |
 | `analysis/`, `tools/`, `ctreplay/`, `pose-sim/`, `vio/` | Measurement, replay and test tools used during development. |
+| `windows/` | The Windows scripts and pages: building, the package, the app there. |
 | `docs/` | User documentation, research notes and the README's images. |
 | `site/` | The project website (static, built by `site/build.py`, deployed to GitHub Pages). |
 

@@ -16,7 +16,9 @@ pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that run
 /// On Undo of the PS VR2 features: undo_psvr2_settings puts the whole file back.
 pub const UNDO: &str = "Puts SteamVR's whole settings file back as it was before the features were turned on here. Whatever changed in SteamVR's settings since then is lost.";
 
-/// The driver's words for a display that NVIDIA's driver hides (comp_window_direct_mswin.c).
+/// The driver's words for a display that NVIDIA's driver hides (comp_window_direct_mswin.c). Start Monado OpenXR has it shown to
+/// Windows first (headset.rs) and doesn't start the service otherwise, so this is a later try, for an app that connects, after
+/// the display was hidden again: Stop and Start switch it over anew.
 const HIDDEN: &str = "NVIDIA's driver keeps its display from Windows";
 
 /// @p said with a full stop, unless it ends as a sentence already.
@@ -28,7 +30,9 @@ fn sentence(said: &str) -> String {
 /// monado-service can't use the headset's display, and said @p why (nothing: it didn't). A test compares this with the driver.
 /// Its variables for a terminal (XRT_...) and pages that aren't in the package are left out.
 pub fn no_picture(why: &str) -> String {
+    let mut to_do = "OpenXR apps won't start with it; press Stop Monado OpenXR.";
     let mut why: String = if why.contains(HIDDEN) {
+        to_do = "OpenXR apps won't start until the headset is switched over: press Stop Monado OpenXR, then Start Monado OpenXR.";
         "NVIDIA's driver keeps the headset's display from Windows. Nothing is wrong with your headset or its cable.".into()
     } else if why.contains("XRT_HAVE_WINRT") {
         "this build of the driver was made without the part that shows pictures on the headset's own display. Get a complete package.".into()
@@ -38,7 +42,7 @@ pub fn no_picture(why: &str) -> String {
     if why.is_empty() {
         why = "it can't use the headset's display".into();
     }
-    format!("Monado OpenXR can't show a picture in the PS VR2: {} OpenXR apps won't start with it; press Stop Monado OpenXR.", sentence(&why))
+    format!("Monado OpenXR can't show a picture in the PS VR2: {} {to_do}", sentence(&why))
 }
 
 /// monado-service couldn't set up the headset for another reason, @p why.
@@ -55,11 +59,22 @@ pub fn not_started(why: &str) -> String {
 pub const SWITCHING: &str = "Switching the headset over to Monado OpenXR...";
 pub const NOT_LISTED: &str = "Monado OpenXR wasn't started: NVIDIA's driver let go of the headset, but Windows doesn't list its display. Turn the headset off and on, then press Start Monado OpenXR again.";
 /// After it.
-pub const HIDDEN_AGAIN: &str = "The headset is switched back: SteamVR can use it again.";
-pub const SERVICE_AND_HIDDEN: &str = "Monado OpenXR has ended by itself (see its log). The headset is switched back: SteamVR can use it again.";
+pub const HIDDEN_AGAIN: &str = "The headset is switched back, and NVIDIA's driver hands out its display again: SteamVR should be able to use it.";
+pub const SERVICE_AND_HIDDEN: &str = "Monado OpenXR has ended by itself (see its log). The headset is switched back, and NVIDIA's driver hands out its display again: SteamVR should be able to use it.";
+pub const SWITCHES_BACK: &str = "The headset is still being switched back: start SteamVR in a moment.";
 pub const HIDDEN_FOR_STEAMVR: &str = "SteamVR was started, so the headset was switched back for it, and Monado OpenXR ended.";
 pub const WATCHER_HIDES: &str = "The program that switches the headset ended unexpectedly, so Monado OpenXR ended too. The headset is being switched back; the headset log says whether that worked.";
 pub const STILL_SHOWN: &str = "The headset couldn't be switched back, so Windows can take it for another screen. Do this, one after the other, until that's gone: start SteamVR and close it again; pull the headset's cable; restart the PC.";
+
+/// The headset is hidden again, but NVIDIA's driver didn't hand out its display as SteamVR asks for it: @p why.
+pub fn still_taken(why: &str) -> String {
+    format!("Monado OpenXR has ended, but NVIDIA's driver doesn't give the headset's display to SteamVR ({why}), so SteamVR would show no picture in it. The headset log says more.")
+}
+
+/// The headset is hidden again, and @p why that couldn't be tried.
+pub fn unchecked(why: &str) -> String {
+    format!("Monado OpenXR has ended and the headset is hidden from Windows again. Whether SteamVR can use it wasn't checked: {why}.")
+}
 
 /// Why the headset wasn't switched over: @p said is the line of headset-visibility.exe (headset_visibility.c).
 pub fn not_switched(said: &str) -> String {

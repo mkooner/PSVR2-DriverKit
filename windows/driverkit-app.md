@@ -6,8 +6,8 @@ The app is `launcher-gui/`. On Linux nothing about it changes; everything here i
 Checked on 2026-12-24 on Windows 11 with Rust 1.99, without a headset: Monado's simulated one, and Khronos' hello_xr.
 
 Windows: only NVIDIA graphics cards are supported for now. The code for AMD and Intel is in, but has never run on such a card;
-testers are welcome. "Supported" is about SteamVR with our driver, which has shown a picture in the headset on an NVIDIA card;
-our own service (Start Monado OpenXR) hasn't shown one there yet on any card (section 5, J). What a tester can check: `README.md`.
+testers are welcome. On an NVIDIA card both have shown a game in the headset: SteamVR with our driver, and our own service (Start
+Monado OpenXR; since 2026-12-25, section 5, J). What a tester can check: `README.md`.
 
 Status words: **works** (done, tested without a headset), **SteamVR** (done in the app; our SteamVR plugin
 runs on Windows, but this hasn't been tried from the app with the real SteamVR yet), **driver** (the app does its part, the
@@ -54,7 +54,7 @@ missing (`-Check` only looks; `-ScriptsDir` takes the scripts from another folde
 | the same | the app's start, and before Uninstall, if a session was cut off: there is an `openvrpaths.vrpath.psvr2-driverkit-session` (or `.copy`), and SteamVR is closed | `-Restore` | none | its last `[!!]` line is shown | exit 0 and the record gone: all is back; 3: SteamVR or another start runs, tried again every 30 s until the app ends; else it couldn't. A damaged record gets the name `<record>.unreadable-<yyyyMMdd-HHmmss>`, later `.dealt-with-...`: while there is an `.unreadable-` one, the app shows the steps by hand at every start, and Uninstall shows them before anything goes |
 | the same | Set Custom Play Area (legacy), SteamVR closed | none | also `ROOM_SETUP=1` | the same | Room Setup opens once SteamVR is up |
 | `kit\tools\stop-steamvr.ps1` | Stop SteamVR | none | none (`STOP_WAIT`, `TERM_WAIT` are for a terminal) | `kit\logs\launcher-stop-steamvr.log`, only the last time's | it can take 5 minutes: the Launcher tab says meanwhile that it waits, with the last line. Exit 0: this user's SteamVR is closed (if one still runs, the app says that it's another user's); else it isn't, and the last `[!!]` line is shown |
-| `kit\tools\vrlaunch.exe` | Set Custom Play Area (legacy), SteamVR running | `openvr.tool.steamvr_room_setup` | none | not kept | |
+| `kit\tools\vrlaunch.exe` | Set Custom Play Area (legacy), SteamVR running | `openvr.tool.steamvr_room_setup` | none | `kit\logs\launcher-room-setup.log`, only the last time's | it can take 15 s, while SteamVR is busy. Exit 0: SteamVR is opening Room Setup; else it isn't, and all that the program said is shown |
 
 **One difference from Linux:** there the app stops SteamVR with Ctrl+C's signal to `launch-steamvr.sh`, which stops SteamVR
 and cleans up. A script without a window can't be sent that on Windows. So Stop SteamVR always runs `stop-steamvr.ps1`, and
@@ -125,8 +125,8 @@ script must not hand the file to something that reads backslashes as escapes.
 | SteamVR, monado-service running | `pgrep` | list of processes | works |
 | Settings, their folder | `~/.config/PSVR2-DriverKit` | `%LOCALAPPDATA%\PSVR2-DriverKit` | works |
 | Start, stop monado-service | process, `SIGINT`; ends with DriverKit when its stdin closes | the same way: its stdin is closed, also by Windows when DriverKit crashes, and at log-off. A service from before 2026-12-25 gets a key press | works with the simulated headset |
-| monado-service that can't use the headset | in its log | in its log; the app also says it. Launch app waits for the service's first try, and doesn't start the app if that failed; pressed again it does, as only an app makes the service try again. The warning goes once a try worked. Both are read from the log's INFO lines: with `XRT_LOG` set quieter than `info`, every Launch app waits its full 20 s for nothing (a try that failed is still noticed), and the warning stays | **with a real PS VR2 that is always so on Windows now: decision J** |
-| The headset's display on an NVIDIA card | nothing to do | `bin\headset-visibility.exe` shows it to Windows before monado-service starts, and hides it again when that has ended, also after a crash of any of them (`headset.rs`, `headset_visibility.c`). Its log is `headset-<time>.log` beside the service's. It calls functions NVIDIA doesn't publish: **not for publishing until the licence questions are settled** | works with stand-ins for the driver and the service; never run on a real one yet |
+| monado-service that can't use the headset | in its log | in its log; the app also says it. Launch app waits for the service's first try, and doesn't start the app if that failed; pressed again it does, as only an app makes the service try again. The warning goes once a try worked. Both are read from the log's INFO lines: with `XRT_LOG` set quieter than `info`, every Launch app waits its full 20 s for nothing (a try that failed is still noticed), and the warning stays | works. With a hidden display it says to press Stop, then Start, which switches the headset over again: the app starts the service only once Windows has the display, so that is a later try after it was hidden again |
+| The headset's display on an NVIDIA card | nothing to do | `bin\headset-visibility.exe` shows it to Windows before monado-service starts, and hides it again when that has ended, also after a crash of any of them (`headset.rs`, `headset_visibility.c`). Its log is `headset-<time>.log` beside the service's. It calls functions NVIDIA doesn't publish: **not for publishing until the licence questions are settled** | After hiding it, the program takes the display as SteamVR does and gives it back, and the app says whether that worked. Showing and hiding worked on a real headset on 2026-12-25, but SteamVR then got no picture until a restart; the output is switched off since, and the check added. Both are tested with stand-ins only |
 | Launch, stop an OpenXR app | `XR_RUNTIME_JSON`, `SIGTERM` | the same variable; its window is closed, or Ctrl+Break if it has none | works |
 | An app's arguments | split as a shell does | handed over as typed | works |
 | Monado as the active OpenXR runtime while it runs | `~/.config/openxr/1/active_runtime.json` | for all users, in the registry, administrators only: shown, not changed | decision A |
@@ -326,7 +326,7 @@ Recommended: 2. Steam's OpenXR games need it, and it happens only when asked for
 
 **C. Gamepad, Direct mode, Recolor:** shown as not available yet. Each needs work in the driver first: a virtual gamepad on
 Windows needs a driver of its own; Direct mode needs work in the plugin, which on Windows leaves the display to SteamVR; Recolor
-a port of `psvr2-recolor` (plan R6). The plugin runs now, so this can be decided: `steamvr-plugin.md` says what each would take.
+a port of `psvr2-recolor`. The plugin runs now, so this can be decided: `steamvr-plugin.md` says what each would take.
 
 **D. Installer.** Decided by the user on 2026-12-25: our own setup program, no installer maker, as simple as it can be: unpack, the
 folder the user wants, register. Made (section 4, "Setup and Uninstall").
@@ -356,9 +356,10 @@ Recommended: 1; not done yet.
 needs SteamVR, as on Linux; an app, SteamVR included, only comes in when it's launched on Monado's OpenXR. It isn't the "Direct
 mode" of the settings, which is the SteamVR plugin's and stays as it is.
 
-monado-service only shows pictures on the headset's own display, and hasn't shown one in a real PS VR2 yet. On NVIDIA cards
-(`comp_window_direct_mswin.c`) NVIDIA's driver hides that display from Windows, so the service gives up after a second;
-`headset-display.md` has a change that may help, not tried yet. The code for AMD and Intel (`comp_window_direct_mswin_core.c`) is
+monado-service only shows pictures on the headset's own display. On NVIDIA cards (`comp_window_direct_mswin.c`) NVIDIA's driver
+hides that display from Windows, so the app has it shown for as long as the service runs (section 2). On 2026-12-25 a game (Wind
+Waker VR), started from the app, was shown that way in a real PS VR2 at 4000x2040, once at 90 and once at 120 Hz, on an RTX 5080
+with driver 621.01. No other card or driver version has been tried. The code for AMD and Intel (`comp_window_direct_mswin_core.c`) is
 compiled and its tests pass, but it has never run on such a card. If there is no picture, the app says so after the start, with
 the driver's reason (`no_picture` in `texts.rs`; a test feeds it every reason in the driver's source, with the lines that follow
 it there). It leaves out what is meant for a terminal. Before the start it claims nothing. Open:
@@ -409,12 +410,12 @@ Linux: the app is only marked with `cfg(unix)` and `cfg(windows)`. To check that
 Windows the build scripts of `psm` and `x11-dl` ask for a Linux C compiler and `pkg-config`; stand-ins that make empty files
 are enough, as nothing is linked.
 
-## 7. The plan's table of scripts, corrected
+## 7. Linux's scripts: what the app uses of them
 
-| In the plan | Really |
+| Script | Used by |
 |---|---|
-| the app uses `tools/openvr_paths.py` | only `launch-steamvr.sh` and `build-driver.sh` run it; the app has the same rules in Rust |
-| `run-test.sh`, `launch-openxr.sh` "through those" | nothing runs them; they are for a terminal |
+| `tools/openvr_paths.py` | only `launch-steamvr.sh` and `build-driver.sh` run it; the app has the same rules in Rust |
+| `run-test.sh`, `launch-openxr.sh` | nothing runs them; they are for a terminal |
 | `hands/record_session.py`, `analysis/sync_check.py`, `analysis/jitter/logjitter.py` | only named in comments of `launch-steamvr.sh`, not run by it |
-| not listed | `tools/vrlaunch.cpp` (the app runs it) and the other OpenVR tools; `tools/xr_layer/`; `mount-calib.py` and the rest aren't used by the app |
-| `bundle_libs.py`: Linux only | right; also its search for Steam's runtime in `build-driver.sh` |
+| `tools/vrlaunch.cpp` | the app; the other OpenVR tools and `tools/xr_layer/` by the scripts; `mount-calib.py` and the rest aren't used by the app |
+| `bundle_libs.py` | Linux only; also its search for Steam's runtime in `build-driver.sh` |
