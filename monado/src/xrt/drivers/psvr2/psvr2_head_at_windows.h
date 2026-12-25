@@ -17,9 +17,11 @@
  * accelerometer's own place, 10 cm in front of the head's middle: when the head turns, the two move differently.
  *
  * Judged by the headset's own later answer, on recordings of 2026-12-24 the rule wasn't chosen on, pictures more than 2 mm
- * off / of these further off than the newest pose by that much: 16:08 153 / 25 with the last step's speed always, 130 / 23
+ * off / of these further off than the newest pose by that much: 16:08 153 / 25 with the last step's speed always, 140 / 21
  * now; 16:06, lying still, 67 / 21 and 55 / 9. With brisk moves (up to 20 cm in 0.4 s) added to the first: 521 / 23 and
- * 504 / 20; comparing without the accelerometer made that 591 / 89. What is left: corrections spread over several steps.
+ * 515 / 20; comparing without the accelerometer made that 591 / 89. What is left: corrections spread over several steps.
+ * That the comparison is made at the accelerometer's place was decided after one look at these recordings, for the sake of a
+ * turning head; at the head's middle they gave 130 / 23, 55 / 9 and 504 / 20.
  *
  * @ingroup drv_psvr2
  */
