@@ -70,9 +70,8 @@ runs, or its setup is being put back.
 of ours (the user's decision, 2026-12-24). It names each with its folder; "Unregister it and register ours" takes them off the
 list and deletes nothing, Cancel changes nothing. With that yes the list is read again, in the same turn as it's written: with a
 driver on it that wasn't shown, it asks again. They're known by folder, whatever its spelling, or by the name in
-`driver.vrdrivermanifest` (`playstation_vr2`, `monado_psvr2`); other add-ons stay and aren't mentioned. What was taken off is noted in
-`settings.json` (`replaced_drivers`), and nothing uses that yet: Unregister only takes our driver off, every copy of it, known in
-the same way. It reads the list again afterwards and says so if ours is still on it.
+`driver.vrdrivermanifest` (`playstation_vr2`, `monado_psvr2`); other add-ons stay and aren't mentioned. What was taken off is noted for
+Uninstall ("Setup and Uninstall" in section 4); Unregister only takes our driver off, every copy of it, known in the same way. It reads the list again afterwards and says so if ours is still on it.
 A start of SteamVR by the scripts doesn't undo it: it puts the list back as it was before that start, which is after Register, and
 until a cut-off session is put back Register waits. Only with a damaged record (`.unreadable-`) the next start may take our driver off
 again, if the copy of the list from before that session hasn't got it (`Repair-Lost` in `openvr_paths.ps1`): so Register refuses
@@ -92,7 +91,8 @@ All in `%LOCALAPPDATA%\PSVR2-DriverKit\` unless a path is given. Text, UTF-8 wit
 | `driver-settings.env` | `launch-steamvr.ps1` before each start (as `write_kept_settings` in the .sh); the app changes only `PSVR2_REFRESH_HZ` and `XRT_COMPOSITOR_SCALE_PERCENTAGE` in it | SteamVR plugin | `KEY=value` |
 | `driver.env` | app, on install | scripts started in a terminal; the app only says on the Driver tab when it names another folder than its own | `KEY="value"`, below |
 | `steamvr.vrsettings.before-psvr2` | app | app | backup for Undo |
-| `<kit>\logs\` | both | user, `summarize.ps1` | names as on Linux: `launcher-steamvr-*`, `steamvr-*`, `monado-*` |
+| `steamvr-before-driverkit.json` | app: Register, and before each change of SteamVR's settings | Uninstall | how SteamVR was before us (section 4) |
+| `<kit>\logs\` | both | user, `summarize.ps1` | names as on Linux: `launcher-steamvr-*`, `steamvr-*`, `monado-*`. The app's `report-*.txt` for testers too: Uninstall keeps or removes them with the logs |
 | `%LOCALAPPDATA%\monado\app_render_sizes.json` | app | monado-service | `docs/per-app-render-size.md` |
 | `%LOCALAPPDATA%\monado\psvr2-eye-calibration.txt` | eye calibration | driver | |
 | `%LOCALAPPDATA%\monado\hand-tracking-models\` | app | driver | the models |
@@ -226,7 +226,7 @@ is the latest. The app is built with the C++ runtime inside, so that it starts, 
 | Use it where it is | the same without copying |
 | Repair, Check files | the same again: only missing or changed files are written. An app running from the install folder has no second copy, so it only checks; its zip repairs |
 | Install from a zip | a downloaded package |
-| Uninstall (also from Installed apps) | says how many files and from where, asks, then removes what `package.json` lists, the models this app put in place (`models-put-by-driverkit.txt` beside the settings; the same model from before stays), `driver.env`, the Start menu entry and the line in Installed apps; settings, logs and other files stay. This app and `package.json` go last: cut off before that, it can be done again. Refused while our driver is registered with SteamVR, and while SteamVR's setup from before our driver can't be put back (section 1) |
+| Uninstall | closes DriverKit and opens the window that asks ("Setup and Uninstall" below); the same as from Installed apps |
 | Check for Updates, Update | `windows-release.json`, then the zip, both from GitHub's latest release over https, checked by size and SHA-256 before anything is replaced |
 | What Windows needs | below |
 | Hand tracking models | downloads Mercury's two (no licence stated, so not in the package) from the addresses and with the hashes in `build-driver.sh` |
@@ -243,6 +243,33 @@ another by then, because a package was unpacked there by hand, stays. A second D
 leaves all that to the one that runs. What comes after the files (models, `driver.env`, Start
 menu, Installed apps) is done as far as it goes, and the app says what is missing. Meanwhile Start Monado and Quit wait.
 Leftovers of a crash (`*.part` downloads, `unpacked-*` folders) are deleted at the next start, by the names the app gave them.
+
+### Setup and Uninstall
+
+`windows\installer\make-installer.ps1 -PackageDir <package.ps1's -OutDir>` makes `PSVR2-DriverKit-<version>-setup.exe`: the
+package's own app with the package's zip after its end. Started like that, the app is the setup (`src/win/setup.rs`), so it looks
+the same, installs with the same code as the Driver tab, and needs neither an administrator nor the Visual C++ libraries. One window:
+the folder, a line that says Sony's driver will be switched off if it's on, Install, and at the end Open DriverKit. It checks the zip
+(size, SHA-256) before it writes anything. Installing over an older one is the same. If SteamVR isn't there, the files are installed
+and it says to register later. While SteamVR, monado-service or DriverKit runs, it says what to close and Install can't be pressed.
+
+Uninstall has one window too: one question, and a tick to keep the settings and logs. It takes away our files (what
+`package.json` lists), the models we put in place, `driver.env`, the Start menu entry and the line in Installed apps, and puts SteamVR
+back as it was before us (`src/win/before.rs`). The app and `package.json` go last: cut off before that, it can be done again. What
+Register took off SteamVR's list and what a setting was before we changed it is noted in `steamvr-before-driverkit.json` before the
+change; an update doesn't overwrite it. A setting that somebody changed after us stays as it is, and the window says so.
+
+| What we change outside our folder | By | Put back |
+|---|---|---|
+| `openvrpaths.vrpath`: Sony's driver off the list, ours on it | Register | Uninstall: ours off, Sony's in its old place if its folder is still there |
+| `steamvr.vrsettings`: `preferredRefreshRate`, `supersampleManualOverride`, `supersampleScale` | app; the refresh rate also by our driver | Uninstall |
+| `steamvr.vrsettings`, `camera`: `enableCamera`, `roomView`, `roomViewStyle`, `enableCameraForCollisionBounds` | Turn on PS VR2 features | Undo, or Uninstall |
+| `steamvr.vrsettings`: other drivers on or off, the modes; `openvrpaths.vrpath`: its order | `launch-steamvr.ps1`, for a session | the script at the end; after a cut-off session the next start of the app, or Uninstall |
+| `steamvr.vrsettings`: `useFacetRenderer`; `background`, `environmentMode`, `showFloor` | our driver, for a session | the driver at the end; after a cut-off session its next start, or Uninstall |
+| `steamvr.vrsettings`: the section `driver_monado_psvr2` | SteamVR, script, driver | Uninstall removes it |
+| `chaperone_info.vrchap`: the rooms with our driver's numbers (5022, 5023) | Set Default Play Area removes a room drawn with our driver, after a copy in `kit\logs` | not touched by Uninstall: other drivers don't use them |
+| `%LOCALAPPDATA%\monado\`: the models; calibrations, the room, sizes per app | app, driver | models: Uninstall, with a file of the same name from before. The rest goes with the settings, if the tick is taken out |
+| Start menu, Installed apps | install | Uninstall |
 
 | Check | How, without opening anything | What to do |
 |---|---|---|
@@ -302,10 +329,8 @@ Recommended: 2. Steam's OpenXR games need it, and it happens only when asked for
 Windows needs a driver of its own; Direct mode needs work in the plugin, which on Windows leaves the display to SteamVR; Recolor
 a port of `psvr2-recolor`. The plugin runs now, so this can be decided: `steamvr-plugin.md` says what each would take.
 
-**D. Installer.** 1. The zip with this app, as made now; its Driver tab makes the Start menu entry and the line in Installed
-apps. 2. An installer (Inno Setup or MSI) around it. 3. MSIX. MSIX keeps programs in a closed-off folder, which
-doesn't suit a driver other programs load. Decided by the user on 2026-12-24: 1 for now, 2 before a public release. The
-installer has to install the driver, let the user choose the folder, and register the driver.
+**D. Installer.** Decided by the user on 2026-12-25: our own setup program, no installer maker, as simple as it can be: unpack, the
+folder the user wants, register. Made (section 4, "Setup and Uninstall").
 
 **E. Signing.** Unsigned, SmartScreen warns at the first start of every new version. 1. Unsigned, with a line in the README.
 2. Microsoft's Trusted Signing, about 10 dollars a month, for eligible people and companies; check that you are. 3. A
@@ -364,6 +389,9 @@ also shows that they never start it (SteamVR closed; about a minute).
 On 2026-12-24, at `21edd76`: 116 passed. Of the five that have to be run by themselves, `a_real_service_takes_a_render_size` and
 `the_openvr_tools_without_steamvr` passed with a driver built from the same source.
 
+`DRIVERKIT_TEST_PROFILE=<folder>` gives a built app or setup a Start menu and a registry file in that folder instead of the user's;
+with `LOCALAPPDATA`, `USERPROFILE`, `TEMP` and `USERNAME` set as well, the real setup can be tried without touching the PC.
+
 `DRIVERKIT_UPDATES` makes Check for Updates look in a folder or at a server on this PC.
 
 **To be proven from the user's own terminal or Explorer.** Programs started by the Claude app write `%LOCALAPPDATA%`, `%APPDATA%`
@@ -374,7 +402,7 @@ only been shown there, not on the real folders:
 |---|---|
 | Install from the zip into `%LOCALAPPDATA%\Programs\PSVR2-DriverKit` | the folder is there in Explorer, Check files says all is right |
 | Start menu entry | in the Start menu, with the icon; pinned, it and the window are one button |
-| Line in Installed apps, and its Uninstall | in Settings, Apps; it opens the Driver tab with the question |
+| Line in Installed apps, and its Uninstall | in Settings, Apps; it opens the window that asks |
 | `settings.json`, `settings.conf`, `driver.env`, `install.log` | in `%LOCALAPPDATA%\PSVR2-DriverKit`; scripts started from a normal terminal read them |
 | Hand tracking models | in `%LOCALAPPDATA%\monado\hand-tracking-models`; monado-service started from a normal terminal finds them |
 | Repair, update, and uninstall: a file of one's own stays, everything of ours goes, the app itself too once closed | in Explorer and Settings |

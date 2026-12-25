@@ -3,7 +3,7 @@
 //! The Driver tab: on Windows the driver comes ready-made, so this is where Linux has Compile Driver. Install, update, repair,
 //! uninstall; what Windows needs besides; the hand tracking models; registration with SteamVR and its camera features.
 
-use super::{checks, launcher::Task, package, same_path, steamvr, texts};
+use super::{before, checks, launcher::Task, package, same_path, steamvr, texts};
 use crate::{
     apply_psvr2_settings, config_dir, default_install_dir, external_drivers, psvr2_settings_on, save_config, steamvr_settings_file, theme, undo_psvr2_settings,
     Launcher, PickFor, Status, PSVR2_STEAMVR_SETTINGS,
@@ -130,36 +130,14 @@ impl Launcher {
                     let _ = save_config(&self.cfg);
                     self.open_picker(ui.ctx(), PickFor::Package);
                 }
-                if ui.add_enabled(free && installed.is_some(), egui::Button::new("Uninstall...")).on_disabled_hover_text(used.unwrap_or("Nothing is installed there.")).clicked() {
-                    self.win.uninstall_asked = true;
+                if ui.add_enabled(free && installed.is_some(), egui::Button::new("Uninstall...")).on_hover_text("Closes DriverKit and asks once more.").on_disabled_hover_text(used.unwrap_or("Nothing is installed there.")).clicked() {
+                    self.win.uninstall = true;
+                    let _ = save_config(&self.cfg);
+                    self.reload = Some(to.join(package::APP));
+                    self.quit = true;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            if self.win.uninstall_asked {
-                if let Some(p) = &installed {
-                    ui.label(format!(
-                        "Remove the {} files of version {} from {}, the hand tracking models DriverKit put in place, and the entries in the Start menu and Installed apps? Your settings, logs and other files there stay.",
-                        p.files.len(),
-                        p.title(),
-                        to.display()
-                    ));
-                    // Said before the scripts go: package::uninstall wants it so.
-                    let aside = steamvr::set_aside();
-                    if let Some(steps) = steamvr::by_hand(&aside) {
-                        ui.colored_label(theme::FAULT, format!("Do this first: {steps}"));
-                    }
-                    ui.horizontal(|ui| {
-                        if ui.add_enabled(!busy && used.is_none(), egui::Button::new("Yes, uninstall")).on_disabled_hover_text(used.unwrap_or("Busy...")).clicked() {
-                            self.win.uninstall_asked = false;
-                            let dir = to.clone();
-                            self.win.removed = Some(to.clone());
-                            self.work("Uninstalling", move |t| package::uninstall(&dir, &aside, t));
-                        }
-                        if ui.button("No").clicked() {
-                            self.win.uninstall_asked = false;
-                        }
-                    });
-                }
-            }
             ui.add_space(4.0);
             self.updates(ui, &to, installed.as_ref(), busy, used);
             self.progress(ui);
@@ -345,17 +323,9 @@ impl Launcher {
     /// Register, or the yes to its question about the drivers in @p shown.
     fn register(&mut self, plugin: &Path, shown: &[String]) {
         match steamvr::register(plugin, shown, &steamvr::runs) {
-            steamvr::Registered::Done(said, off) => {
+            steamvr::Registered::Done(said, _) => {
                 self.win.register_asked = None;
                 self.message = said;
-                if !off.is_empty() {
-                    let known = &mut self.cfg.replaced_drivers;
-                    let new: Vec<String> = off.into_iter().filter(|o| !known.iter().any(|k| same_path(k, o))).collect();
-                    known.extend(new);
-                    if let Err(e) = save_config(&self.cfg) {
-                        self.message += &format!(" (That couldn't be noted in the settings: {e})");
-                    }
-                }
             }
             steamvr::Registered::Ask(others) => {
                 self.message = if shown.is_empty() {
@@ -386,7 +356,7 @@ impl Launcher {
                 let closed = "Close SteamVR first: it rewrites its settings while running.";
                 let why = if !ready { texts::NO_STEAMVR } else if steamvr { closed } else { "Already on." };
                 if ui.add_enabled(ready && !steamvr && !all, theme::primary("Turn on PS VR2 features")).on_disabled_hover_text(why).clicked() {
-                    self.message = steamvr::in_turn(&steamvr::runs, || apply_psvr2_settings(&file).unwrap_or_else(|e| format!("Couldn't change SteamVR's settings: {e}")));
+                    self.message = steamvr::in_turn(&steamvr::runs, || before::changing(&file, apply_psvr2_settings).unwrap_or_else(|e| format!("Couldn't change SteamVR's settings: {e}")));
                 }
                 if ui
                     .add_enabled(!steamvr && backup.exists(), egui::Button::new("Undo"))
@@ -394,7 +364,11 @@ impl Launcher {
                     .on_disabled_hover_text(if steamvr { closed } else { "Nothing to undo." })
                     .clicked()
                 {
-                    self.message = steamvr::in_turn(&steamvr::runs, || undo_psvr2_settings(&file).unwrap_or_else(|e| format!("Couldn't undo: {e}")));
+                    self.message = steamvr::in_turn(&steamvr::runs, || {
+                        let noted = fs::read_to_string(&file).and_then(|now| Ok((now, fs::read_to_string(&backup)?))).map_err(|e| e.to_string());
+                        let done = noted.and_then(|(now, then)| before::will_be(&file, &now, &then)).and_then(|_| undo_psvr2_settings(&file));
+                        done.unwrap_or_else(|e| format!("Couldn't undo: {e}"))
+                    });
                 }
             });
             ui.label(egui::RichText::new(format!("Settings file: {}", file.display())).color(theme::SLATE).size(12.0));
@@ -406,7 +380,7 @@ impl Launcher {
 pub mod tests {
     use super::*;
     use crate::win::{
-        package::tests::{make, Home, ONE},
+        package::tests::Home,
         tests::PROFILE,
     };
     use crate::{background, openvrpaths_file};
@@ -434,7 +408,7 @@ pub mod tests {
         all
     }
 
-    fn click(ctx: &egui::Context, text: &str, part: &mut dyn FnMut(&mut egui::Ui)) {
+    pub fn click(ctx: &egui::Context, text: &str, part: &mut dyn FnMut(&mut egui::Ui)) {
         draw(ctx, vec![], part);
         let at = draw(ctx, vec![], part).iter().rev().find(|(t, _)| t == text).unwrap_or_else(|| panic!("no {text} there")).1;
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
@@ -520,7 +494,7 @@ pub mod tests {
         let ours = plugin.display().to_string();
         assert_eq!(external_drivers().unwrap().1, [other, ours.as_str()], "{}", l.message);
         assert_eq!(asks(&mut l), None);
-        assert_eq!(crate::load_config().replaced_drivers, [sony, old]);
+        assert_eq!(before::tests::drivers(), [sony], "a copy of ours isn't put back");
         assert!(page(&mut l).iter().any(|t| t == "Our driver is registered"));
 
         // Back beside ours (Sony's app can do that): it can be pressed, and asks, again.
@@ -529,7 +503,7 @@ pub mod tests {
         assert!(asks(&mut l).is_some());
         press(&mut l, steamvr::YES);
         assert_eq!(external_drivers().unwrap().1, [ours]);
-        assert_eq!(l.cfg.replaced_drivers, [sony, old], "each once");
+        assert_eq!(before::tests::drivers(), [sony], "once");
     }
 
     /// The button is there for an entry of ours in another spelling too, and takes it off.
@@ -594,27 +568,5 @@ pub mod tests {
         assert!(said("from a terminal") && said(&other.display().to_string()));
         recorded(&own);
         assert!(!said("from a terminal"));
-    }
-
-    /// With a damaged record set aside, the question before Uninstall has the steps by hand.
-    #[test]
-    fn uninstall_asks_with_the_steps_by_hand() {
-        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
-        let h = Home::new("question");
-        let (ctx, mut l) = (screen(), Launcher::new(background::Wake::default()));
-        make(&h.1.join("to"), "0.5", &ONE);
-        l.cfg.install_dir = h.1.join("to").display().to_string();
-        l.win.uninstall_asked = true;
-        let mut said = || {
-            let mut part = |ui: &mut egui::Ui| l.driver_section(ui, None);
-            draw(&ctx, vec![], &mut part);
-            let all = draw(&ctx, vec![], &mut part);
-            assert!(all.iter().any(|(t, _)| t == "Yes, uninstall"));
-            all.iter().any(|(t, _)| t.contains("playstation_vr2"))
-        };
-        assert!(!said());
-        let record = steamvr::tests::leave_a_record();
-        fs::rename(&record, format!("{}.unreadable-20261224-120000", record.display())).unwrap();
-        assert!(said());
     }
 }
