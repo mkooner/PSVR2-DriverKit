@@ -1211,7 +1211,9 @@ main(int argc, char **argv)
 		}
 #ifdef _WIN32
 		// --hands --loader-busy: the loader is taken from here on, as on a busy PC, where that made the first pose late.
-		LoaderTaken loader(argc > 2 && !strcmp(argv[2], "--loader-busy"));
+		const bool loader_busy = argc > 2 && !strcmp(argv[2], "--loader-busy");
+		LoaderTaken loader(loader_busy);
+		check(loader.taken() == loader_busy, "hands: Windows' loader is taken if asked for"); // else it would show nothing
 #endif
 		for (uint32_t i = 0; i < added.size(); i++) {
 			check(added[i].driver->Activate(i) == VRInitError_None, "hands: Activate succeeds");
