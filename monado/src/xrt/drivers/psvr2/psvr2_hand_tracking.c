@@ -2629,7 +2629,7 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 			u->sure_mp_ns = says ? confirmed : u->sure_mp_ns;
 			u->unseen_ns = two || says ? 0 : u->unseen_ns + more;
 			u->sure_n += says;
-			if (two || (says && (u->alone_ns <= UT_ALONE_NS || u->sure_n >= UT_SEEN_NEEDED))) {
+			if (two || (says && (u->sure_at_ns == 0 || u->alone_ns <= UT_ALONE_NS || u->sure_n >= UT_SEEN_NEEDED))) {
 				memcpy(u->sure_lm, m->out[hd].landmarks, sizeof(u->sure_lm));
 				u->sure_at_ns = ts;
 				u->alone_ns = 0;

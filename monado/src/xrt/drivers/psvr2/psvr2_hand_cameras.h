@@ -76,9 +76,11 @@ psvr2_hand_cameras_choose(struct psvr2_hand_cameras *c, const struct psvr2_hand_
 	if (c->came_ns == 0) {
 		c->came_ns = c->out_ns = ts;
 	}
-	bool gone[2], just[2]; // not seen now, and since when it was, counted from these pictures' start
+	// Not seen now, and seen a moment ago: the time without pictures doesn't count for one that was there when all four were asked for.
+	bool gone[2], just[2];
 	for (int h = 0; h < 2; h++) {
-		const int64_t from = hands[h].ns > c->came_ns || full ? hands[h].ns : c->came_ns;
+		const bool there = !full && hands[h].ns < c->came_ns && c->asked_ns - hands[h].ns < PSVR2_HAND_CAMERAS_JUST_NS;
+		const int64_t from = there ? c->came_ns : hands[h].ns;
 		gone[h] = hands[h].ns == 0 || ts - from >= PSVR2_HAND_CAMERAS_GONE_NS;
 		just[h] = hands[h].ns != 0 && ts - from < PSVR2_HAND_CAMERAS_JUST_NS;
 	}

@@ -2103,6 +2103,37 @@ TEST_CASE("hand tracking: a hand only one camera has doesn't fly off where Media
 	CHECK(other.part(0.95) < 8.0f);
 }
 
+TEST_CASE("hand tracking: a hand found by one camera, that MediaPipe sees late, doesn't fly off either")
+{
+	const double sees_s = GENERATE(0.22, 0.28, 0.34);
+	CAPTURE(sees_s);
+	Session s(true);
+	g_blind = 1u;
+	const V to = {-0.42f, 1.38f, -0.38f};
+	float furthest = 0;
+	bool shown = false;
+	s.run(
+	    2.6,
+	    [&](double t) {
+		    const float k = std::clamp((float)((t - 1.2) / 0.8), 0.0f, 1.0f);
+		    both(kLeft, kRight);
+		    g_hand[0].cameras = 1;
+		    g_blind = t < sees_s ? 1u : 0u;
+		    g_hand[0].there = t < 1.2;
+		    g_cup.there = t >= 1.2;
+		    g_cup.cameras = 1;
+		    g_cup.pos = m_vec3_add(m_vec3_mul_scalar(kLeft, 1 - k), m_vec3_mul_scalar(to, k));
+	    },
+	    [&](double t, Session::Shown l, Session::Shown) {
+		    shown = shown || (t < 1.2 && l.there);
+		    furthest = t > 1.2 && l.there ? std::max(furthest, l.off_mm) : furthest;
+	    });
+	g_blind = 0;
+	std::printf("one camera, MediaPipe late: shown up to %.0f mm off\n", furthest);
+	CHECK(shown);
+	CHECK(furthest < 100.0f);
+}
+
 TEST_CASE("hand tracking: a hand only one camera has is followed, and again once MediaPipe is back")
 {
 	const bool blind = GENERATE(false, true);
