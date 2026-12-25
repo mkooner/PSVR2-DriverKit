@@ -671,11 +671,11 @@ pub fn powershell(script: &Path) -> Command {
     cmd
 }
 
-/// As on Linux (main.rs), but the driver for Windows has no monado-ctl yet.
+/// As on Linux (main.rs).
 pub fn send_render_scale(ctl: &Path, percent: u32, tries: u32) -> Result<(), String> {
     let restart = "Restart Monado to use the new render size";
     if !ctl.exists() {
-        return Err(format!("{restart}: on Windows it can't be changed yet while Monado runs."));
+        return Err(format!("{restart}: {}, which tells a running Monado, isn't there. Unpack the whole package together.", ctl.display()));
     }
     for n in 1..=tries {
         let out = quiet(Command::new(ctl).args(["--render-scale", &percent.to_string()])).stdin(Stdio::null()).output().map_err(|e| format!("{restart} ({e})."))?;
@@ -813,7 +813,7 @@ pub mod tests {
         assert_eq!(fs::read_to_string(&got).unwrap().trim(), "--render-scale 70");
         assert_eq!(send_render_scale(&ctl("refused", "exit 1"), 70, 3).unwrap_err(), "Restart Monado to use the new render size.");
         assert!(send_render_scale(&ctl("never", "exit 255"), 70, 2).is_err());
-        assert!(send_render_scale(&dir.join("monado-ctl.exe"), 70, 20).unwrap_err().contains("on Windows it can't be changed yet"));
+        assert!(send_render_scale(&dir.join("monado-ctl.exe"), 70, 20).unwrap_err().contains("Unpack the whole package together"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -867,6 +867,76 @@ pub mod tests {
             assert!(steamvr_programs().is_empty(), "they started SteamVR");
         }
         assert!(!d.join("out.csv").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// monado-ctl of a real driver (DRIVERKIT_TEST_BUILD): a new render size for a running monado-service, as the app sends it, and
+    /// its other options. As a_real_service_and_app.
+    #[test]
+    #[ignore = "needs a compiled driver"]
+    fn a_real_service_takes_a_render_size() {
+        let build = std::env::var("DRIVERKIT_TEST_BUILD").unwrap();
+        simulated();
+        let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
+        let _h = Home::new("render size");
+        assert!(!service_listens(), "someone's service runs");
+        let d = folder("render size");
+        let ctl = Path::new(&build).join(r"bin\monado-ctl.exe");
+        // Its exit code, and all it says.
+        let run = |args: &[&str]| {
+            let o = quiet(Command::new(&ctl).args(args)).stdin(Stdio::null()).output().unwrap();
+            let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+            println!("{args:?}: {:?}\n{said}", o.status.code());
+            (o.status.code(), said)
+        };
+        // No service: not reached, which the app tries again after, and none is started by it.
+        assert_eq!(run(&["--render-scale", "70"]).0, Some(-1));
+        assert!(send_render_scale(&ctl, 70, 2).is_err());
+        assert!(process_ids(crate::win::SERVICE).is_empty(), "it started a service");
+
+        let mut l = Launcher::new(crate::background::Wake::default());
+        (l.cfg.monado_build, l.cfg.test_kit) = (build, d.display().to_string());
+        assert!(l.start_service(), "{}", l.message);
+        // As soon as it's started: the app's tries last until it listens.
+        assert_eq!(send_render_scale(&ctl, 70, 20), Ok(()));
+        let size = |args: &[&str]| {
+            let (code, said) = run(args);
+            assert_eq!(code, Some(0), "{said}");
+            let size = said.split_once("from now on: ").and_then(|(_, s)| s.split_once(" per eye")).unwrap_or_else(|| panic!("no size: {said}")).0;
+            let (w, h) = size.split_once('x').unwrap();
+            (w.parse::<u32>().unwrap(), h.parse::<u32>().unwrap())
+        };
+        let (small, big) = (size(&["--render-scale", "50"]), size(&["--render-scale=100"]));
+        assert!(small.0.abs_diff(big.0 / 2) <= 1 && small.1.abs_diff(big.1 / 2) <= 1, "{small:?} {big:?}");
+        let answers: [(&[&str], i32, &str); 9] = [
+            (&[], 0, "Devices:"),
+            (&["-c"], 0, ""),
+            (&["--render-scale", "5"], 1, "50 to 200 percent"),
+            (&["--render-scale"], 1, "unknown"),
+            (&["--nonsense"], 1, "unknown"),
+            (&["-x"], 1, "`-x' unknown"),
+            (&["-p"], 1, "`-p' unknown"),
+            (&["-p", "99"], 1, "active client to 99."),
+            (&["-p99"], 1, "active client to 99."),
+        ];
+        for (args, code, says) in answers {
+            let (got, said) = run(args);
+            assert!(got == Some(code) && said.contains(says), "{args:?}: {got:?} {said}");
+        }
+        assert!(service_runs());
+        let (program, pid) = (l.cfg.service_program(), l.service.as_ref().unwrap().0.id());
+        l.stop_service();
+        let t0 = Instant::now();
+        while !running(&program, &[pid]).is_empty() {
+            assert!(t0.elapsed() < Duration::from_secs(60));
+            l.reap();
+            thread::sleep(Duration::from_millis(100));
+        }
+        let log = fs::read_dir(l.logs_dir()).unwrap().flatten().next().unwrap().path();
+        let log = String::from_utf8_lossy(&fs::read(log).unwrap()).to_string();
+        assert!(log.contains("Server exiting: '0'"), "{log}");
+        was_simulated(&log);
+        drop(l);
         let _ = fs::remove_dir_all(&d);
     }
 

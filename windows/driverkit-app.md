@@ -39,8 +39,7 @@ folder for the kit, and the driver from `MONADO_BUILD` or `driver.env`.) `packag
 | `logs\` | made by the app and the scripts |
 
 `package.ps1` makes no package unless all of this is there, the SteamVR plugin, the models and the app too, and names what is
-missing (`-Check` only looks; `-ScriptsDir` takes the scripts from another folder than `windows\`). The exception is
-`bin\monado-ctl.exe`: nothing builds it for Windows yet, so it only names it.
+missing (`-Check` only looks; `-ScriptsDir` takes the scripts from another folder than `windows\`).
 
 ### What the app starts
 
@@ -125,7 +124,7 @@ script must not hand the file to something that reads backslashes as escapes.
 | Launch, stop an OpenXR app | `XR_RUNTIME_JSON`, `SIGTERM` | the same variable; its window is closed, or Ctrl+Break if it has none | works |
 | An app's arguments | split as a shell does | handed over as typed | works |
 | Monado as the active OpenXR runtime while it runs | `~/.config/openxr/1/active_runtime.json` | for all users, in the registry, administrators only: shown, not changed | decision A |
-| Render size while Monado runs | `monado-ctl` | not built for Windows (`targets/CMakeLists.txt`): the app says "restart Monado" | driver |
+| Render size while Monado runs | `monado-ctl` | `bin\monado-ctl.exe`, the same program: games started from then on have the new size | written, not tried yet |
 | App Settings: render size of one app | `app_render_sizes.json`, by the file the process runs (`/proc`) | the file is written; the service only looks at the path on Linux (`ipc_server_app_sizes.c`); the pop-up says so | driver |
 | App Settings: arguments; dropped files; paste | Wayland code of our own, X11 | the window library does it | works |
 | One DriverKit at a time | Unix socket | named pipe, this user only | works |
@@ -184,7 +183,7 @@ headset is for the hardware session.
 | Setting | Variable | Read by | Windows |
 |---|---|---|---|
 | Refresh rate | `PSVR2_REFRESH_HZ` | `psvr2.c` | reaches it |
-| Render size per eye | `XRT_COMPOSITOR_SCALE_PERCENTAGE` | `comp_settings.c` | reaches it, from the next start |
+| Render size per eye | `XRT_COMPOSITOR_SCALE_PERCENTAGE` | `comp_settings.c` | reaches it; a running service gets it through `monado-ctl` |
 | Start WayVR | `WAYVR` | the app | left out |
 | Camera passthrough | `PSVR2_PASSTHROUGH` | `target_builder_psvr2.c` | reaches it |
 | Passthrough sky | `PSVR2_SKYBOX` | `comp_passthrough.c` | reaches it |
@@ -313,8 +312,9 @@ public release. Signing also says who made an update; the hash alone only says i
 it by force", as the headset's display and the controllers can stay on after that. Alternative: kill after a time as on
 Linux. Recommended: as now.
 
-**H. The driver's part** of three things the app already does its part of: `monado-ctl` for Windows, per-app render sizes by
-path, the eye calibration program. Recommended: do all three, the first two as one small task.
+**H. The driver's part** of what the app already does its part of. `monado-ctl` is there now, and so is the eye calibration
+program: that one still needs a try with a headset on. Left: per-app render sizes by path (`ipc_server_app_sizes.c`; by the
+app's OpenXR name they work). Recommended: do it.
 
 **I. Also Linux-shaped, found on the way; nothing was removed:** installing the OpenXR layer (section 4). It gives games on
 SteamVR the passthrough. 1. Port `xr_layer.c` and let the installer register it for the user (`HKCU`). 2. Leave it out.

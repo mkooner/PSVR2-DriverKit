@@ -62,7 +62,7 @@ foreach ($p in $pkg, $zip) { if (Test-Path -LiteralPath $p) { throw "$p is there
 # (What the app looks for: launcher-gui/src/win/package.rs, whose test no_package_without_all_its_parts compares it with this. The
 # kit: windows\app-scripts.md.)
 $needed = [ordered]@{}
-foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe',
+foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\monado-ctl.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe',
     'steamvr-monado-psvr2\driver.vrdrivermanifest', 'steamvr-monado-psvr2\resources\driver.vrresources', 'steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll', 'steamvr-monado-psvr2\bin\win64\onnxruntime.dll') {
     $needed[$f] = Join-Path $InstallDir $f
 }
@@ -77,18 +77,14 @@ foreach ($f in 'vrlaunch', 'vrframetiming', 'vrposelog', 'vrposeprobe', 'vrhandl
 foreach ($f in 'steamvr_timeline.py', 'steamvr_frame_shift.py', 'steamvr_probe.py') { $needed["kit\analysis\$f"] = Join-Path $repo "analysis\$f" }
 foreach ($f in 'README.md', 'ROOM.md') { $needed["kit\$f"] = Join-Path $repo $f }
 if ($App -ne '') { $needed['PSVR2-DriverKit.exe'] = $App } # else it's built here
-# Looked for as well, but nothing builds it for Windows yet: the app does without, and says so.
-$notYet = [ordered]@{ 'bin\monado-ctl.exe' = Join-Path $InstallDir 'bin\monado-ctl.exe' }
 
 $missing = @($needed.Keys | Where-Object { -not (Test-Path -LiteralPath $needed[$_] -PathType Leaf) })
-$later = @($notYet.Keys | Where-Object { -not (Test-Path -LiteralPath $notYet[$_] -PathType Leaf) })
 if ($missing.Count) {
     foreach ($k in $missing) { Write-Host "   missing: $k (from $($needed[$k]))" }
     throw "No package was made: $($missing.Count) of its $($needed.Count) parts aren't there, named above. The driver's are from build-driver.ps1 -SteamVRPlugin -Install."
 }
 if ($Check) {
     Write-Host "== All $($needed.Count) parts are there$(if ($App -eq '') { '; the app would be built' })"
-    if ($later.Count) { Write-Host "   not built for Windows yet: $($later -join ', ')" }
     return
 }
 if ($Commit -eq '') {
@@ -389,5 +385,4 @@ $release = [ordered]@{ version = $Version; file = "$name.zip"; size = (Get-Item 
 
 $size = ($files | ForEach-Object { $_.size } | Measure-Object -Sum).Sum
 Write-Host ("== Done: {0} files, {1:N0} MB, zip {2:N0} MB: {3}" -f $files.Count, ($size / 1MB), ($release.size / 1MB), $zip)
-if ($later.Count) { Write-Host "   not in it, as nothing builds it for Windows yet: $($later -join ', ')" }
 Write-Host '   not signed: Windows will warn when it is started (windows\driverkit-app.md)'
