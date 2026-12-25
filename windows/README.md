@@ -12,6 +12,20 @@ On an NVIDIA card both ways have shown a game in the headset: SteamVR with our d
 OpenXR without SteamVR), started from the DriverKit app. NVIDIA's driver hides the headset's display from Windows; the app
 switches it over for the service and back afterwards (`headset-display.md`).
 
+## Using the zip
+
+`PSVR2-DriverKit-<version>-windows-x64.zip` has the app, both ways into VR and the models; nothing has to be compiled.
+
+1. Windows needs Sony's WinUSB driver for the headset, which the PlayStation VR2 App from Steam brings, and both Sense
+   controllers paired in its Bluetooth settings (`controller-pairing.md`). The app's Driver tab says what is missing.
+2. Unpack everything together into one folder: the app only uses the driver beside it.
+3. Open `PSVR2-DriverKit.exe`.
+4. Press Start SteamVR. Our driver is used for that session even if Sony's is installed, and the list of drivers is put back
+   afterwards.
+5. Only to start SteamVR from Steam: press Register our driver once, in the Driver tab. It asks before it takes Sony's off
+   SteamVR's list.
+6. OpenXR apps without SteamVR: close SteamVR, press Start Monado OpenXR, then Launch app.
+
 ## Contents
 
 **Build**
