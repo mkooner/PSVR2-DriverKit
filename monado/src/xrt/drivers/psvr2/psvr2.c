@@ -291,6 +291,9 @@ psvr2_hmd_destroy(struct xrt_device *xdev)
 	u_var_remove_root(hmd);
 
 	m_ff_vec3_f32_free(&hmd->ff_gyro);
+#ifdef _WIN32
+	m_ff_vec3_f32_free(&hmd->ff_accel);
+#endif
 	m_relation_history_destroy(&hmd->slam_relation_history);
 	if (hmd->ld_clock != NULL) {
 		m_clock_windowed_skew_tracker_destroy(hmd->ld_clock);
@@ -564,6 +567,9 @@ process_imu_record(struct psvr2_hmd *hmd, size_t index, struct imu_usb_record *i
 	};
 
 	m_ff_vec3_f32_push(hmd->ff_gyro, &hmd->last_gyro, sample.timestamp_ns);
+#ifdef _WIN32
+	m_ff_vec3_f32_push(hmd->ff_accel, &hmd->last_accel, sample.timestamp_ns);
+#endif
 	psvr2_pose_filter_push_gyro(&hmd->pose_filter, sample.timestamp_ns, &hmd->last_gyro);
 	psvr2_pose_filter_push_accel(&hmd->pose_filter, sample.timestamp_ns, &hmd->last_accel);
 	position_lost_locked(hmd, sample.timestamp_ns);
@@ -3168,6 +3174,9 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	};
 
 	m_ff_vec3_f32_alloc(&hmd->ff_gyro, 1024);
+#ifdef _WIN32
+	m_ff_vec3_f32_alloc(&hmd->ff_accel, 1024);
+#endif
 
 	struct psvr2_pose_filter_params pose_filter_params;
 	psvr2_pose_filter_default_params(&pose_filter_params);

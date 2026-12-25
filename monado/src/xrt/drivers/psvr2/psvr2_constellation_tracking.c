@@ -115,8 +115,9 @@ psvr2_constellation_tracking_source_push(struct psvr2_constellation_tracking_sou
 {
 	src->current_pose = *cam0_relation;
 #ifdef _WIN32
+	const struct xrt_vec3 sensor = m_vec3_inverse(src->hmd->T_imu_head.position); // T_imu_head doesn't turn
 	os_mutex_lock(&src->hmd->data_lock);
-	psvr2_head_at_push(&src->head_at, vts_ns, &cam0_relation->pose);
+	psvr2_head_at_push(&src->head_at, vts_ns, &cam0_relation->pose, &sensor, src->hmd->ff_accel);
 	os_mutex_unlock(&src->hmd->data_lock);
 #endif
 	m_relation_history_push(src->history, cam0_relation, vts_ns);
