@@ -90,6 +90,15 @@ release_display(VkPhysicalDevice gpu, VkDisplayKHR display)
 	return VK_SUCCESS;
 }
 
+static enum mswin_headset_output
+switch_off(const struct mswin_headset_display *headset)
+{
+	drv->switch_off_calls++;
+	drv->switched_off_wrongly =
+	    drv->switched_off_wrongly || headset->target_id != drv->target_id || drv->release_calls != drv->switch_off_calls;
+	return drv->output;
+}
+
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
 get_instance_proc_addr(VkInstance instance, const char *name)
 {
@@ -239,6 +248,10 @@ fake_begin(struct fake_driver *driver)
 	driver->surfaces_alive = 0;
 	driver->release_calls = 0;
 	driver->released_wrongly = false;
+	driver->switch_off_calls = 0;
+	driver->switched_off_wrongly = false;
+	// Stays for the whole program: no test may reach the real one.
+	mswin_headset_replace_switch_off(switch_off);
 	driver->events[0] = '\0';
 	driver->is_lost = false;
 	driver->swapchains_alive = 0;

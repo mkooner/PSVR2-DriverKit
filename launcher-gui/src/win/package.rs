@@ -1323,7 +1323,7 @@ pub mod tests {
         let h = Home::new("own folder");
         let (one, to, task) = (h.1.join("one"), h.1.join("to"), Task::default());
         let parts = STEAMVR_PARTS.map(|p| p.replace('\\', "/"));
-        let whole: Vec<(&str, &str)> = ONE.into_iter().chain(parts.iter().map(|p| (p.as_str(), "{}"))).collect();
+        let whole: Vec<(&str, &str)> = ONE.into_iter().chain([("bin/headset-visibility.exe", "1")]).chain(parts.iter().map(|p| (p.as_str(), "{}"))).collect();
         make(&one, "0.5", &whole);
         install(&one, &to, &task).unwrap();
         let mut old = Config::default();

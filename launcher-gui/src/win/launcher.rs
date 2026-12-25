@@ -496,6 +496,10 @@ impl Launcher {
     }
 
     pub fn start_steamvr_with(&mut self, extra_env: &[(&str, &str)]) {
+        if !self.openxr_on() && super::headset::runs() {
+            self.message = texts::SWITCHES_BACK.into();
+            return;
+        }
         if let Some(why) = self.no_steamvr() {
             self.message = why.into();
             return;
