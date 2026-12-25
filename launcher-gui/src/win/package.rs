@@ -1675,7 +1675,7 @@ pub mod tests {
         let from = PathBuf::from(std::env::var("DRIVERKIT_TEST_PACKAGES").unwrap());
         let _turn = PROFILE.lock().unwrap_or_else(|e| e.into_inner());
         let h = Home::new("real");
-        let (to, task) = (h.1.join("Programs/PSVR2-DriverKit"), Task::default());
+        let (to, task) = (h.1.join(r"Programs\PSVR2-DriverKit"), Task::default());
         std::env::set_var("DRIVERKIT_UPDATES", format!("http://127.0.0.1:{}", serve(from)));
         let r = latest().unwrap();
         let t0 = std::time::Instant::now();
