@@ -589,6 +589,9 @@ struct ut_hand
 	int64_t known_ns;      //!< then; 0: not known
 	int64_t known_start_ns; //!< that hand's start_ns
 	uint32_t known_seen;
+	float sure_lm[21][3]; //!< where two cameras or MediaPipe had it last (UT_ALONE_NS)
+	int64_t sure_at_ns;    //!< then; 0: not since it was picked up
+	int64_t sure_mp_ns;    //!< the last of MediaPipe's pictures that counted for it
 	bool by_known;         //!< the next find is tried at the last known distance first
 	int name_wait, name_n; //!< pictures to the next look at which hand it is, and looks so far
 	float name[2];         //!< how uncertain UmeTrack was in those as the left and as the right hand, summed
@@ -646,6 +649,13 @@ struct ut_wrong
  * word was needed 49 times in two runs over the user's recording of that day: in 45 of them no camera had 19 points.
  */
 #define UT_WHOLE_POINTS 19
+/*!
+ * One camera has the hand and MediaPipe hasn't seen it there for so long: it stays where it was last with two cameras or MediaPipe
+ * having it, for UT_NOBODY_NS at most. From one camera UmeTrack is at its most certain when it follows nothing but its own guess:
+ * in a headset run on 2026-12-25 hands that left the only camera's picture went on for 10 to 45 cm that way, and were shown there.
+ * UmeTrack itself goes on: the hand may be back in the picture where it looks.
+ */
+#define UT_ALONE_NS (150 * (int64_t)U_TIME_1MS_IN_NS)
 //! In a doubt its own word keeps the hand, but only this much longer once that no longer counts.
 #define UT_OWN_LEFT_NS (300 * (int64_t)U_TIME_1MS_IN_NS)
 #define UT_WRONGS T_HAND_FOLLOW_NOT_HERE
@@ -721,6 +731,9 @@ struct ut_result
 	bool waiting;     //!< not found in the last pictures but still looked for where it was (ns)
 	int64_t start_ns; //!< picked up; shown once MediaPipe has seen a hand there since (ut_confirmed_ns)
 	float lm[21][3]; //!< room, mm
+	bool held;            //!< shown at held_lm: nothing but one camera says where it is now (UT_ALONE_NS)
+	float held_lm[21][3]; //!< room, mm
+	unsigned cameras;     //!< it's from (bits)
 	int64_t ns;
 	struct xrt_pose head; //!< as ut_hand's
 };
@@ -2026,7 +2039,7 @@ ut_log_fingers(struct psvr2_hand_tracking *h, int hd, int64_t ts, const struct p
 	ut_bends(g.fit_features, b);
 	os_mutex_lock(&h->ut_lock);
 	const struct ut_seen seen = h->ut_seen[hd];
-	const bool shown = h->ut_confirmed_ns[hd] >= h->ut_hand[hd].start_ns;
+	const bool shown = h->ut_confirmed_ns[hd] >= h->ut_hand[hd].start_ns, held = h->ut_result[hd].held;
 	os_mutex_unlock(&h->ut_lock);
 	char mp[96] = "sees none";
 	const bool read = ts - seen.read_ns < 100 * U_TIME_1MS_IN_NS;
@@ -2045,7 +2058,7 @@ ut_log_fingers(struct psvr2_hand_tracking *h, int hd, int64_t ts, const struct p
 	float in_head[3];
 	ut_in_head(&h->ut_hand[hd].head, o->landmarks, in_head);
 	HT_INFO(h, "Fingers %s %.2f: %s, at %.0f %.0f %.0f cm, %.0f from the shoulder, cameras %s, uncertainty %.4f; thumb | index | middle | ring | little: %.0f | %.0f %.0f | %.0f %.0f | "
-	        "%.0f %.0f | %.0f %.0f; MediaPipe %s", name, ts / 1e9, shown ? "shown" : "not confirmed yet", in_head[0] / 10,
+	        "%.0f %.0f | %.0f %.0f; MediaPipe %s", name, ts / 1e9, !shown ? "not confirmed yet" : held ? "shown where it was last sure" : "shown", in_head[0] / 10,
 	        in_head[1] / 10, in_head[2] / 10, ut_reach(&h->ut_hand[hd].head, hd, o->landmarks) / 10, cams, unc, b[0], b[1], b[2], b[3],
 	        b[4], b[5], b[6], b[7], b[8], mp);
 }
@@ -2201,6 +2214,8 @@ ut_pick_up(struct psvr2_hand_tracking *h, const struct xrt_pose *head, int hd, c
 	u->name_wait = u->name_n = 0;
 	u->name[0] = u->name[1] = 0;
 	memcpy(u->lm, lm, sizeof(u->lm));
+	memcpy(u->sure_lm, lm, sizeof(u->sure_lm));
+	u->sure_at_ns = was || back ? ts : 0; // the detector sees it there too
 	psvr2_ht_ut_reset_hand(h->ut, hd);
 }
 
@@ -2396,6 +2411,7 @@ ut_places(struct psvr2_hand_tracking *h, int64_t ts)
 		struct xrt_pose move;
 		if (u->tracked && room_moved(h, u->ns, os_monotonic_get_ns(), &u->head, &move)) {
 			room_move_points(&move, u->lm);
+			room_move_points(&move, u->sure_lm);
 			struct xrt_matrix_3x3 r;
 			math_matrix_3x3_from_quat(&move.orientation, &r);
 			const float m[16] = {r.v[0], r.v[1], r.v[2], move.position.x * 1000.0f,
@@ -2590,6 +2606,21 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 			m->out[hd].tracked = false;
 			s->unconfirmed[hd]++;
 		}
+		const int64_t confirmed = h->ut_confirmed_ns[hd];
+		if (m->out[hd].tracked && (m->out[hd].views[1] >= 0 || (confirmed >= u->start_ns && confirmed > u->sure_mp_ns))) {
+			memcpy(u->sure_lm, m->out[hd].landmarks, sizeof(u->sure_lm));
+			u->sure_at_ns = ts;
+			u->sure_mp_ns = confirmed;
+		}
+		const int64_t alone_ns = m->out[hd].tracked && !h->ut_shadow && u->sure_at_ns != 0 ? ts - u->sure_at_ns : 0;
+		if (alone_ns > UT_NOBODY_NS) {
+			// Also where MediaPipe isn't asked, as no camera has enough of the hand.
+			HT_DEBUG(h, "UmeTrack: %s hand dropped, one camera and nothing else had it", hd ? "right" : "left");
+			m->out[hd].tracked = m->wait[hd] = false;
+			u->known_start_ns = 0;
+			s->nobody[hd]++;
+		}
+		h->ut_result[hd].held = alone_ns > UT_ALONE_NS;
 		h->ut_result[hd].start_ns = u->start_ns;
 		// Looked for there again until that's too old (above).
 		u->tracked = m->out[hd].tracked || m->wait[hd];
@@ -2600,6 +2631,7 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 		}
 		memcpy(u->lm, m->out[hd].landmarks, sizeof(u->lm));
 		memcpy(h->ut_result[hd].lm, m->out[hd].landmarks, sizeof(u->lm));
+		memcpy(h->ut_result[hd].held_lm, u->sure_lm, sizeof(u->sure_lm));
 		u->ns = h->ut_result[hd].ns = ts;
 		u->head = h->ut_result[hd].head = m->head_now;
 		s->tracked[hd]++;
@@ -2607,8 +2639,10 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 		s->by_n[hd]++;
 		s->by_read[hd] += m->out[hd].read;
 		int n = 0;
+		h->ut_result[hd].cameras = 0;
 		for (int i = 0; i < 4; i++) {
 			if (m->out[hd].views[i] >= 0) {
+				h->ut_result[hd].cameras |= 1u << m->out[hd].views[i];
 				s->seen_by[hd][m->out[hd].views[i]]++;
 				s->in_result[m->out[hd].views[i]]++;
 				n++;
@@ -3464,10 +3498,11 @@ ut_is_source(const struct psvr2_hand_tracking *h, int64_t at_ns)
 
 /*!
  * A hand from UmeTrack, in the room. False: UmeTrack isn't the source (off, only computing, or no pictures reach it);
- * true with out_value inactive: it is, and doesn't have this hand. @p out_lm: its 21 points (mm).
+ * true with out_value inactive: it is, and doesn't have this hand. @p out_lm: its 21 points (mm). @p out_cameras: those it's from (bits),
+ * and none for one that is only held.
  */
 static bool
-ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_hand_joint_set *out_value, int64_t *out_ns, float out_lm[21][3])
+ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_hand_joint_set *out_value, int64_t *out_ns, float out_lm[21][3], unsigned *out_cameras)
 {
 	os_mutex_lock(&h->ut_lock);
 	struct ut_result r = h->ut_result[hand];
@@ -3480,6 +3515,10 @@ ut_deliver(struct psvr2_hand_tracking *h, int hand, int64_t at_ns, struct xrt_ha
 	if (!r.tracked || !confirmed || !psvr2_ht_result_fresh(at_ns, r.ns)) {
 		out_value->is_active = false;
 		return true;
+	}
+	*out_cameras = r.held ? 0 : r.cameras;
+	if (r.held) {
+		memcpy(r.lm, r.held_lm, sizeof(r.lm));
 	}
 	struct xrt_pose move;
 	if (room_moved(h, r.ns, os_monotonic_get_ns(), &r.head, &move)) {
@@ -4242,7 +4281,8 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 	const int64_t real_ns = os_monotonic_get_ns(), age_at_ns = at_timestamp_ns < real_ns ? at_timestamp_ns : real_ns;
 	room_follow(h, hand);
 	float ut_lm[21][3];
-	const bool from_ut = ut_deliver(h, hand, age_at_ns, out_value, out_timestamp_ns, ut_lm);
+	unsigned ut_cameras = 0;
+	const bool from_ut = ut_deliver(h, hand, age_at_ns, out_value, out_timestamp_ns, ut_lm, &ut_cameras);
 	struct xrt_pose cam_in_head = XRT_POSE_IDENTITY;
 	if (!from_ut) {
 		out_value->is_active = mercury_deliver(h, hand, age_at_ns, out_value, out_timestamp_ns, &cam_in_head);
@@ -4362,7 +4402,7 @@ psvr2_ht_get_hand_tracking(struct xrt_device *xdev,
 	}
 	h->predicted[hand] = from_ut && h->prof.filter;
 	if (h->predicted[hand]) {
-		psvr2_ht_predict_push(&h->predict[hand], ut_lm, *out_timestamp_ns, at_timestamp_ns);
+		psvr2_ht_predict_push(&h->predict[hand], ut_lm, ut_cameras, *out_timestamp_ns, at_timestamp_ns);
 		predicted_hand(h, hand, at_timestamp_ns, out_value);
 	} else if (h->prof.filter) {
 		smooth_hand(h, hand, out_value, *out_timestamp_ns, head.pose.position);

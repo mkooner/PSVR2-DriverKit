@@ -32,17 +32,17 @@ at(float x, float spread = 10)
 	return h;
 }
 
-//! Results of @p f(seconds) every @p gap, asked for every ms until @p end_s; @p each(seconds, shown).
-template <class F, class E>
+//! Results of @p f(seconds) from @p cameras(seconds) every @p gap, asked for every ms until @p end_s; @p each(seconds, shown).
+template <class F, class E, class C>
 psvr2_ht_predict
-play(F f, int64_t gap, float end_s, E each)
+play(F f, int64_t gap, float end_s, E each, C cameras)
 {
 	psvr2_ht_predict p = {};
 	int64_t next = kT0;
 	for (int64_t now = kT0; now < kT0 + (int64_t)(end_s * 1e9f); now += kMs) {
 		if (now >= next + kAge) {
 			const Points h = f((float)(next - kT0) / 1e9f);
-			psvr2_ht_predict_push(&p, h.p, next, now);
+			psvr2_ht_predict_push(&p, h.p, cameras((float)(next - kT0) / 1e9f), next, now);
 			next += gap;
 		}
 		Points out;
@@ -51,6 +51,13 @@ play(F f, int64_t gap, float end_s, E each)
 		}
 	}
 	return p;
+}
+
+template <class F, class E>
+psvr2_ht_predict
+play(F f, int64_t gap, float end_s, E each)
+{
+	return play(f, gap, end_s, each, [](float) { return 3u; });
 }
 
 } // namespace
@@ -97,6 +104,33 @@ TEST_CASE("Hand prediction: a hand that turns back doesn't jump")
 	CHECK(step < 3); // in 1 ms
 }
 
+TEST_CASE("Hand prediction: another camera's distance isn't a movement")
+{
+	/*
+	 * 2026-12-25, a headset run: hands jumped when a second camera had them or no longer did. Each camera makes the same hand out a
+	 * few cm nearer or further: taken for a movement of 2 m/s, that threw the hand past its new place.
+	 */
+	const float v = GENERATE(0.0f, 400.0f); // mm/s
+	const float jump = GENERATE(40.0f, -40.0f);
+	CAPTURE(v, jump);
+	float last = NAN, step = 0, past = 0, end = 0;
+	play([&](float t) { return at(v * t + (t > 0.5f ? jump : 0)); }, 17 * kMs, 1.2f,
+	     [&](float t, const Points &h) {
+		     const float off = (h.p[0][0] - v * t) * (jump > 0 ? 1 : -1); // from where the first camera has it, towards the second's
+		     if (t > 0.4f) {
+			     step = std::isnan(last) ? 0 : std::max(step, std::abs(off - last));
+			     past = std::max(past, off - std::abs(jump));
+			     last = off;
+		     }
+		     end = off;
+	     },
+	     [](float t) { return t > 0.5f ? 1u : 3u; });
+	INFO("at most " << step << " mm in 1 ms, " << past << " mm past it, " << end << " mm at the end");
+	CHECK(step < 0.6f);
+	CHECK(past < 6.0f); // a moving hand is shown up to 4 mm ahead anyway
+	CHECK(std::abs(end - std::abs(jump)) < 6.0f);
+}
+
 TEST_CASE("Hand prediction: with nothing new the hand stops")
 {
 	const float v = 1000;
@@ -115,7 +149,7 @@ TEST_CASE("Hand prediction: found again after a gap or elsewhere, it starts ther
 		const float x = p.place[0][0] + (far ? 200 : 60);
 		const int64_t ts = p.ns + (far ? 17 : 200) * kMs;
 		const Points h = at(x);
-		psvr2_ht_predict_push(&p, h.p, ts, ts + kAge);
+		psvr2_ht_predict_push(&p, h.p, 3, ts, ts + kAge);
 		Points out;
 		REQUIRE(psvr2_ht_predict_get(&p, ts + kAge, out.p));
 		CHECK(out.p[0][0] == x);
@@ -127,8 +161,8 @@ TEST_CASE("Hand prediction: the same or an older result changes nothing")
 	psvr2_ht_predict p = play([](float t) { return at(500 * t); }, 17 * kMs, 0.5f, [](float, const Points &) {});
 	const psvr2_ht_predict was = p;
 	const Points h = at(0);
-	psvr2_ht_predict_push(&p, h.p, p.ns, p.ns + 50 * kMs);
-	psvr2_ht_predict_push(&p, h.p, p.ns - 5 * kMs, p.ns + 50 * kMs);
+	psvr2_ht_predict_push(&p, h.p, 3, p.ns, p.ns + 50 * kMs);
+	psvr2_ht_predict_push(&p, h.p, 3, p.ns - 5 * kMs, p.ns + 50 * kMs);
 	CHECK(memcmp(&p, &was, sizeof(p)) == 0);
 }
 

@@ -358,6 +358,7 @@ struct Cup
 {
 	bool there = false;
 	V pos = {0, 0, 0};
+	unsigned cameras = 15; //!< those UmeTrack has it from
 };
 Cup g_cup;
 std::atomic<int> g_ut_runs = 0; //!< pictures UmeTrack looked at
@@ -411,7 +412,7 @@ from_pictures(const psvr2_ht_ut_view *views, int n, const float seed[21][3], int
 			}
 			float u, v;
 			for (int k = 0; k < n && n_used < 2; k++) {
-				if (in_picture(views[k], cup, &u, &v)) {
+				if ((g_cup.cameras >> k & 1) != 0 && in_picture(views[k], cup, &u, &v)) {
 					used[n_used++] = k;
 				}
 			}
@@ -1987,7 +1988,7 @@ TEST_CASE("a hand is carried on as one: it keeps up, and a shaky fingertip isn't
 			float lm[21][3], out[21][3], is[21][3];
 			at((double)n * 0.016667, lm);
 			lm[1][1] += shaky ? (n % 2 ? 2.0f : -2.0f) : 0.0f; // the index fingertip, 2 mm to and fro
-			psvr2_ht_predict_push(&p, lm, ts, now);
+			psvr2_ht_predict_push(&p, lm, 3, ts, now);
 			REQUIRE(psvr2_ht_predict_get(&p, now, out));
 			// The filter also looks a little past the moment asked for (PSVR2_HT_PREDICT_EXTRA_S).
 			at((double)n * 0.016667 + 0.036 + PSVR2_HT_PREDICT_EXTRA_S, is);
@@ -2035,6 +2036,82 @@ TEST_CASE("hand tracking: at the pictures' edge, where MediaPipe reads nothing, 
 		CHECK(left.shown() < 0.05f);
 	}
 	CHECK(right.shown() == 1.0f);
+}
+
+TEST_CASE("hand tracking: a hand only one camera has doesn't fly off where MediaPipe sees none")
+{
+	// 2026-12-25, a headset run: hands left the only camera's picture, UmeTrack followed its own guess for 10 to 45 cm, and that was shown.
+	const bool out = GENERATE(false, true); // out of every picture: there MediaPipe isn't even asked
+	CAPTURE(out);
+	Session s(true);
+	s.run(1.5, [](double) {
+		both(kLeft, kRight);
+		g_hand[0].cameras = 1;
+	});
+	const V to = out ? V{-0.45f, 1.35f, 0.10f} : V{-0.42f, 1.38f, -0.38f};
+	float furthest = 0;
+	double last = 0;
+	int early = 0, early_there = 0;
+	Off other;
+	s.run(
+	    3.5,
+	    [&](double t) {
+		    const float k = std::clamp((float)(t / 0.8), 0.0f, 1.0f);
+		    both(kLeft, kRight);
+		    g_hand[0].there = false;
+		    g_cup.there = true;
+		    g_cup.cameras = 1;
+		    g_cup.pos = m_vec3_add(m_vec3_mul_scalar(kLeft, 1 - k), m_vec3_mul_scalar(to, k));
+	    },
+	    [&](double t, Session::Shown l, Session::Shown r) {
+		    early += t < 0.6;
+		    early_there += t < 0.6 && l.there;
+		    furthest = l.there ? std::max(furthest, l.off_mm) : furthest;
+		    last = l.there ? t : last;
+		    other(r);
+	    });
+	std::printf("one camera, MediaPipe sees none, UmeTrack goes %s: shown up to %.0f mm off, for %.1f s\n", out ? "out of the pictures" : "aside",
+	            furthest, last);
+	CHECK(early_there > 0.9 * early); // it isn't just gone
+	// UT_ALONE_NS of it, and what the hand is carried on by: 0.2 s at its speed.
+	CHECK(furthest < 200.0f * m_vec3_len(m_vec3_sub(to, kLeft)) / 0.8f);
+	CHECK(last < 1.8);
+	CHECK(other.shown() == 1.0f);
+	CHECK(other.part(0.95) < 8.0f);
+}
+
+TEST_CASE("hand tracking: a hand only one camera has is followed, and again once MediaPipe is back")
+{
+	const bool blind = GENERATE(false, true);
+	CAPTURE(blind);
+	Session s(true);
+	s.run(1.0, [](double) {
+		both(kLeft, kRight);
+		g_hand[0].cameras = 1;
+	});
+	Off moving, after;
+	s.run(
+	    2.5,
+	    [&](double t) {
+		    both({kLeft.x + 0.06f * sinf(4.0f * (float)t), kLeft.y, kLeft.z}, kRight); // 0.24 m/s at most
+		    g_hand[0].cameras = 1;
+		    g_blind = blind && t > 0.5 && t < 1.1 ? 1u : 0u;
+	    },
+	    [&](double t, Session::Shown l, Session::Shown) {
+		    moving(l);
+		    if (t > 1.6) {
+			    after(l);
+		    }
+	    });
+	g_blind = 0;
+	std::printf("one camera, a moving hand%s: shown %.0f%%, off by %.1f mm (most %.1f), then %.1f\n", blind ? ", MediaPipe blind for 0.6 s" : "",
+	            100 * moving.shown(), moving.part(0.5), moving.part(1), after.part(0.95));
+	CHECK(moving.shown() > 0.97f);
+	CHECK(after.shown() == 1.0f);
+	CHECK(after.part(0.95) < 25.0f);
+	if (!blind) {
+		CHECK(moving.part(0.95) < 25.0f);
+	}
 }
 
 TEST_CASE("hand tracking: while UmeTrack is late the detector's hand doesn't stand in for its hand")
