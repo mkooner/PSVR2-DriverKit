@@ -135,6 +135,9 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	list(APPEND tests tests_psvr2_top_turn)
 	list(APPEND tests tests_psvr2_ht_ut_net)
 	list(APPEND tests tests_psvr2_hand_tracking)
+	if(WIN32)
+		list(APPEND tests tests_psvr2_ht_umetrack_windows)
+	endif()
 endif()
 
 if(XRT_MODULE_CONSTELLATION_TRACKING)
@@ -309,6 +312,20 @@ if(XRT_BUILD_DRIVER_PSVR2 AND XRT_BUILD_DRIVER_HANDTRACKING)
 	target_include_directories(tests_psvr2_top_turn PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers)
 	target_sources(tests_psvr2_ht_ut_net PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_ht_ut_net.cpp)
 	target_include_directories(tests_psvr2_ht_ut_net PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+	if(WIN32)
+		set(_ut_dir ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
+		target_sources(
+			tests_psvr2_ht_umetrack_windows PRIVATE ${_ut_dir}/psvr2_ht_umetrack.cpp ${_ut_dir}/psvr2_ht_ut_core.cpp
+								${_ut_dir}/psvr2_ht_ut_net.cpp
+			)
+		target_include_directories(
+			tests_psvr2_ht_umetrack_windows PRIVATE ${_ut_dir} ${PROJECT_SOURCE_DIR}/src/xrt/tracking
+			)
+		target_link_libraries(
+			tests_psvr2_ht_umetrack_windows PRIVATE drv_includes aux_onnx aux_os aux_util aux_math aux_tracking
+								xrt-interfaces
+			)
+	endif()
 	# The hand tracker itself, with the test's own networks in place of UmeTrack's and Mercury's.
 	target_sources(
 		tests_psvr2_hand_tracking

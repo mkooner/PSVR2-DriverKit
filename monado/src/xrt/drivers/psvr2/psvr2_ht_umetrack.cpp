@@ -441,6 +441,9 @@ psvr2_ht_ut_create(const char *models_dir, int intra_op, int log_level)
 			if (i == STAGE_BACKBONE) {
 				std::string why;
 				ut->net = PictureNet::load(path, k_crop, 72 * 6 * 6, why);
+#ifdef _WIN32
+				if (ut->net) // NULL (this processor or file isn't one it can do): onnxruntime does it, below
+#endif
 				ut->net_round = ut->net->round(2 * k_max_view);
 				if (ut->net) {
 					int channels, of;
