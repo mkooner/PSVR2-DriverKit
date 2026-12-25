@@ -58,6 +58,7 @@ switches it over for the service and back afterwards (`headset-display.md`).
 | `setup-openxr.md` | Making Monado the OpenXR runtime: `XR_RUNTIME_JSON` for one program (recommended for testing), or the registry for all | First OpenXR program on `monado-service` |
 | `openxr-runtime-activate.reg` | The registry entry for all programs. **Note the old value first:** the file replaces it and doesn't keep it. How to put it back is in the file and in `setup-openxr.md` | Only after `setup-openxr.md`'s caveats |
 | `headset-display.md` | How `monado-service.exe` gets the headset's own display, which NVIDIA's driver hides from Windows: the DriverKit app switches it over. Also a registry change that was proposed before that, its price and how to undo it, and the way for AMD and Intel | No picture in the headset; before `headset-display.ps1 apply` |
+| `testing-amd-intel.md` | For people with an AMD or Intel card: how to try `monado-service` from the app, and what to send. Also in the package's `kit` folder | Testing on such a card |
 | `headset-display.ps1` | `show` and `status` only look; `apply` and `undo` make and remove that change (administrator). Never applied on a real PC yet | Only after reading `headset-display.md` |
 | `tests/headset-display.tests.ps1` | Tests what `apply` and `undo` write and remove, on a stand-in registry key | After a change to the script |
 
@@ -113,8 +114,8 @@ on NVIDIA as of 2026-12-25.
 | `hardware-session.ps1` | `check`, `controllers`, `d1` with the real devices | `d3a`, `d4`, `d2`, `d3b` with somebody wearing the headset |
 | SteamVR plugin | picture in the headset, a game with both controllers, hand tracking, see-through (Room View) | the newest build with the headset on: newer hand tracking, newest rule for the head's position. Open: with Room View on, controllers and dashboard seem to move with the head (`steamvr-plugin.md`) |
 | `monado-service.exe` | OpenXR programs with simulated devices; a game (Wind Waker VR) in the real headset, started from the app | `XRT_COMPOSITOR_FORCE_MSWIN=true` (a window on the monitor, the headset stays dark) with the headset |
-| Its picture on the headset's own display, NVIDIA | in a real headset, with driver 621.01: 4000x2040, at 90 and at 120 Hz, about two minutes each. The app had switched the headset over, and back afterwards | SteamVR after it: its next start couldn't get the display, cause not known yet (`headset-display.md`); longer sessions; other NVIDIA cards and driver versions; the service started without the app, which has to have the display shown to Windows first. `headset-display.ps1`: only `show` and `status` have run on the real PC |
-| Its picture on the headset's own display, AMD and Intel (needs Windows 11) | compiled and its tests pass, with stand-ins; never tried on such a card | everything real; it can't be tried on this PC, whose AMD card is too old for the PS VR2 |
+| Its picture on the headset's own display, NVIDIA | in a real headset, with driver 621.01: 4000x2040, at 90 and at 120 Hz, about two minutes each. The app had switched the headset over, and back afterwards | SteamVR after it more than once: at first it couldn't get the display, cause not proven; with the changed Stop it worked once on a real headset, 2026-12-25 (`headset-display.md`); longer sessions; other NVIDIA cards and driver versions; the service started without the app, which has to have the display shown to Windows first. `headset-display.ps1`: only `show` and `status` have run on the real PC |
+| Its picture on the headset's own display, AMD and Intel (needs Windows 11) | its tests pass, with stand-ins for the display. On the test PC's RX 480 (too old for the PS VR2) the pictures went from Vulkan to Direct3D with the right colours, off screen | everything with a headset, on any AMD or Intel card |
 | `headset-display.ps1` in its newer form, which names the result (A to D) | its 185 tests, on a stand-in registry key | `apply` and `undo` on the real PC |
 | `XR_RUNTIME_JSON` | yes | the registry entry (`openxr-runtime-activate.reg`) |
 | `launch-steamvr.ps1` | real SteamVR sessions, from a developer's copy of an earlier version; Sony's driver was back afterwards | the version here with the real SteamVR; SteamVR's own restart button; Ctrl+C early in the start; started by the installed app |
@@ -126,6 +127,9 @@ on NVIDIA as of 2026-12-25.
 Where `setup-openxr.md` says **EXPERIMENT**, this table is newer.
 
 ## Testing on an AMD or Intel card
+
+**`testing-amd-intel.md` is the page for testers**: what they need, the steps in the app, and the one file to send. The
+table is for more than that.
 
 Nothing below has been done on such a card with a PS VR2. Nothing refuses a card for its maker; the app's Driver tab
 only says that it isn't supported yet. Sony names the RX 5500 XT, RX 6500 XT or later for the PS VR2, and no Intel card.
@@ -139,7 +143,7 @@ The check list needs the repository: `headset-display.md` and `headset-display.p
 package. The `monado-service.exe` for it can be the package's (`bin` folder).
 
 With each: the graphics card, its driver's version and the Windows version. The logs contain folder names, so mostly your Windows
-user name too.
+user name too, and `monado-<time>.log` the headset's serial number. The app's `report-<time>.txt` has them taken out.
 
 ## Linux
 

@@ -3,7 +3,8 @@
 //! The PS VR2's display for monado-service on an NVIDIA card. NVIDIA's driver keeps it from Windows, and monado-service can only
 //! take a display that Windows knows. bin\headset-visibility.exe shows it to Windows for as long as we hold its stdin open, and
 //! hides it again once monado-service has ended; what it says is at the top of its source, headset_visibility.c. Its watcher
-//! hides it when that program can't any more. With an AMD or Intel card alone, none of this happens.
+//! hides it when that program can't any more. With an AMD or Intel card alone, or with the headset on one that lets Windows see
+//! it, none of this happens. On a PC with two cards only NVIDIA's driver can say that the headset isn't on its card.
 
 use super::{quiet, texts};
 use std::fs;
@@ -159,7 +160,8 @@ impl Start {
     }
 
     /// Shows the headset to Windows, if it isn't, and waits until Windows has its display. Err: why monado-service shouldn't start.
-    fn work(&self, program: &Path, log: &Path, before: Option<Arc<Start>>) -> Result<(), String> {
+    /// @p elsewhere: the headset is on, and there is another maker's card.
+    fn work(&self, program: &Path, log: &Path, before: Option<Arc<Start>>, elsewhere: bool) -> Result<(), String> {
         // The last one may still wait for monado-service to end.
         if let Some(h) = before.and_then(|b| b.hold.lock().unwrap().clone()) {
             h.cut();
@@ -188,7 +190,14 @@ impl Start {
             }
             true
         };
-        let why = if !until(SHOWN_WITHIN, &|| hold.see(|s| s.shown)) {
+        let shown = until(SHOWN_WITHIN, &|| hold.see(|s| s.shown));
+        if !shown && !self.cancelled() && hold.see(|s| on_the_other_card(s.why.as_deref(), elsewhere)) {
+            // Nothing was switched, so there is nothing to switch back. monado-service says what's wrong with the other card.
+            hold.wait_for_end(HIDDEN_WITHIN);
+            *self.hold.lock().unwrap() = None;
+            return Ok(());
+        }
+        let why = if !shown {
             hold.see(|s| texts::not_switched(s.why.as_deref().unwrap_or("failed")))
         } else if !until(LISTED_WITHIN, &listed) {
             texts::NOT_LISTED.into()
@@ -222,13 +231,14 @@ pub struct Headset {
 static RUNS: Mutex<Option<Arc<Start>>> = Mutex::new(None);
 
 impl Headset {
-    /// Starts switching the headset over, on a thread. @p program is there, @p log is a new file for it.
-    pub fn begin(&mut self, program: PathBuf, log: PathBuf) {
+    /// Starts switching the headset over, on a thread. @p program is there, @p log is a new file for it. @p elsewhere: see
+    /// [`Start::work`].
+    pub fn begin(&mut self, program: PathBuf, log: PathBuf, elsewhere: bool) {
         let (start, before) = (Arc::new(Start::default()), self.start.take());
         (self.start, self.switching) = (Some(start.clone()), true);
         *RUNS.lock().unwrap() = Some(start.clone());
         thread::spawn(move || {
-            let r = start.work(&program, &log, before);
+            let r = start.work(&program, &log, before, elsewhere);
             *start.result.lock().unwrap() = Some(r);
         });
     }
@@ -301,6 +311,19 @@ pub fn nvidia_card() -> bool {
     has_card("PCI\\VEN_10DE")
 }
 
+/// Whether it has one of AMD's or Intel's.
+pub fn other_card() -> bool {
+    #[cfg(test)]
+    return tests::OTHER.load(Ordering::SeqCst);
+    #[cfg(not(test))]
+    ["PCI\\VEN_1002", "PCI\\VEN_8086"].iter().any(|id| has_card(id))
+}
+
+/// NVIDIA's driver knows no PS VR2 (@p said, the switch's word), but it's on, and there is a card it can be on instead.
+fn on_the_other_card(said: Option<&str>, elsewhere: bool) -> bool {
+    elsewhere && said == Some("no-headset")
+}
+
 #[cfg_attr(test, allow(dead_code))]
 fn has_card(id: &str) -> bool {
     (0..).map_while(display_device).any(|d| d.to_ascii_uppercase().starts_with(id))
@@ -348,6 +371,8 @@ mod tests {
 
     /// As if this PC had an NVIDIA card. (Under PROFILE.)
     pub static NVIDIA: AtomicBool = AtomicBool::new(false);
+    /// And one of another maker.
+    pub static OTHER: AtomicBool = AtomicBool::new(false);
 
     /// Windows' list, played: by what the stand-in for NVIDIA's library keeps in its file. Not with "unlisted" beside it.
     pub fn listed() -> bool {
@@ -367,6 +392,18 @@ mod tests {
             assert!(text.starts_with("Monado OpenXR wasn't started: ") && text.contains(has) && text.ends_with(['.', '?']) && !text.ends_with(".."), "{said}: {text}");
             assert!(source.contains(&format!("\n *   {}", said.split(' ').next().unwrap())), "the program doesn't say {said} any more");
         }
+    }
+
+    #[test]
+    fn which_card_the_headset_is_on() {
+        assert!(on_the_other_card(Some("no-headset"), true));
+        // Off, or there is only the NVIDIA card: as before.
+        assert!(!on_the_other_card(Some("no-headset"), false));
+        // Anything else is NVIDIA's own trouble with a headset that it has.
+        for said in ["not-hidden", "several", "refused -212 NVAPI_INCORRECT_VENDOR", "error -1 NVAPI_ERROR", "busy"] {
+            assert!(!on_the_other_card(Some(said), true), "{said}");
+        }
+        assert!(!on_the_other_card(None, true));
     }
 
     /// Windows' own answers can be read; which displays there are is the PC's.
@@ -568,6 +605,23 @@ mod tests {
             t.until("no watcher", |t| processes_of(&t.d.join(PROGRAM)).is_empty());
             println!("{play}: ok");
         }
+
+        // Two cards, and the headset on the other one: the switch does nothing, monado-service starts, and Stop ends it.
+        let mut t = Try::new(&h, "other card", "none");
+        OTHER.store(true, Ordering::SeqCst);
+        t.l.status.lock().unwrap().steamvr = false;
+        t.l.status.lock().unwrap().headset = true;
+        assert!(t.l.start_service(), "{}", t.l.message);
+        t.until("the service runs", |t| t.l.service.is_some() && t.d.join("started").exists());
+        assert!(!t.read("calls").contains(" on maker") && !t.read("calls").contains(" off maker"), "{}", t.read("calls"));
+        thread::sleep(Duration::from_secs(1));
+        t.l.reap();
+        assert!(t.l.service.is_some(), "it goes on");
+        t.l.stop_service();
+        t.until("ended", |t| processes_of(&t.d.join(r"bin\monado-service.exe")).is_empty() && !t.l.openxr_on());
+        assert!(t.read("state") != "0" && processes_of(&t.d.join(PROGRAM)).is_empty());
+        OTHER.store(false, Ordering::SeqCst);
+        println!("other card: ok");
 
         for stop in [false, true] {
             let mut t = Try::new(&h, if stop { "stop while switching" } else { "never listed" }, "good");

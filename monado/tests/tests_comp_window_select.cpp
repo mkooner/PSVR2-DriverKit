@@ -7,6 +7,11 @@
  */
 #include "catch_amalgamated.hpp"
 
+#include "xrt/xrt_config_have.h"
+#ifdef XRT_HAVE_WINRT
+#include "comp_window_direct_core_card.hpp"
+#endif
+
 #include "xrt/xrt_compositor.h"
 #include "xrt/xrt_device.h"
 #include "xrt/xrt_vulkan_includes.h"
@@ -201,6 +206,7 @@ TEST_CASE("PS VR2 without its own display gets no window, and why is said")
 	const auto [result, why] = GENERATE(table<mswin_headset_result, const char *>({
 	    {MSWIN_HEADSET_NOT_FOUND, "The PS VR2's display wasn't found"},
 	    {MSWIN_HEADSET_HIDDEN, "windows/headset-display.md"},
+	    {MSWIN_HEADSET_HIDDEN_BY_AMD, "AMD's driver knows it, but keeps its display from Windows"},
 	    {MSWIN_HEADSET_NO_LIST, "Windows didn't list its displays"},
 	}));
 	Finder finder(result);
@@ -217,6 +223,35 @@ TEST_CASE("PS VR2 without its own display gets no window, and why is said")
 	}
 	if (asked_for_direct() != nullptr) {
 		CHECK(log.has("Failed to init"));
+	}
+}
+
+//! Not run by itself: needs an AMD or Intel card, and no setting. The whole compositor, up to where the display is ready.
+TEST_CASE("PS VR2 on a real AMD or Intel card: shown through Windows, on that card", "[.][needgpu]")
+{
+	bool any = false;
+	for (const Card &card : list_cards()) {
+		if (card.vendor != 0x1002 && card.vendor != 0x8086) {
+			continue;
+		}
+		any = true;
+		INFO(card.name);
+		CardDisplay::begin(card);
+		{
+			Log log;
+			Headset headset(XRT_DEVICE_PSVR2);
+			CHECK(starts(headset));
+			INFO(log.text);
+			printf("%s", log.text.c_str());
+			CHECK(log.has("through Windows' own display functions"));
+			CHECK(log.has("VK_NV_acquire_winrt_display no"));
+			CHECK(log.has("Took the PS VR2's display through Windows: 4000x2040@89.91"));
+			CHECK(log.has("Gave the PS VR2's display back"));
+		}
+		CardDisplay::end();
+	}
+	if (!any) {
+		SKIP("no AMD or Intel card");
 	}
 }
 

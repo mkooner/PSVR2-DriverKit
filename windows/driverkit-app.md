@@ -6,8 +6,8 @@ The app is `launcher-gui/`. On Linux nothing about it changes; everything here i
 Checked on 2026-12-24 on Windows 11 with Rust 1.99, without a headset: Monado's simulated one, and Khronos' hello_xr.
 
 Windows: only NVIDIA graphics cards are supported for now. The code for AMD and Intel is in, but has never run on such a card;
-testers are welcome. On an NVIDIA card both have shown a game in the headset: SteamVR with our driver, and our own service (Start
-Monado OpenXR; since 2026-12-25, section 5, J). What a tester can check: `README.md`.
+testers are welcome (`testing-amd-intel.md`). On an NVIDIA card both have shown a game in the headset: SteamVR with our driver, and
+our own service (Start Monado OpenXR; since 2026-12-25, section 5, J). What a tester can check: `README.md`.
 
 Status words: **works** (done, tested without a headset), **SteamVR** (done in the app; our SteamVR plugin
 runs on Windows, but this hasn't been tried from the app with the real SteamVR yet), **driver** (the app does its part, the
@@ -41,6 +41,7 @@ folder for the kit, and the driver from `MONADO_BUILD` or `driver.env`.) `packag
 | `tools\`: `vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp` by `build-driver.ps1 -SteamVRPlugin`, into `kit\tools` of the install folder. They use the `openvr_api.dll` of the SteamVR that is installed (`tools\vr_windows.hpp`), so none is in the package |
 | `analysis\steamvr_frame_shift.py`, `steamvr_probe.py`, `steamvr_timeline.py` | `analysis\` |
 | `README.md`, `ROOM.md` | the same |
+| `testing-amd-intel.md` | `windows\` |
 | `logs\` | made by the app and the scripts |
 
 `package.ps1` makes no package unless all of this is there, the SteamVR plugin, the models and the app too, and names what is
@@ -91,7 +92,7 @@ All in `%LOCALAPPDATA%\PSVR2-DriverKit\` unless a path is given. Text, UTF-8 wit
 | `driver.env` | app, on install | scripts started in a terminal; the app only says on the Driver tab when it names another folder than its own | `KEY="value"`, below |
 | `steamvr.vrsettings.before-psvr2` | app | app | backup for Undo |
 | `steamvr-before-driverkit.json` | app: Register, and before each change of SteamVR's settings | Uninstall | how SteamVR was before us (section 4) |
-| `<kit>\logs\` | both | user, `summarize.ps1` | names as on Linux: `launcher-steamvr-*`, `steamvr-*`, `monado-*` |
+| `<kit>\logs\` | both | user, `summarize.ps1` | names as on Linux: `launcher-steamvr-*`, `steamvr-*`, `monado-*`. The app's `report-*.txt` for testers too: Uninstall keeps or removes them with the logs |
 | `%LOCALAPPDATA%\monado\app_render_sizes.json` | app | monado-service | `docs/per-app-render-size.md` |
 | `%LOCALAPPDATA%\monado\psvr2-eye-calibration.txt` | eye calibration | driver | |
 | `%LOCALAPPDATA%\monado\hand-tracking-models\` | app | driver | the models |
@@ -360,7 +361,11 @@ monado-service only shows pictures on the headset's own display. On NVIDIA cards
 hides that display from Windows, so the app has it shown for as long as the service runs (section 2). On 2026-12-25 a game (Wind
 Waker VR), started from the app, was shown that way in a real PS VR2 at 4000x2040, once at 90 and once at 120 Hz, on an RTX 5080
 with driver 621.01. No other card or driver version has been tried. The code for AMD and Intel (`comp_window_direct_mswin_core.c`) is
-compiled and its tests pass, but it has never run on such a card. If there is no picture, the app says so after the start, with
+compiled and its tests pass, but it has never run with a headset on such a card.
+On a PC with two cards the switch is left out if Windows lists the headset already; if NVIDIA's driver knows no headset, but it's
+on and there is another maker's card, the service starts without the switch. For testers (`testing-amd-intel.md`) the app makes one
+file from the last run's logs, `report-<time>.txt`, without user name, serial number and Bluetooth addresses
+(`src/win/report.rs`). If there is no picture, the app says so after the start, with
 the driver's reason (`no_picture` in `texts.rs`; a test feeds it every reason in the driver's source, with the lines that follow
 it there). It leaves out what is meant for a terminal. Before the start it claims nothing. Open:
 1. Leave it at that.

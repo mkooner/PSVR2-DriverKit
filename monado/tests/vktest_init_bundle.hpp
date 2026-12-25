@@ -116,7 +116,7 @@ using unique_vk_bundle =
     std::unique_ptr<struct vk_bundle, xrt::deleters::ptr_deleter<struct vk_bundle, &vk_bundle_destroy>>;
 
 static inline bool
-vktest_init_bundle(struct vk_bundle *vk)
+vktest_init_bundle(struct vk_bundle *vk, int gpu_index = -1)
 {
 	// every backend needs at least the common extensions
 	unique_string_list required_instance_ext_list{
@@ -141,7 +141,7 @@ vktest_init_bundle(struct vk_bundle *vk)
 	    U_LOGGING_TRACE,
 	    false /* only_compute_queue */,
 	    true /*timeline_semaphore*/,
-	    -1,
+	    gpu_index,
 	    false,
 	    xrt_uuid_t{},
 	    -1,
