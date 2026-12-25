@@ -68,7 +68,7 @@ Stage '10 Controller poses solved' 'Found pose for device|succeeded with|Tracker
 $dev = New-Object 'Collections.Generic.SortedDictionary[string,double[]]' ([StringComparer]::Ordinal)
 foreach ($l in $log.Grep('Tracker report device [0-9]+:')) {
     $d = $l -creplace '^.*Tracker report device ' -creplace ':.*$'
-    $a = 0.0; $m = [regex]::Match($l, '(?:^|\s)([0-9.]+)\S*\s*$'); if ($m.Success) { $a = [double]::Parse($m.Groups[1].Value, $inv) }
+    $a = 0.0; $m = [regex]::Match($l, ', accepted ([0-9]+)'); if ($m.Success) { $a = [double]::Parse($m.Groups[1].Value, $inv) }
     if (-not $dev.ContainsKey($d)) { $dev[$d] = [double[]] (0, 0, 0) }
     $dev[$d][0]++; $dev[$d][1] += $a; if ($a -gt 0) { $dev[$d][2]++ }
 }
@@ -190,7 +190,7 @@ if ($log.Count('Tracker report') -gt 0) {
     '  totals over the run:'
     $sum = New-Object 'Collections.Generic.SortedDictionary[string,long[]]' ([StringComparer]::Ordinal)
     foreach ($l in $log.Grep('Tracker report device')) {
-        $m = [regex]::Match($l, 'Tracker report device ([0-9]+): searches ([0-9]+) found ([0-9]+), fast path ([0-9]+), refinement failed ([0-9]+), rejected by IMU up ([0-9]+) / gyro ([0-9]+), accepted ([0-9]+)')
+        $m = [regex]::Match($l, 'Tracker report device ([0-9]+): searches ([0-9]+) found ([0-9]+)[^,]*, fast path ([0-9]+), refinement failed ([0-9]+), rejected by IMU up ([0-9]+) / gyro ([0-9]+), accepted ([0-9]+)')
         if (-not $m.Success) { continue }
         $d = $m.Groups[1].Value; if (-not $sum.ContainsKey($d)) { $sum[$d] = [long[]] @(0, 0, 0, 0, 0, 0, 0) }
         foreach ($i in 0..6) { $sum[$d][$i] += [long] $m.Groups[$i + 2].Value }
