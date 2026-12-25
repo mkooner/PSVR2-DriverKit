@@ -50,11 +50,81 @@ ht_replay_cpu_seconds(double *out_sec)
 }
 #endif
 
+//! <recording>.head.csv: a line a record, when the picture was taken and where the head was (psvr2_camera_recorder.h).
+struct head_note
+{
+	int64_t ns;
+	struct xrt_pose head;
+};
+static struct head_note *g_notes;
+static int g_notes_n;
+static int64_t g_clock; //!< recording time - replay time
+
+static void
+read_notes(const char *recording)
+{
+	char path[1024];
+	snprintf(path, sizeof(path), "%s.head.csv", recording);
+	FILE *f = fopen(path, "r");
+	if (f == NULL) {
+		printf("no %s: the head stays where it is\n", path);
+		return;
+	}
+	char line[1024];
+	int room = 0;
+	while (fgets(line, sizeof(line), f) != NULL) {
+		long long host, ns;
+		struct xrt_pose p;
+		if (sscanf(line, "%lld,%lld,%f,%f,%f,%f,%f,%f,%f", &host, &ns, &p.position.x, &p.position.y, &p.position.z,
+		           &p.orientation.x, &p.orientation.y, &p.orientation.z, &p.orientation.w) != 9) {
+			continue;
+		}
+		if (g_notes_n == room) {
+			room = room ? room * 2 : 4096;
+			g_notes = realloc(g_notes, (size_t)room * sizeof(*g_notes));
+			if (g_notes == NULL) {
+				abort();
+			}
+		}
+		g_notes[g_notes_n++] = (struct head_note){ns, p};
+	}
+	fclose(f);
+	printf("%d head poses\n", g_notes_n);
+}
+
+//! Between the two notes around it; the first or the last one outside of them.
+static struct xrt_pose
+head_at(int64_t ns)
+{
+	int lo = 0, hi = g_notes_n - 1;
+	if (ns <= g_notes[lo].ns) {
+		return g_notes[lo].head;
+	}
+	if (ns >= g_notes[hi].ns) {
+		return g_notes[hi].head;
+	}
+	while (hi - lo > 1) {
+		const int mid = (lo + hi) / 2;
+		*(g_notes[mid].ns <= ns ? &lo : &hi) = mid;
+	}
+	const struct head_note *a = &g_notes[lo], *b = &g_notes[hi];
+	const float t = b->ns > a->ns ? (float)((double)(ns - a->ns) / (double)(b->ns - a->ns)) : 0.0f;
+	struct xrt_pose p;
+	math_quat_slerp(&a->head.orientation, &b->head.orientation, t, &p.orientation);
+	p.position.x = a->head.position.x + (b->head.position.x - a->head.position.x) * t;
+	p.position.y = a->head.position.y + (b->head.position.y - a->head.position.y) * t;
+	p.position.z = a->head.position.z + (b->head.position.z - a->head.position.z) * t;
+	return p;
+}
+
 static xrt_result_t
 head_pose(struct xrt_device *xdev, enum xrt_input_name name, int64_t at, struct xrt_space_relation *out)
 {
 	*out = (struct xrt_space_relation)XRT_SPACE_RELATION_ZERO;
 	out->pose.orientation.w = 1;
+	if (g_notes_n > 0) {
+		out->pose = head_at(at + g_clock);
+	}
 	out->relation_flags = (enum xrt_space_relation_flags)(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
 	                                                       XRT_SPACE_RELATION_POSITION_VALID_BIT |
 	                                                       XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT |
@@ -80,11 +150,11 @@ psvr2_hmd_offer_hand_tracking_cameras(struct psvr2_hmd *hmd, const struct t_came
 static struct t_camera_calibration g_cams_all[4];
 static struct xrt_pose g_poses_all[4];
 static struct xrt_quat g_straight;
+static int g_have_all;
 
 //! The parser hands all four cameras here (the UmeTrack 4-camera path; psvr2.c's
 //! version also forwards them to the hand tracker via psvr2_hand_tracking_set_all_cameras).
-//! Like the pair hook above, the replay loop feeds the tracker itself, so this only
-//! stores — the data is there for a future 4-camera replay path to consume.
+//! Like the pair hook above, this only stores: main hands them on.
 void
 psvr2_hmd_offer_all_hand_tracking_cameras(struct psvr2_hmd *hmd, const struct t_camera_calibration cams[4],
                                           const struct xrt_pose poses[4], const struct xrt_quat *straight)
@@ -93,6 +163,7 @@ psvr2_hmd_offer_all_hand_tracking_cameras(struct psvr2_hmd *hmd, const struct t_
 	memcpy(g_cams_all, cams, sizeof(g_cams_all));
 	memcpy(g_poses_all, poses, sizeof(g_poses_all));
 	g_straight = *straight;
+	g_have_all = 1;
 }
 
 //! The hand tracker asks the headset for the camera images; here the recording is the headset.
@@ -133,6 +204,10 @@ main(int argc, char **argv)
 	head->get_tracked_pose = head_pose;
 	struct xrt_device *ht = psvr2_hand_tracking_create(head);
 	psvr2_hand_tracking_set_cameras(ht, cams, poses);
+	if (g_have_all) { // UmeTrack starts with these
+		psvr2_hand_tracking_set_all_cameras(ht, g_cams_all, g_poses_all, &g_straight);
+	}
+	read_notes(argv[1]);
 	psvr2_hand_tracking_set_active(ht, true);
 
 	FILE *in = fopen(argv[1], "rb");
@@ -195,6 +270,7 @@ main(int argc, char **argv)
 			}
 			start = os_monotonic_get_ns();
 			next_query = start;
+			g_clock = first_rec - start;
 			// Frames are offered with this replay's clock: recording time = replay time + this offset.
 			printf("REPLAY_CLOCK_OFFSET_NS %lld\n", (long long)(first_rec - start));
 			fflush(stdout);
@@ -295,7 +371,8 @@ main(int argc, char **argv)
 			nanosleep(&d, NULL);
 #endif
 		}
-		psvr2_hand_tracking_push_transfer(ht, buf, len, os_monotonic_get_ns());
+		// As the headset's driver does: with the time the picture was taken.
+		psvr2_hand_tracking_push_transfer(ht, buf, len, pushed < g_notes_n ? g_notes[pushed].ns - g_clock : os_monotonic_get_ns());
 		pushed++;
 	}
 	static const char *const bucket[5] = {"<0.1 s", "0.1-0.25 s", "0.25-0.5 s", "0.5-1 s", ">1 s"};
