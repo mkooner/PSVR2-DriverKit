@@ -20,6 +20,7 @@
 #include "hg_detection_select.hpp"
 #include "hg_detection_pair.hpp"
 #include "hg_joint_flags.hpp"
+#include "hg_followed_off.hpp"
 #include "util/u_hand_tracking.h"
 #include "math/m_vec2.h"
 #include "util/u_misc.h"
@@ -1317,7 +1318,7 @@ run_gestures(void *ptr)
 
 /*!
  * How far MediaPipe's landmarks are from the followed hand's points in the camera it read them in (mm at the hand's distance,
- * the median over the points), below 0 when it saw no hand. Its crop is placed on that hand: seeing one isn't yet seeing that one.
+ * followed_hand_off_mm), below 0 when it saw no hand. Its crop is placed on that hand: seeing one isn't yet seeing that one.
  */
 static float
 followed_off_mm(const struct HandTracking *hgt, int hand)
@@ -1330,16 +1331,12 @@ followed_off_mm(const struct HandTracking *hgt, int hand)
 			continue;
 		}
 		const xrt_pose move = v == 0 ? xrt_pose XRT_POSE_IDENTITY : hgt->left_in_right;
-		std::array<float, 21> off;
+		std::array<Eigen::Vector3f, 21> points, dirs;
 		for (int i = 0; i < 21; i++) {
-			const Eigen::Vector3f p =
-			    map_quat(move.orientation) * map_vec3(hgt->follow[hand].points[i]) + map_vec3(move.position);
-			const Eigen::Vector3f d =
-			    mediapipe_crop_direction(o.rot, o.radius, o.landmarks[i * 3], o.landmarks[i * 3 + 1]).normalized();
-			off[i] = 1e3f * p.norm() * acosf(std::clamp(p.normalized().dot(d), -1.0f, 1.0f));
+			points[i] = map_quat(move.orientation) * map_vec3(hgt->follow[hand].points[i]) + map_vec3(move.position);
+			dirs[i] = mediapipe_crop_direction(o.rot, o.radius, o.landmarks[i * 3], o.landmarks[i * 3 + 1]);
 		}
-		std::nth_element(off.begin(), off.begin() + 10, off.end());
-		best = off[10];
+		best = followed_hand_off_mm(points, dirs, hand == 1, o.handedness);
 		presence = o.presence;
 	}
 	return best;
