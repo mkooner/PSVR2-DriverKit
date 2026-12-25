@@ -71,6 +71,8 @@ On the test PC the only `SNYC207` entry (`1&8713bca&0&UID0`) dates from when Win
 
 ## AMD and Intel (from documents only, nothing tested)
 
+Windows: only NVIDIA graphics cards are supported for now. The code for AMD and Intel is in, but has never run on such a card; testers are welcome. What to check and what to send is in the check list at the end of this page.
+
 | | AMD | Intel |
 |---|---|---|
 | PS VR2 on PC, [Sony's list](https://www.playstation.com/en-us/support/hardware/pc-prepare-ps-vr2/) | RX 5500 XT, RX 6500 XT or later | no Intel card |
@@ -84,7 +86,7 @@ The RX 480 in the test PC is older than Sony's list, so it can't stand in for a 
 
 ## Direct mode for AMD and Intel (written, never run with a PS VR2)
 
-**State, 2026-12-24: written from Microsoft's and Khronos' public documentation. Not built and not tested yet. Nobody has seen a PS VR2 in Windows' list on an AMD or Intel card; if it isn't there, none of this can work.**
+**State, 2026-12-24: written from Microsoft's and Khronos' public documentation. Compiled, and its tests pass; they use stand-ins. Never tried on such a card. Nobody has seen a PS VR2 in Windows' list on an AMD or Intel card; if it isn't there, none of this can work.**
 
 It needs **Windows 11**: the calls that say whether and when a picture was shown ([TryExecuteTask](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.core.displaytaskpool.tryexecutetask), [SetSignal](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.core.displaytask.setsignal)) aren't in Windows 10. monado-service asks for them by name when it starts. On Windows 10 this way says that it needs Windows 11; the others are the same as before.
 
@@ -138,14 +140,16 @@ Each setting switches the other ways off. If the chosen way fails, the log says 
 
 ### What is shown and what isn't
 
-- By tests, once they have been run: the choice of card, mode and format, the messages, the order of the calls, what happens when the display is off or lost, and that everything is given back. They use stand-ins for Windows and for the Vulkan driver (`monado/tests/tests_comp_window_direct_mswin_core.cpp`).
+- By tests, which pass: the choice of card, mode and format, the messages, the order of the calls, what happens when the display is off or lost, and that everything is given back. They use stand-ins for Windows and for the Vulkan driver (`monado/tests/tests_comp_window_direct_mswin_core.cpp`).
 - Only by a supported card with a PS VR2: that the driver shows the headset to Windows at all, that Windows gives the display, that its modes are offered, that the driver takes the shared textures and the shared fence, that a picture appears with the right colours, and that the timing is right. The tests can't show any of it. The same is true for taking the display again and for a reset of the driver: what Windows really reports then is only known from its documentation.
 
 ### Check list for a PC with an RX 5500 XT or later, or an Intel card
 
+This page and `headset-display.ps1` are only in the repository, in its `windows` folder, not in the package for users. The driver can be the package's: `monado-service.exe` is in its `bin` folder.
+
 None of these steps has been run on such a PC. Windows 11, SteamVR closed, the headset on and plugged into that card.
 
-1. `headset-display.ps1 status`, once with the headset on and once with it off. The part for NVIDIA's driver says that this is for NVIDIA cards only, which is right here. What counts is "Windows' own list of displays": with the headset on there has to be one line more, ending in "(HeadMounted)" or "(SpecialPurpose)". No such line ends the test: please report the card and the driver version. "(Standard)" means that Windows takes it for a monitor, and monado-service won't use it.
+1. In PowerShell, in the repository's `windows` folder: `powershell -NoProfile -ExecutionPolicy Bypass -File .\headset-display.ps1 status`, once with the headset on and once with it off. The part for NVIDIA's driver says that this is for NVIDIA cards only, which is right here. What counts is "Windows' own list of displays": with the headset on there has to be one line more, ending in "(HeadMounted)" or "(SpecialPurpose)". No such line ends the test: please report the card and the driver version. "(Standard)" means that Windows takes it for a monitor, and monado-service won't use it.
 2. In PowerShell, in the folder with `monado-service.exe`: `$env:XRT_COMPOSITOR_LOG='debug'; $env:XRT_COMPOSITOR_PRINT_MODES='true'; .\monado-service.exe`
 3. In the log: "Took the PS VR2's display through Windows: 4000x2040@..." with the rate that the headset is set to. The listed modes should have both 90 and 120 Hz.
 4. No "can't share a Direct3D fence" in the log. With it, it still works, but slower.
@@ -156,4 +160,8 @@ None of these steps has been run on such a PC. Windows 11, SteamVR closed, the h
 9. The same at the other refresh rate.
 10. Last, with an app running, pull the headset's cable: after about a second the log should say that the display is gone and "Gave the PS VR2's display back", and the service must not crash.
 
-Please report the whole log, the card, the driver version and the Windows version.
+What to send, also if it ended early:
+
+- What `headset-display.ps1 status` printed, both times. Not the `edid-*.bin` files that it saves: they hold the headset's serial number.
+- The whole text of the PowerShell window from step 2, from the start of monado-service to its end. Started from the DriverKit app instead, it's the newest `monado-<time>.log` in the app's `kit\logs`; without the two variables of step 2 it has neither the list of modes (step 3) nor the line of step 6.
+- The card, the driver version, the Windows version, and the refresh rate of each try.

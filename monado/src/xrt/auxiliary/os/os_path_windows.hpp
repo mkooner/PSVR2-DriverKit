@@ -56,6 +56,14 @@ path_from_utf8(const std::string &s)
 	return lost ? s : out;
 }
 
+//! Whether @p s says by itself where it is, with a drive or a server. Others depend on the folder a program was started in.
+inline bool
+is_full_path(const std::string &s)
+{
+	const auto slash = [&s](size_t i) { return s.size() > i && (s[i] == '\\' || s[i] == '/'); };
+	return (slash(0) && slash(1)) || (s.size() > 1 && s[1] == ':' && slash(2));
+}
+
 /*!
  * Whether a folder in the environment has letters the code page doesn't have: getenv then gives question marks for them,
  * and nothing in that folder is found. For a log line; the cure would be wide paths everywhere.

@@ -13,17 +13,37 @@ pub const NO_STOP_SCRIPT: &str = r"kit\tools\stop-steamvr.ps1, which stops Steam
 pub const NO_EYE_CALIBRATION: &str = r"The calibration program, bin\psvr2-eye-calibration.exe, isn't in DriverKit's folder: unpack the whole package together.";
 pub const NO_RECOLOR: &str = "Not available on Windows yet: the program that runs the AI model isn't ported.";
 
-/// Beside Start Monado OpenXR, before anybody presses it.
-pub const NO_PICTURE_YET: &str = "On Windows it can't show a picture in the PS VR2 yet: the headset stays dark.";
+/// On Undo of the PS VR2 features: undo_psvr2_settings puts the whole file back.
+pub const UNDO: &str = "Puts SteamVR's whole settings file back as it was before the features were turned on here. Whatever changed in SteamVR's settings since then is lost.";
 
-/// monado-service couldn't set up the headset, and said @p why. Its advice for the display (cable, desktop) is for Linux: on
-/// Windows it can't use the headset's display at all yet (is_headset_display in comp_compositor.c).
+/// The driver's words for a display that NVIDIA's driver hides (comp_window_direct_mswin.c).
+const HIDDEN: &str = "NVIDIA's driver keeps its display from Windows";
+
+/// @p said with a full stop, unless it ends as a sentence already.
+fn sentence(said: &str) -> String {
+    let said = said.trim();
+    if said.ends_with(['.', '!', '?']) { said.into() } else { format!("{said}.") }
+}
+
+/// monado-service can't use the headset's display, and said @p why (nothing: it didn't). A test compares this with the driver.
+/// Its variables for a terminal (XRT_...) and pages that aren't in the package are left out.
 pub fn no_picture(why: &str) -> String {
-    if why.contains("PS VR2's display wasn't found") {
-        "Monado OpenXR can't show a picture in the PS VR2 on Windows yet: it has no way to use the headset's display there. Nothing is wrong with your headset or its cable. OpenXR apps won't start with it; press Stop Monado OpenXR.".into()
+    let mut why: String = if why.contains(HIDDEN) {
+        "NVIDIA's driver keeps the headset's display from Windows. Nothing is wrong with your headset or its cable.".into()
+    } else if why.contains("XRT_HAVE_WINRT") {
+        "this build of the driver was made without the part that shows pictures on the headset's own display. Get a complete package.".into()
     } else {
-        format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {why}")
+        why.split_inclusive(". ").filter(|s| !s.contains("XRT_") && !s.contains("windows/")).collect::<String>().trim().to_string()
+    };
+    if why.is_empty() {
+        why = "it can't use the headset's display".into();
     }
+    format!("Monado OpenXR can't show a picture in the PS VR2: {} OpenXR apps won't start with it; press Stop Monado OpenXR.", sentence(&why))
+}
+
+/// monado-service couldn't set up the headset for another reason, @p why.
+pub fn no_headset(why: &str) -> String {
+    format!("Monado OpenXR runs, but couldn't set up the headset, so OpenXR apps won't start: {}", sentence(why))
 }
 
 /// Launch app, when the service couldn't set up the headset. Only an app that connects makes it try again.

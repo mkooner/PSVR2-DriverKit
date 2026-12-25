@@ -10,6 +10,9 @@
 // Optional 3rd argument poses.csv: the headset pose as SteamVR has it (GetDeviceToAbsoluteTrackingPose, standing, no
 // prediction) sampled 1000 times a second, in the plugin pose log's format, so the same analysis works with any driver
 // (Sony's too): analysis/steamvr_timeline.py poses.csv frames.csv.
+#ifdef _WIN32
+#include "vr_windows.hpp"
+#endif
 #include "openvr.h"
 #include <chrono>
 #include <cstdio>

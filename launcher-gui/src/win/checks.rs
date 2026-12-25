@@ -22,6 +22,8 @@ pub struct Check {
     pub says: String,
     /// What to do, unless it's fine.
     pub fix: &'static str,
+    /// Something to know, also when it's fine. It stops nothing.
+    pub note: Option<&'static str>,
     /// A button that opens where that's done: its name and address.
     pub open: Option<(&'static str, &'static str)>,
 }
@@ -103,6 +105,7 @@ fn headset(drivers: &[Option<String>]) -> Check {
         ok,
         says,
         fix: "Install the PlayStation VR2 App from Steam, plug the headset in and turn it on once with the app open: that puts Sony's USB driver on it. Keep the app installed.",
+        note: None,
         open: Some(("Open in Steam", "steam://install/2580190")),
     }
 }
@@ -122,21 +125,35 @@ fn libraries(bin: &Path, system: &Path) -> Check {
             _ => format!("Missing: {}.", missing.join(", ")),
         },
         fix: "Repair the driver (above), or install Microsoft's Visual C++ Redistributable (x64).",
+        note: None,
         open: Some(("Get it from Microsoft", "https://aka.ms/vs/17/release/vc_redist.x64.exe")),
     }
 }
 
-fn vulkan(devices: Result<Vec<String>, String>) -> Check {
+/// NVIDIA's number as the maker of a PCI device.
+const NVIDIA: u32 = 0x10DE;
+
+/// @p devices: maker and name of each.
+fn vulkan(devices: Result<Vec<(u32, String)>, String>) -> Check {
+    // Without any card in the list the maker isn't known.
+    let other = devices.as_ref().is_ok_and(|d| !d.is_empty() && d.iter().all(|(maker, _)| *maker != NVIDIA));
     let (ok, says) = match devices {
-        Ok(d) if !d.is_empty() => (true, format!("Vulkan works on: {}.", d.join(", "))),
+        Ok(d) if !d.is_empty() => (true, format!("Vulkan works on: {}.", d.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(", "))),
         Ok(_) => (false, "No graphics card with a Vulkan driver.".into()),
         Err(e) => (false, e),
     };
-    Check { name: "Graphics driver", ok: Some(ok), says, fix: "Install the newest graphics driver from NVIDIA, AMD or Intel. The one Windows installs by itself can lack Vulkan.", open: None }
+    Check {
+        name: "Graphics driver",
+        ok: Some(ok),
+        says,
+        fix: "Install the newest graphics driver from NVIDIA, AMD or Intel. The one Windows installs by itself can lack Vulkan.",
+        note: other.then_some("None of these is an NVIDIA card. On Windows only NVIDIA cards are supported for now: the driver has never run on another one with a PS VR2. You can install and start it all the same, as a tester."),
+        open: None,
+    }
 }
 
-/// The graphics cards Vulkan has a driver for, by name, asked of Windows' own Vulkan loader.
-fn vulkan_devices() -> Result<Vec<String>, String> {
+/// The graphics cards Vulkan has a driver for, by maker and name, asked of Windows' own Vulkan loader.
+fn vulkan_devices() -> Result<Vec<(u32, String)>, String> {
     /// VkInstanceCreateInfo
     #[repr(C)]
     struct Create {
@@ -160,7 +177,7 @@ fn vulkan_devices() -> Result<Vec<String>, String> {
             return Err("Windows has no Vulkan (vulkan-1.dll).".into());
         }
         let find = |name: &[u8]| GetProcAddress(lib, name.as_ptr()).ok_or("Windows' Vulkan is damaged.".to_string());
-        let run = || -> Result<Vec<String>, String> {
+        let run = || -> Result<Vec<(u32, String)>, String> {
             let create: CreateInstance = std::mem::transmute(find(b"vkCreateInstance\0")?);
             let enumerate: Enumerate = std::mem::transmute(find(b"vkEnumeratePhysicalDevices\0")?);
             let properties: Properties = std::mem::transmute(find(b"vkGetPhysicalDeviceProperties\0")?);
@@ -174,13 +191,13 @@ fn vulkan_devices() -> Result<Vec<String>, String> {
             let (mut n, mut cards) = (16u32, [null_mut::<c_void>(); 16]);
             let e = enumerate(instance, &mut n, cards.as_mut_ptr());
             let names = cards[..if e >= 0 { n as usize } else { 0 }].iter().map(|c| {
-                // VkPhysicalDeviceProperties: 824 bytes, the type at 16 (4: a processor, no card), the name (256) at 20.
+                // VkPhysicalDeviceProperties: 824 bytes, the maker at 8, the type at 16 (4: a processor, no card), the name (256) at 20.
                 let mut p = [0u64; 256];
                 properties(*c, p.as_mut_ptr());
                 let p = p.as_ptr() as *const u8;
-                (*(p.add(16) as *const u32), std::ffi::CStr::from_ptr(p.add(20) as *const c_char).to_string_lossy().to_string())
+                (*(p.add(16) as *const u32), *(p.add(8) as *const u32), std::ffi::CStr::from_ptr(p.add(20) as *const c_char).to_string_lossy().to_string())
             });
-            let names = names.filter(|(kind, _)| *kind != 4).map(|(_, name)| name).collect();
+            let names = names.filter(|(kind, ..)| *kind != 4).map(|(_, maker, name)| (maker, name)).collect();
             destroy(instance, null());
             Ok(names)
         };
@@ -217,6 +234,7 @@ fn bluetooth(adapter: bool, controllers: (Option<bool>, Option<bool>)) -> Check 
         ok: Some(ok),
         says,
         fix: "In Windows' Bluetooth settings, choose Add device. On the left controller hold PS and Create, on the right one PS and Options, until the light blinks, then pick it in the list.",
+        note: None,
         open: Some(("Bluetooth settings", "ms-settings:bluetooth")),
     }
 }
@@ -265,14 +283,29 @@ mod tests {
         assert_eq!(bluetooth(false, (None, None)).ok, Some(false));
         assert_eq!(bluetooth(true, (Some(false), Some(true))).ok, Some(true));
         assert!(bluetooth(true, (Some(false), None)).says.contains("right"));
-        assert_eq!((vulkan(Ok(vec![])).ok, vulkan(Err("x".into())).ok, vulkan(Ok(vec!["Card".into()])).ok), (Some(false), Some(false), Some(true)));
+        assert_eq!((vulkan(Ok(vec![])).ok, vulkan(Err("x".into())).ok, vulkan(Ok(vec![(NVIDIA, "Card".into())])).ok), (Some(false), Some(false), Some(true)));
+    }
+
+    /// Only a note, and only when it's known that there is no NVIDIA card.
+    #[test]
+    fn a_card_that_isnt_supported_yet() {
+        let cards = |makers: &[u32]| vulkan(Ok(makers.iter().map(|m| (*m, format!("Card {m:X}"))).collect()));
+        let (amd, intel) = (0x1002, 0x8086);
+        for makers in [&[amd][..], &[intel], &[amd, intel]] {
+            let c = cards(makers);
+            assert!(c.ok == Some(true) && c.note.is_some_and(|n| n.contains("only NVIDIA cards are supported for now")), "{c:?}");
+        }
+        for makers in [&[][..], &[NVIDIA], &[amd, NVIDIA]] {
+            assert_eq!(cards(makers).note, None, "{makers:X?}");
+        }
+        assert_eq!(vulkan(Err("x".into())).note, None);
     }
 
     /// Every check answers on this PC, whatever it finds, and none hangs.
     #[test]
     fn they_all_answer() {
         for c in all(Path::new(r"C:\nowhere")) {
-            println!("{}: {:?} {}", c.name, c.ok, c.says);
+            println!("{}: {:?} {} {}", c.name, c.ok, c.says, c.note.unwrap_or_default());
             assert!(!c.says.is_empty() && !c.fix.is_empty());
         }
     }
