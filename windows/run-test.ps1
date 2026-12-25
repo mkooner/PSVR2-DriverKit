@@ -27,7 +27,7 @@ foreach ($c in @(@('left', '0E45'), @('right', '0E46'))) {
     if ($have) { Say "  [ok] Sense $($c[0]) controller ($($have.Link))" } else { Say "  [!!] Sense $($c[0]) controller not found: pair over Bluetooth or plug in USB, and press PS"; $ok = $false }
 }
 if (Test-Running 'monado-service') { Say '  [!!] another monado-service is running, stop it first'; exit 1 }
-if (Test-Running 'vrserver') { Say '  [!!] SteamVR (vrserver) is running and may hold the headset, close it first'; $ok = $false }
+$runs = Get-SteamVRText ' and may hold the headset' -Refuse; if ($runs) { Say "  [!!] $runs"; $ok = $false }
 if (-not $ok) {
     Write-Host -NoNewline 'Some checks failed. Run anyway? [y/N] '
     $a = [Console]::In.ReadLine() # (nobody there: no)
@@ -39,6 +39,12 @@ Say '   Put the headset on a stable surface or wear it, and hold BOTH controller
 Say '   the headset cameras about 30-60cm away. Move them slowly after ~10s.'
 Say "   Log: $log"
 Say ''
+
+# The variables below are for this run only: the window it was started in gets its own back at the end of this file. (What is
+# between isn't indented for it.)
+$callers = [Environment]::GetEnvironmentVariables()
+try {
+
 foreach ($n in 'XRT_LOG', 'PSVR2_LOG', 'PSSENSE_LOG', 'CONSTELLATION_TRACKER_LOG', 'T_LED_SYNC_REFINEMENT_LOG') { Set-Var $n 'debug' }
 $env:T_CONSTELLATION_SENSOR_FUSION_LOG = Get-Var 'FUSION_LOG' 'debug'
 $env:PSVR2_POSE_FILTER = Get-Var 'POSE_FILTER' '1'
@@ -60,3 +66,5 @@ Say "monado-service exited (code $($p.ExitCode))"
 Say ''
 & (Find-KitFile 'summarize.ps1') $log
 exit $LASTEXITCODE
+
+} finally { Reset-Variables $callers }

@@ -12,6 +12,7 @@ using System.IO;
 using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -20,6 +21,12 @@ static class StandIn {
     static string me = Process.GetCurrentProcess().MainModule.FileName, root;
     static volatile bool stop;
     [DllImport("msvcrt.dll")] static extern int _kbhit();
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetKernelObjectSecurity(IntPtr h, int what, byte[] sd);
+    // Nobody may end this process: Windows says "access denied", as for a program that hangs in a driver.
+    static void NoKill() {
+        var d = new RawSecurityDescriptor("D:(D;;0x0001;;;WD)(A;;0x1fffff;;;WD)"); var b = new byte[d.BinaryLength]; d.GetBinaryForm(b, 0);
+        if (!SetKernelObjectSecurity(new IntPtr(-1), 4, b)) throw new System.ComponentModel.Win32Exception();
+    }
 
     static bool Does(string word) { string f = root + "\\behave.txt"; return File.Exists(f) && File.ReadAllText(f).Contains(word); }
     static string Sibling(string name) { return Path.Combine(Path.GetDirectoryName(me), name + ".exe"); }
@@ -42,7 +49,7 @@ static class StandIn {
 
     static int Server() {
         string steam = root + "\\Steam", log = steam + "\\logs\\vrserver.txt", settings = steam + "\\config\\steamvr.vrsettings";
-        var js = new JavaScriptSerializer(); Env("vrserver");
+        var js = new JavaScriptSerializer(); Env("vrserver"); if (Does("unkillable")) NoKill();
         string paths = Environment.GetEnvironmentVariable("LOCALAPPDATA") + "\\openvr\\openvrpaths.vrpath";
         File.Copy(paths, root + "\\session.vrpath", true); File.Copy(settings, root + "\\session.vrsettings", true);
         var set = (Dictionary<string, object>)js.DeserializeObject(File.ReadAllText(settings));
@@ -61,7 +68,7 @@ static class StandIn {
         if (string.IsNullOrEmpty(dir) && File.Exists(kept)) dir = File.ReadAllLines(kept).Where(l => l.StartsWith("PSVR2_DRIVER_LOG_DIR=")).Select(l => l.Substring(21)).LastOrDefault();
         if (!string.IsNullOrEmpty(dir)) File.WriteAllText(dir + "\\driver-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log", " INFO [log] ovrn: driver build v0-standin\n INFO [psvr2] PS VR2 HMD opened\n");
         File.WriteAllText(steam + "\\logs\\vrclient_game.txt", "a game's log");
-        var t = Stopwatch.StartNew(); int life = Does("crash") ? 4 : 60;
+        var t = Stopwatch.StartNew(); int life = Does("crash") ? 4 : 900; // longer than any wait in the tests: it only ends when it is stopped
         while (!File.Exists(root + "\\quit") && t.Elapsed.TotalSeconds < life) { Thread.Sleep(100); if (Does("anchored")) try { File.AppendAllText(log, "T [Info] - Room: universe 5022 (the saved room)\n"); } catch (IOException) { } }
         Thread.Sleep(500);
         // SteamVR writes its settings when it ends: numbers as floats, its own additions, what is at its default left out.
@@ -90,13 +97,21 @@ static class StandIn {
         string name = Path.GetFileNameWithoutExtension(me).ToLowerInvariant();
         string server = root + "\\Steam\\steamapps\\common\\SteamVR\\bin\\win64\\vrserver.exe";
         Console.CancelKeyPress += (o, e) => { e.Cancel = true; stop = true; };
+        // Another program that happens to have the name of one of SteamVR's: not in SteamVR's folder.
+        if ((name == "restarthelper" || name == "vrstartup") && !File.Exists(Sibling("vrserver"))) { for (int i = 0; i < 9000 && !File.Exists(root + "\\stop-steam"); i++) Thread.Sleep(100); return 0; }
         switch (name) {
             case "steam":
                 File.AppendAllText(root + "\\steam-calls.txt", string.Join(" ", a) + "\n"); Env("steam");
-                if (a.Contains("steam://rungameid/250820") && !Does("never-starts")) StartSteamVR(Path.GetDirectoryName(server));
+                if (a.Contains("steam://rungameid/250820") && !Does("never-starts")) { if (Does("slow-start")) Thread.Sleep(9000); StartSteamVR(Path.GetDirectoryName(server)); }
+                if (a.Contains("later")) { Thread.Sleep(5000); StartSteamVR(Path.GetDirectoryName(server)); } // from restarthelper
                 if (a.Contains("stay")) for (int i = 0; i < 600 && !File.Exists(root + "\\stop-steam"); i++) Thread.Sleep(100);
                 return 0;
-            case "vrstartup": File.AppendAllText(root + "\\steam-calls.txt", "vrstartup\n"); StartSteamVR(Path.GetDirectoryName(me)); return 0;
+            case "restarthelper": // SteamVR's Restart: longer than the scripts wait for one that was closed, then 5 s in which nothing of SteamVR runs
+                while (Runs(server)) Thread.Sleep(100);
+                Thread.Sleep(14000); Go(root + "\\Steam\\steam.exe", "later"); return 0;
+            case "vrstartup":
+                if (Does("startup-hangs")) { for (int i = 0; i < 9000 && !File.Exists(root + "\\quit"); i++) Thread.Sleep(100); return 0; }
+                File.AppendAllText(root + "\\steam-calls.txt", "vrstartup\n"); StartSteamVR(Path.GetDirectoryName(me)); return 0;
             case "vrserver": return Server();
             case "vrcompositor": case "psvr2-hand-view":
                 if (name != "vrcompositor") Console.WriteLine("hands: " + string.Join(" ", a));
@@ -106,7 +121,11 @@ static class StandIn {
                 return 0;
             case "vrmonitor":
                 var f = new Monitor(); var timer = new System.Windows.Forms.Timer { Interval = 300 }; int seen = 0;
-                timer.Tick += (o, e) => { bool up = Runs(server); if (up) seen++; else if (seen > 0) Environment.Exit(0); }; timer.Start();
+                timer.Tick += (o, e) => {
+                    // "fast-close": when restarthelper comes, nothing else of the old SteamVR is there any more.
+                    if (File.Exists(root + "\\restart") && Does("fast-close")) { File.Delete(root + "\\restart"); File.WriteAllText(root + "\\quit", ""); while (Runs(server)) Thread.Sleep(50); Thread.Sleep(2500); Go(Sibling("restarthelper"), ""); Environment.Exit(0); }
+                    if (File.Exists(root + "\\restart")) try { File.Delete(root + "\\restart"); Go(Sibling("restarthelper"), ""); File.WriteAllText(root + "\\quit", ""); } catch (IOException) { }
+                    bool up = Runs(server); if (up) seen++; else if (seen > 0) Environment.Exit(0); }; timer.Start();
                 Application.Run(f);
                 while (Runs(server)) Thread.Sleep(100);
                 return 0;
@@ -119,7 +138,12 @@ static class StandIn {
             default: // an OpenXR app
                 Console.WriteLine("app: " + string.Join("|", a) + " runtime " + Environment.GetEnvironmentVariable("XR_RUNTIME_JSON"));
                 if (a.Contains("wait")) { for (int i = 0; i < 300 && !stop; i++) Thread.Sleep(100); return 5; }
-                if (a.Contains("busy")) { var t = Stopwatch.StartNew(); while (t.Elapsed.TotalSeconds < 3) { } }
+                if (a.Contains("busy")) { // for 3 s from when cpusample.ps1 looks (it takes some seconds to start)
+                    var t = Stopwatch.StartNew(); string logs = root + "\\DriverKit install\\kit\\logs";
+                    while (t.Elapsed.TotalSeconds < 60 && Directory.GetFiles(logs, "monado-cpu-*.csv").Length == 0) Thread.Sleep(50);
+                    Console.WriteLine("app: sampled after " + t.Elapsed.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " s"); t.Restart();
+                    while (t.Elapsed.TotalSeconds < 3) { }
+                }
                 return 7;
         }
     }
