@@ -86,7 +86,29 @@ The RX 480 in the test PC is older than Sony's list, so it can't stand in for a 
 
 ## Direct mode for AMD and Intel (written, never run with a PS VR2)
 
-**State, 2026-12-24: written from Microsoft's and Khronos' public documentation. Compiled, and its tests pass; they use stand-ins. Never tried on such a card. Nobody has seen a PS VR2 in Windows' list on an AMD or Intel card; if it isn't there, none of this can work.**
+**State, 2026-12-25: written from Microsoft's and Khronos' public documentation. Its tests pass; they use stand-ins for the display. Off screen, the pictures' way from Vulkan to Direct3D has run on a real AMD driver (RX 480, too old for the PS VR2). Never tried with a PS VR2 on an AMD or Intel card. Nobody has seen a PS VR2 in Windows' list on such a card; if it isn't there, none of this can work.**
+
+Testers get `testing-amd-intel.md`; this section is for whoever reads their reports.
+
+### What AMD's and Intel's drivers offer
+
+Looked up on 2026-12-25. None of these drivers has the extensions for the way through Vulkan, so the way through Windows is chosen there by itself:
+
+| Driver | `VK_KHR_display`, `VK_EXT_direct_mode_display`, `VK_NV_acquire_winrt_display` | Sharing with Direct3D (`external_memory_win32`, `external_semaphore_win32`, timeline semaphores) |
+|---|---|---|
+| [Radeon 890M, 2.0.302](https://vulkan.gpuinfo.org/displayreport.php?id=45003), [RX 6900 XT, 2.0.353](https://vulkan.gpuinfo.org/displayreport.php?id=45008) | not seen | yes |
+| [Intel UHD 630, 101.2140](https://vulkan.gpuinfo.org/displayreport.php?id=45012) | not seen | yes |
+| [RX 9070 XT, Adrenalin 25.5.1](https://www.geeks3d.com/20250508/amd-radeon-adrenalin-25-5-1-graphics-driver), [Intel Arc 140V, 32.0.101.6325](https://www.geeks3d.com/20241216/intel-graphics-driver-32-0-101-6325-arc-b580-intel-graphics-software-igs) | no `VK_NV_acquire_winrt_display` | not looked at |
+
+Whether they show the headset to Windows isn't in any public source found. AMD's driver may treat it as NVIDIA's does: SteamVR's log speaks of a direct mode "for AMD". If Windows lists no PS VR2, the service asks AMD's public library (ADL, MIT licence) whether the driver has it, and says so. There is no public way to make AMD's driver show it, so then it ends there.
+
+### PCs with two cards
+
+The service uses the card that Windows lists the headset on, for both ways. The app runs NVIDIA's switch only if there is an NVIDIA card and Windows doesn't list the headset on any card. If NVIDIA's driver then knows no PS VR2, but the headset is on and there is an AMD or Intel card, monado-service is started without the switch, so that its message and log say what is wrong on that card.
+
+### What the log says
+
+In this order: the Windows version, each graphics card with its driver version, and every display with how Windows lists it (never a serial number); "Found the PS VR2's display" with its card and its own mark (0 = says that it's a monitor, 2 = says that it's a headset); which way is used; the Vulkan extensions; the modes; each step's result, with the error number if it failed; "The first picture is on the PS VR2's display"; at the end how many pictures Windows took, how long the copies took, and "Gave the PS VR2's display back" or that this failed.
 
 It needs **Windows 11**: the calls that say whether and when a picture was shown ([TryExecuteTask](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.core.displaytaskpool.tryexecutetask), [SetSignal](https://learn.microsoft.com/en-us/uwp/api/windows.devices.display.core.displaytask.setsignal)) aren't in Windows 10. monado-service asks for them by name when it starts. On Windows 10 this way says that it needs Windows 11; the others are the same as before.
 
@@ -125,7 +147,7 @@ Known limit of the way through Vulkan (NVIDIA): the wait for the next free image
 | RX 5500 XT (224 GB/s), 0.29 ms per copy at best | 2.6 % of the time per picture | 3.5 % |
 | RX 6500 XT (144 GB/s), 0.45 ms per copy at best | 4.1 % | 5.4 % |
 
-The real copy takes longer than that, because no card reaches its full memory speed. With `XRT_COMPOSITOR_LOG=debug` the card's own measurement is in the log, one line for 500 pictures.
+The real copy takes longer than that, because no card reaches its full memory speed. The card's own measurement is in the log at the end; with `XRT_COMPOSITOR_LOG=debug` also one line for 500 pictures.
 
 ### Which way is used
 
@@ -141,11 +163,11 @@ Each setting switches the other ways off. If the chosen way fails, the log says 
 ### What is shown and what isn't
 
 - By tests, which pass: the choice of card, mode and format, the messages, the order of the calls, what happens when the display is off or lost, and that everything is given back. They use stand-ins for Windows and for the Vulkan driver (`monado/tests/tests_comp_window_direct_mswin_core.cpp`).
-- Only by a supported card with a PS VR2: that the driver shows the headset to Windows at all, that Windows gives the display, that its modes are offered, that the driver takes the shared textures and the shared fence, that a picture appears with the right colours, and that the timing is right. The tests can't show any of it. The same is true for taking the display again and for a reset of the driver: what Windows really reports then is only known from its documentation.
+- Only by a supported card with a PS VR2: that the driver shows the headset to Windows at all, that Windows gives the display, that its modes are offered, that a current driver takes the shared textures and the shared fence, that a picture appears with the right colours, and that the timing is right. The tests can't show any of it. The same is true for taking the display again and for a reset of the driver: what Windows really reports then is only known from its documentation.
 
 ### Check list for a PC with an RX 5500 XT or later, or an Intel card
 
-This page and `headset-display.ps1` are only in the repository, in its `windows` folder, not in the package for users. The driver can be the package's: `monado-service.exe` is in its `bin` folder.
+For somebody who wants to look closer than `testing-amd-intel.md` does. This page and `headset-display.ps1` are only in the repository, in its `windows` folder, not in the package for users. The driver can be the package's: `monado-service.exe` is in its `bin` folder.
 
 None of these steps has been run on such a PC. Windows 11, SteamVR closed, the headset on and plugged into that card.
 
@@ -163,5 +185,5 @@ None of these steps has been run on such a PC. Windows 11, SteamVR closed, the h
 What to send, also if it ended early:
 
 - What `headset-display.ps1 status` printed, both times. Not the `edid-*.bin` files that it saves: they hold the headset's serial number.
-- The whole text of the PowerShell window from step 2, from the start of monado-service to its end. Started from the DriverKit app instead, it's the newest `monado-<time>.log` in the app's `kit\logs`; without the two variables of step 2 it has neither the list of modes (step 3) nor the line of step 6.
+- The whole text of the PowerShell window from step 2, from the start of monado-service to its end. Started from the DriverKit app instead, it's the newest `monado-<time>.log` in the app's `kit\logs`; it has the modes and the time of the copies too.
 - The card, the driver version, the Windows version, and the refresh rate of each try.

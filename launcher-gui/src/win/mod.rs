@@ -12,6 +12,7 @@ pub mod hid;
 pub mod icon;
 pub mod launcher;
 pub mod package;
+pub mod report;
 pub mod shell;
 pub mod steamvr;
 pub mod tabs;

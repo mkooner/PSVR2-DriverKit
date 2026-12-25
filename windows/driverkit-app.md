@@ -6,8 +6,8 @@ The app is `launcher-gui/`. On Linux nothing about it changes; everything here i
 Checked on 2026-12-24 on Windows 11 with Rust 1.99, without a headset: Monado's simulated one, and Khronos' hello_xr.
 
 Windows: only NVIDIA graphics cards are supported for now. The code for AMD and Intel is in, but has never run on such a card;
-testers are welcome. "Supported" is about SteamVR with our driver, which has shown a picture in the headset on an NVIDIA card;
-our own service (Start Monado OpenXR) hasn't shown one there yet on any card (section 5, J). What a tester can check: `README.md`.
+testers are welcome (`testing-amd-intel.md`). On an NVIDIA card both have shown a picture in the headset: SteamVR with our driver,
+and our own service (Start Monado OpenXR, section 5, J).
 
 Status words: **works** (done, tested without a headset), **SteamVR** (done in the app; our SteamVR plugin
 runs on Windows, but this hasn't been tried from the app with the real SteamVR yet), **driver** (the app does its part, the
@@ -41,6 +41,7 @@ folder for the kit, and the driver from `MONADO_BUILD` or `driver.env`.) `packag
 | `tools\`: `vrlaunch.exe`, `vrframetiming.exe`, `vrposelog.exe`, `vrposeprobe.exe`, `vrhandlog.exe` | built from `tools\*.cpp` by `build-driver.ps1 -SteamVRPlugin`, into `kit\tools` of the install folder. They use the `openvr_api.dll` of the SteamVR that is installed (`tools\vr_windows.hpp`), so none is in the package |
 | `analysis\steamvr_frame_shift.py`, `steamvr_probe.py`, `steamvr_timeline.py` | `analysis\` |
 | `README.md`, `ROOM.md` | the same |
+| `testing-amd-intel.md` | `windows\` |
 | `logs\` | made by the app and the scripts |
 
 `package.ps1` makes no package unless all of this is there, the SteamVR plugin, the models and the app too, and names what is
@@ -331,10 +332,13 @@ Recommended: 1; not done yet.
 needs SteamVR, as on Linux; an app, SteamVR included, only comes in when it's launched on Monado's OpenXR. It isn't the "Direct
 mode" of the settings, which is the SteamVR plugin's and stays as it is.
 
-monado-service only shows pictures on the headset's own display, and hasn't shown one in a real PS VR2 yet. On NVIDIA cards
-(`comp_window_direct_mswin.c`) NVIDIA's driver hides that display from Windows, so the service gives up after a second;
-`headset-display.md` has a change that may help, not tried yet. The code for AMD and Intel (`comp_window_direct_mswin_core.c`) is
-compiled and its tests pass, but it has never run on such a card. If there is no picture, the app says so after the start, with
+monado-service only shows pictures on the headset's own display. On NVIDIA cards (`comp_window_direct_mswin.c`) it has done so
+since 2026-12-25: NVIDIA's driver hides that display from Windows, and the app shows it for as long as the service runs
+(`src/win/headset.rs`). The code for AMD and Intel (`comp_window_direct_mswin_core.c`) has never run with a headset on such a card.
+On a PC with two cards the switch is left out if Windows lists the headset already; if NVIDIA's driver knows no headset, but it's
+on and there is another maker's card, the service starts without the switch. For testers (`testing-amd-intel.md`) the app makes one
+file from the last run's logs, `report-<time>.txt`, without user name, serial number and Bluetooth addresses
+(`src/win/report.rs`). If there is no picture, the app says so after the start, with
 the driver's reason (`no_picture` in `texts.rs`; a test feeds it every reason in the driver's source, with the lines that follow
 it there). It leaves out what is meant for a terminal. Before the start it claims nothing. Open:
 1. Leave it at that.

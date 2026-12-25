@@ -147,7 +147,7 @@ fn vulkan(devices: Result<Vec<(u32, String)>, String>) -> Check {
         ok: Some(ok),
         says,
         fix: "Install the newest graphics driver from NVIDIA, AMD or Intel. The one Windows installs by itself can lack Vulkan.",
-        note: other.then_some("None of these is an NVIDIA card. On Windows only NVIDIA cards are supported for now: the driver has never run on another one with a PS VR2. You can install and start it all the same, as a tester."),
+        note: other.then_some("None of these is an NVIDIA card. On Windows only NVIDIA cards are supported for now: the driver has never run on another one with a PS VR2. You can install and start it all the same, as a tester: testing-amd-intel.md in the kit folder says how."),
         open: None,
     }
 }
