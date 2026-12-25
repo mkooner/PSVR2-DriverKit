@@ -416,7 +416,7 @@ struct Config {
     /// Monado through it. Off by default; only with Xrizer found.
     #[serde(default)]
     use_xrizer: bool,
-    /// Driver tab: the PS VR2 drivers Register took off SteamVR's list (their folders). Only noted: nothing uses it yet.
+    /// The PS VR2 drivers an older DriverKit's Register took off SteamVR's list (their folders), for Uninstall (win/before.rs).
     #[cfg(windows)]
     #[serde(default)]
     replaced_drivers: Vec<String>,
@@ -4075,7 +4075,11 @@ impl Launcher {
         self.modes_to_steamvr = false;
         let file = steamvr_settings_file(&self.cfg.steam_root);
         if file.exists() {
-            if let Err(e) = set_steamvr_modes(&file, &self.cfg.refresh_hz) {
+            #[cfg(windows)]
+            let done = win::before::changing(&file, |f| set_steamvr_modes(f, &self.cfg.refresh_hz));
+            #[cfg(unix)]
+            let done = set_steamvr_modes(&file, &self.cfg.refresh_hz);
+            if let Err(e) = done {
                 self.message = format!("Couldn't put the headset modes in SteamVR's settings (Start SteamVR does it): {e}");
             }
         }
@@ -5199,6 +5203,10 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = win::start(&args) {
         std::process::exit(code);
     }
+    #[cfg(windows)]
+    if let Some(r) = win::setup::run(&args) {
+        return r;
+    }
     if let Some(i) = args.iter().position(|a| a == "--check") {
         let dest = args.get(i + 1).cloned().unwrap_or_else(|| load_config().install_dir);
         let text = match check_build(Path::new(&dest)) {
@@ -5267,7 +5275,7 @@ fn main() -> eframe::Result<()> {
             let reload = app.borrow_mut().reload.take();
             if let Some(new) = reload {
                 #[cfg(windows)]
-                let Err(e) = win::launcher::start_after(&new) else {
+                let Err(e) = win::launcher::start_after(&new, app.borrow().win.uninstall) else {
                     return Ok(());
                 };
                 #[cfg(unix)]
