@@ -438,6 +438,9 @@ if ($Install) {
         Write-Warning "-SkipOrt: put onnxruntime.dll $ORT_VERSION into $InstallDir\bin yourself, or hand tracking may load an older one from System32."
     }
 
+    # The app changes the render size of a running monado-service with it.
+    if (-not (Test-Path -LiteralPath (Join-Path $InstallDir 'bin\monado-ctl.exe'))) { throw "the install folder $InstallDir has no bin\monado-ctl.exe" }
+
     if ($SteamVRPlugin) {
         $kitTools = Join-Path $InstallDir 'kit\tools'
         New-Item -ItemType Directory -Force -Path $kitTools | Out-Null

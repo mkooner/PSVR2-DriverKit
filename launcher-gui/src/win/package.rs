@@ -1502,7 +1502,7 @@ pub mod tests {
         let eyes = crate::eye_calibration::program("").display().to_string();
         let asked_for = |part: &str| assert!(all.iter().any(|(p, _)| p == part), "{part}: {said}");
         OPENXR_PARTS.iter().chain(&STEAMVR_PARTS).for_each(|p| asked_for(p));
-        [eyes.as_str(), APP].iter().for_each(|p| asked_for(p));
+        [eyes.as_str(), APP, r"bin\monado-ctl.exe"].iter().for_each(|p| asked_for(p));
         super::super::launcher::tests::OPENVR_TOOLS.iter().for_each(|t| asked_for(&format!(r"kit\tools\{t}.exe")));
         assert_eq!(all.iter().filter(|(p, _)| p.starts_with(r"models\") && p.ends_with(".onnx")).count(), 11, "{said}");
         let text = fs::read_to_string(&script).unwrap();
@@ -1515,7 +1515,7 @@ pub mod tests {
         all.iter().for_each(|(_, from)| put(from));
         let (ok, left, said) = run(true);
         assert!(ok && left.is_empty(), "{said}");
-        for gone in [STEAMVR_PARTS[1], r"kit\launch-steamvr.ps1", r"kit\tools\send-console.ps1", r"kit\tools\vrlaunch.exe", r"models\umetrack\backbone.onnx", APP] {
+        for gone in [STEAMVR_PARTS[1], r"bin\monado-ctl.exe", r"kit\launch-steamvr.ps1", r"kit\tools\send-console.ps1", r"kit\tools\vrlaunch.exe", r"models\umetrack\backbone.onnx", APP] {
             let from = &all.iter().find(|(p, _)| p == gone).unwrap_or_else(|| panic!("{gone} isn't asked for")).1;
             fs::remove_file(from).unwrap();
             let (ok, left, said) = run(false);
