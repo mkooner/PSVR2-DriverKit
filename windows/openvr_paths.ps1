@@ -83,7 +83,7 @@ function Get-Redirected([string] $File) {
     if (-not $real -or (Test-SamePath $real $probe)) { return '' }
     $real = Split-Path $real
     if ($real -match '\\Packages\\[^\\]+\\LocalCache(\\|$)') { return $real }
-    # The user's own link on the way there, or a short name (MEHRAB~1): SteamVR gets to the same file.
+    # The user's own link on the way there, or a short name (JANEDO~1): SteamVR gets to the same file.
     for ($d = $dir; $d; $d = Split-Path $d) { if ($d -match '~\d' -or ([IO.File]::GetAttributes($d) -band [IO.FileAttributes]::ReparsePoint)) { return '' } }
     return $real
 }
