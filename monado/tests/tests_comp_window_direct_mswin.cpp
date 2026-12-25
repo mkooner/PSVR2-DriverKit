@@ -1,0 +1,307 @@
+// Copyright 2026, Mehrab Kooner
+// SPDX-License-Identifier: BSL-1.0
+/*!
+ * @file
+ * @brief  Direct mode on Windows: which display is the PS VR2's, taking it, and the refresh rate. Needs no headset and
+ * touches no display.
+ */
+#include "catch_amalgamated.hpp"
+
+#include "comp_window_direct_fake.h"
+
+#include "util/u_logging.h"
+
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Log
+{
+	std::string text;
+
+	Log()
+	{
+		u_log_set_sink(
+		    [](const char *, int, const char *, enum u_logging_level, const char *format, va_list args, void *data) {
+			    char line[2048];
+			    vsnprintf(line, sizeof(line), format, args);
+			    ((Log *)data)->text += std::string(line) + "\n";
+		    },
+		    this);
+	}
+	~Log()
+	{
+		u_log_set_sink(nullptr, nullptr);
+	}
+	bool
+	has(const char *part) const
+	{
+		return text.find(part) != std::string::npos;
+	}
+};
+
+//! The first 12 bytes of a display's EDID, all that counts.
+mswin_headset_display
+make_display(uint8_t maker_1, uint8_t maker_2, uint8_t product_low, uint8_t product_high, uint32_t target_id)
+{
+	mswin_headset_display d = {};
+	const uint8_t edid[12] = {0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0, maker_1, maker_2, product_low, product_high};
+	memcpy(d.edid, edid, sizeof(edid));
+	d.edid_size = 128;
+	d.target_id = target_id;
+	d.connected = true;
+	d.adapter_luid[0] = 7;
+	return d;
+}
+
+mswin_headset_display
+make_headset(uint32_t target_id = 45317)
+{
+	mswin_headset_display d = make_display(0x4d, 0xd9, 0x07, 0xc2, target_id);
+	d.usage = MSWIN_HEADSET_USAGE_HEADSET;
+	return d;
+}
+
+//! The LG that the desktop is on.
+mswin_headset_display
+make_monitor()
+{
+	return make_display(0x1e, 0x6d, 0x07, 0x77, 45313);
+}
+
+int
+choose(const std::vector<mswin_headset_display> &displays)
+{
+	return mswin_headset_choose(displays.data(), (uint32_t)displays.size());
+}
+
+fake_driver
+make_driver()
+{
+	fake_driver driver = {};
+	driver.has_extension = true;
+	driver.luid[0] = 7;
+	driver.target_id = 45317;
+	return driver;
+}
+
+// Like the PS VR2's: full size at two rates, and small ones.
+const fake_mode ALL_MODES[] = {
+    {1920, 1080, 60000}, {4000, 2040, 119880}, {4000, 2040, 89910}, {1920, 1080, 120000},
+};
+
+} // namespace
+
+TEST_CASE("the PS VR2 is found by its EDID")
+{
+	CHECK(choose({make_headset()}) == 0);
+	// Whatever the desktop thinks of it, and wherever it is in the list.
+	CHECK(choose({make_monitor(), make_headset()}) == 1);
+	CHECK(choose({make_headset(), make_monitor()}) == 0);
+	mswin_headset_display on_desktop = make_headset();
+	on_desktop.usage = MSWIN_HEADSET_USAGE_DESKTOP;
+	CHECK(choose({make_monitor(), on_desktop}) == 1);
+	// With the maker that windows/headset-display.ps1 gives it.
+	CHECK(choose({make_monitor(), make_display(0x62, 0x54, 0x07, 0xc2, 45317)}) == 1);
+}
+
+TEST_CASE("nothing else is taken for the PS VR2")
+{
+	CHECK(choose({}) == -1);
+	CHECK(choose({make_monitor()}) == -1);
+
+	// Another Sony display, and the same product number from another maker.
+	CHECK(choose({make_display(0x4d, 0xd9, 0x08, 0xc2, 1)}) == -1);
+	CHECK(choose({make_display(0x1e, 0x6d, 0x07, 0xc2, 1)}) == -1);
+	CHECK(choose({make_display(0x62, 0x54, 0x08, 0xc2, 1)}) == -1);
+
+	// Another headset.
+	mswin_headset_display other = make_display(0x59, 0x36, 0x01, 0x00, 1);
+	other.usage = MSWIN_HEADSET_USAGE_HEADSET;
+	CHECK(choose({other}) == -1);
+
+	mswin_headset_display unplugged = make_headset();
+	unplugged.connected = false;
+	CHECK(choose({unplugged}) == -1);
+	CHECK(choose({unplugged, make_headset()}) == 1);
+
+	mswin_headset_display no_edid = make_headset();
+	no_edid.edid_size = 0;
+	CHECK(choose({no_edid}) == -1);
+	no_edid.edid_size = 11;
+	CHECK(choose({no_edid}) == -1);
+}
+
+TEST_CASE("taking the display")
+{
+	Log log;
+	fake_driver driver = make_driver();
+	const mswin_headset_display headset = make_headset();
+
+	SECTION("at once")
+	{
+		CHECK(fake_take(&driver, &headset));
+		CHECK(driver.asked_target_id == 45317);
+		CHECK(driver.acquire_calls == 1);
+	}
+	SECTION("after it was busy for a moment")
+	{
+		driver.busy = 2;
+		CHECK(fake_take(&driver, &headset));
+		CHECK(driver.acquire_calls == 3);
+	}
+	SECTION("busy with an unknown error")
+	{
+		driver.busy = 2;
+		driver.busy_unknown = true;
+		CHECK(fake_take(&driver, &headset));
+		CHECK(driver.acquire_calls == 3);
+	}
+	SECTION("busy for good: gives up soon and says why")
+	{
+		driver.busy = -1;
+		const auto start = std::chrono::steady_clock::now();
+		CHECK_FALSE(fake_take(&driver, &headset));
+		CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+		CHECK(log.has("couldn't be taken"));
+		CHECK(log.has("SteamVR is closed"));
+	}
+	SECTION("the desktop has it")
+	{
+		driver.busy = -1;
+		mswin_headset_display on_desktop = headset;
+		on_desktop.usage = MSWIN_HEADSET_USAGE_DESKTOP;
+		CHECK_FALSE(fake_take(&driver, &on_desktop));
+		CHECK(log.has("monitor of the desktop"));
+		CHECK(log.has("Remove display from desktop"));
+	}
+	SECTION("the driver doesn't offer it")
+	{
+		driver.target_id = 1;
+		CHECK_FALSE(fake_take(&driver, &headset));
+		CHECK(driver.acquire_calls == 0);
+		CHECK(log.has("doesn't give it to Vulkan"));
+	}
+	SECTION("a driver without the extension")
+	{
+		driver.has_extension = false;
+		CHECK_FALSE(fake_take(&driver, &headset));
+		CHECK(driver.acquire_calls == 0);
+		CHECK(log.has("VK_NV_acquire_winrt_display"));
+	}
+	SECTION("on another graphics card")
+	{
+		driver.luid[0] = 8;
+		CHECK_FALSE(fake_take(&driver, &headset));
+		CHECK(driver.acquire_calls == 0);
+		CHECK(log.has("another graphics card"));
+		CHECK(log.has("Vulkan doesn't list that card"));
+	}
+	SECTION("on another graphics card that can be chosen")
+	{
+		driver.luid[0] = 5;
+		driver.other_gpus = 2;
+		CHECK_FALSE(fake_take(&driver, &headset));
+		CHECK(driver.acquire_calls == 0);
+		CHECK(log.has("XRT_COMPOSITOR_FORCE_GPU_INDEX=2 "));
+	}
+}
+
+TEST_CASE("giving the display back")
+{
+	Log log;
+	fake_driver driver = {};
+	driver.has_extension = true;
+	driver.modes = ALL_MODES;
+	driver.mode_count = 4;
+	driver.refresh_hz = 89.91;
+
+	SECTION("after use, when nothing is on it any more")
+	{
+		CHECK(fake_run_target(&driver));
+		CHECK(driver.chosen_mode == 2);
+		CHECK(driver.release_calls == 1);
+	}
+	SECTION("no display plane")
+	{
+		driver.no_planes = true;
+		CHECK_FALSE(fake_run_target(&driver));
+		CHECK(log.has("no display plane"));
+		CHECK(driver.chosen_mode == -1);
+		CHECK(driver.release_calls == 1);
+	}
+	SECTION("no mode")
+	{
+		driver.mode_count = 0;
+		CHECK_FALSE(fake_run_target(&driver));
+		CHECK(driver.release_calls == 1);
+	}
+	SECTION("no surface")
+	{
+		driver.surface_fails = true;
+		CHECK_FALSE(fake_run_target(&driver));
+		CHECK(log.has("Failed to create surface"));
+		CHECK(driver.release_calls == 1);
+	}
+	SECTION("not one that was never taken")
+	{
+		driver.busy = -1;
+		CHECK_FALSE(fake_run_target(&driver));
+		CHECK(driver.release_calls == 0);
+	}
+	CHECK(driver.surfaces_alive == 0);
+	CHECK_FALSE(driver.released_wrongly);
+}
+
+TEST_CASE("display mode")
+{
+	Log log;
+	fake_driver driver = make_driver();
+	driver.modes = ALL_MODES;
+	driver.mode_count = 4;
+
+	SECTION("90 Hz")
+	{
+		driver.refresh_hz = 89.91;
+		REQUIRE(fake_create_surface(&driver));
+		CHECK(driver.chosen_mode == 2);
+		CHECK(driver.frame_rate_hz == Catch::Approx(89.91));
+	}
+	SECTION("120 Hz")
+	{
+		driver.refresh_hz = 119.88;
+		REQUIRE(fake_create_surface(&driver));
+		CHECK(driver.chosen_mode == 1);
+		CHECK(driver.frame_rate_hz == Catch::Approx(119.88));
+	}
+	SECTION("a rate it doesn't have: the fastest full size, and says so")
+	{
+		driver.refresh_hz = 72;
+		REQUIRE(fake_create_surface(&driver));
+		CHECK(driver.chosen_mode == 1);
+		CHECK(log.has("No full-size display mode at the device's 72.00 Hz"));
+	}
+	SECTION("never a small mode for the sake of the rate")
+	{
+		const fake_mode modes[] = {{1920, 1080, 89910}, {4000, 2040, 119880}};
+		driver.modes = modes;
+		driver.mode_count = 2;
+		driver.refresh_hz = 89.91;
+		REQUIRE(fake_create_surface(&driver));
+		CHECK(driver.chosen_mode == 1);
+	}
+	SECTION("no modes")
+	{
+		driver.mode_count = 0;
+		CHECK_FALSE(fake_create_surface(&driver));
+		CHECK(driver.chosen_mode == -1);
+		return;
+	}
+	CHECK(driver.surface_width == 4000);
+	CHECK(driver.surface_height == 2040);
+}

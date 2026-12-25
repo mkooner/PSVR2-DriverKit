@@ -136,6 +136,19 @@ struct comp_target *
 comp_window_mswin_create(struct comp_compositor *c);
 
 extern const struct comp_target_factory comp_target_factory_mswin;
+
+#ifdef XRT_HAVE_WINRT
+/*!
+ * Create a direct surface to the PS VR2 on Windows.
+ *
+ * @ingroup comp_main
+ * @public @memberof comp_window_direct_mswin
+ */
+struct comp_target *
+comp_window_direct_mswin_create(struct comp_compositor *c);
+
+extern const struct comp_target_factory comp_target_factory_direct_mswin;
+#endif // XRT_HAVE_WINRT
 #endif // XRT_OS_WINDOWS
 
 #ifdef __cplusplus
