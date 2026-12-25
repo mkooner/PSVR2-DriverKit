@@ -18,7 +18,15 @@ DriverKit app and `package.ps1` use:
 A build folder has the same `steamvr-monado-psvr2\`; the two programs are in
 `src\xrt\targets\steamvr_hand_view\` there.
 
-**State: builds, links and passes its offline tests. It has not run in SteamVR on Windows yet.**
+**State, 2026-12-24.** It runs in the real SteamVR on one PC (Windows 11, NVIDIA graphics card, headset at 4000x2040 and 89.91 Hz).
+
+| | |
+|---|---|
+| Seen by a user in the headset | the picture, a game with both Sense controllers, hand tracking, see-through (Room View) |
+| Tests | 95 of 96 pass; `tests_joint_estimator` fails, on Linux too |
+| Not tried with the headset on yet | the hand tracking changes of 2026-12-23/24, and the newest rule for the head's position (below) |
+| Open | with Room View on, controllers and dashboard seem to move when the head moves (below) |
+
 Only one program can use the headset at a time: this plugin, `monado-service.exe`, or Sony's plugin.
 
 ## Left out of the Windows build
@@ -54,10 +62,10 @@ setting is on.
 
 | Part | What you lose | What a Windows version would take |
 |---|---|---|
-| **Driver direct mode** (`ovrn_direct_mode.hpp`; off by default on Linux too) | SteamVR's compositor always shows the picture. No Monado compositor in SteamVR, so no recolored cameras in mixed reality games and no passthrough behind OpenXR games | An implementation of the same OpenVR interface with D3D11 shared textures, plus a way for Monado's compositor to own the headset's display, which is an open problem on Windows |
+| **Driver direct mode** (`ovrn_direct_mode.hpp`; off by default on Linux too) | SteamVR's compositor always shows the picture. No Monado compositor in SteamVR, so no recolored cameras in mixed reality games and no passthrough behind OpenXR games | An implementation of the same OpenVR interface with D3D11 shared textures, plus a way for Monado's compositor to own the headset's display, which is an open problem on Windows: `monado-service.exe` has code for it, but no picture in the headset yet (`headset-display.md`) |
 | **Theater gamepad** (`ovrn_gamepad.hpp`; off by default) | The Sense controllers don't act as an Xbox gamepad for flat games on the theater screen | Windows can't make a virtual gamepad without another driver installed (ViGEmBus is the usual one, no longer developed). It also needs another way to know that a flat game is showing: on Linux the theater feed tells |
 | **Disconnecting the controllers when SteamVR closes** (`ovrn_bluetooth.cpp`; no setting, always on) | The Sense controllers stay connected; one line for each at the end | A small Windows implementation with the Bluetooth API. Also missing in `monado-service.exe`, which shares the file |
-| **SteamVR's unpublished interfaces and camera clock** (`ovrn_steamvr_internal.hpp`) | Used, after a check in each session: see below | The camera clock compared in the headset |
+| **SteamVR's unpublished interfaces and camera clock** (`ovrn_steamvr_internal.hpp`) | Nothing: used, after a check in each session, see below | Done. The camera clock was measured in SteamVR on 2026-12-24: the pictures' times are right |
 
 ## Looks like Linux only, not decided
 
@@ -96,6 +104,24 @@ The log says `ovrn: check of SteamVR's unpublished interfaces: all right, ...` o
 `STEAMVR_INTERNAL=0` in `%LOCALAPPDATA%\PSVR2-DriverKit\settings.conf`, or `OVRN_STEAMVR_INTERNAL=0`, turns them off.
 With `OVRN_BACKEND=sim` the check runs without the headset. Passed in the real SteamVR on 2026-12-24.
 
+## Head position and cameras: different from Linux
+
+Windows only; the Linux build is unchanged.
+
+- **Controllers are placed with the head where it was at the picture** (`psvr2_head_at_windows.h`). The headset's position
+  arrives about 24 ms late. With the newest one the controllers went along with a moving head, by up to 3 cm. Now it is
+  carried on to the picture's time with the gyro and the head's speed. The accelerometer tells a head that speeds up or
+  slows down from the headset correcting its own position. `PSVR2_TRACKER_HEAD_AT=0` is the way it was. Judged on
+  recordings; the accelerometer part hasn't been tried with the headset on.
+- **SteamVR gets the see-through cameras' place at the front of the visor** (`ovrn_camera_place_windows.hpp`), 11.3 cm in front
+  of the eyes and 1.6 cm below, not level with them. The user saw no difference.
+
+**Room View and near things.** With Room View on, controllers and dashboard seem to move when the head moves; with it off they
+don't. Likely, but calculated and not proven: SteamVR draws the camera picture at one distance, so near things in it slide
+against what is drawn. The two changes above don't cure that. SteamVR's Room View is used in its 2D form.
+
+**The headset's own position wanders** by about 2 cm in one recording, mostly a slow drift. No sign that Windows causes it.
+
 ## Finding the headset's display
 
 SteamVR on Windows looks for the display by the numbers in its EDID. The plugin gives them
@@ -110,12 +136,15 @@ SteamVR, and ends with it.
 
 `psvr2-eye-calibration.exe --runtime <OpenXR manifest>` is started by the DriverKit app, with SteamVR or monado-service
 running. It says how it goes on its output, a line each; exit code 0: saved, 3: it was as good without, 1: it didn't work.
-While it measures, the player's calibration is put aside (`psvr2-eye-calibration.txt.before`). To stop it, send Ctrl+C to
-its console, the way the scripts do it for other programs (`Send-Console`, `CtrlC`), and wait for it to end: it puts the
-calibration back first. It does so too when its console is closed. Ended by force, or when the user logs off or shuts
-Windows down meanwhile (Windows tells a program like this one nothing then), it can't: the next start of the program
-puts it back. Don't start it with `CREATE_NEW_PROCESS_GROUP` or `DETACHED_PROCESS`: Ctrl+C wouldn't
-reach it.
+While it measures, the player's calibration is put aside (`psvr2-eye-calibration.txt.before`). To stop it, send Ctrl+C or
+Ctrl+Break to its console and wait for it to end: it puts the calibration back first. It does so too when its console is
+closed. Ended by force, or when the user logs off or shuts Windows down meanwhile (Windows tells a program like this one
+nothing then), it can't: the next start of the program puts it back.
+
+Which of the two depends on how it was started. With `CREATE_NEW_PROCESS_GROUP` Ctrl+C doesn't reach it, only Ctrl+Break. The
+DriverKit app starts it that way and stops it with Ctrl+Break; **that hasn't been tried yet**. Without that flag Ctrl+C works,
+the way the scripts do it for other programs (`Send-Console`, `CtrlC`). Never use `DETACHED_PROCESS`: without a console neither
+arrives.
 
 ## What it shares with SteamVR's other drivers
 

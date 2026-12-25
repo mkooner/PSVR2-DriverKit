@@ -178,6 +178,45 @@ create_pipe_instance(struct ipc_server_mainloop *ml, bool first)
 	return false;
 }
 
+//! The pipe that is our stdin, if whoever started us holds its other end. Null: stdin doesn't matter.
+static HANDLE stdin_pipe = nullptr;
+
+/*!
+ * Is stdin a pipe that is open now? Not for a console (a key ends us there), a file, NUL, no stdin at all, or a pipe
+ * nobody holds any more: whoever starts us like that doesn't say anything by it.
+ */
+static HANDLE
+find_stdin_pipe(void)
+{
+	HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+	if (in == nullptr || in == INVALID_HANDLE_VALUE || GetFileType(in) != FILE_TYPE_PIPE) {
+		return nullptr;
+	}
+	return PeekNamedPipe(in, nullptr, 0, nullptr, nullptr, nullptr) ? in : nullptr;
+}
+
+/*!
+ * Whether the other end of that pipe was closed, by whoever started us or because it ended, also by a crash. What was
+ * written to it is thrown away: the end only shows once that's read.
+ */
+static bool
+stdin_pipe_closed(void)
+{
+	if (stdin_pipe == nullptr) {
+		return false;
+	}
+	DWORD waiting = 0;
+	while (PeekNamedPipe(stdin_pipe, nullptr, 0, nullptr, &waiting, nullptr)) {
+		char buffer[256];
+		DWORD got = 0;
+		DWORD want = waiting < sizeof(buffer) ? waiting : sizeof(buffer);
+		if (waiting == 0 || !ReadFile(stdin_pipe, buffer, want, &got, nullptr)) {
+			return false;
+		}
+	}
+	return GetLastError() == ERROR_BROKEN_PIPE;
+}
+
 static void
 create_another_pipe_instance(struct ipc_server *vs, struct ipc_server_mainloop *ml)
 {
@@ -225,6 +264,13 @@ ipc_server_mainloop_poll(struct ipc_server *vs, struct ipc_server_mainloop *ml)
 		return;
 	}
 
+	if (stdin_pipe_closed()) {
+		U_LOG_I("stdin closed! exiting...");
+		stdin_pipe = nullptr;
+		ipc_server_handle_shutdown_signal(vs);
+		return;
+	}
+
 	if (!ml->pipe_handle) {
 		create_another_pipe_instance(vs, ml);
 	}
@@ -261,6 +307,7 @@ ipc_server_mainloop_init(struct ipc_server_mainloop *ml, const char *socket_file
 
 	ml->pipe_handle = INVALID_HANDLE_VALUE;
 	ml->pipe_name = nullptr;
+	stdin_pipe = no_stdin ? nullptr : find_stdin_pipe();
 
 	constexpr char pipe_prefix[] = "\\\\.\\pipe\\";
 	constexpr int prefix_len = sizeof(pipe_prefix) - 1;
