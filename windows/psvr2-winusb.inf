@@ -4,8 +4,8 @@
 ; ============================================================================
 ;
 ;  **DRAFT — EXPERIMENT ONLY. NOT VALIDATED ON HARDWARE.**
-;  Composite-interface behavior of this device under WinUSB is the plan's
-;  open question 1 (see windows/winusb-binding.md, Route B2). Do not treat
+;  Composite-interface behavior of this device under WinUSB is an
+;  open question (see windows/winusb-binding.md, Route B2). Do not treat
 ;  this as a production driver package.
 ;
 ;  Template: Microsoft's universal WinUSB installation INF
@@ -34,7 +34,7 @@
 ;  Windows"). For the experiment: sign via the Hardware Dev Center
 ;  Dashboard portal, or enable test signing on the machine
 ;  (bcdedit /set testsigning on — watermark + weakened verification).
-;  Unsigned-INF install practice is an open plan question — record what
+;  Unsigned-INF install practice is an open question — record what
 ;  actually happens. TODO: produce psvr2winusb.cat once a signing route
 ;  is chosen.
 ;

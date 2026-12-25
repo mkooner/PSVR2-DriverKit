@@ -2,7 +2,7 @@
 
 One short check with only the controllers, then one session with the headset. The script `hardware-session.ps1` starts and
 stops everything, speaks the instructions (you can't see the screen with the headset on) and prints the result of each
-criterion of the plan.
+criterion.
 
 | Part | Time | You need to be there |
 |---|---|---|
@@ -98,7 +98,7 @@ One step on its own: `-Stage d1`, `d2`, `d3a`, `d3b`, `d4`.
 ## Reading the result
 
 `PASS` only when the evidence is there; `FAIL` when it shows a fault or is missing. `LOOK`: something came, but too little
-or unclear, or the plan gives no number. `SHORT`: less than 30 minutes with data throughout. `INFO`: a measurement. Where the plan gives no number, the line says what the script took.
+or unclear, or no number is set for it. `SHORT`: less than 30 minutes with data throughout. `INFO`: a measurement. Where no number is set, the line says what the script took.
 
 Everything is in `build_tools\out\hardware-session-<date>`: a folder for each step with the log, the recordings and the
 settings used, and the results as CSV. The recordings show your room and your hands. They stay on this PC; delete the

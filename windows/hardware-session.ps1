@@ -1,5 +1,5 @@
 ﻿<#
-The PS VR2 hardware session on Windows, one stage per step (runbook D1-D4, plan I Phases 4-7).
+The PS VR2 hardware session on Windows, one stage per step (D1 to D4).
 What to do at each step, and what is written to the devices: hardware-session.md.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File hardware-session.ps1 -Stage check
@@ -11,8 +11,8 @@ What to do at each step, and what is written to the devices: hardware-session.md
   -Analyze <stage folder>       judge a finished stage again from its files; starts nothing
   -StopService                  end a monado-service of this build that was left running, the clean way
 
-Status words: PASS, FAIL, LOOK (the plan gives no number, or a person has to judge), SHORT (ran for less than the plan
-asks), NOT-RUN, DRY (needs a real device), INFO (measured, not a pass criterion).
+Status words: PASS, FAIL, LOOK (no number is set for it, or a person has to judge), SHORT (ran for less than it
+should), NOT-RUN, DRY (needs a real device), INFO (measured, not a pass criterion).
 
 What it touches: the results folder. The service gets its own LOCALAPPDATA in there (the hand models are copied in), so
 the real profile stays as it is. Registry and saved environment are not changed.
@@ -28,7 +28,7 @@ param(
     [Parameter(ParameterSetName = 'Run')] [Parameter(ParameterSetName = 'Stop')] [string] $BinDir = '',
     [Parameter(ParameterSetName = 'Run')] [string] $ClientExe = '',
     [Parameter(ParameterSetName = 'Run')] [string] $ResultsDir = '',
-    # The plan's 30 minutes without a watchdog reset. Less gives SHORT.
+    # The 30 minutes without a watchdog reset. Less gives SHORT.
     [Parameter(ParameterSetName = 'Run')] [double] $LongMinutes = 30,
     [Parameter(ParameterSetName = 'Run')] [switch] $DryRun,
     # Multiplies the shorter waiting times; for dry runs.
@@ -625,7 +625,7 @@ function Start-Driver([hashtable] $Extra) {
     $base = @{ XRT_LOG = 'info'; PROBER_LOG = 'debug'; PSVR2_LOG = 'info' }
     foreach ($k in $Extra.Keys) { $base[$k] = $Extra[$k] }
     # With a real headset the compositor accepts only the headset's own display, which it can't drive on Windows, and the
-    # service would end. So: everything but the picture (supplement, section 3, display-free validation routes).
+    # service would end. So: everything but the picture (as Monado is tested without a display).
     # A dry run does the same, so that it proves the same path.
     $base['XRT_COMPOSITOR_NULL'] = 'true'
     if ($DryRun) { $base['SIMULATED_ENABLE'] = 'true'; $base['SIMULATED_LEFT'] = 'wmr'; $base['SIMULATED_RIGHT'] = 'wmr' }
@@ -681,7 +681,7 @@ function Save-Facts($Svc) {
 
 # ---- the judging, from files only ----
 function Judge-Common([string] $Step, [string] $Log, $F) {
-    $src = 'runbook D (clean stop)'
+    $src = 'clean stop'
     $ok = -not $F.forced -and -not $F.ended_early -and $F.exit_code -eq 0 -and $Log -match "Server exiting: '0'"
     # The service itself is real in a dry run too.
     Add-Row $Step 'the service ends cleanly when told to' $src $(if ($ok) { 'PASS' } else { 'FAIL' }) "exit code $(Format-Rc $F.exit_code) after $([Math]::Round([double]$F.stop_seconds, 1)) s$(if ($F.forced) { ', FORCED' })$(if ($F.ended_early) { ', it had ended by itself' })"
@@ -692,7 +692,7 @@ function Judge-Common([string] $Step, [string] $Log, $F) {
 function Get-Resets([string] $Log) { return @([regex]::Matches($Log, '(?m)^.*(The headset answers but sends nothing|The headset still sends nothing|USB reset:|USB restart:|USB stream stopped:).*$') | ForEach-Object { $_.Value.Trim() }) }
 
 function Judge-D1([string] $Dir, [string] $Log, $F) {
-    $s = 'runbook D1; plan I Phase 4'; $sec = [Math]::Max(1, [double]$F.ran_seconds)
+    $s = 'D1'; $sec = [Math]::Max(1, [double]$F.ran_seconds)
     $have = @(([string]$F.interfaces) -split ', ' ); $miss = @($interfaces | Where-Object { $have -notcontains $_ })
     Add-Test D1 'the headset enumerates' $s ($Log -match 'Device scan: .*0cde PS VR2 headset \(USB\)' -and $Log -match 'Selected psvr2 because it was certain' -and $miss.Count -eq 0) "$(Get-Line $Log 'Device scan: \d+'); its interfaces: $($F.interfaces)$(if ($miss.Count) { "; missing: $($miss -join ', ')" })"
     $opened = $Log -match 'startup: headset: driver created' -and $Log -notmatch 'Failed to (open|init) USB'
@@ -714,7 +714,7 @@ function Judge-D1([string] $Dir, [string] $Log, $F) {
     Add-Judged D1 'the recording has the Linux format (I, S and C lines)' $s $st $(if ($c) { "lines: $($c.Letters); wrong: $($c.Bad) $($c.FirstBad). Checked against the format in psvr2.c, not against a file from Linux. PASS needs 100 of each" } else { 'no recording' })
     # Only the debug log says that the filter is on, and only this step has it.
     $q = @([regex]::Matches($Log, 'Pose stats: SLAM ([\d.]+) Hz.*filter (on|off)')); $on = @($q | Where-Object { $_.Groups[2].Value -eq 'on' }).Count
-    Add-Judged D1 'the head pose goes through the pose filter (for D3)' 'runbook D3; plan I Phase 5' $(if ($on -ge 5 -and $on -eq $q.Count) { 'PASS' } elseif ($on) { 'LOOK' } else { 'FAIL' }) "$on of $($q.Count) reports (one every 2 s) with the filter on; $(Get-Line $Log 'Pose stats:' -Last)"
+    Add-Judged D1 'the head pose goes through the pose filter (for D3)' 'D3' $(if ($on -ge 5 -and $on -eq $q.Count) { 'PASS' } elseif ($on) { 'LOOK' } else { 'FAIL' }) "$on of $($q.Count) reports (one every 2 s) with the filter on; $(Get-Line $Log 'Pose stats:' -Last)"
     Add-Row D1 'calibration' '' INFO "$(Get-Line $Log 'headset: calibration block'); $(Get-Line $Log 'Saved the headset|Couldn.t save the calibration')"
     $r = @(Get-Resets $Log); Add-Row D1 'restarts or resets of the USB streams' '' $(if ($r.Count) { 'LOOK' } else { 'INFO' }) $(if ($r.Count) { "$($r.Count): $($r[0])" } else { 'none' })
 }
@@ -728,7 +728,7 @@ function Get-PictureStatus($P, [bool] $Enough, $Answer) {
 # The headset sends 120 pairs a second in this camera mode, 60 bottom and 60 top (psvr2.c, img_xfer_cb: "at 120/s"). Three quarters must arrive.
 $pairsExpected = 120; $pairsNeeded = 90
 function Judge-D3a([string] $Dir, [string] $Log, $F) {
-    $s = 'runbook D3; plan I Phase 5'; $p = $null
+    $s = 'D3'; $p = $null
     if ($F.part -eq 'full') {
         $a = @(Get-ChildItem -LiteralPath $Dir -Filter 'cam0-*.pgm' | Sort-Object Name)
         if ($a.Count) { $l = $a[-1].FullName; $p = [HwPictures]::Pair($l, ($l -replace 'cam0-', 'cam1-'), (Join-Path $Dir 'bottom-pair.png')) }
@@ -763,7 +763,7 @@ function Get-Coverage([string] $Log, $PosePauses, [double] $From, [double] $To) 
     $o.Pauses = $said; $o.Covered = [Math]::Max(0, $To - $From - $lost); return $o
 }
 function Judge-D3b([string] $Dir, [string] $Log, $F) {
-    $s = 'runbook D1 and D3; plan I Phase 5; supp 6.5 step 5'; $max = [HwCsv]::MaxGap; $sec = [Math]::Max(1, [double]$F.ran_seconds)
+    $s = 'D1 and D3'; $max = [HwCsv]::MaxGap; $sec = [Math]::Max(1, [double]$F.ran_seconds)
     $from = [double]$F.from_clock; $to = [double]$F.to_clock; $begun = $from -gt 0
     $file = Join-Path $Dir 'headset.csv'; $c = $null; if ($begun -and (Test-Path -LiteralPath $file)) { $c = [HwCsv]::Headset($file, [long]$F.from_ns, [long]$F.to_ns) }
     $poses = $null; if ($c) { $poses = $c.Pauses } # a list of pairs: not through a pipeline, which would take a single pair apart
@@ -790,7 +790,7 @@ function Judge-D3b([string] $Dir, [string] $Log, $F) {
 }
 
 function Judge-D2([string] $Dir, [string] $Log, $F) {
-    $s = 'runbook D2; plan I Phase 6'
+    $s = 'D2'
     # The tracker numbers its devices in the order they are added: left, right (target_builder_psvr2.c).
     foreach ($i in 0, 1) {
         $side = ('left', 'right')[$i]; $L = ('L', 'R')[$i]; $file = Join-Path $Dir "sense-$L.csv"; $c = $null; $onNs = if ($F."on_again_ns_$side") { [long]$F."on_again_ns_$side" + 3000000000 } else { 0 }; if (Test-Path -LiteralPath $file) { $c = [HwCsv]::Sense($file, $onNs) }
@@ -801,7 +801,7 @@ function Judge-D2([string] $Dir, [string] $Log, $F) {
         $j = @([regex]::Matches($Log, "Joint tracker: device $i found in ([\d.]+) % of (\d+) exposures, (\d+) losses") | ForEach-Object { [double]::Parse($_.Groups[1].Value, $inv) }); $best = if ($j.Count) { ($j | Measure-Object -Maximum).Maximum } else { 0 }
         $acc = 0; foreach ($x in [regex]::Matches($Log, "Tracker report device ${i}: .*?accepted (\d+)")) { $acc += [int]$x.Groups[1].Value }
         $st = if ($noDevice) { 'DRY' } elseif ($best -ge 50) { 'PASS' } elseif ($best -gt 0 -or $acc -gt 0) { 'LOOK' } else { 'FAIL' }
-        Add-Row D2 "$side controller: found by the cameras (constellation)" $s $st "found in $($j -join ', ') % of the exposures, minute by minute; $acc poses accepted. The plan gives no number: PASS here means at least 50 % in one minute"
+        Add-Row D2 "$side controller: found by the cameras (constellation)" $s $st "found in $($j -join ', ') % of the exposures, minute by minute; $acc poses accepted. No number is set: PASS here means at least 50 % in one minute"
         $done = @([regex]::Matches($Log, "(?m)^\[\s*([\d.]+)\].*\[$side\] (Count calibration done|Entering STABLE)") | ForEach-Object { [double]::Parse($_.Groups[1].Value, $inv) }); $slip = Get-Count $Log "\[$side\] LED timing slipped"; $relatch = Get-Count $Log "\[$side\] Count calibration: LEDs visible when always on"
         $on = $F."on_again_$side"; $anew = -not $on -or @($done | Where-Object { $_ -gt [double]$on }).Count -gt 0
         $st = if (-not $done.Count) { 'FAIL' } elseif ($slip + $relatch -eq 0 -and $best -ge 50 -and $anew) { 'PASS' } else { 'LOOK' }
@@ -819,11 +819,11 @@ function Judge-D2([string] $Dir, [string] $Log, $F) {
     $app = Get-Line (Read-Log (Join-Path $Dir 'client.log')) 'XR_SESSION_STATE_FOCUSED'
     Add-Row D2 'the OpenXR test app (for the haptics) ran to the end' '' $(if ($F.client_ran -and $app -ne '' -and $Log -match 'Client \d+ connected') { 'PASS' } else { 'FAIL' }) "$(Get-Line $Log 'Client \d+ connected'); $app"
     $n = Get-Count $Log 'Calibration data retrieved and parsed'
-    Add-Row D2 'size of the calibration read (report 0x05)' 'plan open question 2' INFO $(if ($Log -match 'Invalid byte count transferred') { Get-Line $Log 'Invalid byte count transferred' } elseif ($n) { "64 bytes as expected, twice for each controller ($n controllers read)" } else { 'nothing read' })
+    Add-Row D2 'size of the calibration read (report 0x05)' 'open question' INFO $(if ($Log -match 'Invalid byte count transferred') { Get-Line $Log 'Invalid byte count transferred' } elseif ($n) { "64 bytes as expected, twice for each controller ($n controllers read)" } else { 'nothing read' })
     foreach ($q in @(@('time of the writes, in the driver', 'Write time:'), @('time of the feature reports', 'Feature reports took'), @('reports sent', 'Send stats:'), @('LED command there and back (latency)', 'LED command round trip'))) {
         $a = @([regex]::Matches($Log, "(?m)^.*$($q[1]).*$") | ForEach-Object { $_.Value -replace '^\[\s*[\d.]+\]\s*\w+ \[\w+\] ', '' })
         $ev = if (-not $a.Count) { 'no such line (a build without the write-time log?)' } elseif ($q[1] -eq 'Write time:') { $w = @([regex]::Matches($Log, 'Write time: mean ([\d.]+) ms, longest ([\d.]+) ms')); 'longest {0:N1} ms, highest 5 s mean {1:N2} ms, over {2} periods' -f ($w | ForEach-Object { [double]::Parse($_.Groups[2].Value, $inv) } | Measure-Object -Maximum).Maximum, ($w | ForEach-Object { [double]::Parse($_.Groups[1].Value, $inv) } | Measure-Object -Maximum).Maximum, $w.Count } else { "$($a.Count) times, the last: $($a[-1])" }
-        Add-Row D2 $q[0] 'plan open question 2' INFO $ev
+        Add-Row D2 $q[0] 'open question' INFO $ev
     }
     # Thread names don't reach Windows here, so by number: the two controller threads ask for the highest priority.
     $l = @($F.threads | Where-Object { $_.Priority -ge 15 }).Count
@@ -831,7 +831,7 @@ function Judge-D2([string] $Dir, [string] $Log, $F) {
 }
 
 function Judge-D4([string] $Dir, [string] $Log, $F) {
-    $s = 'runbook D4; plan I Phase 7'
+    $s = 'D4'
     $p = Get-Line $Log "Hand tracking profile '"
     Add-Test D4 'the profile line shows real values, not (null)' $s ($p -ne '' -and $p -notmatch '\(null\)' -and $p -match 'acquire 0\.55, keypoint hand 0\.98; detection tiles 3x3') $p
     Add-Test D4 'the pinch thresholds are 40/55 mm' $s ($F.pinch_mm -eq '40/55') "$($F.pinch_mm) in the running service"
@@ -845,18 +845,18 @@ function Judge-D4([string] $Dir, [string] $Log, $F) {
     }
     $said = $Log -match 'UmeTrack started: \d+ threads'; $measured = $Log -match 'Hands are found and gestures read with the top cameras too'
     Add-Judged D4 'all four cameras are used for the hands' $s $(if (-not $said -or -not $lo -or -not $hi) { 'FAIL' } elseif ($measured -and $ran -and $four -ge $ran / 2) { 'PASS' } else { 'LOOK' }) "$(Get-Line $Log 'UmeTrack started'); top cameras measured: $measured, $(Get-Line $Log 'Top (left|right) camera.s picture' -Last); $(Get-Line $Log 'top cameras too')$(Get-Line $Log 'UmeTrack didn.t start|Mercury failed to start'); $lo bottom and $hi top pairs came in; $four of $ran runs used all four (half needed)"
-    Add-Judged D4 'both hands are tracked live' $s $(if ($both -ge 3) { 'PASS' } elseif ($best[0] + $best[1]) { 'LOOK' } else { 'FAIL' }) "in $both of $($u.Count) periods of 5 s both hands were found in at least half the pictures; best: left $($best[0]) %, right $($best[1]) %. The plan gives no number: PASS here means 3 such periods"
+    Add-Judged D4 'both hands are tracked live' $s $(if ($both -ge 3) { 'PASS' } elseif ($best[0] + $best[1]) { 'LOOK' } else { 'FAIL' }) "in $both of $($u.Count) periods of 5 s both hands were found in at least half the pictures; best: left $($best[0]) %, right $($best[1]) %. No number is set: PASS here means 3 such periods"
     $g = @(Get-ChildItem -LiteralPath $Dir -Filter 'hand-diag-*.csv' -ErrorAction SilentlyContinue); $lines = 0; foreach ($x in $g) { $lines += @(Get-Content -LiteralPath $x.FullName -TotalCount 1000 | Where-Object { $_ -match '^-?[\d.]+,(capture|frame|result|event|shown|marks|pinch|rules),' }).Count }
     Add-Test D4 'the diagnostics file is written' $s ($lines -gt 100) "$($g.Count) files $(if ($g.Count) { $g[0].Name }), $lines records in their first 1000 lines (more than 100 needed)"
     $t = @($F.threads); $low = $t | Sort-Object { $_.ReservedKB - $_.UsedKB } | Select-Object -First 1; $deep = $t | Sort-Object UsedKB -Descending | Select-Object -First 1
     # project_kb4 alone takes 459 KB: if no thread went that deep, it wasn't measured.
     $st = if (-not $low -or $F.ended_early -or ($low.ReservedKB - $low.UsedKB) -lt 128) { 'FAIL' } elseif ($Log -match 'Hand tracking running' -and $deep.UsedKB -ge 459) { 'PASS' } else { 'LOOK' }
-    Add-Judged D4 'the threads have enough stack with the real Mercury' 'project_kb4 needs 459 KB of 1 MB (MSVC review)' $st $(if ($deep) { "deepest: $($deep.UsedKB) of $($deep.ReservedKB) KB$(if ($deep.UsedKB -lt 459) { ', so project_kb4 was not seen at work' }); closest to its end: $($low.UsedKB) of $($low.ReservedKB) KB; $($t.Count) threads; Mercury running: $($Log -match 'Hand tracking running'). PASS here means at least 128 KB left" } else { 'not measured' })
-    Add-Row D4 'speed' 'plan open question 5' INFO "$($F.cpu_cores) cores on average, $($F.memory_mb) MB. The replay half of Phase 7 is not part of this session"
+    Add-Judged D4 'the threads have enough stack with the real Mercury' 'project_kb4 needs 459 KB of 1 MB (MSVC)' $st $(if ($deep) { "deepest: $($deep.UsedKB) of $($deep.ReservedKB) KB$(if ($deep.UsedKB -lt 459) { ', so project_kb4 was not seen at work' }); closest to its end: $($low.UsedKB) of $($low.ReservedKB) KB; $($t.Count) threads; Mercury running: $($Log -match 'Hand tracking running'). PASS here means at least 128 KB left" } else { 'not measured' })
+    Add-Row D4 'speed' 'open question' INFO "$($F.cpu_cores) cores on average, $($F.memory_mb) MB. Replaying recordings is not part of this session"
 }
 
 function Judge-Sense([string] $Dir, $F) {
-    $s = 'plan open question 2 (extra check, not D2 itself)'; $n = @($F.first).Count
+    $s = 'extra check, not D2 itself'; $n = @($F.first).Count
     foreach ($r in $F.first) {
         $w = $r.Side; if ($r.Error) { Add-Row CTRL "$w controller answers" $s FAIL $r.Error; continue }
         Add-Row CTRL "$w controller answers" $s $(if ($r.CalibOk) { 'PASS' } else { 'FAIL' }) ("calibration (0x05): {0} and {1} bytes (64 expected), {2:N0} and {3:N0} ms, checksums {4}; battery about {5} %; before it: {6}" -f $r.CalibSize1, $r.CalibSize2, $r.CalibMs1, $r.CalibMs2, $(if ($r.CalibOk) { 'right' } else { 'WRONG' }), $r.BatteryPercent, $r.BeforeFull)
