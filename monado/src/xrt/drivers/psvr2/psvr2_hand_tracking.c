@@ -10,6 +10,7 @@
 #include "psvr2_hand_fresh.h"
 #include "psvr2_hand_depth.h"
 #include "psvr2_hand_glide.h"
+#include "psvr2_hand_cameras.h"
 #include "psvr2_hand_predict.h"
 #include "psvr2_ht_fit_trust.h"
 #include "psvr2_ht_hold.h"
@@ -590,8 +591,11 @@ struct ut_hand
 	int64_t known_start_ns; //!< that hand's start_ns
 	uint32_t known_seen;
 	float sure_lm[21][3]; //!< where two cameras or MediaPipe had it last (UT_ALONE_NS)
-	int64_t sure_at_ns;    //!< then; 0: not since it was picked up
+	int64_t sure_at_ns;    //!< then; 0: not since it was picked up, so there's nowhere to hold it
 	int64_t sure_mp_ns;    //!< the last of MediaPipe's pictures that counted for it
+	int64_t alone_ns;      //!< looked at for so long since then
+	int64_t unseen_ns;     //!< looked at for so long since MediaPipe or a second camera had it at all
+	int sure_n;            //!< MediaPipe's pictures on it while it's held
 	bool by_known;         //!< the next find is tried at the last known distance first
 	int name_wait, name_n; //!< pictures to the next look at which hand it is, and looks so far
 	float name[2];         //!< how uncertain UmeTrack was in those as the left and as the right hand, summed
@@ -653,7 +657,8 @@ struct ut_wrong
  * One camera has the hand and MediaPipe hasn't seen it there for so long: it stays where it was last with two cameras or MediaPipe
  * having it, for UT_NOBODY_NS at most. From one camera UmeTrack is at its most certain when it follows nothing but its own guess:
  * in a headset run on 2026-12-25 hands that left the only camera's picture went on for 10 to 45 cm that way, and were shown there.
- * UmeTrack itself goes on: the hand may be back in the picture where it looks.
+ * UmeTrack itself goes on: the hand may be back in the picture where it looks. A single picture of MediaPipe's, now and then, keeps
+ * the hand but doesn't end that (UT_SEEN_NEEDED), or it would be pulled to and fro. Time without pictures doesn't count.
  */
 #define UT_ALONE_NS (150 * (int64_t)U_TIME_1MS_IN_NS)
 //! In a doubt its own word keeps the hand, but only this much longer once that no longer counts.
@@ -923,6 +928,7 @@ struct psvr2_hand_tracking
 	//! The newest pictures not looked at yet, under ut_thread's lock: [0] the bottom pair, [1] the top pair.
 	struct ut_pair ut_in[2];
 	uint32_t ut_got[2];               //!< pairs that came in the last 5 s, under ut_thread's lock
+	bool mercury_alone;               //!< UmeTrack doesn't follow the hands: all four cameras (cam_lock)
 	bool two_cameras;                 //!< PSVR2_HAND_CAMERAS=2: the headset only sends the bottom pair, as while passthrough shows the room
 	int ut_step;                      //!< camera pictures from one look of UmeTrack's to the next: 1, or 2 with PSVR2_HAND_RATE=30
 	int ut_alone;                     //!< bottom pairs in a row that no top pair came with, under ut_thread's lock
@@ -978,9 +984,16 @@ struct psvr2_hand_tracking
 	struct ut_lens ut_look_lens[4];   //!< UmeTrack's thread: [2..3] the top pictures', as far as measured
 	bool ut_swapped;                  //!< UmeTrack's thread: top_swapped
 	/*
-	 * Hands have all four cameras (mode 0xa) all the time. Full-size bottom pictures only come while the room is shown
-	 * (psvr2_camera_users.h). UmeTrack's thread:
+	 * UmeTrack has the bottom pair at full size (mode 0x10), and all four cameras (0xa) while a hand is up and to the side
+	 * (psvr2_hand_cameras.h). Under cam_lock:
 	 */
+	struct psvr2_hand_cameras choice;
+	// UmeTrack's thread, per hand: how fast it goes (room, mm/s), from where it was at ns.
+	struct
+	{
+		int64_t ns, start_ns;
+		float at[3], speed[3];
+	} ut_going[2];
 	bool ut_full;                     //!< the last pictures were those
 	int64_t ut_switched_ns;           //!< the first picture after the last change
 	int64_t ut_confirmed_ns[2];       //!< MediaPipe last saw this hand where UmeTrack has it, under ut_lock
@@ -1688,7 +1701,7 @@ write_crops(struct psvr2_hand_tracking *h, struct xrt_frame *const views[2], boo
  *
  * UmeTrack: hand and pose tracking from all four cameras, on its own thread. Mercury's detector finds a missing hand, in all
  * four cameras; from there UmeTrack follows it by itself, and MediaPipe reads its gestures in the camera that sees it best.
- * Without UmeTrack (its models aren't there, PSVR2_UMETRACK=0) Mercury follows the hands, in all four cameras too.
+ * Without UmeTrack (its models aren't there, PSVR2_UMETRACK=0) Mercury follows the hands, in all four cameras all the time.
  *
  */
 
@@ -2216,6 +2229,8 @@ ut_pick_up(struct psvr2_hand_tracking *h, const struct xrt_pose *head, int hd, c
 	memcpy(u->lm, lm, sizeof(u->lm));
 	memcpy(u->sure_lm, lm, sizeof(u->sure_lm));
 	u->sure_at_ns = was || back ? ts : 0; // the detector sees it there too
+	u->alone_ns = u->unseen_ns = 0;
+	u->sure_n = 0;
 	psvr2_ht_ut_reset_hand(h->ut, hd);
 }
 
@@ -2402,12 +2417,12 @@ ut_places(struct psvr2_hand_tracking *h, int64_t ts)
 	struct ut_stats *s = &h->ut_stats;
 	for (int hd = 0; hd < 2; hd++) {
 		struct ut_hand *u = &h->ut_hand[hd];
-		// After a switch of pictures the hand is looked for where it was, even if they took a moment to come.
+		// After a switch of pictures, 0.25 to 0.5 s without any, the hand is looked for where it was.
 		const bool switched = ts - h->ut_switched_ns < 500 * U_TIME_1MS_IN_NS;
 		// It was in the last picture looked at: this one is late, the hand isn't lost.
 		const bool late = u->tracked && u->ns != 0 && u->ns >= h->ut_ran_ns && ts - u->ns > 100 * U_TIME_1MS_IN_NS;
 		s->late[hd] += late && ts - u->ns <= 300 * U_TIME_1MS_IN_NS;
-		u->tracked = u->tracked && ts - u->ns <= (switched || late ? 300 : 100) * U_TIME_1MS_IN_NS;
+		u->tracked = u->tracked && ts - u->ns <= (switched ? 700 : late ? 300 : 100) * U_TIME_1MS_IN_NS;
 		struct xrt_pose move;
 		if (u->tracked && room_moved(h, u->ns, os_monotonic_get_ns(), &u->head, &move)) {
 			room_move_points(&move, u->lm);
@@ -2607,20 +2622,31 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 			s->unconfirmed[hd]++;
 		}
 		const int64_t confirmed = h->ut_confirmed_ns[hd];
-		if (m->out[hd].tracked && (m->out[hd].views[1] >= 0 || (confirmed >= u->start_ns && confirmed > u->sure_mp_ns))) {
-			memcpy(u->sure_lm, m->out[hd].landmarks, sizeof(u->sure_lm));
-			u->sure_at_ns = ts;
-			u->sure_mp_ns = confirmed;
+		bool held = false;
+		if (m->out[hd].tracked && !h->ut_shadow) {
+			const bool two = m->out[hd].views[1] >= 0, says = confirmed >= u->start_ns && confirmed > u->sure_mp_ns;
+			const int64_t more = ts - u->ns < 50 * U_TIME_1MS_IN_NS ? ts - u->ns : 50 * U_TIME_1MS_IN_NS;
+			u->sure_mp_ns = says ? confirmed : u->sure_mp_ns;
+			u->unseen_ns = two || says ? 0 : u->unseen_ns + more;
+			u->sure_n += says;
+			if (two || (says && (u->alone_ns <= UT_ALONE_NS || u->sure_n >= UT_SEEN_NEEDED))) {
+				memcpy(u->sure_lm, m->out[hd].landmarks, sizeof(u->sure_lm));
+				u->sure_at_ns = ts;
+				u->alone_ns = 0;
+			} else {
+				u->alone_ns += more;
+			}
+			held = u->sure_at_ns != 0 && u->alone_ns > UT_ALONE_NS;
+			u->sure_n = held ? u->sure_n : 0;
 		}
-		const int64_t alone_ns = m->out[hd].tracked && !h->ut_shadow && u->sure_at_ns != 0 ? ts - u->sure_at_ns : 0;
-		if (alone_ns > UT_NOBODY_NS) {
+		if (held && u->unseen_ns > UT_NOBODY_NS) {
 			// Also where MediaPipe isn't asked, as no camera has enough of the hand.
 			HT_DEBUG(h, "UmeTrack: %s hand dropped, one camera and nothing else had it", hd ? "right" : "left");
 			m->out[hd].tracked = m->wait[hd] = false;
 			u->known_start_ns = 0;
 			s->nobody[hd]++;
 		}
-		h->ut_result[hd].held = alone_ns > UT_ALONE_NS;
+		h->ut_result[hd].held = held;
 		h->ut_result[hd].start_ns = u->start_ns;
 		// Looked for there again until that's too old (above).
 		u->tracked = m->out[hd].tracked || m->wait[hd];
@@ -2874,6 +2900,9 @@ ut_search(struct psvr2_hand_tracking *h, struct ut_moment *m)
 			o->at_wrong = false;
 			o->apart = 0;
 			o->name_n = UT_NAME_LOOKS;
+			o->sure_at_ns = 0; // that place was the other hand's
+			o->alone_ns = o->unseen_ns = 0;
+			o->sure_n = 0;
 			psvr2_ht_ut_reset_hand(h->ut, 1 - hd);
 		}
 		u->tracked = false;
@@ -2931,6 +2960,124 @@ top_orientation(const struct psvr2_hand_tracking *h, int s)
 	struct xrt_quat q;
 	math_quat_rotate(&h->ut_straight, &h->top_look[s], &q);
 	return q;
+}
+
+//! Whether one of the cameras @p from .. @p to - 1 has a whole hand (21 points in the room, mm, all moved by @p by) in its picture.
+static bool
+ut_whole_in(const struct ut_lens *lenses, int from, int to, const struct xrt_pose *head, const float lm[21][3], const float by[3])
+{
+	for (int c = from; c < to; c++) {
+		const float margin = 0.02f * (float)lenses[c].side;
+		struct xrt_pose at, inv;
+		math_pose_transform(head, &lenses[c].pose, &at);
+		math_pose_invert(&at, &inv);
+		int in = 0;
+		for (int i = 0; i < 21; i++) {
+			const struct xrt_vec3 p = {(lm[i][0] + by[0]) / 1000.0f, (lm[i][1] + by[1]) / 1000.0f, (lm[i][2] + by[2]) / 1000.0f};
+			struct xrt_vec3 d;
+			float u, v;
+			math_pose_transform_point(&inv, &p, &d);
+			in += ut_project(&lenses[c], d.x, -d.y, -d.z, &u, &v) && u >= margin && v >= margin &&
+			      u <= lenses[c].side - 1 - margin && v <= lenses[c].side - 1 - margin;
+		}
+		if (in >= UT_WHOLE_POINTS) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! At eye level or higher and 40 degrees or more to the side (@p mid in the head, x right, z back).
+static bool
+ut_up_side(const struct xrt_vec3 *mid)
+{
+	return mid->y >= 0.0f && fabsf(mid->x) >= 0.84f * -mid->z;
+}
+
+//! A hand as the choice of cameras needs it, @p four: the small pictures' lenses (UmeTrack's thread).
+static struct psvr2_hand_sight
+ut_sight(struct psvr2_hand_tracking *h, int hd, const struct ut_lens four[4], const struct xrt_pose *head, int64_t ts)
+{
+	const struct ut_hand *u = &h->ut_hand[hd];
+	struct psvr2_hand_sight o = {0};
+	if (u->ns == 0) {
+		return o;
+	}
+	float mid[3] = {0, 0, 0};
+	for (int i = 0; i < 21 * 3; i++) {
+		mid[i % 3] += u->lm[i / 3][i % 3] / 21.0f;
+	}
+	const int64_t since = u->ns - h->ut_going[hd].ns;
+	if (since >= 40 * U_TIME_1MS_IN_NS || u->start_ns != h->ut_going[hd].start_ns) {
+		const bool same = u->start_ns == h->ut_going[hd].start_ns && since < 150 * U_TIME_1MS_IN_NS;
+		for (int a = 0; a < 3; a++) {
+			h->ut_going[hd].speed[a] = same ? (mid[a] - h->ut_going[hd].at[a]) / ((float)since / 1e9f) : 0.0f;
+			h->ut_going[hd].at[a] = mid[a];
+		}
+		h->ut_going[hd].ns = u->ns;
+		h->ut_going[hd].start_ns = u->start_ns;
+	}
+	// Not seen since: it went on for a moment.
+	const float on_s = fminf((float)(ts - u->ns) / 1e9f, 0.1f);
+	float by[3];
+	for (int a = 0; a < 3; a++) {
+		by[a] = h->ut_going[hd].speed[a] * on_s;
+	}
+	const struct xrt_vec3 room = {(mid[0] + by[0]) / 1000.0f, (mid[1] + by[1]) / 1000.0f, (mid[2] + by[2]) / 1000.0f};
+	struct xrt_pose inv;
+	struct xrt_vec3 in_head;
+	math_pose_invert(head, &inv);
+	math_pose_transform_point(&inv, &room, &in_head);
+	// One that is only held (UT_ALONE_NS), half out of the only picture: not seen since it was sure.
+	o.ns = h->ut_result[hd].tracked && h->ut_result[hd].held ? u->sure_at_ns : u->ns;
+	o.in_full = ut_whole_in(h->ut_lens[1], 0, 2, head, u->lm, by);
+	o.in_small = ut_whole_in(four, 0, 4, head, u->lm, by);
+	o.up_side = ut_up_side(&in_head) && ut_whole_in(four, 2, 4, head, u->lm, by);
+	o.by_top = (h->ut_result[hd].cameras & 0xc) != 0;
+	return o;
+}
+
+//! After each moment: the full-size bottom pair or all four cameras (UmeTrack's thread)? @p full: what these pictures were.
+static void
+ut_choose_cameras(struct psvr2_hand_tracking *h, bool full, int64_t ts)
+{
+	struct xrt_pose head;
+	if (h->two_cameras || h->ut_shadow || !ut_head_at(h, ts, &head)) {
+		return;
+	}
+	struct ut_lens four[4];
+	memcpy(four, h->ut_look_lens, sizeof(four));
+	for (int s = 0; s < 2; s++) {
+		struct ut_lens *l = &four[2 + s];
+		os_thread_helper_lock(&h->ut_thread);
+		const bool known = h->top_known == 2;
+		*l = h->ut_lens[0][2 + s];
+		l->pose.orientation = top_orientation(h, s);
+		os_thread_helper_unlock(&h->ut_thread);
+		if (!known) { // about as on one headset: it's measured once they're on
+			struct xrt_quat q;
+			turn_quat(psvr2_top_turn_guess[s], &q);
+			math_quat_rotate(&h->ut_straight, &q, &l->pose.orientation);
+		}
+	}
+	const struct psvr2_hand_sight hands[2] = {ut_sight(h, 0, four, &head, ts), ut_sight(h, 1, four, &head, ts)};
+	os_mutex_lock(&h->cam_lock);
+	os_thread_helper_lock(&h->worker);
+	const bool on = h->active;
+	os_thread_helper_unlock(&h->worker);
+	const bool was = h->choice.all, came = h->choice.came_ns != 0;
+	const int64_t asked_ns = h->choice.asked_ns;
+	if (on && psvr2_hand_cameras_choose(&h->choice, hands, full, ts) != was) {
+		psvr2_camera_want(h->head, PSVR2_CAMERA_HANDS, was ? PSVR2_CAMERA_WANT_BOTTOM : PSVR2_CAMERA_WANT_ALL);
+	}
+	const struct psvr2_hand_cameras now = h->choice;
+	os_mutex_unlock(&h->cam_lock);
+	if (on && now.all != was) {
+		HT_INFO(h, "Hands: %s asked for%s", now.all ? "all four cameras, one went up and to the side:" : "the full-size bottom pair",
+		        now.all ? "" : now.wait_ns > PSVR2_HAND_CAMERAS_WAIT_NS ? ", the top cameras found nothing" : "");
+	} else if (on && !came && now.came_ns != 0 && asked_ns != 0) {
+		HT_INFO(h, "Hands: the first %s pictures %.0f ms after asking for them", full ? "full-size" : "four-camera", (ts - asked_ns) / 1e6);
+	}
 }
 
 /*!
@@ -3039,6 +3186,7 @@ ut_thread_run(void *ptr)
 		}
 		if (h->ut != NULL) {
 			ut_look(h, top ? 2 : 1);
+			ut_choose_cameras(h, full, h->ut_now[0].ns);
 		}
 		ut_report(h, os_monotonic_get_ns());
 		os_thread_helper_lock(&h->ut_thread);
@@ -3384,6 +3532,13 @@ aim_small_pictures(struct psvr2_hand_tracking *h)
 	}
 }
 
+//! The cameras to start with, or for good (cam_lock).
+static enum psvr2_camera_want
+hands_want(const struct psvr2_hand_tracking *h)
+{
+	return h->mercury_alone && !h->two_cameras ? PSVR2_CAMERA_WANT_ALL : PSVR2_CAMERA_WANT_BOTTOM;
+}
+
 /*!
  * All four cameras, once their calibration and Mercury are there (worker thread): UmeTrack if it's wanted and can run, the thread
  * that has their pictures, and the one that measures which way those look.
@@ -3472,6 +3627,17 @@ four_start(struct psvr2_hand_tracking *h)
 	os_mutex_lock(&h->ut_lock);
 	h->ut_live = h->ut != NULL && !h->ut_shadow;
 	os_mutex_unlock(&h->ut_lock);
+	if (h->ut == NULL) {
+		os_mutex_lock(&h->cam_lock);
+		h->mercury_alone = true;
+		os_thread_helper_lock(&h->worker);
+		const bool on = h->active;
+		os_thread_helper_unlock(&h->worker);
+		if (on) {
+			psvr2_camera_want(h->head, PSVR2_CAMERA_HANDS, hands_want(h));
+		}
+		os_mutex_unlock(&h->cam_lock);
+	}
 	if (h->ut != NULL) {
 		HT_INFO(h, "UmeTrack started: %d threads%s", h->ut_intra_op,
 		        h->ut_shadow ? "; NOT shown (PSVR2_UMETRACK_SHADOW=1), the hands you see are Mercury's" : ", shown in the headset");
@@ -4633,11 +4799,12 @@ psvr2_hand_tracking_create(struct xrt_device *head)
 	}
 	h->ut_step = debug_get_num_option("PSVR2_HAND_RATE", 60) == 30 ? 2 : 1;
 	h->two_cameras = debug_get_num_option("PSVR2_HAND_CAMERAS", 4) == 2;
-	HT_INFO(h, "Hands are looked for with %s (PSVR2_HAND_CAMERAS)", h->two_cameras ? "the 2 bottom cameras" : "all 4 cameras");
+	HT_INFO(h, "Hands are looked for with %s (PSVR2_HAND_CAMERAS)", h->two_cameras ? "the 2 bottom cameras" : "the 2 bottom cameras, and all 4 when needed");
 	if (h->ut_enabled) {
 		HT_INFO(h, "Hands are followed %d times a second (PSVR2_HAND_RATE)", 60 / h->ut_step);
 	}
 	h->ut_shadow = env_on("PSVR2_UMETRACK_SHADOW");
+	h->mercury_alone = !h->ut_enabled || h->ut_shadow;
 	h->ut_intra_op = (int)env_float("PSVR2_UMETRACK_INTRA_OP", 2.0f);
 	/*
 	 * Pinch thresholds for the emulated controllers (ht_ctrl_emu reads them once, after this). Its 20/40 mm press/
@@ -4814,14 +4981,13 @@ psvr2_hand_tracking_set_active(struct xrt_device *xdev, bool active)
 		os_mutex_unlock(&h->cam_lock);
 		return;
 	}
-	// All four, whatever follows the hands and whatever it sees; the bottom pair alone only when the user picked 2 cameras.
-	psvr2_camera_want(h->head, PSVR2_CAMERA_HANDS,
-	                  !active          ? PSVR2_CAMERA_WANT_NONE
-	                  : h->two_cameras ? PSVR2_CAMERA_WANT_BOTTOM
-	                                   : PSVR2_CAMERA_WANT_ALL);
+	memset(&h->choice, 0, sizeof(h->choice));
+	const bool all = hands_want(h) == PSVR2_CAMERA_WANT_ALL;
+	psvr2_camera_want(h->head, PSVR2_CAMERA_HANDS, active ? hands_want(h) : PSVR2_CAMERA_WANT_NONE);
 	os_mutex_unlock(&h->cam_lock);
 	HT_INFO(h, "Hand tracking %s",
 	        !active          ? "off (both controllers are on)"
 	        : h->two_cameras ? "on (a controller is off): the 2 bottom cameras"
-	                         : "on (a controller is off): all four cameras");
+	        : all            ? "on (a controller is off): all four cameras"
+	                         : "on (a controller is off): the bottom cameras at full size, the top ones for a hand up and to the side");
 }

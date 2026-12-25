@@ -57,9 +57,10 @@
 /*!
  * Another camera makes the same hand out a few cm nearer or further (4 cm in the middle, headset run 2026-12-25). Taken for a movement
  * that was 2 m/s, and the hand was thrown almost as far again past its new place. It's no movement: the hand goes on as it did and
- * comes over to the new cameras' place in about this time.
+ * comes over to the new cameras' place, two thirds of the way in this time. How fast it is, two results of the same cameras say.
  */
 #define PSVR2_HT_PREDICT_CAMERAS_S 0.1f
+#define PSVR2_HT_PREDICT_SETS 4
 
 struct psvr2_ht_predict
 {
@@ -68,9 +69,16 @@ struct psvr2_ht_predict
 	float place[PSVR2_HT_PREDICT_POINTS][3]; //!< at ns, mm in the room
 	float speed[PSVR2_HT_PREDICT_POINTS][3]; //!< mm/s
 	float left[PSVR2_HT_PREDICT_POINTS][3];  //!< what was shown at came_ns, from where this result has it: still to blend in
-	unsigned cameras; //!< the newest result is from these
-	float step[3];    //!< how far the hand was from where other cameras had it (mm), at step_ns: still to blend in, slower
+	unsigned cameras; //!< the newest result is from these; 0: the hand is held there
+	float step[PSVR2_HT_PREDICT_POINTS][3]; //!< from other cameras' place, or a held one, at step_ns (mm): still to blend in, slower
 	int64_t step_ns;
+	//! Where the middle of the hand was by each set of cameras lately (mm), and when.
+	struct
+	{
+		unsigned cameras;
+		int64_t ns; //!< 0: none
+		float mid[3];
+	} by[PSVR2_HT_PREDICT_SETS];
 };
 
 //! 0 for a still point, 1 for a moving one.
@@ -132,14 +140,22 @@ psvr2_ht_predict_speeds(const float at[PSVR2_HT_PREDICT_POINTS][3],
 	}
 }
 
-//! What is left at @p now of the step to other cameras' place (mm).
-static inline void
-psvr2_ht_predict_step(const struct psvr2_ht_predict *p, int64_t now, float out[3])
+//! How much is left at @p now of the step to another place.
+static inline float
+psvr2_ht_predict_step(const struct psvr2_ht_predict *p, int64_t now)
 {
 	const float since = now > p->step_ns ? (float)(now - p->step_ns) / 1e9f : 0.0f;
-	const float left = p->step_ns != 0 ? expf(-since / PSVR2_HT_PREDICT_CAMERAS_S) : 0.0f;
+	return p->step_ns != 0 ? expf(-since / PSVR2_HT_PREDICT_CAMERAS_S) : 0.0f;
+}
+
+static inline void
+psvr2_ht_predict_middle(const float lm[PSVR2_HT_PREDICT_POINTS][3], float out[3])
+{
 	for (int a = 0; a < 3; a++) {
-		out[a] = left * p->step[a];
+		out[a] = 0.0f;
+		for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
+			out[a] += lm[i][a] / PSVR2_HT_PREDICT_POINTS;
+		}
 	}
 }
 
@@ -155,60 +171,102 @@ psvr2_ht_predict_get(const struct psvr2_ht_predict *p, int64_t now, float out[PS
 	ahead = PSVR2_HT_PREDICT_LEAD * (1.0f - expf(-PSVR2_HT_PREDICT_SLOWING * ahead)) / PSVR2_HT_PREDICT_SLOWING;
 	const float since = now > p->came_ns ? (float)(now - p->came_ns) / 1e9f : 0.0f;
 	const float left = expf(-since / PSVR2_HT_PREDICT_BLEND_S);
-	float speed[PSVR2_HT_PREDICT_POINTS][3], step[3];
-	psvr2_ht_predict_step(p, now, step);
+	const float step = psvr2_ht_predict_step(p, now);
+	float speed[PSVR2_HT_PREDICT_POINTS][3];
 	psvr2_ht_predict_speeds(p->place, p->speed, speed);
 	for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
 		const float k = ahead * psvr2_ht_predict_moving(speed[i]);
 		for (int a = 0; a < 3; a++) {
-			out[i][a] = p->place[i][a] + k * speed[i][a] + left * p->left[i][a] + step[a];
+			out[i][a] = p->place[i][a] + k * speed[i][a] + left * p->left[i][a] + step * p->step[i][a];
 		}
 	}
 	return true;
 }
 
-//! A new result (mm in the room) from @p cameras (bits), measured at @p ts, first seen at @p now.
+//! The hand's speed as one piece, from two results of the same @p cameras: the last one before that of @p ts, with its middle at @p mid.
+static inline void
+psvr2_ht_predict_same_cameras(struct psvr2_ht_predict *p, unsigned cameras, const float mid[3], int64_t ts)
+{
+	for (int s = 0; s < PSVR2_HT_PREDICT_SETS; s++) {
+		if (p->by[s].ns == 0 || p->by[s].cameras != cameras || ts - p->by[s].ns > PSVR2_HT_PREDICT_MAX_GAP_NS) {
+			continue;
+		}
+		const float over_s = (float)(ts - p->by[s].ns) / 1e9f, dt = (float)(ts - p->ns) / 1e9f;
+		float is[3], was[3];
+		psvr2_ht_predict_middle(p->speed, was);
+		for (int a = 0; a < 3; a++) {
+			is[a] = (mid[a] - p->by[s].mid[a]) / over_s;
+		}
+		const float m = fmaxf(psvr2_ht_predict_moving(is), psvr2_ht_predict_moving(was));
+		const float speed = PSVR2_HT_PREDICT_SPEED_STILL + m * (PSVR2_HT_PREDICT_SPEED_MOVING - PSVR2_HT_PREDICT_SPEED_STILL);
+		const float h = 1.0f - powf(1.0f - speed, dt * 60.0f);
+		for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
+			for (int a = 0; a < 3; a++) {
+				p->speed[i][a] += h * (is[a] - was[a]);
+			}
+		}
+		return;
+	}
+}
+
+//! A new result (mm in the room) from @p cameras (bits; 0: the hand is held there), measured at @p ts, first seen at @p now.
 static inline void
 psvr2_ht_predict_push(struct psvr2_ht_predict *p, const float lm[PSVR2_HT_PREDICT_POINTS][3], unsigned cameras, int64_t ts, int64_t now)
 {
 	if (p->ns != 0 && ts <= p->ns) {
 		return;
 	}
-	float far = 0.0f;
-	for (int a = 0; a < 3 && p->ns != 0; a++) {
-		float d = 0.0f;
-		for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
-			d += (lm[i][a] - p->place[i][a]) / PSVR2_HT_PREDICT_POINTS;
-		}
-		far += d * d;
-	}
-	if (p->ns == 0 || ts - p->ns > PSVR2_HT_PREDICT_MAX_GAP_NS || far > PSVR2_HT_PREDICT_MAX_JUMP_MM * PSVR2_HT_PREDICT_MAX_JUMP_MM) {
+	float mid[3], old[3];
+	psvr2_ht_predict_middle(lm, mid);
+	psvr2_ht_predict_middle(p->place, old);
+	const float far = (mid[0] - old[0]) * (mid[0] - old[0]) + (mid[1] - old[1]) * (mid[1] - old[1]) + (mid[2] - old[2]) * (mid[2] - old[2]);
+	// Where a hand is held, or goes on after that, is no jump however far it is.
+	const bool held = p->ns != 0 && (cameras == 0 || p->cameras == 0);
+	const bool anew = p->ns == 0 || ts - p->ns > PSVR2_HT_PREDICT_MAX_GAP_NS ||
+	                  (!held && far > PSVR2_HT_PREDICT_MAX_JUMP_MM * PSVR2_HT_PREDICT_MAX_JUMP_MM);
+	float shown[PSVR2_HT_PREDICT_POINTS][3], then[PSVR2_HT_PREDICT_POINTS][3];
+	psvr2_ht_predict_get(p, now, shown);
+	if (anew || held) {
 		memset(p, 0, sizeof(*p));
 		memcpy(p->place, lm, sizeof(p->place));
 		p->ns = ts;
 		p->came_ns = now;
 		p->cameras = cameras;
+		p->by[0].cameras = cameras;
+		p->by[0].ns = cameras != 0 ? ts : 0;
+		memcpy(p->by[0].mid, mid, sizeof(mid));
+		p->step_ns = anew ? 0 : now;
+		for (int i = 0; i < PSVR2_HT_PREDICT_POINTS && !anew; i++) {
+			for (int a = 0; a < 3; a++) {
+				p->step[i][a] = shown[i][a] - lm[i][a];
+			}
+		}
 		return;
 	}
-	float shown[PSVR2_HT_PREDICT_POINTS][3], then[PSVR2_HT_PREDICT_POINTS][3];
-	psvr2_ht_predict_get(p, now, shown);
 	const float dt = (float)(ts - p->ns) / 1e9f;
 	if (cameras != p->cameras) {
-		// The whole hand goes over at once, and what's shown doesn't: its speed stays its own.
-		psvr2_ht_predict_step(p, now, p->step);
+		// The whole hand goes over at once, and what's shown doesn't.
+		psvr2_ht_predict_same_cameras(p, cameras, mid, ts);
+		const float step = psvr2_ht_predict_step(p, now);
+		float speed[3];
+		psvr2_ht_predict_middle(p->speed, speed);
 		p->step_ns = now;
-		for (int a = 0; a < 3; a++) {
-			float off = 0.0f;
-			for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
-				off += (lm[i][a] - p->place[i][a] - p->speed[i][a] * dt) / PSVR2_HT_PREDICT_POINTS;
-			}
-			for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
+		for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
+			for (int a = 0; a < 3; a++) {
+				const float off = mid[a] - old[a] - speed[a] * dt;
 				p->place[i][a] += off;
+				p->step[i][a] = step * p->step[i][a] - off;
 			}
-			p->step[a] -= off;
 		}
 		p->cameras = cameras;
 	}
+	int slot = 0; // its own, or the oldest
+	for (int s = 1; s < PSVR2_HT_PREDICT_SETS && p->by[slot].cameras != cameras; s++) {
+		slot = p->by[s].cameras == cameras || p->by[s].ns < p->by[slot].ns ? s : slot;
+	}
+	p->by[slot].cameras = cameras;
+	p->by[slot].ns = ts;
+	memcpy(p->by[slot].mid, mid, sizeof(mid));
 	float offs[PSVR2_HT_PREDICT_POINTS][3], seen[PSVR2_HT_PREDICT_POINTS][3], v[PSVR2_HT_PREDICT_POINTS][3];
 	for (int i = 0; i < PSVR2_HT_PREDICT_POINTS; i++) {
 		for (int a = 0; a < 3; a++) {
@@ -250,14 +308,16 @@ psvr2_ht_predict_move(struct psvr2_ht_predict *p, const struct xrt_pose *move)
 		struct xrt_vec3 at = {p->place[i][0] / 1000.0f, p->place[i][1] / 1000.0f, p->place[i][2] / 1000.0f};
 		math_pose_transform_point(move, &at, &at);
 		p->place[i][0] = at.x * 1000.0f, p->place[i][1] = at.y * 1000.0f, p->place[i][2] = at.z * 1000.0f;
-		float *both[2] = {p->speed[i], p->left[i]};
-		for (int k = 0; k < 2; k++) {
+		float *both[3] = {p->speed[i], p->left[i], p->step[i]};
+		for (int k = 0; k < 3; k++) {
 			struct xrt_vec3 v = {both[k][0], both[k][1], both[k][2]};
 			math_pose_transform_point(&turn, &v, &v);
 			both[k][0] = v.x, both[k][1] = v.y, both[k][2] = v.z;
 		}
 	}
-	struct xrt_vec3 s = {p->step[0], p->step[1], p->step[2]};
-	math_pose_transform_point(&turn, &s, &s);
-	p->step[0] = s.x, p->step[1] = s.y, p->step[2] = s.z;
+	for (int s = 0; s < PSVR2_HT_PREDICT_SETS; s++) {
+		struct xrt_vec3 at = {p->by[s].mid[0] / 1000.0f, p->by[s].mid[1] / 1000.0f, p->by[s].mid[2] / 1000.0f};
+		math_pose_transform_point(move, &at, &at);
+		p->by[s].mid[0] = at.x * 1000.0f, p->by[s].mid[1] = at.y * 1000.0f, p->by[s].mid[2] = at.z * 1000.0f;
+	}
 }
