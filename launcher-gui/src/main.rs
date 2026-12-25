@@ -252,6 +252,8 @@ fn default_settings() -> Vec<Setting> {
         toggle("RECORD_DATASET", "Record controller dataset", "Records the lights the cameras see and the controllers' motion sensors, no pictures (about 12 MB a minute, logs/). For finding out why tracking was lost.", false).steamvr(),
         toggle("RECORD_SLAM", "Record headset SLAM", "Record the headset's raw SLAM stream (logs/).", false).steamvr(),
         toggle("RECORD_CAMERA", "Record camera images", "Record camera transfers (~2 GB/min, logs/).", false).steamvr(),
+        #[cfg(windows)]
+        toggle("RECORD_HANDS", "Record hands", "For finding out why hand tracking lost a hand: every camera picture for up to 2.5 minutes from when the headset is on (about 4 GB a minute, needs 20 GB free, logs folder). The pictures show your room; they stay on this PC. Turn it off afterwards.", false).steamvr(),
     ];
     // SteamVR's hand tracking is on for a new user (OpenXR's isn't): what's tracked while a controller is off.
     v.extend(headset_settings(Target::SteamVR).into_iter().map(|mut s| {
@@ -401,7 +403,10 @@ struct Config {
     #[serde(default)]
     compile_ref: String,
     /// Closing the window leaves DriverKit running (tray icon, or start it again to get the window back).
-    #[serde(default = "default_true")]
+    /// On Windows only for who asks for it: there closing the window ends the app. By another name, as every file saved
+    /// before has it on without anybody having chosen it.
+    #[cfg_attr(windows, serde(default, rename = "keep_running_without_window"))]
+    #[cfg_attr(unix, serde(default = "default_true"))]
     keep_running: bool,
     /// The user was told how to get the window back where there is no tray.
     #[serde(default)]
@@ -465,7 +470,7 @@ impl Default for Config {
             compile_hand_tracking: true,
             compile_recolor: false,
             compile_ref: String::new(),
-            keep_running: true,
+            keep_running: cfg!(unix),
             told_background: false,
             xrizer_path: String::new(),
             use_xrizer: false,

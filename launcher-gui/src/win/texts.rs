@@ -147,7 +147,7 @@ mod tests {
         assert_eq!(of(Target::Monado, false), ["RECOLOR_CAMERA"]);
         assert_eq!(
             of(Target::SteamVR, true),
-            ["PLAY_AREA", "OVRN_LEGACY_CONTROLLER", "OVRN_CAMERA_HALF", "OVRN_CAMERA_MODE", "RECORD_DATASET", "RECORD_SLAM", "RECORD_CAMERA", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]
+            ["PLAY_AREA", "OVRN_LEGACY_CONTROLLER", "OVRN_CAMERA_HALF", "OVRN_CAMERA_MODE", "RECORD_DATASET", "RECORD_SLAM", "RECORD_CAMERA", "RECORD_HANDS", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE"]
         );
         assert_eq!(of(Target::SteamVR, false), ["OVRN_THEATER_GAMEPAD", "OVRN_DIRECT_MODE", "RECOLOR_CAMERA"]);
         assert!(crate::default_settings().iter().all(|s| without_effect(s).is_none() || !s.enabled));

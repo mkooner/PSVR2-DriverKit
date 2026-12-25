@@ -253,6 +253,15 @@ mod tests {
     #[test]
     fn closing() {
         assert_eq!(on_close(false, true, true), OnClose::Quit);
+        #[cfg(windows)]
+        {
+            // Closing the window ends the app, also with settings saved when staying was the default.
+            let mut old = serde_json::to_value(crate::Config::default()).unwrap();
+            assert!(old.as_object_mut().unwrap().remove("keep_running_without_window").is_some());
+            old["keep_running"] = true.into();
+            let cfg: crate::Config = serde_json::from_value(old).unwrap();
+            assert_eq!(on_close(cfg.keep_running, true, true), OnClose::Quit);
+        }
         assert_eq!(on_close(false, false, false), OnClose::Quit);
         assert_eq!(on_close(true, true, false), OnClose::Background);
         assert_eq!(on_close(true, false, false), OnClose::Ask);
