@@ -1650,6 +1650,45 @@ TEST_CASE("hand cut-outs: upright, and a point of the hand is in the same place 
 	}
 }
 
+TEST_CASE("hand cut-outs: a dark picture is brightened for UmeTrack, a bright one isn't touched")
+{
+	using namespace psvr2_ut;
+	Camera cam;
+	cam.width = cam.height = 640;
+	cam.fx = cam.fy = 349.21872f;
+	cam.cx = cam.cy = 319.5f;
+	cam.c2w = mat4_identity();
+	const Vec3 box[2] = {{-70, -70, 400}, {70, 70, 400}};
+	const CropCam cut = gen_crop_parameters(cam, box, 2, 96, 96, false, 0, 0.95f);
+	REQUIRE(cut.ok);
+	// A hand (the disc) in front of a room, and a small lamp: as dark as in the recording of 2026-12-25, and well lit.
+	auto look = [&](int room, int hand, int lamp, float out[3]) {
+		std::vector<uint8_t> picture(640 * 640);
+		for (int y = 0; y < 640; y++) {
+			for (int x = 0; x < 640; x++) {
+				const float r = std::hypot(x - 319.5f, y - 319.5f);
+				picture[y * 640 + x] = (uint8_t)(r < 35 ? hand : x > 360 && x < 366 ? lamp : room);
+			}
+		}
+		std::vector<float> small(96 * 96);
+		cut_out_hand(cam, picture.data(), 640, cut.cam, small.data());
+		out[0] = small[96 * 48 + 48] * 255;
+		out[1] = small[96 * 48 + 4] * 255;
+		out[2] = *std::max_element(small.begin(), small.end());
+	};
+	float dark[3], bright[3], black[3];
+	look(15, 28, 200, dark);
+	look(70, 140, 250, bright);
+	look(0, 0, 0, black);
+	std::printf("a hand of 28 before a room of 15: %.0f before %.0f; one of 140 before 70: %.0f before %.0f\n", dark[0], dark[1], bright[0], bright[1]);
+	CHECK(dark[0] - dark[1] > 25); // 13 in the picture
+	CHECK(dark[1] >= 30);
+	CHECK(dark[2] <= 1.0f);
+	CHECK(std::fabs(bright[0] - 140) < 0.5f);
+	CHECK(std::fabs(bright[1] - 70) < 0.5f);
+	CHECK(black[2] == 0.0f);
+}
+
 TEST_CASE("hand distance: found from two cameras' pictures, and not made up on plain skin")
 {
 	using namespace psvr2_ut;
