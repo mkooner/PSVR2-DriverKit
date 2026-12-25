@@ -299,7 +299,7 @@ Recommended: 2. Steam's OpenXR games need it, and it happens only when asked for
 
 **C. Gamepad, Direct mode, Recolor:** shown as not available yet. Each needs work in the driver first: a virtual gamepad on
 Windows needs a driver of its own; Direct mode needs work in the plugin, which on Windows leaves the display to SteamVR; Recolor
-a port of `psvr2-recolor` (plan R6). The plugin runs now, so this can be decided: `steamvr-plugin.md` says what each would take.
+a port of `psvr2-recolor`. The plugin runs now, so this can be decided: `steamvr-plugin.md` says what each would take.
 
 **D. Installer.** 1. The zip with this app, as made now; its Driver tab makes the Start menu entry and the line in Installed
 apps. 2. An installer (Inno Setup or MSI) around it. 3. MSIX. MSIX keeps programs in a closed-off folder, which
@@ -382,12 +382,12 @@ Linux: the app is only marked with `cfg(unix)` and `cfg(windows)`. To check that
 Windows the build scripts of `psm` and `x11-dl` ask for a Linux C compiler and `pkg-config`; stand-ins that make empty files
 are enough, as nothing is linked.
 
-## 7. The plan's table of scripts, corrected
+## 7. Linux's scripts: what the app uses of them
 
-| In the plan | Really |
+| Script | Used by |
 |---|---|
-| the app uses `tools/openvr_paths.py` | only `launch-steamvr.sh` and `build-driver.sh` run it; the app has the same rules in Rust |
-| `run-test.sh`, `launch-openxr.sh` "through those" | nothing runs them; they are for a terminal |
+| `tools/openvr_paths.py` | only `launch-steamvr.sh` and `build-driver.sh` run it; the app has the same rules in Rust |
+| `run-test.sh`, `launch-openxr.sh` | nothing runs them; they are for a terminal |
 | `hands/record_session.py`, `analysis/sync_check.py`, `analysis/jitter/logjitter.py` | only named in comments of `launch-steamvr.sh`, not run by it |
-| not listed | `tools/vrlaunch.cpp` (the app runs it) and the other OpenVR tools; `tools/xr_layer/`; `mount-calib.py` and the rest aren't used by the app |
-| `bundle_libs.py`: Linux only | right; also its search for Steam's runtime in `build-driver.sh` |
+| `tools/vrlaunch.cpp` | the app; the other OpenVR tools and `tools/xr_layer/` by the scripts; `mount-calib.py` and the rest aren't used by the app |
+| `bundle_libs.py` | Linux only; also its search for Steam's runtime in `build-driver.sh` |

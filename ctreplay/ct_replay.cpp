@@ -56,7 +56,7 @@ extern "C" {
 #ifndef _WIN32
 #include <unistd.h>
 #else
-// Windows seams for this harness (task-10): MSVC has no <unistd.h> and no POSIX sleep();
+// Windows seams for this harness: MSVC has no <unistd.h> and no POSIX sleep();
 // <process.h> provides _exit() on MSVC and MinGW alike. MinGW's own unistd.h compatibility
 // header also declares sleep(), but the Sleep() branch below keeps this call site
 // toolchain-independent (the Windows build driver is MSVC — windows/build-driver.ps1).
@@ -403,7 +403,7 @@ main(int argc, char **argv)
 	// The tracker's head camera calibration writes a per-headset file into Monado's config directory: a replay
 	// never touches it, only a test directory given with T_CONSTELLATION_HEAD_CALIB_DIR.
 #ifdef _WIN32
-	// Windows seam (task-10): no setenv() in the MSVC/MinGW CRT; _putenv() has the same
+	// Windows seam: no setenv() in the MSVC/MinGW CRT; _putenv() has the same
 	// overwrite semantics (name=value replaces any existing value) and exists on both.
 	if (getenv("T_CONSTELLATION_HEAD_CALIB_DIR") == nullptr)
 		_putenv("T_CONSTELLATION_HEAD_CALIB=0");
