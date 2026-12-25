@@ -94,15 +94,7 @@ give_back(struct comp_window_direct_mswin *w)
 		COMP_INFO(w->base.base.c, "Gave the PS VR2's display back");
 
 		// Now, while Windows still lists the display: once it's hidden again, only the graphics driver could.
-		switch (mswin_headset_switch_off(&w->headset)) {
-		case MSWIN_HEADSET_OUTPUT_OFF: COMP_INFO(w->base.base.c, "The PS VR2's output is off"); break;
-		case MSWIN_HEADSET_OUTPUT_GONE:
-			COMP_INFO(w->base.base.c, "The PS VR2's display isn't connected any more: nothing to switch off");
-			break;
-		case MSWIN_HEADSET_OUTPUT_UNKNOWN:
-			COMP_WARN(w->base.base.c, "The PS VR2's output may still be on: SteamVR may get no picture");
-			break;
-		}
+		comp_window_direct_mswin_log_output(w->base.base.c, mswin_headset_switch_off(&w->headset));
 	}
 }
 
@@ -310,6 +302,20 @@ comp_window_direct_mswin_find(struct comp_compositor *c, struct mswin_headset_di
 	mswin_headset_describe(out_headset, text, sizeof(text));
 	COMP_INFO(c, "Found the PS VR2's display: %s", text);
 	return true;
+}
+
+void
+comp_window_direct_mswin_log_output(struct comp_compositor *c, enum mswin_headset_output output)
+{
+	switch (output) {
+	case MSWIN_HEADSET_OUTPUT_OFF: COMP_INFO(c, "The PS VR2's output is off"); break;
+	case MSWIN_HEADSET_OUTPUT_GONE:
+		COMP_INFO(c, "The PS VR2's display isn't connected any more: nothing to switch off");
+		break;
+	case MSWIN_HEADSET_OUTPUT_UNKNOWN:
+		COMP_WARN(c, "The PS VR2's output may still be on: SteamVR may get no picture");
+		break;
+	}
 }
 
 void

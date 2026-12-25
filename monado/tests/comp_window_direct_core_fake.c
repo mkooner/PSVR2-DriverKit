@@ -214,6 +214,24 @@ scanout_get_copy_time(struct mswin_scanout *s, int64_t *out_copy_ns)
 	return fake->copy_ns > 0 && ++calls % 2 == 1;
 }
 
+static enum mswin_headset_output
+scanout_switch_off(struct mswin_scanout *s)
+{
+	note("off ");
+	// Windows' words why there is no picture are still needed.
+	snprintf(s->detail, sizeof(s->detail), "from switching off");
+	return fake->display_taken ? fake->output : MSWIN_HEADSET_OUTPUT_UNKNOWN;
+}
+
+//! The one for a display that is given back.
+static enum mswin_headset_output
+switch_off_headset(const struct mswin_headset_display *headset)
+{
+	note("off-afterwards ");
+	fake->wrong = fake->wrong || fake->display_taken || headset->target_id != 45317 || headset->adapter_luid[0] != 7;
+	return fake->output_afterwards;
+}
+
 static bool
 scanout_release(struct mswin_scanout *s)
 {
@@ -247,6 +265,7 @@ scanout_create(void)
 	s->wait_shown = scanout_wait_shown;
 	s->check_alive = scanout_check_alive;
 	s->get_copy_time = scanout_get_copy_time;
+	s->switch_off = scanout_switch_off;
 	s->release = scanout_release;
 	s->destroy = scanout_destroy;
 	return s;
@@ -644,6 +663,7 @@ core_fake_open(struct core_fake *f)
 {
 	begin(f);
 	mswin_headset_replace_find(find_headset);
+	mswin_headset_replace_switch_off(switch_off_headset);
 	mswin_scanout_replace_create(scanout_create);
 	comp_window_direct_mswin_core_replace_look(look);
 
@@ -720,6 +740,7 @@ core_fake_close(struct core_fake *f)
 	target = NULL;
 	comp_window_direct_mswin_core_replace_look(NULL);
 	mswin_scanout_replace_create(NULL);
+	mswin_headset_replace_switch_off(NULL);
 	mswin_headset_replace_find(NULL);
 	end();
 }

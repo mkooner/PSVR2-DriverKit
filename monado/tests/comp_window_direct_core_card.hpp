@@ -150,6 +150,7 @@ struct CardDisplay : mswin_scanout
 		};
 		s->check_alive = [](mswin_scanout *) { return MSWIN_SCANOUT_OK; };
 		s->get_copy_time = [](mswin_scanout *, int64_t *) { return false; };
+		s->switch_off = [](mswin_scanout *) { return MSWIN_HEADSET_OUTPUT_OFF; };
 		s->release = [](mswin_scanout *) { return true; };
 		s->destroy = [](mswin_scanout *base) {
 			mswin_scanout *real = get(base)->real;

@@ -138,7 +138,7 @@ TEST_CASE("core: takes the display and gives it back")
 	CHECK(log.has("Took the PS VR2's display through Windows: 4000x2040@89.91"));
 
 	core_fake_close(&fake);
-	CHECK(std::string(fake.events) == "check take modes images mode idle release destroy ");
+	CHECK(std::string(fake.events) == "check take modes images mode idle off release destroy ");
 	CHECK(log.count("Gave the PS VR2's display back") == 1);
 	check_all_given_back(fake);
 }
@@ -247,7 +247,7 @@ TEST_CASE("core: format")
 		CHECK(fake.chosen_format == MSWIN_SCANOUT_FORMAT_B8G8R8A8);
 		// The first try had given the display back.
 		CHECK(count(fake, "take ") == 2);
-		CHECK(count(fake, "release ") == 2);
+		CHECK(count(fake, "off release ") == 2);
 	}
 	SECTION("without compute shaders")
 	{
@@ -466,6 +466,112 @@ TEST_CASE("core: the log says each step")
 		CHECK_FALSE(opens(fake));
 		CHECK_FALSE(log.has("Gave the PS VR2's display back"));
 	}
+}
+
+/*
+ * After NVIDIA's own direct mode SteamVR got no picture until the PC was restarted. Whether an output that was left on is the
+ * reason isn't proven, nor whether it can happen on another card. Here it isn't left on.
+ */
+TEST_CASE("core: the headset's output is off at the end")
+{
+	Log log;
+	core_fake fake = make_fake();
+
+	SECTION("the service ends: read back before the display is given back")
+	{
+		REQUIRE(core_fake_open(&fake));
+		CHECK(core_fake_draw(&fake));
+		core_fake_close(&fake);
+		CHECK(has(fake, " off release "));
+		CHECK_FALSE(has(fake, "off-afterwards"));
+		REQUIRE(log.has("The PS VR2's output is off"));
+		CHECK(log.text.find("output is off") < log.text.find("Gave the PS VR2's display back"));
+	}
+	SECTION("Windows doesn't let this one switch it off any more: a new one tries after it was given back")
+	{
+		fake.output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+		CHECK(opens(fake));
+		CHECK(has(fake, " off release off-afterwards "));
+		CHECK(log.count("output is off") == 1);
+		CHECK_FALSE(log.has("may still be on"));
+	}
+	SECTION("it stays on: says so, once")
+	{
+		fake.output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+		fake.output_afterwards = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+		CHECK(opens(fake));
+		CHECK(log.count("may still be on") == 1);
+		CHECK_FALSE(log.has("output is off"));
+	}
+	SECTION("a mode that can't be set can have turned it on all the same")
+	{
+		fake.set_mode = MSWIN_SCANOUT_FAILED;
+		CHECK_FALSE(opens(fake));
+		CHECK(has(fake, " off release "));
+		CHECK(log.has("output is off"));
+		// Why there is no picture is still said.
+		CHECK(log.has("can't be used through Windows (from the stand-in)"));
+	}
+	SECTION("the display stops showing pictures")
+	{
+		REQUIRE(core_fake_open(&fake));
+		CHECK(core_fake_draw(&fake));
+		fake.timeouts = -1;
+		CHECK(core_fake_draw(&fake));
+		CHECK(has(fake, " off release "));
+		CHECK(log.has("output is off"));
+		core_fake_close(&fake);
+		// Nothing of ours is left on it by then.
+		CHECK(count(fake, "off ") == 1);
+	}
+	SECTION("the graphics card is reset")
+	{
+		REQUIRE(core_fake_open(&fake));
+		fake.present = MSWIN_SCANOUT_DEVICE_LOST;
+		CHECK(core_fake_draw(&fake));
+		CHECK(has(fake, " off release "));
+		core_fake_close(&fake);
+	}
+	SECTION("the displays change, and it can't be taken again")
+	{
+		REQUIRE(core_fake_open(&fake));
+		CHECK(core_fake_draw(&fake));
+		fake.changes_at_present = 1;
+		fake.gone = 100;
+		fake.output_afterwards = MSWIN_HEADSET_OUTPUT_GONE;
+		CHECK(core_fake_draw(&fake));
+		CHECK(count(fake, "off-afterwards ") == 1);
+		CHECK(log.has("isn't connected any more"));
+		core_fake_close(&fake);
+	}
+	SECTION("but it is taken again at once: stays on in between")
+	{
+		REQUIRE(core_fake_open(&fake));
+		CHECK(core_fake_draw(&fake));
+		fake.changes_at_present = 1;
+		CHECK(core_fake_draw(&fake));
+		CHECK_FALSE(has(fake, "off"));
+		core_fake_close(&fake);
+	}
+	SECTION("not Windows' own picture, when the desktop has it now")
+	{
+		REQUIRE(core_fake_open(&fake));
+		CHECK(core_fake_draw(&fake));
+		fake.changes_at_present = 1;
+		fake.take = MSWIN_SCANOUT_ON_DESKTOP;
+		CHECK(core_fake_draw(&fake));
+		CHECK_FALSE(has(fake, "off"));
+		CHECK_FALSE(log.has("The PS VR2's output is off"));
+		core_fake_close(&fake);
+		CHECK_FALSE(has(fake, "off"));
+	}
+	SECTION("not one that was never taken: another program can have it")
+	{
+		fake.take = MSWIN_SCANOUT_DENIED;
+		CHECK_FALSE(opens(fake));
+		CHECK_FALSE(has(fake, "off"));
+	}
+	check_all_given_back(fake);
 }
 
 TEST_CASE("core: chosen without a setting")
@@ -1263,6 +1369,7 @@ TEST_CASE("core: the real calls start and end without a display")
 	CHECK_FALSE(waited);
 	int64_t copy_ns = 0;
 	CHECK_FALSE(s->get_copy_time(s, &copy_ns));
+	CHECK(s->switch_off(s) == MSWIN_HEADSET_OUTPUT_UNKNOWN);
 	s->release(s);
 	s->release(s);
 	s->destroy(s);

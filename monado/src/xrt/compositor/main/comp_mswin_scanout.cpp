@@ -425,6 +425,25 @@ scanout_check(struct mswin_scanout *base)
 	});
 }
 
+mswin_headset_output
+scanout_switch_off(struct mswin_scanout *base)
+{
+	Scanout *s = get(base);
+	if (!s->acquired) {
+		return MSWIN_HEADSET_OUTPUT_UNKNOWN;
+	}
+	try {
+		// Whether it is still this manager's afterwards makes no difference: release gives it back in any case.
+		bool took = false;
+		return mswin_headset_switch_off_with(s->manager, s->target, took);
+	} catch (const winrt::hresult_error &e) {
+		U_LOG_W("Switching off the PS VR2's display failed: 0x%08x", (unsigned)e.code().value);
+	} catch (const std::exception &e) {
+		U_LOG_W("Switching off the PS VR2's display failed: %s", e.what());
+	}
+	return MSWIN_HEADSET_OUTPUT_UNKNOWN;
+}
+
 bool
 scanout_release(struct mswin_scanout *base)
 {
@@ -983,6 +1002,7 @@ mswin_scanout_create(void)
 	s->wait_shown = scanout_wait_shown;
 	s->check_alive = scanout_check_alive;
 	s->get_copy_time = scanout_get_copy_time;
+	s->switch_off = scanout_switch_off;
 	s->release = scanout_release;
 	s->destroy = scanout_destroy;
 

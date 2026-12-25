@@ -122,6 +122,8 @@ struct comp_window_direct_mswin_core
 
 	//! Taken and not yet given back, for the log.
 	bool has_display;
+	//! It was lost to the desktop, whose picture isn't switched off.
+	bool on_desktop;
 
 	//! For the log: all pictures, and whether it was said that the first one is on the display.
 	uint64_t shown;
@@ -756,11 +758,24 @@ release_display(struct comp_window_direct_mswin_core *w)
 	char detail[sizeof(w->scanout->detail)];
 	memcpy(detail, w->scanout->detail, sizeof(detail));
 
+	enum mswin_headset_output output = MSWIN_HEADSET_OUTPUT_UNKNOWN;
+	const bool switch_off = w->has_display && !w->on_desktop;
+	if (switch_off) {
+		output = w->scanout->switch_off(w->scanout);
+		if (output != MSWIN_HEADSET_OUTPUT_UNKNOWN) {
+			comp_window_direct_mswin_log_output(w->base.c, output);
+		}
+	}
+
 	const bool ok = w->scanout->release(w->scanout);
 	if (w->has_display && ok) {
 		COMP_INFO(w->base.c, "Gave the PS VR2's display back");
 	} else if (!ok) {
 		COMP_WARN(w->base.c, "Giving the PS VR2's display back failed (%s)", w->scanout->detail);
+	}
+	if (switch_off && output == MSWIN_HEADSET_OUTPUT_UNKNOWN) {
+		// It wasn't taken any more, or Windows' displays have changed since: a new start, with the displays as they are now.
+		comp_window_direct_mswin_log_output(w->base.c, mswin_headset_switch_off(&w->headset));
 	}
 	w->has_display = false;
 
@@ -896,6 +911,8 @@ lose_display(struct comp_window_direct_mswin_core *w, enum mswin_scanout_result 
 		return;
 	}
 	log_why(w, result);
+	// Then the picture on it is Windows' own.
+	w->on_desktop = result == MSWIN_SCANOUT_ON_DESKTOP;
 	give_up(w);
 }
 
