@@ -1140,6 +1140,39 @@ slam_watch_locked(struct psvr2_hmd *hmd, timepoint_ns vts_ns, const uint8_t *rec
 	}
 }
 
+/*!
+ * Every 5 s: how far the headset's position went, how fast it turned, and how many points of the room and how much light its
+ * tracking had. A slide with the head still shows here with what the headset saw then. Only for the log.
+ */
+static void
+slam_sight_locked(struct psvr2_hmd *hmd, timepoint_ns vts_ns, const uint8_t *record)
+{
+	float p[3], in_map[3];
+	memcpy(p, record + 0x10, sizeof(p));
+	memcpy(in_map, record + 0x2C, sizeof(in_map)); // where its own world is in the map it was told of, if any
+	if (hmd->slam_sight.poses > 0 && vts_ns - hmd->slam_sight.since >= 5 * (timepoint_ns)U_TIME_1S_IN_NS) {
+		const uint32_t n = hmd->slam_sight.pictures > 0 ? hmd->slam_sight.pictures : 1;
+		const float *from = hmd->slam_sight.from;
+		PSVR2_INFO(hmd,
+		           "Headset's sight (%.0f s): moved %.1f cm, turned at most %.0f deg/s, %s; %u of %u not tracking; %u pictures "
+		           "with %u points (fewest %u), brightness %u; map offset %.2f %.2f %.2f",
+		           time_ns_to_s(vts_ns - hmd->slam_sight.since),
+		           100.0f * sqrtf((p[0] - from[0]) * (p[0] - from[0]) + (p[1] - from[1]) * (p[1] - from[1]) +
+		                          (p[2] - from[2]) * (p[2] - from[2])),
+		           hmd->slam_sight.max_gyro * 180.0f / (float)M_PI, hmd->proximity_sensor != 0 ? "worn" : "not worn",
+		           hmd->slam_sight.not_tracking, hmd->slam_sight.poses, hmd->slam_sight.pictures,
+		           hmd->slam_sight.points / n, hmd->slam_sight.fewest_points, hmd->slam_sight.brightness / n, in_map[0],
+		           in_map[1], in_map[2]);
+		U_ZERO(&hmd->slam_sight);
+	}
+	if (hmd->slam_sight.poses++ == 0) {
+		hmd->slam_sight.since = vts_ns;
+		memcpy(hmd->slam_sight.from, p, sizeof(p));
+	}
+	hmd->slam_sight.not_tracking += record[0x0C] != 3 ? 1 : 0;
+	hmd->slam_sight.max_gyro = fmaxf(hmd->slam_sight.max_gyro, m_vec3_len(hmd->last_gyro));
+}
+
 static void
 process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 {
@@ -1157,6 +1190,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	    (timepoint_ns)(hmd->last_slam_vts_us - last_slam_vts_us) * U_TIME_1US_IN_NS;
 
 	slam_watch_locked(hmd, vts_ns, buf);
+	slam_sight_locked(hmd, vts_ns, buf);
 	const bool stuck = psvr2_slam_watch_stuck(&hmd->slam_watch);
 
 	//@todo: Manual axis correction should come from calibration somewhere I think
@@ -1410,7 +1444,19 @@ room_hold_packet(struct psvr2_hmd *hmd, const uint8_t *packet, size_t size, int6
 	if (hmd->room_hold == NULL || size < ROOM_PACKET_HEADER + ROOM_PACKET_TAIL + ROOM_PACKET_TAIL_SIZE) {
 		return;
 	}
-	uint32_t camera;
+	uint32_t camera, points, light = 0;
+	memcpy(&points, packet + ROOM_PACKET_HEADER + 4, sizeof(points)); // the room points the headset found in it
+	points = __le32_to_cpu(points);
+	for (int i = 0; i < ROOM_PICTURE_SIZE; i += ROOM_PICTURE_SIZE / 1024) {
+		light += packet[ROOM_PACKET_HEADER + ROOM_PACKET_IMAGE + i];
+	}
+	os_mutex_lock(&hmd->data_lock);
+	hmd->slam_sight.fewest_points =
+	    hmd->slam_sight.pictures == 0 || points < hmd->slam_sight.fewest_points ? points : hmd->slam_sight.fewest_points;
+	hmd->slam_sight.pictures++;
+	hmd->slam_sight.points += points;
+	hmd->slam_sight.brightness += light / 1024;
+	os_mutex_unlock(&hmd->data_lock);
 	memcpy(&camera, packet + ROOM_PACKET_HEADER + ROOM_PACKET_TAIL, sizeof(camera));
 	if (__le32_to_cpu(camera) > 1) {
 		return; // the top cameras: nothing gives their distances
