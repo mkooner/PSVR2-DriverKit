@@ -442,6 +442,11 @@ if [ "${RECORD_RELOC:-0}" = 1 ]; then
 	export OVRN_PLAYSPACE_TRACE=1
 	echo "  RECORD_RELOC=1: RelocPre transfers to $PSVR2_RECORD_RELOC, head poses in the SteamVR log"
 fi
+# RECORD_ROOM=1: one minute of what the head position's room check works from (pictures, tracking state, motion sensors)
+if [ "${RECORD_ROOM:-0}" = 1 ]; then
+	export PSVR2_RECORD_ROOM="$LOGDIR/room-$STAMP.pv2r"
+	echo "  RECORD_ROOM=1: one minute of the room pictures, tracking state and motion sensors to $PSVR2_RECORD_ROOM (about 130 MB)"
+fi
 # REFRESH=90 (default) or REFRESH=120: the PS VR2 panel's refresh rate (PSVR2_REFRESH_HZ 89.91 / 119.88). SteamVR and
 # Monado direct both pick the display mode to match. XRT_COMPOSITOR_DESIRED_MODE=<index> still forces a mode in Monado.
 case "${REFRESH:-90}" in
@@ -729,7 +734,7 @@ esac
 # the kept file: with any of them on, SteamVR is started directly as before, with this environment. STEAMVR_DIRECT=1
 # starts directly too.
 direct_reasons=""
-for v in RECORD_SLAM RECORD_RELOC RECORD_CAMERA RECORD_HANDS RECORD_IMAGES RECORD_DATASET TRACKING POSELOG JITTER_CHECK GESTURE_DEBUG ROOM_SETUP STEAMVR_DIRECT; do
+for v in RECORD_SLAM RECORD_RELOC RECORD_ROOM RECORD_CAMERA RECORD_HANDS RECORD_IMAGES RECORD_DATASET TRACKING POSELOG JITTER_CHECK GESTURE_DEBUG ROOM_SETUP STEAMVR_DIRECT; do
 	[ "${!v:-0}" = 1 ] && direct_reasons="$direct_reasons $v=1"
 done
 [ "$LOG_LEVEL" != info ] && direct_reasons="$direct_reasons LOG_LEVEL=$LOG_LEVEL"

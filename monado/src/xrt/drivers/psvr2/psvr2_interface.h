@@ -85,6 +85,15 @@ void
 psvr2_set_reloc_callback(struct xrt_device *xdev, psvr2_reloc_cb cb, void *user);
 
 /*!
+ * What's added to the headset's own position at the moment, in the head pose's axes (psvr2_room_hold.h): RelocPre packets
+ * carry the headset's pose without it.
+ *
+ * @ingroup drv_psvr2
+ */
+struct xrt_vec3
+psvr2_get_room_correction(struct xrt_device *xdev);
+
+/*!
  * Receive the bottom camera images (NULL @p cb: stop). @p xdev must be a PS VR2 headset.
  *
  * @ingroup drv_psvr2
