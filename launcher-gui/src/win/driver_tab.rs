@@ -263,6 +263,9 @@ impl Launcher {
                     ui.label(strong(&format!("{}: {mark}.", c.name), color));
                     ui.label(&c.says);
                 });
+                if let Some(note) = c.note {
+                    theme::note(ui, note);
+                }
                 if c.ok != Some(true) {
                     theme::note(ui, c.fix);
                     if let Some((name, address)) = c.open {
