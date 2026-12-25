@@ -507,27 +507,122 @@ $tests['SteamVR restarts itself'] = {
     Start-Sleep 1; Test-Back 'after a restart without the script'
 }
 $tests['Ctrl+C or Stop between two SteamVRs'] = {
-    # restarthelper has ended, and the new SteamVR isn't there yet: nothing runs that could be stopped.
+    # restarthelper has ended, and of the new SteamVR there is only vrstartup, which restarthelper started: it is this start's.
     foreach ($how in 'Ctrl+C', 'stop-steamvr.ps1') {
         Reset-World; $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '0' }; $o = $script:out
         Test-That (Wait-For { (Text $o) -match 'SteamVR loaded our driver' }) 'running'
-        Put "$root\restart" ''; $gap = (Wait-For { Test-Running 'restarthelper' } 20) -and (Wait-For { -not (Test-Running $DkSteamVRAny) } 40); Remove-Item -LiteralPath "$root\session.vrsettings"
+        Put "$root\restart" ''; $gap = (Wait-For { Test-Running 'restarthelper' } 20) -and (Wait-For { (Test-Running 'vrstartup') -and -not (Test-Running 'restarthelper') } 40); Remove-Item -LiteralPath "$root\session.vrsettings"
         if ($how -eq 'Ctrl+C') { $sent = Send-Console $p 'CtrlC' } else { $say = Invoke-Script "$kit\tools\stop-steamvr.ps1" @() @{} 120; $sent = $code -eq 0 -and $say -match 'closed as soon as it is up' -and -not (Test-Running $DkSteamVRAny) }
         Test-That ($gap -and $sent) "${how} in between"
         Test-That ($p.WaitForExit(150000) -and $p.ExitCode -eq 0) 'the script ends'
         $came = Test-Path -LiteralPath "$root\session.vrsettings"; Start-Sleep 8
-        Test-That ($came -and -not (Test-Running $DkSteamVRAny)) 'after the new SteamVR came up and was stopped'
-        Test-That ((Text $o) -match 'SteamVR may be restarting: it is stopped as soon' -and (Text $o) -notmatch 'by force') 'properly, and it said so'
+        Test-That ($came -and -not (Test-Running $DkSteamVRAny) -and (Text $o) -notmatch 'by force') 'after the new SteamVR came up and was closed, properly'
         Test-Back "after $how in a restart"
     }
+    # Nothing of SteamVR runs for a moment, and Steam starts the new one, as it would for the player: it can't be told apart.
+    foreach ($how in 'Ctrl+C', 'stop-steamvr.ps1') {
+        Reset-World; Put "$root\behave.txt" 'restart-by-steam'; $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '0' }; $o = $script:out
+        Test-That (Wait-For { (Text $o) -match 'SteamVR loaded our driver' }) 'running, restarted by Steam'
+        Put "$root\restart" ''; $gap = (Wait-For { Test-Running 'restarthelper' } 20) -and (Wait-For { -not (Test-Running $DkSteamVRAny) } 40)
+        if ($how -eq 'Ctrl+C') { $sent = Send-Console $p 'CtrlC' } else { $say = Invoke-Script "$kit\tools\stop-steamvr.ps1" @() @{} 120; $sent = $code -eq 1 -and $say -match '\[!!\] SteamVR still runs: .*left open' }
+        Test-That ($gap -and $sent) "${how}: $(if ($how -eq 'Ctrl+C') { 'sent' } else { '1, and says that it is left open' })"
+        Test-That ($p.WaitForExit(60000) -and $p.ExitCode -eq 1 -and (Text $o) -match 'may be restarting: this waits' -and (Text $o) -match "can't be told from one that you started yourself: it is left open" -and (Text $o).TrimEnd() -match '\[!!\] SteamVR is still open: its setup is put back when it closes$') 'the script waits for it, says that it leaves it open, 1'
+        Start-Sleep 3; Test-That ((Test-Running 'vrserver') -and (Test-Running 'vrmonitor') -and (Test-Path -LiteralPath $state)) 'it is, and the record is kept'
+        $null = Invoke-Script "$kit\tools\stop-steamvr.ps1"; $c1 = $code; Test-That ($c1 -eq 0 -and (Wait-For { -not (Test-Path -LiteralPath $state) } 60)) 'stopped once more: closed, and the setup put back'; Start-Sleep 1; Test-Back 'after that'
+    }
+}
+$tests['the player''s start after a Stop'] = {
+    # While restarthelper runs: that is ended, and what the player starts then isn't ours.
+    $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '0' }; $o = $script:out
+    Test-That (Wait-For { (Text $o) -match 'SteamVR loaded our driver' }) 'running'
+    Put "$root\restart" ''; $alone = Wait-For { (Test-Running 'restarthelper') -and -not (Test-Running $DkSteamVR) } 30
+    $s = Start-Script "$kit\tools\stop-steamvr.ps1"; $gone = Wait-For { -not (Test-Running 'restarthelper') } 12; Start-Startup
+    Test-That ($alone -and $gone -and $p.WaitForExit(90000) -and $s.WaitForExit(90000)) 'Stop while restarthelper runs, then the player''s own start: both scripts end'
+    Start-Sleep 2; Test-That (Test-Running 'vrstartup') 'the player''s SteamVR is left open'
+    End-Startup; Test-That (Wait-For { -not (Test-Path -LiteralPath $state) } 60) 'the setup is back once it has closed'; Start-Sleep 1; Test-Back 'after that'
+
+    # Stop while SteamVR is being started, and the player starts it again while its setup is put back. (The driver list is in use from
+    # when vrserver has read it, so that this takes some seconds.)
+    Reset-World; Remove-Item -LiteralPath "$steam\logs\vrserver.txt" -ErrorAction SilentlyContinue; Put "$root\behave.txt" 'slow-start'; $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '0' }; $o = $script:out
+    $null = Wait-For { (Text $o) -match 'SteamVR started through Steam' }; $s = Start-Script "$kit\tools\stop-steamvr.ps1"; $so = $script:out
+    $up = Wait-For { (Text "$steam\logs\vrserver.txt") -match 'Loaded server driver monado_psvr2' } 40; $h = [IO.File]::Open($vrpath, 'Open', 'ReadWrite', 'None')
+    try { $closed = Wait-For { -not (Test-Running $DkSteamVRAny) -and (Test-Path -LiteralPath "$state.lock") } 60; Start-Sleep 1; Start-Startup } finally { $h.Dispose() } # (the lock: the put-back has begun)
+    Test-That ($up -and $closed -and $p.WaitForExit(90000) -and $p.ExitCode -eq 1 -and (Text $o) -match 'started while its setup was being put back') 'Stop while starting, then the player''s own start during the put-back'
+    Test-That ($s.WaitForExit(60000) -and $s.ExitCode -eq 1 -and (Text $so) -match '\[!!\] SteamVR still runs: vrstartup .*left open') "stop-steamvr.ps1: 1, says what still runs: $(Text $so)"
+    Start-Sleep 2; Test-That ((Test-Running 'vrstartup') -and (Test-Path -LiteralPath $state)) 'the player''s SteamVR is left open, the record kept'
+    End-Startup; Test-That (Wait-For { -not (Test-Path -LiteralPath $state) } 60) 'the setup is back once it has closed'; Start-Sleep 1; Test-Back 'after that too'
+
+    # A stop during the put-back, and nobody starts anything: it waits, and all is fine. (The put-back waits up to 30 s for its lock.)
+    Reset-World; $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '0' }; $o = $script:out
+    $null = Wait-For { (Text $o) -match 'SteamVR loaded our driver' }; $h = Enter-Lock "$state.lock" 5
+    try {
+        Put "$root\quit" ''; $out = Wait-For { (Text $o) -match 'SteamVR exited' } 60; $s = Start-Script "$kit\tools\stop-steamvr.ps1"; $so = $script:out
+        $in = (Wait-For { (Text $so) -match 'closed as soon as it is up' } 20) -and -not $p.HasExited -and (Test-Path -LiteralPath $state)
+    } finally { if ($h) { $h.Dispose() } }
+    Test-That ($out -and $in) 'a stop during the put-back: it waits for that'
+    Test-That ($s.WaitForExit(60000) -and $s.ExitCode -eq 0 -and (Text $so) -notmatch '\[!!\]' -and $p.WaitForExit(60000) -and $p.ExitCode -eq 0) 'then 0, and the script ends as always'
+    Test-Back 'after a stop during the put-back'
+}
+$tests['the script killed while Stop waits'] = {
+    # Without SteamVR's window Stop leaves it to the script, which waits up to 20 s for that window: it is killed in that time.
+    foreach ($how in 'no-monitor', 'no-monitor load-sony') {
+        Reset-World; Put "$root\behave.txt" $how; $sonys = $how -match 'sony'
+        $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '0' }; $o = $script:out
+        Test-That (Wait-For { (Text $o) -match $(if ($sonys) { "loaded Sony's driver although" } else { 'SteamVR loaded our driver' }) }) "running, with $(if ($sonys) { 'both drivers' } else { 'our driver' })"; $id = @(Get-Running 'vrserver')[0].Id
+        $s = Start-Script "$kit\tools\stop-steamvr.ps1" @() @{ STOP_WAIT = '2'; TERM_WAIT = '1' }; $so = $script:out
+        $in = (Wait-For { (Text $so) -match 'closed as soon as it is up' } 20) -and -not $p.HasExited -and (Test-Running 'vrserver'); $p.Kill(); $null = $p.WaitForExit(5000)
+        Test-That ($in -and $s.WaitForExit(60000)) 'the script is killed while Stop waits for it, and Stop ends'
+        if ($sonys) {
+            Test-That ($s.ExitCode -eq 1 -and (Text $so) -match '\[!!\] SteamVR still runs: .*left open' -and @(Get-Running 'vrserver')[0].Id -eq $id -and (Test-Path -LiteralPath $state)) "Sony's driver in it: 1, left open, the record kept"
+            Put "$root\quit" ''
+        } else { Test-That ($s.ExitCode -eq 0 -and (Text $so) -match 'ended by force' -and -not (Test-Running $DkSteamVRAny)) 'only our driver in it: closed, 0' }
+        Test-That (Wait-For { -not (Test-Path -LiteralPath $state) } 60) 'the setup is back once SteamVR has closed'; Start-Sleep 1; Test-Back 'after that'
+    }
+}
+$tests['a program''s id used again'] = {
+    # Windows can give the id of a program that has ended to another one, but not on demand. So: launch-steamvr.ps1's own functions,
+    # with the id of the player's vrstartup noted as one that a program of ours had. vrstartup starts vrserver after 8 s and ends.
+    $t = $null; $e = $null; $ast = [Management.Automation.Language.Parser]::ParseFile("$dev\windows\launch-steamvr.ps1", [ref] $t, [ref] $e)
+    foreach ($f in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Get-Key', 'Get-Ours', 'Test-Child', 'Watch-SteamVR' }, $true)) { . ([scriptblock]::Create($f.Extent.Text)) }
+    foreach ($same in $true, $false) {
+        Reset-World; $script:ours = @{}; $script:keys = @{}; $script:pending = $false; $script:starting = $false; $script:cameUp = $false
+        [DkNative]::Start("$vr\bin\win64\vrstartup.exe", 'x later', $root, $null, $null).Dispose() # (a kept handle would keep the id)
+        $null = Wait-For { Test-Running 'vrstartup' } 20; $v = @(Get-Running 'vrstartup')[0]; $id = $v.Id
+        if ($same) { $script:ours[(Get-Key $v)] = $true; $script:keys[$id] = Get-Key $v } else { $script:keys[$id] = "$id 1" }
+        $v = $null; Watch-SteamVR; $up = Wait-For { (Test-Running 'vrserver') -and -not (Test-Running 'vrstartup') } 30; Watch-SteamVR
+        Test-That ($up -and @(Get-Ours 'vrserver').Count -eq [int] $same) $(if ($same) { 'what our vrstartup has started is ours, also once that has ended' } else { 'not if the id was only ours before: then it is the player''s' })
+        Put "$root\quit" ''; $null = Wait-For { -not (Test-Running $DkSteamVRAll) } 20
+    }
+}
+$tests['a SteamVR with Sony''s driver isn''t forced'] = {
+    foreach ($how in 'load-sony not-ours', 'load-sony') {
+        Reset-World; Put "$root\behave.txt" "$how ignore-close"; $with = if ($how -eq 'load-sony') { 'both drivers' } else { 'only Sony''s driver' }
+        $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '0'; STOP_WAIT = '2'; TERM_WAIT = '1' }; $o = $script:out
+        Test-That (Wait-For { (Text $o) -match "loaded Sony's driver although" }) "running, with $with"; $id = @(Get-Running 'vrserver')[0].Id; Start-Sleep 1
+        $null = Send-Console $p 'CtrlC'
+        Test-That ((Wait-For { (Text $o) -match "\[!!\] SteamVR can't be ended from here" } 60) -and (Text $o) -match "SteamVR is still closing: .*isn't ended by force" -and (Text $o) -notmatch 'ending it|was ended by force') "Ctrl+C with ${with}: asked to close, not forced, and it says so"
+        Start-Sleep 3; Test-That (@(Get-Running 'vrserver')[0].Id -eq $id -and (Test-Running 'vrmonitor') -and -not $p.HasExited) 'it is left running, and the script waits for it'
+        $null = Send-Console $p 'CtrlC'; Test-That ($p.WaitForExit(60000) -and $p.ExitCode -eq 1 -and (Test-Running 'vrserver') -and (Test-Path -LiteralPath $state)) 'a second Ctrl+C leaves it, with the record kept'
+        $say = Invoke-Script "$kit\tools\stop-steamvr.ps1" @() @{ STOP_WAIT = '2'; TERM_WAIT = '1' }; Test-That ($code -eq 1 -and @(Get-Running 'vrserver')[0].Id -eq $id) 'nor does stop-steamvr.ps1 by itself force it'
+        Put "$root\quit" ''; Test-That (Wait-For { -not (Test-Path -LiteralPath $state) } 60) 'the setup is back once it has closed'; Start-Sleep 1; Test-Back "after $with"
+    }
+    # The log names no driver: Sony's may be in it all the same.
+    Reset-World; Put "$root\behave.txt" 'says-nothing ignore-close'
+    $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '0'; STOP_WAIT = '2'; TERM_WAIT = '1' }; $o = $script:out
+    Test-That ((Wait-For { (Text $o) -match 'vrserver running \(pid' }) -and (Wait-For { Test-Running 'vrmonitor' } 20)) 'running, and its log names no driver'; $id = @(Get-Running 'vrserver')[0].Id; Start-Sleep 1
+    $null = Send-Console $p 'CtrlC'
+    Test-That ((Wait-For { (Text $o) -match "\[!!\] SteamVR can't be ended from here" } 60) -and (Text $o) -match "isn't ended by force, as SteamVR's log doesn't say which driver" -and (Text $o) -notmatch 'ending it|was ended by force') 'Ctrl+C: asked to close, not forced, and it says why'
+    Test-That (@(Get-Running 'vrserver')[0].Id -eq $id -and -not $p.HasExited) 'it is left running, and the script waits for it'
+    Put "$root\quit" ''; Test-That ($p.WaitForExit(60000) -and -not (Test-Path -LiteralPath $state)) 'the script ends once it has closed'; Test-Back 'after a log without a driver'
 }
 $tests['Stop before vrserver'] = {
     Put "$root\behave.txt" 'slow-start'
     $p = Start-Script "$kit\launch-steamvr.ps1" @() @{ MONADO_BUILD = $build; HAND_VIEW = '1' }; $o = $script:out
     Test-That (Wait-For { (Text $o) -match 'SteamVR started through Steam' }) 'Steam was asked to start SteamVR'
-    $none = -not (Test-Running $DkSteamVRAny); $say = Invoke-Script "$kit\tools\stop-steamvr.ps1" @() @{} 120
+    $none = -not (Test-Running $DkSteamVRAny); $two = Start-Script "$kit\tools\stop-steamvr.ps1"; $say = Invoke-Script "$kit\tools\stop-steamvr.ps1" @() @{} 120
     Test-That ($none -and $code -eq 0 -and $say -match 'closed as soon as it is up') 'stop-steamvr.ps1 (the app''s Stop button) then: 0, and says that it waits'
     Test-That ((Test-Path -LiteralPath "$root\session.vrsettings") -and -not (Test-Running $DkSteamVRAny)) 'by then SteamVR has come up and is closed'
+    Test-That ($two.WaitForExit(30000) -and $two.ExitCode -eq 0) 'a second one at the same time: 0 too'
     Test-That ($p.WaitForExit(60000) -and $p.ExitCode -eq 0 -and (Text $o) -notmatch 'by force|3D hands') 'properly, and without starting anything else'
     Test-Back 'after an early Stop'
     # Even before Steam was asked: then it isn't.
@@ -585,13 +680,20 @@ function Invoke-Start([string] $What, [switch] $Restore) {
     $was = Get-Variables; & $Launch -Restore:$Restore; $code = $LASTEXITCODE
     Write-Host "window: $What gave $code, lock held: $(Test-Path -LiteralPath "$State.running"), variables as before: $((Get-Variables) -ceq $was)"
 }
+# There, but empty: .NET can't set that. launch-steamvr.ps1 sets the second one for itself.
+$native = Add-Type -PassThru -Name Native -Namespace Window -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool SetEnvironmentVariableW(string n, string v);'
+foreach ($n in 'DK_EMPTY', 'PSVR2_DRIVER_LOG_DIR') { $null = $native::SetEnvironmentVariableW($n, '') }
+function Test-Empty { $e = [Environment]::GetEnvironmentVariables(); return $e.ContainsKey('DK_EMPTY') -and $e.ContainsKey('PSVR2_DRIVER_LOG_DIR') -and "$($e['DK_EMPTY'])$($e['PSVR2_DRIVER_LOG_DIR'])" -eq '' }
+Write-Host "window: empty before: $(Test-Empty)"
 Invoke-Start 'restore' -Restore
 $env:MONADO_BUILD = 'C:\nowhere'; Invoke-Start 'refusal'
 $env:MONADO_BUILD = $Build; $env:REFRESH = '120'; $env:ROOM_SETUP = '1'; Invoke-Start 'room setup'
 $env:REFRESH = $null; $env:ROOM_SETUP = $null; Invoke-Start 'normal start'
+Write-Host "window: empty after: $(Test-Empty)"
 '@
     $say = Invoke-Script "$root\window.ps1" @('-Launch', "$kit\launch-steamvr.ps1", '-State', $state, '-Build', $build) @{} 240
     foreach ($x in @('restore', 0), @('refusal', 1), @('room setup', 0), @('normal start', 0)) { Test-That ($say -match "window: $($x[0]) gave $($x[1]), lock held: False, variables as before: True") "$($x[0]): $($x[1]), the lock is free and the window's variables are as before" }
+    Test-That ($say -match 'window: empty before: True' -and $say -match 'window: empty after: True') 'variables that are there but empty stay so'
     Test-That ($say -notmatch 'already running') 'none was refused because of the one before'
     $e = Text "$env:LOCALAPPDATA\PSVR2-DriverKit\driver-settings.env"
     Test-That ($e -cmatch '(?m)^PSVR2_REFRESH_HZ=89.91$' -and $e -cnotmatch 'OVRD_PLAY_AREA_SIZE') 'the normal start keeps nothing of the Room Setup start before it'
@@ -657,7 +759,8 @@ $tests['stop-steamvr'] = {
     Put "$root\behave.txt" ''; $null = Invoke-Script $stop; Reset-World
     # Ours.
     & $session; & $on 'ignore-close'; Put "$steam\logs\vrserver.txt" ''; $say = Invoke-Script $stop @() @{ STOP_WAIT = '2'; TERM_WAIT = '1' }
-    Test-That ($code -eq 0 -and $say -match 'ended by force' -and (Wait-For { (& $runs) -eq 0 } 10)) 'without a log: one that started with DriverKit''s setup is ours'
+    Test-That ($code -eq 1 -and $say -match "\[!!\] SteamVR is still closing: .*isn't ended by force, as SteamVR's log doesn't say which driver .*Close it in its own window" -and $say -notmatch 'ending it|was ended by force' -and (& $runs) -eq 3) 'without a log: asked, never forced, also with DriverKit''s setup; it says why and what to do'
+    Put "$root\behave.txt" ''; $say = Invoke-Script $stop; Test-That ($code -eq 0 -and $say -notmatch 'by force' -and (Wait-For { (& $runs) -eq 0 } 10)) 'closed properly once it can: 0'
     & $on 'ignore-close'; $say = Invoke-Script $stop @() @{ STOP_WAIT = '2'; TERM_WAIT = 'abc' }
     Test-That ($code -eq 0 -and $say -match 'ended by force' -and -not (Test-Running 'vrserver', 'vrmonitor', 'vrcompositor')) "a SteamVR that won't close is ended by force (and TERM_WAIT=abc is only mentioned: $($say -match "TERM_WAIT=abc isn't a number"))"
     & $on 'no-monitor'; $say = Invoke-Script $stop @() @{ TERM_WAIT = '1' }
