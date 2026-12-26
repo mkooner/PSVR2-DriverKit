@@ -16,6 +16,9 @@
  *   (hands, chairs) are left out, then dropped. Without a clear majority over enough of the picture there's no
  *   answer, and the position is left as it was.
  * - Real movement moves the patches too, so nothing of it is held back.
+ * - The headset's position can also jump. Then the views from about there are the wrong ones, or the patches are out of reach: the
+ *   picture is compared once more from where the head was before the largest step, and no view is kept at the new place until
+ *   that was tried for a while.
  *
  * How a camera is turned in the head is learned from the head's turns, starting from what's known.
  *
@@ -47,6 +50,7 @@ struct psvr2_room_picture
 	int64_t ts;            //!< when it was taken, ns
 	struct xrt_pose head;
 	float turn_rad_s;      //!< how fast the head turned
+	struct xrt_vec3 added; //!< how much of the head's position is the correction's
 };
 
 enum psvr2_room_hold_result
@@ -111,6 +115,10 @@ struct psvr2_room_correction
  */
 bool
 psvr2_room_correction_measured(struct psvr2_room_correction *c, int64_t ts, const struct xrt_vec3 *off);
+
+//! What was added to the position passed on for @p ts.
+struct xrt_vec3
+psvr2_room_correction_added(const struct psvr2_room_correction *c, int64_t ts);
 
 //! What's added stays as it is until the next measurement: the head position is a new one.
 void

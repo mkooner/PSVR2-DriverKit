@@ -41,6 +41,9 @@ constexpr float kNearM = 0.05f, kNearRad = 0.16f; //!< farther from every view t
 constexpr int kFewAgree = 24;         //!< fewer: a new view, once a second at most
 constexpr int64_t kViewEveryNs = 1000000000;
 constexpr size_t kMaxViews = 60;
+constexpr float kElsewhereM = 0.04f;  //!< the head may be this far from its position: compared from there too
+constexpr float kJumpM = 0.08f;       //!< a step this large from one picture to the next may be a jump: no new view yet
+constexpr int kJumpLooks = 10;        //!< pictures compared since without an answer (1 s): it was real movement
 constexpr float kTurnSigma = 0.015f;  //!< rad: the head pose's own turn between two pictures
 constexpr float kMountSigma = 0.05f;  //!< rad: how a camera is turned in the head, to begin with
 constexpr float kMountMax = 0.10f;
@@ -457,6 +460,15 @@ struct psvr2_room_hold
 	int64_t view_ts[PSVR2_ROOM_HOLD_CAMERAS] = {};
 	uint32_t looks = 0;
 	uint32_t dice = 1;
+	//! The headset's own position (without the correction), from picture to picture.
+	struct
+	{
+		bool have = false;
+		V3 last = {0, 0, 0};
+		V3 slide = {0, 0, 0}; //!< to add to it, as last measured
+		V3 step = {0, 0, 0};  //!< its largest step since then
+		int tried = 0;        //!< pictures compared since that step
+	} own;
 
 	int
 	roll(int n)
@@ -623,6 +635,7 @@ struct psvr2_room_hold
 	compare(View &view, const Eye &e, const Picture &picture, V3 *off, psvr2_room_hold_info *info)
 	{
 		std::vector<Found> f;
+		std::vector<Patch *> missing;
 		int patches = 0;
 		for (Patch &t : view.patches) {
 			if (t.gone) {
@@ -639,7 +652,7 @@ struct psvr2_room_hold
 			n.u = n.pu;
 			n.v = n.pv;
 			if (!find_patch(picture, tmpl, kReach, kReach, &n.u, &n.v)) {
-				t.seen++;
+				missing.push_back(&t);
 				continue;
 			}
 			n.patch = &t;
@@ -775,6 +788,9 @@ struct psvr2_room_hold
 			n.patch->seen++;
 			n.patch->agreed += n.in ? 1 : 0;
 		}
+		for (Patch *t : missing) { // not without an answer: then the position it was looked for from may be what's wrong
+			t->seen++;
+		}
 		for (Patch &t : view.patches) {
 			t.gone = t.gone || (t.seen >= 6 && t.agreed * 3 < t.seen);
 		}
@@ -783,11 +799,49 @@ struct psvr2_room_hold
 		return true;
 	}
 
+	struct Near
+	{
+		View *view;
+		float far_;
+		bool close;
+	};
+
+	//! The views @p camera has from about @p e, the oldest first among those as near.
+	std::vector<Near>
+	views_near(int camera, const Eye &e)
+	{
+		std::vector<Near> near_;
+		for (auto &v : views) {
+			if (v->camera != camera) {
+				continue;
+			}
+			const float d = len(v->eye.p - e.p);
+			const M3 T = transposed(v->eye.R) * e.R;
+			const float a = std::acos(std::clamp((T.m[0] + T.m[4] + T.m[8] - 1.0f) * 0.5f, -1.0f, 1.0f));
+			if (d < kViewM && a < kViewRad) {
+				near_.push_back({v.get(), std::max(d / kNearM, a / kNearRad), d < kNearM && a < kNearRad});
+			}
+		}
+		std::stable_sort(near_.begin(), near_.end(), [](const Near &a, const Near &b) {
+			return a.close != b.close ? a.close : (a.close ? a.view->ts < b.view->ts : a.far_ < b.far_);
+		});
+		return near_;
+	}
+
 	void
 	look(const psvr2_room_picture &p, psvr2_room_hold_info *info)
 	{
 		*info = {};
 		info->views = (int)views.size();
+		// Also for a picture that isn't compared: a jump can come while the head turns fast.
+		const V3 added = from(p.added), raw = from(p.head.position) - added;
+		const V3 step = own.have ? raw - own.last : V3{0, 0, 0};
+		if (len(step) > len(own.step)) {
+			own.step = step;
+			own.tried = 0;
+		}
+		own.last = raw;
+		own.have = true;
 		if (p.camera < 0 || p.camera >= PSVR2_ROOM_HOLD_CAMERAS || !known[p.camera] || !(p.fx > 50.0f) || !(p.fy > 50.0f) ||
 		    p.turn_rad_s > kMaxTurn) {
 			return;
@@ -806,28 +860,7 @@ struct psvr2_room_hold
 				t.near_ = t.near_s < kPairS ? std::max(t.near_ + d, 0.02f) : t.near_;
 			}
 		}
-		// The views from about here, the oldest first among those as near.
-		struct Near
-		{
-			View *view;
-			float far_;
-			bool close;
-		};
-		std::vector<Near> near_;
-		for (auto &v : views) {
-			if (v->camera != p.camera) {
-				continue;
-			}
-			const float d = len(v->eye.p - e.p);
-			const M3 T = transposed(v->eye.R) * e.R;
-			const float a = std::acos(std::clamp((T.m[0] + T.m[4] + T.m[8] - 1.0f) * 0.5f, -1.0f, 1.0f));
-			if (d < kViewM && a < kViewRad) {
-				near_.push_back({v.get(), std::max(d / kNearM, a / kNearRad), d < kNearM && a < kNearRad});
-			}
-		}
-		std::stable_sort(near_.begin(), near_.end(), [](const Near &a, const Near &b) {
-			return a.close != b.close ? a.close : (a.close ? a.view->ts < b.view->ts : a.far_ < b.far_);
-		});
+		const std::vector<Near> near_ = views_near(p.camera, e);
 
 		V3 off = {0, 0, 0};
 		bool measured = false, close = false;
@@ -838,11 +871,32 @@ struct psvr2_room_hold
 				close = near_[i].close;
 			}
 		}
+		// Where the head is if that largest step wasn't its own: the pictures say which it was.
+		const V3 elsewhere = own.slide - own.step - added;
+		if (!measured && len(elsewhere) > kElsewhereM) {
+			Eye e2 = e;
+			e2.p = e.p + elsewhere;
+			const std::vector<Near> there = views_near(p.camera, e2);
+			psvr2_room_hold_info info2 = *info;
+			for (size_t i = 0; i < there.size() && i < 3 && !measured; i++) {
+				measured = compare(*there[i].view, e2, picture, &off, &info2);
+				if (measured) {
+					off = elsewhere + off;
+					there[i].view->used = looks;
+					close = there[i].far_ < 1.0f && len(there[i].view->eye.p - (e.p + off)) < kNearM;
+					*info = info2;
+				}
+			}
+		}
 		if (measured) {
+			own.slide = added + off;
+			own.step = {0, 0, 0};
+			own.tried = 0;
 			info->result = PSVR2_ROOM_HOLD_MEASURED;
 			info->off = to(off);
 			e.p = e.p + off;
 		} else {
+			own.tried++;
 			info->result = near_.empty() ? PSVR2_ROOM_HOLD_NEW_VIEW : PSVR2_ROOM_HOLD_UNSURE;
 		}
 
@@ -859,7 +913,9 @@ struct psvr2_room_hold
 		}
 
 		const bool due = view_ts[p.camera] == 0 || p.ts - view_ts[p.camera] > kViewEveryNs;
-		if (near_.empty() || (due && (!measured || !close || info->agree < kFewAgree))) {
+		// A view kept at a wrong place would hold the head there.
+		const bool jumped = !measured && len(own.step) > kJumpM && own.tried < kJumpLooks;
+		if (!jumped && ((near_.empty() && !measured) || (due && (!measured || !close || info->agree < kFewAgree)))) {
 			add_view(p, e, off, std::move(picture));
 		}
 		info->views = (int)views.size();
@@ -892,6 +948,7 @@ psvr2_room_hold_reset(struct psvr2_room_hold *h)
 {
 	h->views.clear();
 	memset(h->view_ts, 0, sizeof(h->view_ts));
+	h->own = {};
 }
 
 extern "C" void
@@ -916,20 +973,26 @@ constexpr float kMaxStep = 0.08f;                 //!< m/s, beyond the slide's o
 constexpr float kRateLastsS = 0.5f;               //!< without measurements
 } // namespace
 
-extern "C" bool
-psvr2_room_correction_measured(struct psvr2_room_correction *c, int64_t ts, const struct xrt_vec3 *off)
+extern "C" struct xrt_vec3
+psvr2_room_correction_added(const struct psvr2_room_correction *c, int64_t ts)
 {
-	// What was added then: the position passed on had it.
-	V3 added = {0, 0, 0};
+	struct xrt_vec3 added = {0, 0, 0};
 	const uint32_t n = std::min<uint32_t>(c->past_count, 64);
 	for (uint32_t i = 0; i < n; i++) {
 		const auto &p = c->past[(c->past_count - 1 - i) % 64];
-		added = from(p.added);
+		added = p.added;
 		if (p.ts <= ts) {
 			break;
 		}
 	}
-	const V3 want = added + from(*off);
+	return added;
+}
+
+extern "C" bool
+psvr2_room_correction_measured(struct psvr2_room_correction *c, int64_t ts, const struct xrt_vec3 *off)
+{
+	// The position passed on had what was added then.
+	const V3 want = from(psvr2_room_correction_added(c, ts)) + from(*off);
 	const float dt = c->ts != 0 ? std::clamp((float)((double)(ts - c->ts) * 1e-9), 0.0f, 1.0f) : 0.0f;
 	const V3 now = from(c->slide) + from(c->rate) * dt;
 	const V3 miss = want - now;

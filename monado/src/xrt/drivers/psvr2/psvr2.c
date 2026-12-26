@@ -1525,6 +1525,9 @@ room_hold_compare(struct psvr2_hmd *hmd, const struct room_hold_picture *p)
 	math_pose_transform(&now.pose, &hmd->T_imu_head, &picture.head);
 	const float dot = fminf(1.0f, fabsf(math_quat_dot(&now.pose.orientation, &before.pose.orientation)));
 	picture.turn_rad_s = 2.0f * acosf(dot) / (float)time_ns_to_s(apart);
+	os_mutex_lock(&hmd->data_lock);
+	picture.added = psvr2_room_correction_added(&hmd->room_correction, ts);
+	os_mutex_unlock(&hmd->data_lock);
 
 	struct psvr2_room_hold_info info;
 	psvr2_room_hold_look(hmd->room_hold, &picture, &info);
