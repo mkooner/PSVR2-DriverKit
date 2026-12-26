@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+# Copyright 2026, PSVR2-DriverKit contributors
+# SPDX-License-Identifier: BSL-1.0
+"""The cases of the fake-headset tests (WP-15). Start it through run-tests.sh, which builds what it needs. SIMULATED."""
+
+import argparse
+import bisect
+import collections
+import concurrent.futures
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
+BUILD = os.path.join(HERE, "build")
+LOGS = os.path.join(BUILD, "logs")
+DRIVER = os.path.join(ROOT, "monado/src/xrt/drivers/psvr2")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Everything the driver may send, as recorded: (bmRequestType, bRequest, wValue, report, subcommand, payload). The table in
+# docs/macos-port/reports/WP-15.md explains each. Anything else fails every case, and report 0x80 never may be added.
+
+ALLOWED_REQUESTS = [
+    (0xC2, 0x01, 0x81, 0x81, 1, ""),  # firmware and serial number
+    (0xC2, 0x01, 0x8F, 0x8F, 1, ""),  # lens calibration
+    (0x42, 0x09, 0x12, 0x12, 1, "1f"),  # brightness, the full 31
+    (0x42, 0x09, 0x00, 0x14, 1, "55000000f40100000100802400000000"),  # LED detector, as Sony's driver
+    (0x42, 0x09, 0x00, 0x09, 1, "fe000000fe000000b4204020803cb4040a20020200000000"),  # the same
+    (0x42, 0x09, 0x0B, 0x0B, 1, "010000000a000000"),  # cameras on, mode 0xa
+    (0x42, 0x09, 0x0B, 0x0B, 1, "0100000000000000"),  # cameras off
+    (0x42, 0x09, 0x0C, 0x0C, 2, ""),  # eye tracking off
+    (0x42, 0x09, 0x00, 0x0A, 4, "01000000" + "00" * 28),  # RelocPre pictures on
+    (0x42, 0x09, 0x00, 0x0A, 1, r"[0-9a-f]{8}00000000ffffffff" + "00" * 20),  # its answer: not relocalised
+]
+ALLOWED_STREAMS = {  # endpoint: (length, libusb type)
+    0x83: (1024, 2), 0x85: (32768, 2), 0x87: (1040640, 2), 0x88: (1024, 3), 0x89: (36944, 2), 0x8A: (821120, 2),
+    0x8B: (32768, 2),
+}  # fmt: skip
+INTERFACES = [7, 3, 5, 6, 8, 9, 10]  # in the order the driver takes them; 7 has alternate setting 1 while running
+
+# Every place in the driver's source that talks to the headset over a control or a waiting interrupt transfer.
+ALLOWED_SOURCE = {
+    "get_psvr2_control(hmd, 0x81, 0x1": 1,
+    "get_psvr2_control(hmd, 0x8f, 1": 2,
+    "send_psvr2_control(hmd, PSVR2_REPORT_ID_SET_GAZE_STREAM, PSVR2_GAZE_STREAM_SUBCMD_DISABLE": 1,
+    "send_psvr2_control(hmd, PSVR2_REPORT_ID_SET_GAZE_STREAM, subcmd": 1,
+    "send_psvr2_control(hmd, PSVR2_REPORT_ID_SET_CAMERA_MODE, 0x1": 1,
+    "send_psvr2_control(hmd, PSVR2_REPORT_ID_SET_BRIGHTNESS, 1": 1,
+    "send_psvr2_control_value(hmd, 0x14, 1": 1,
+    "send_psvr2_control_value(hmd, 0x09, 1": 1,
+    "send_psvr2_control_value(hmd, PSVR2_REPORT_ID_SET_RELOC_PRE, PSVR2_RELOC_SUBCMD_OUTPUT": 1,
+    "send_psvr2_control_value(hmd, PSVR2_REPORT_ID_SET_RELOC_PRE, PSVR2_RELOC_SUBCMD_RESULT": 1,
+    "libusb_control_transfer(hmd->dev, LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_ENDPOINT | 0x80": 1,
+    "libusb_control_transfer(hmd->dev, LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_ENDPOINT, 0x9": 2,
+}
+
+
+class Failed(Exception):
+    pass
+
+
+def need(ok, text):
+    if not ok:
+        raise Failed(text)
+
+
+def fields(text):
+    return dict(f.split("=", 1) for f in text.split() if "=" in f)
+
+
+class Recording:
+    """What the fake headset wrote down."""
+
+    def __init__(self, path):
+        self.calls = []  # (ns, thread, kind, details)
+        self.truth = []  # (ns, position, orientation)
+        with open(path) as f:
+            for line in f:
+                ns, thread, kind, *rest = line.rstrip("\n").split("\t")
+                text = rest[0] if rest else ""
+                if kind == "truth":
+                    n = text.split()
+                    v = [float(x) for x in n[1:]]
+                    self.truth.append((int(n[0]), v[:3], v[3:]))
+                else:
+                    self.calls.append((int(ns), thread, kind, text))
+
+    def of(self, kind):
+        return [fields(c[3]) for c in self.calls if c[2] == kind]
+
+    def end(self):
+        need(self.calls and self.calls[-1][2] == "end", "the process didn't end by itself: no last line in the recording")
+        return {k: int(v) for k, v in fields(self.calls[-1][3]).items()}
+
+    def check_requests(self):
+        """Nothing was sent but what is on the list."""
+        for ns, thread, kind, text in self.calls:
+            f = fields(text)
+            if kind == "control":
+                got = [int(f[k], 16) for k in ("type", "request", "value", "report")] + [int(f["sub"])]
+                need(got[3] != 0x80 and got[2] != 0x80, "REPORT 0x80 WAS REQUESTED: " + text)
+                ok = any(got == list(a[:5]) and re.fullmatch(a[5], f["data"]) for a in ALLOWED_REQUESTS)
+                need(ok and f["index"] == "0000", "a request that is not on the list: " + text)
+            elif kind == "submit":
+                want = ALLOWED_STREAMS.get(int(f["ep"], 16))
+                need(want == (int(f["length"]), int(f["type"])), "a stream that is not on the list: " + text)
+            elif kind == "alt setting":
+                no, alt = int(f["interface"]), int(f["alt"])
+                need(no in INTERFACES and (alt == 0 or (no == 7 and alt == 1)), "not on the list: " + text)
+            elif kind in ("string descriptor", "auto detach", "wrong"):
+                raise Failed("%s: %s" % (kind, text))
+
+
+def rotate(q, v):
+    x, y, z, w = q
+    tx, ty, tz = 2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])
+    return [v[0] + w * tx + y * tz - z * ty, v[1] + w * ty + z * tx - x * tz, v[2] + w * tz + x * ty - y * tx]
+
+
+def angle_between(a, b):
+    return math.degrees(2 * math.acos(min(1.0, abs(sum(x * y for x, y in zip(a, b))))))
+
+
+class Views:
+    """What the app was given by xrLocateViews."""
+
+    HEAD_IN_IMU = [0.000247, -0.000273, 0.104826]  # psvr2.c's T_imu_head: the eyes are this far from what is tracked
+
+    def __init__(self, path):
+        self.all = []
+        if os.path.exists(path):
+            with open(path) as f:
+                for line in f:
+                    v = line.split()
+                    if len(v) == 17:
+                        n = [float(x) for x in v[3:]]
+                        mid = [(a + b) / 2 for a, b in zip(n[0:3], n[7:10])]
+                        self.all.append((int(v[0]), int(v[1]), int(v[2]), mid, n[3:7]))
+
+    def valid(self):
+        return [v for v in self.all if v[2] & 3 == 3]
+
+    def sane(self):
+        for v in self.valid():
+            need(all(math.isfinite(x) and abs(x) < 100 for x in v[3] + v[4]), "a view with broken numbers: %r" % (v,))
+            need(abs(sum(x * x for x in v[4]) - 1) < 0.01, "a view whose rotation isn't one: %r" % (v,))
+
+    def compare(self, truth, begin=0.0, end=1e9, position=True):
+        """Largest errors against the true motion between begin and end (s after the first), at the best fitting delay."""
+        times = [t[0] for t in truth]
+        t0 = times[0]
+        rest = None
+
+        def at(ns):
+            i = bisect.bisect(times, ns)
+            if i == 0 or i == len(times) or times[i] - times[i - 1] > 40e6:
+                return None
+            (a, pa, qa), (b, pb, qb) = truth[i - 1], truth[i]
+            f = (ns - a) / (b - a)
+            s = 1 if sum(x * y for x, y in zip(qa, qb)) >= 0 else -1
+            q = [x + (s * y - x) * f for x, y in zip(qa, qb)]
+            n = math.sqrt(sum(x * x for x in q))
+            return [x + (y - x) * f for x, y in zip(pa, pb)], [x / n for x in q]
+
+        views = [v for v in self.valid() if begin <= (v[0] - t0) / 1e9 <= end]
+        need(len(views) > 30, "only %d views to compare with the fake head" % len(views))
+        rest = [a - b for a, b in zip(self.valid()[0][3], self.HEAD_IN_IMU)] if position else None
+        best = None
+        for delay in range(-60, 121, 5):  # how far ahead of the moment it asked the app's frame is shown
+            worst_q = worst_p = total = 0.0
+            n = 0
+            for ns, _, _, p, q in views:
+                want = at(ns + delay * 1000000)
+                if want is None:
+                    continue
+                n += 1
+                worst_q = max(worst_q, angle_between(q, want[1]))
+                total += angle_between(q, want[1])
+                if position:
+                    eye = [a + b + c for a, b, c in zip(want[0], rotate(want[1], self.HEAD_IN_IMU), rest)]
+                    worst_p = max(worst_p, math.dist(eye, p))
+                    total += 100 * math.dist(eye, p)
+            if n > 30 and (best is None or total / n < best[0]):
+                best = (total / n, delay, worst_q, worst_p, n)
+        need(best is not None, "no view matches the fake head in time")
+        return best[1:]
+
+    def turns(self):
+        """The most the app's view was turned: left, up, tilted to the left (degrees), and moved right (m)."""
+        yaw = pitch = roll = 0.0
+        right = 0.0
+        x0 = self.valid()[0][3][0]
+        for _, _, _, p, q in self.valid():
+            x, y, z, w = q
+            yaw = max(yaw, math.degrees(2 * math.atan2(y, w)) if abs(y) > max(abs(x), abs(z)) else 0)
+            pitch = max(pitch, math.degrees(2 * math.atan2(x, w)) if abs(x) > max(abs(y), abs(z)) else 0)
+            roll = max(roll, math.degrees(2 * math.atan2(z, w)) if abs(z) > max(abs(x), abs(y)) else 0)
+            right = max(right, p[0] - x0 if abs(w) > 0.99999 else 0)
+        return yaw, pitch, roll, right
+
+
+def follows(run, end=1e9):
+    """The view turns as the fake headset turns: same way, same amount, close in time."""
+    left, up, tilt, right = run.views.turns()
+    delay, deg, metres, n = run.views.compare(run.usb.truth, end=end)
+    said = "%d views: turned %.1f left, %.1f up, %.1f tilted, moved %.2f m right; at most %.2f deg and %.1f mm off, %d ms ahead" % (
+        n, left, up, tilt, right, deg, metres * 1000, delay)  # fmt: skip
+    need(abs(left - 40) < 2 and abs(up - 20) < 2 and abs(tilt - 15) < 2 and abs(right - 0.2) < 0.02, said)
+    need(deg < 2.5 and metres < 0.015 and 0 <= delay <= 60, said)
+    return said
+
+
+class Run:
+    """One process with the fake headset in place of libusb."""
+
+    def __init__(self, name, fake="", env=None):
+        self.name = name
+        self.dir = os.path.join(LOGS, name)
+        shutil.rmtree(self.dir, ignore_errors=True)
+        os.makedirs(self.dir)
+        # Nothing of the caller's environment, and no file of the user's: the driver saves the headset's calibration.
+        self.home = os.path.join(self.dir, "home")
+        os.makedirs(self.home)
+        self.env = {
+            "PATH": "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": self.home,
+            "XDG_CONFIG_HOME": self.home,
+            "XDG_CACHE_HOME": self.home,
+            "PSVR2_LOG": "info",
+            "PROBER_LOG": "info",
+        }
+        self.fake = {
+            "DYLD_LIBRARY_PATH": os.path.join(BUILD, "lib"),
+            "PSVR2_FAKE_HEADSET_TEST": "1",
+            "PSVR2_FAKE_HEADSET": fake,
+            "PSVR2_FAKE_HEADSET_LOG": os.path.join(self.dir, "usb.log"),
+            "PSVR2_VIEW_LOG": os.path.join(self.dir, "views.log"),
+        }
+        self.env.update(env or {})
+        self.log = ""
+        self.code = None
+
+    def start(self, argv, fake=True, **kw):
+        self.out = open(os.path.join(self.dir, "app.log"), "w")
+        env = dict(self.env, **(self.fake if fake else {}))
+        self.process = subprocess.Popen(argv, env=env, stdout=self.out, stderr=subprocess.STDOUT, cwd=self.dir, **kw)
+        return self
+
+    def app(self, seconds):
+        self.env["XRT_COMPOSITOR_NULL"] = "1"
+        return self.start([os.path.join(BUILD, "fake_app"), args.runtime, str(seconds)], stdin=subprocess.DEVNULL)
+
+    def hello(self):
+        """hello_xr as it is, in a window, with the layer that writes down its views."""
+        with open(os.path.join(self.dir, "view_layer.json"), "w") as f:
+            json.dump({"file_format_version": "1.0.0", "api_layer": {
+                "name": "XR_APILAYER_PSVR2_TEST_view_log", "library_path": os.path.join(BUILD, "view_layer.dylib"),
+                "api_version": "1.0", "implementation_version": "1", "description": "writes down the app's views"}}, f)  # fmt: skip
+        self.env.update({
+            "XR_RUNTIME_JSON": args.manifest, "XR_API_LAYER_PATH": self.dir, "XRT_MACOS_WINDOWED": "1",
+            "XR_ENABLE_API_LAYERS": "XR_APILAYER_PSVR2_TEST_view_log",
+        })  # fmt: skip
+        return self.start([args.hello_xr, "-g", "Vulkan2", "-v"], stdin=subprocess.PIPE)
+
+    def wait(self, timeout):
+        """To the end, which has to come by itself."""
+        try:
+            self.code = self.process.wait(timeout)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["sample", str(self.process.pid), "1", "-file", os.path.join(self.dir, "hang.txt")],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)  # fmt: skip
+            self.process.kill()
+            self.process.wait()
+            raise Failed("HANG: still running after %d s; where: hang.txt" % timeout)
+        self.out.close()
+        self.read()
+        return self
+
+    def read(self):
+        with open(os.path.join(self.dir, "app.log"), errors="replace") as f:
+            self.log = f.read()
+        need(os.path.exists(self.fake["PSVR2_FAKE_HEADSET_LOG"]), "the fake headset wasn't loaded")
+        self.usb = Recording(self.fake["PSVR2_FAKE_HEADSET_LOG"])
+        self.views = Views(self.fake["PSVR2_VIEW_LOG"])
+        self.usb.check_requests()
+        self.views.sane()
+
+    def has(self, *texts):
+        for t in texts:
+            need(t in self.log, "the log doesn't say: " + t)
+
+    def used_driver(self):
+        self.has("Using builder psvr2: PlayStation VR 2", "head: PS VR2 HMD (FAKESERIAL00001)")
+        need("Simulated HMD" not in self.log and "Using builder simulated" not in self.log, "the simulated headset was used")
+
+    def ended_clean(self, claimed=0, contexts=0):
+        need(self.code == 0, "exit code %s" % self.code)
+        self.gave_all_back(claimed, contexts)
+
+    def gave_all_back(self, claimed=0, contexts=0):
+        end = self.usb.end()
+        want = {"claimed": claimed, "in_flight": 0, "contexts": contexts, "wrong": 0}
+        need({k: end[k] for k in want} == want, "left behind at the end: %s" % end)
+        if "threads left:" in self.log:
+            left = re.search(r"threads left:.*", self.log).group(0)
+            need("PSVR2" not in left, left)
+
+    def told_to_stop(self):
+        """The end as on Linux: told to stop, streams cancelled, interface 7 back to 0, all seven released."""
+        calls = [(c[2], fields(c[3])) for c in self.usb.calls]
+        kinds = [k for k, _ in calls]
+        first_cancel = len(kinds) - 1 - kinds[::-1].index("submit") + kinds[len(kinds) - 1 - kinds[::-1].index("submit"):].index("cancel")  # fmt: skip
+        stop = [(f["report"], f["data"]) for k, f in calls[:first_cancel] if k == "control" and f["report"] != "0a"][-2:]
+        need(stop == [("0c", ""), ("0b", "0100000000000000")], "not told to stop first: %s" % stop)
+        need([int(f["interface"]) for k, f in calls if k == "release"] == INTERFACES, "interfaces not released in order")
+        need([f for k, f in calls if k == "alt setting"][-1] == {"interface": "7", "alt": "0", "res": "0"}, "alt setting")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The cases. Each returns what it showed.
+
+CASES = collections.OrderedDict()
+WINDOW, FAULT = set(), set()
+
+
+def case(kind=None):
+    def add(f):
+        CASES[f.__name__] = f
+        if kind is not None:
+            kind.add(f.__name__)
+        return f
+
+    return add
+
+
+@case()
+def list_works():
+    """The checks themselves: report 0x80, an unknown request or an unknown stream fails; and the source has no other."""
+    path = os.path.join(LOGS, "self-test.log")
+    good = "1\tmain\tcontrol\ttype=c2 request=01 value=0081 index=0000 length=92 report=81 sub=1 size=84 data= res=92\n"
+    bad = [
+        good.replace("value=0081", "value=0080").replace("report=81", "report=80"),
+        good.replace("report=81", "report=80"),
+        good.replace("81", "82"),
+        good.replace("sub=1", "sub=2"),
+        "1\tmain\tcontrol\ttype=42 request=09 value=0012 index=0000 length=9 report=12 sub=1 size=1 data=20 res=9\n",
+        "1\tmain\tsubmit\tep=84 length=1024 type=2 res=0\n",
+        "1\tmain\talt setting\tinterface=3 alt=1 res=0\n",
+    ]
+    for text in [good] + bad:
+        with open(path, "w") as f:
+            f.write(text)
+        try:
+            Recording(path).check_requests()
+            need(text == good, "the check let this through: " + text)
+        except Failed as e:
+            need(text != good and "let this through" not in str(e), str(e))
+    found = collections.Counter()
+    for name in sorted(os.listdir(DRIVER)):
+        if not name.endswith((".c", ".cpp", ".h")):
+            continue
+        with open(os.path.join(DRIVER, name)) as f:
+            text = re.sub(r"//[^\n]*|/\*.*?\*/", "", f.read(), flags=re.S)
+        for m in re.finditer(r"\b(get_psvr2_control|send_psvr2_control(_value)?|libusb_(control|interrupt|bulk)_transfer"
+                             r"|libusb_fill_control_\w+|libusb_get_string\w*)\(([^;{]*)", text):  # fmt: skip
+            call = " ".join(m.group(0).split())
+            if re.match(r"\w+\( ?struct psvr2_hmd \*", call):
+                continue  # its declaration or definition
+            known = [k for k in ALLOWED_SOURCE if call.startswith(k)]
+            need(len(known) == 1, "%s sends something that is not on the list: %s" % (name, call[:120]))
+            found[known[0]] += 1
+    need(found == collections.Counter(ALLOWED_SOURCE), "calls in the source: %s" % found)
+    return "%d wrong recordings refused; the driver's source has the %d known calls and no other" % (len(bad), sum(found.values()))
+
+
+@case()
+def not_in_normal_runs():
+    """Loaded without the tests' variable, the stand-ins end the process."""
+    for lib in ("libusb-1.0.0.dylib", "libhidapi.0.dylib"):
+        code = "import ctypes; ctypes.CDLL(%r); print('LOADED')" % os.path.join(BUILD, "lib", lib)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PSVR2_")}
+        p = subprocess.run([sys.executable, "-c", code], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        need(p.returncode == 86 and b"LOADED" not in p.stdout, "%s: exit code %d" % (lib, p.returncode))
+    return "both end the process (exit code 86)"
+
+
+@case()
+def normal():
+    """Start, a whole round of head movements, stop."""
+    r = Run("normal").app(11.5).wait(25)
+    r.used_driver()
+    said = follows(r)
+    r.ended_clean()
+    r.told_to_stop()
+    return said
+
+
+@case()
+def no_headset():
+    """Without a headset on USB the runtime takes its simulated one, unasked: the scripts have to look at the log."""
+    r = Run("no_headset", "absent=1").app(2).wait(15)
+    need(not r.usb.of("open") and not r.usb.of("control"), "something was opened or sent")
+    r.has("Using builder legacy", "head: Simulated HMD")
+    r.ended_clean()
+    return "nothing opened; Monado takes its SIMULATED headset by itself (builder legacy, SIMULATED_ENABLE not set), on every system"
+
+
+@case()
+def open_refused():
+    r = Run("open_refused", "open_error=-3").app(2).wait(15)
+    need(r.code == 3, "exit code %s" % r.code)
+    r.has("Failed to open USB device")
+    r.gave_all_back()
+    return "the app gets no system"
+
+
+@case()
+def claim_refused():
+    r = Run("claim_refused", "claim_error=-3").app(2).wait(15)
+    need(r.code == 3, "exit code %s" % r.code)
+    r.has("Failed to claim USB status interface: LIBUSB_ERROR_ACCESS")
+    r.gave_all_back()
+    need(not r.usb.of("control"), "something was sent")
+    return "the app gets no system; nothing sent"
+
+
+@case(FAULT)
+def claim_refused_later():
+    """Interface 8, after 7, 3, 5 and 6. The driver keeps those four until the process ends, on every system."""
+    r = Run("claim_refused_later", "claim_error=-6,claim_no=8").app(2).wait(15)
+    need(r.code == 3, "exit code %s" % r.code)
+    r.gave_all_back(claimed=4)
+    need(not r.usb.of("control"), "something was sent")
+    return "DRIVER FAULT: the app gets no system, but 4 interfaces stay claimed until the process ends"
+
+
+@case()
+def stream_refused():
+    """The SLAM stream can't be started (the 4th transfer): the driver stops what it had started."""
+    r = Run("stream_refused", "submit_error_at=4").app(2).wait(15)
+    need(r.code == 3, "exit code %s" % r.code)
+    r.has("Failed to submit USB transfers")
+    r.gave_all_back()
+    return "the app gets no system; all given back"
+
+
+@case()
+def unplugged():
+    r = Run("unplugged", "unplug_at=3300").app(6).wait(20)
+    r.used_driver()
+    r.has("USB stream stopped")
+    t = r.usb.truth[0][0]
+    gone = [v for v in r.views.all if v[0] - t > 3.6e9]
+    need(len(gone) > 50, "the app stopped with the headset")
+    moved = max(angle_between(v[4], gone[0][4]) for v in gone)
+    flags = sorted({v[2] for v in gone})
+    r.ended_clean()
+    need(moved < 5, "the view turned %.1f degrees by itself" % moved)
+    return "the app isn't told: it goes on with a still view (flags %s, 15 is valid and tracked) and stops as usual" % flags
+
+
+@case()
+def slam_silent():
+    """Status and motion samples but never a SLAM record: as may be in the 1080p flat mode."""
+    r = Run("slam_silent", "slam_from=100000000").app(6).wait(20)
+    r.used_driver()
+    need(r.usb.of("control") and not r.usb.truth, "the fake headset sent SLAM records")
+    need(len(r.views.all) > 200 and not r.views.valid(), "%d valid views" % len(r.views.valid()))
+    r.ended_clean()
+    return "NO VIEW AT ALL: all %d answers have no valid position or orientation, though the motion samples came" % len(r.views.all)
+
+
+@case()
+def slam_late():
+    """SLAM starts after 1.5 s, as when the headset is put on."""
+    r = Run("slam_late", "slam_from=1500").app(12.5).wait(25)
+    r.used_driver()
+    said = follows(r)
+    t = r.usb.truth[0][0]
+    need(all(v[0] > t - 100e6 for v in r.views.valid()), "views before the first SLAM record")
+    r.ended_clean()
+    return "views only from the first record on; then " + said
+
+
+@case()
+def slam_lost():
+    """SLAM stops in the middle of the turn to the left: the motion samples have to carry the orientation on."""
+    r = Run("slam_lost", "slam_until=2600").app(6.2).wait(20)
+    r.used_driver()
+    full = Recording(os.path.join(LOGS, "normal", "usb.log")).truth
+    shift = r.usb.truth[0][0] - full[0][0]
+    delay, deg, _, n = r.views.compare([(t + shift, p, q) for t, p, q in full], end=5.9, position=False)
+    need(deg < 3, "%.1f degrees off" % deg)
+    r.has("Head position lost")
+    left = r.views.turns()[0]
+    need(abs(left - 40) < 2, "turned %.1f" % left)
+    r.ended_clean()
+    return "orientation follows on from the motion samples (%.1f left, at most %.2f deg off); position held" % (left, deg)
+
+
+@case()
+def short_packets():
+    """A second of status reports and SLAM records that are too short."""
+    r = Run("short_packets", "damage=1").app(11.5).wait(25)
+    r.used_driver()
+    t = r.usb.truth[0][0]
+    delay, deg, metres, n = r.views.compare(r.usb.truth, begin=2.6)
+    need(deg < 1.5 and metres < 0.01, "after the damage: %.2f deg and %.1f mm off" % (deg, metres * 1000))
+    during = [v for v in r.views.valid() if 1.0 < (v[0] - t) / 1e9 < 2.0]
+    moved = max([math.dist(v[3], r.views.valid()[0][3]) for v in during] or [0])
+    turned = max([angle_between(v[4], [0, 0, 0, 1]) for v in during] or [0])
+    r.ended_clean()
+    return "no crash; 0.6 s after it at most %.2f deg and %.1f mm off; during it the view moved up to %.2f m and %.1f deg" % (
+        deg, metres * 1000, moved, turned)  # fmt: skip
+
+
+
+
+@case()
+def silent_until_streams_restart():
+    r = Run("silent_until_streams_restart", "silent_until=1").app(6).wait(25)
+    r.used_driver()
+    need(not r.usb.of("reset") and r.views.valid(), "a reset, or no views")
+    r.ended_clean()
+    r.has("The headset sends data again")
+    return "starts after the driver set its streams up again"
+
+
+@case()
+def silent_until_reset():
+    r = Run("silent_until_reset", "silent_until=2").app(8).wait(25)
+    resets = [c for c in r.usb.calls if c[2] == "reset"]
+    need(len(resets) == 1 and r.views.valid(), "%d resets, %d views" % (len(resets), len(r.views.valid())))
+    r.ended_clean()
+    r.has("The headset sends data again")
+    return "starts after one USB reset"
+
+
+@case()
+def silent_for_good():
+    r = Run("silent_for_good", "silent_until=3").app(9).wait(25)
+    r.used_driver()
+    r.has("The headset still sends nothing")
+    need(len([c for c in r.usb.calls if c[2] == "reset"]) == 1 and not r.views.valid(), "resets or views")
+    r.ended_clean()
+    return "one restart, one USB reset, then the driver says so and leaves it; the app stops as usual"
+
+
+@case()
+def ctrl_c_app():
+    """Ctrl-C straight to an app that doesn't handle it, as hello_xr doesn't: it is gone at once, on every system."""
+    r = Run("ctrl_c_app").app(20)
+    time.sleep(2.5)
+    r.process.send_signal(signal.SIGINT)
+    r.wait(5)
+    need(r.code == -signal.SIGINT, "exit code %s" % r.code)
+    need(not r.usb.of("release"), "it did stop the headset")
+    return "dies at once; the headset is NOT told to stop (the system closes the device); the scripts below do better"
+
+
+# The faults below are in code Linux and Windows share, so they are recorded and not fixed here (platform-gating.md rule 6).
+# A case fails when its fault is gone: then make it an ordinary one.
+
+
+def broken_for_good(name, fake):
+    r = Run(name, fake).app(5)
+    r.process.wait(20)
+    try:
+        r.read()
+    except Failed as e:
+        need("broken numbers" in str(e), str(e))
+        need(math.isnan(r.views.valid()[-1][4][0]), "the view got better again")
+        return "DRIVER FAULT: from then on the view isn't a number, still so 3 s after the last bad record, and marked valid"
+    raise Failed("the fault is gone")
+
+
+@case(FAULT)
+def rubbish_motion():
+    """A second of status reports of the right size, full of rubbish: their time stamps are taken as they come."""
+    r = Run("rubbish_motion", "damage=2").app(11.5).wait(25)
+    r.ended_clean()
+    t = r.usb.truth[0][0]
+    after = {v[2] for v in r.views.valid() if v[0] - t > 5e9}
+    need(after == {7}, "the fault is gone")
+    return "DRIVER FAULT: the motion samples' clock stays wrong: 9 s later the position is still 'lost' and turns come late"
+
+
+@case(FAULT)
+def rubbish_slam():
+    """A second of SLAM records of the right size, full of rubbish."""
+    return broken_for_good("rubbish_slam", "damage=3")
+
+
+@case(FAULT)
+def slam_not_a_number():
+    """SLAM records marked good, with a pose that isn't a number."""
+    return broken_for_good("slam_not_a_number", "damage=4")
+
+
+@case(FAULT)
+def calibration_length_0():
+    """A block on the start-up data stream (VD) that says its length is 0."""
+    r = Run("calibration_length_0", "calib=2").app(2)
+    try:
+        r.wait(7)
+    except Failed as e:
+        need("HANG" in str(e), str(e))
+        with open(os.path.join(r.dir, "hang.txt")) as f:
+            need("vd_xfer_cb" in f.read(), "it hangs somewhere else")
+        return "DRIVER FAULT: vd_xfer_cb never ends, and the app can't stop"
+    raise Failed("the fault is gone")
+
+
+@case(FAULT)
+def calibration_too_long():
+    """An entry there that says it is longer than what was sent."""
+    r = Run("calibration_too_long", "calib=3").app(2).wait(15)
+    need(r.code > 128, "the fault is gone")
+    r.has("vd_xfer_cb")
+    return "DRIVER FAULT: reads past the end of what was sent; the app crashes in vd_xfer_cb (signal %d)" % (r.code - 128)
+
+
+# ---- with a window
+
+
+@case(WINDOW)
+def hello_xr():
+    """The unchanged hello_xr, in a window, through a whole round of head movements."""
+    r = Run("hello_xr").hello()
+    time.sleep(14)
+    r.process.stdin.write(b"q")
+    r.process.stdin.flush()
+    r.wait(12)
+    r.used_driver()
+    said = follows(r)
+    r.ended_clean()
+    r.told_to_stop()
+    return said
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def run_case(name):
+    began = time.time()
+    try:
+        return name, True, CASES[name](), time.time() - began
+    except Failed as e:
+        return name, False, str(e), time.time() - began
+    except Exception as e:  # a test that breaks is a failure of its case only
+        return name, False, "%s: %s" % (type(e).__name__, e), time.time() - began
+
+
+def main():
+    global args
+    common = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"], text=True)
+    beside = os.path.dirname(os.path.dirname(common.strip()))
+    p = argparse.ArgumentParser()
+    p.add_argument("--build-dir", default=os.path.join(ROOT, "build-macos-metal"))
+    p.add_argument("--hello-xr", default=os.path.join(beside, "openxr-sdk-source/build/src/tests/hello_xr/hello_xr"))
+    p.add_argument("--no-window", action="store_true")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("cases", nargs="*")
+    args = p.parse_args()
+    if args.list:
+        for name, f in CASES.items():
+            print("%-30s %s" % (name, (f.__doc__ or "").strip()))
+        return 0
+    args.build_dir = os.path.abspath(args.build_dir)
+    args.runtime = os.path.join(args.build_dir, "src/xrt/targets/openxr/libopenxr_monado.dylib")
+    args.manifest = os.path.join(args.build_dir, "openxr_monado-dev.json")
+    chosen = args.cases or [n for n in CASES if not (n in WINDOW and args.no_window)]
+    for path in [args.runtime] + ([args.hello_xr] if set(chosen) & WINDOW else []):
+        if not os.path.exists(path):
+            print("not built: %s (see run-tests.sh)" % path, file=sys.stderr)
+            return 2
+    unknown = [n for n in chosen if n not in CASES]
+    if unknown:
+        print("no such case: %s" % " ".join(unknown), file=sys.stderr)
+        return 2
+    os.makedirs(LOGS, exist_ok=True)
+
+    print("SIMULATED: the real PS VR2 driver with a fake USB headset; no USB device is used.")
+    began = time.time()
+    failed = []
+
+    def tell(result):
+        name, ok, text, seconds = result
+        print("%s %-30s %4.1f s  %s" % ("FAILED" if not ok else "fault " if name in FAULT else "ok    ", name, seconds, text), flush=True)
+        if not ok:
+            failed.append(name)
+
+    if "normal" not in chosen and "slam_lost" in chosen:
+        chosen.insert(0, "normal")
+    first = [n for n in chosen if n == "normal"]
+    quiet = [n for n in chosen if n not in WINDOW and n not in first]
+    for n in first:
+        tell(run_case(n))
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for result in pool.map(run_case, quiet):
+            tell(result)
+    for n in [n for n in chosen if n in WINDOW]:
+        tell(run_case(n))
+    faults = [n for n in chosen if n in FAULT and n not in failed]
+    print("%d of %d cases as expected in %.0f s, %d of them show a known fault of the driver; logs: %s" % (
+        len(chosen) - len(failed), len(chosen), time.time() - began, len(faults), os.path.relpath(LOGS, ROOT)))  # fmt: skip
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
