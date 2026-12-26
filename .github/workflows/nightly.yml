@@ -1,7 +1,7 @@
 # Builds the ready-made Linux download, the Linux AppImage, the Windows zip and the Windows setup program (build.yml). Only when it's
 # started by hand (Actions, Nightly, Run workflow): there is no schedule. The files are at the bottom of the run's page (Artifacts)
-# for 30 days, for whoever is signed in to GitHub. When everything was built and nothing failed, they also replace the files on
-# the public page https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly, a pre-release: the last version stays "Latest".
+# for 30 days, for whoever is signed in to GitHub. When everything was built and nothing failed, a new pre-release with them
+# replaces the one at https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly: the last version stays "Latest".
 name: Nightly
 
 on:
@@ -44,7 +44,7 @@ jobs:
           path: files
           merge-multiple: true
           skip-decompress: true # the Windows zip stays a zip
-      - name: Replace the files on the nightly page
+      - name: Replace the nightly page
         run: |
           cd files
           ls -l
@@ -72,17 +72,25 @@ jobs:
           \`\`\`
           NOTES
           sed -i 's/^          //' ../notes.md
+          # A release of its own for each nightly: GitHub goes on showing when a release was first published, whatever is changed in it.
+          # First as a draft under another name, so that the page stays as it is until all the files are there.
+          releases() { gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$1\") | .id"; }
+          for id in $(releases nightly-next); do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done # left by one that failed
+          gh release create nightly-next --draft --target "$GITHUB_SHA" --title "Nightly" --notes-file ../notes.md --prerelease -- *
+          new=$(gh release view nightly-next --json databaseId,assets --jq 'select((.assets | length) == 4) | .databaseId')
+          [ -n "$new" ]
           # GitHub lists releases by their tag's day: a tag made now, not only the commit's name, puts the nightly at the top.
           tag=$(gh api "repos/$GH_REPO/git/tags" -f tag=nightly -f message="Nightly of $(date -u +%Y-%m-%d)" -f object="$GITHUB_SHA" -f type=commit --jq .sha)
-          if gh release view nightly >/dev/null 2>&1; then
-            # The new files first, so that there is always something to download.
-            old=$(gh release view nightly --json assets -q '.assets[].name')
-            gh release upload nightly --clobber -- *
-            for f in $old; do [ -e "$f" ] || gh release delete-asset nightly "$f" --yes; done
+          if [ -n "$(gh api "repos/$GH_REPO/git/matching-refs/tags/nightly" --jq '.[] | select(.ref == "refs/tags/nightly") | .ref')" ]; then
             gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$tag" -F force=true >/dev/null
-            gh release edit nightly --title "Nightly" --notes-file ../notes.md --prerelease
           else
             gh api "repos/$GH_REPO/git/refs" -f ref=refs/tags/nightly -f sha="$tag" >/dev/null
-            gh release create nightly --verify-tag --title "Nightly" --notes-file ../notes.md --prerelease --latest=false -- *
           fi
+          for id in $(releases nightly); do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done
+          published=
+          for wait in 0 5 15 30; do # there is no page until this has worked
+            sleep "$wait"
+            if gh api -X PATCH "repos/$GH_REPO/releases/$new" -f tag_name=nightly -F draft=false -F prerelease=true -f make_latest=false >/dev/null; then published=yes; break; fi
+          done
+          [ -n "$published" ]
           echo "### https://github.com/$GH_REPO/releases/tag/nightly" >> "$GITHUB_STEP_SUMMARY"
