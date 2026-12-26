@@ -113,6 +113,18 @@ struct comp_target_swapchain
 		bool event_active;
 	} vblank;
 
+#ifdef XRT_OS_WINDOWS
+	//! The headset's refreshes, from waiting until a picture is shown (Windows' drivers have no VK_EXT_display_control).
+	struct
+	{
+		bool works;                 //!< the driver has answered
+		uint32_t failed;            //!< waits in a row without an answer
+		int64_t desired_present_ns; //!< the last picture's
+		uint32_t shown, late;       //!< since the last line in the log; late: a refresh or more after it was meant to
+		int64_t worst_ns;           //!< furthest from when it was meant to be shown, of those not late
+	} refresh;
+#endif
+
 	/*!
 	 * We print swapchain info as INFO the first time we create a
 	 * VkSWapchain, this keeps track if we have done it.
