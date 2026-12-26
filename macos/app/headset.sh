@@ -34,7 +34,7 @@ on_port=$(printf '%s\n' "$report" | awk '
 	END { print found ? "yes" : "no" }')
 
 # From the list of USB devices, not from the report's last line ("on USB: present/absent"): that one misses the headset when
-# macOS lists the product number before the vendor number, which it usually does.
+# macOS lists the product number before the vendor number.
 case $report in
 *"idVendor 1356 = 0x054C, idProduct 3294 = 0x0CDE"*)
 	echo "Headset: connected and on (macOS sees it as a USB device)."

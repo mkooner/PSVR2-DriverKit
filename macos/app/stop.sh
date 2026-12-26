@@ -1,0 +1,72 @@
+#!/bin/bash
+# Copyright 2026, PSVR2-DriverKit contributors
+# SPDX-License-Identifier: BSL-1.0
+#
+# Ends the program that launch.sh started, and never any other. First it presses Enter for it (hello_xr ends itself then),
+# then it asks it to end. It is only ended by force with --force.
+#
+#   macos/app/stop.sh [--force] [--wait SECONDS]
+#
+#   --force   if it doesn't end when asked, end it by force. What it hasn't saved is lost
+#   --wait    how long to wait after each of the two requests (default: 8)
+#
+# Exit codes: 0 it has ended, or nothing was running, 1 it is still running, 64 wrong option.
+
+. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+
+force=0
+patience=8
+while [ $# -gt 0 ]; do
+	case $1 in
+	--force) force=1 ;;
+	--wait)
+		[ $# -ge 2 ] || bad_usage "--wait needs a value"
+		case $2 in '' | *[!0-9]* | ????*) bad_usage "--wait needs a number of seconds, up to 999" ;; esac
+		patience=$((10#$2))
+		shift
+		;;
+	-h | --help) usage; exit 0 ;;
+	*) bad_usage "Unknown option: $1" ;;
+	esac
+	shift
+done
+
+ended() { # waits up to $1 seconds
+	local n=$(($1 * 10))
+	while is_running; do
+		[ "$n" -gt 0 ] || return 1
+		n=$((n - 1))
+		sleep 0.1
+	done
+}
+# Looks again, right before each signal, whether it's still that program. The signal goes to its process group: the program
+# and what it started itself.
+send() { is_running && { kill "-$1" -- "-$pid" || kill "-$1" "$pid"; } 2>/dev/null; }
+
+if ! find_run || ! is_running; then
+	if [ -n "${run:-}" ] && number_reused; then
+		echo "Nothing to stop: the program has ended. Its process number belongs to another program now, which was left alone."
+	else
+		echo "Nothing to stop: no program that launch.sh started is running."
+	fi
+	exit 0
+fi
+pid=$(value pid)
+program=$(value program)
+echo "Stopping $program..."
+
+printf '\n' 1<>"$run/stdin"
+if ! ended "$patience"; then
+	send TERM
+	if ! ended "$patience"; then
+		[ "$force" = 1 ] || die 1 "It is still running. End it by force, losing what it hasn't saved: macos/app/stop.sh --force"
+		send KILL
+		ended 5 || die 1 "It is still running, even after ending it by force."
+		echo "It didn't end when asked, so it was ended by force."
+	fi
+fi
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+	[ ! -e "$run/exit" ] || break
+	sleep 0.1
+done
+echo "Stopped${run:+ (it ended with code $(value exit))}. Log: $(value log)"
