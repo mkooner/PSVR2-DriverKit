@@ -2,7 +2,7 @@
 # Copyright 2026, PSVR2-DriverKit contributors
 # SPDX-License-Identifier: BSL-1.0
 #
-# Builds the driver for this Mac, in the configuration that can show a picture. The first build takes about 20 minutes and
+# Builds the driver for this Mac, in the configuration that can show a picture. The first build takes one to a few minutes and
 # most of an 8 GB Mac's memory; if another build of this project runs, it waits for it. Nothing is installed.
 #
 #   macos/app/build.sh [--build-dir FOLDER] [--jobs N] [--clean] [--dry-run]
