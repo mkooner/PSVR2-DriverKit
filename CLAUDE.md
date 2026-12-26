@@ -2,7 +2,7 @@
 
 This repository is a PS VR2 driver for Linux (and Windows). We are adding a native Apple Silicon macOS port.
 
-**Start here, always, also after a compaction:** read [docs/macos-port/IMPLEMENTATION_REPORT.md](docs/macos-port/IMPLEMENTATION_REPORT.md). It holds the current state, what is merged, what is running, and where everything else is.
+**Start here, always, also after a compaction:** read [docs/macos-port/IMPLEMENTATION_REPORT.md](docs/macos-port/IMPLEMENTATION_REPORT.md). It holds the current state, what is merged, what is running, and where everything else is. New to the project: [AGENT_HANDOFF.md](docs/macos-port/AGENT_HANDOFF.md).
 
 ## Rules that never change
 
@@ -13,4 +13,4 @@ This repository is a PS VR2 driver for Linux (and Windows). We are adding a nati
 5. **Headset safety:** no scan of USB GET reports (`0x80` hangs the headset), no 12 V settings in a Mac's port controller, no hand-wired 12 V.
 6. **No secondary features** (controllers, cameras, hands, eyes) before a picture is seen in the headset.
 7. No serial numbers, email addresses or other personal data in files, logs or commits.
-8. The Mac has 8 GB of memory: one heavy build at a time, through `macos/tools/with-build-lock.sh` once it exists.
+8. The Mac has 8 GB of memory: one heavy build at a time, through `macos/tools/with-build-lock.sh`.
