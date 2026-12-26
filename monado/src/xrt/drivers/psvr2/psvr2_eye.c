@@ -228,6 +228,9 @@ eye_calib_check_file(struct psvr2_hmd *hmd)
 		// about once a second ("in use a second later"), so seconds suffice — the only thing missed is a
 		// same-second, same-size rewrite (task-4 report §6).
 		mtime_ns = (int64_t)st.st_mtime * U_TIME_1S_IN_NS;
+#elif defined(XRT_OS_OSX)
+		// macOS spells the field st_mtimespec, not st_mtim.
+		mtime_ns = (int64_t)st.st_mtimespec.tv_sec * U_TIME_1S_IN_NS + st.st_mtimespec.tv_nsec;
 #else
 		mtime_ns = (int64_t)st.st_mtim.tv_sec * U_TIME_1S_IN_NS + st.st_mtim.tv_nsec;
 #endif

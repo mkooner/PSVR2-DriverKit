@@ -1718,7 +1718,12 @@ Camera::handleProcessingComplete(CameraSample &sample)
 		            .devices = {},
 		        },
 		};
+#ifdef XRT_OS_OSX
+		// macOS has no mempcpy; the return value went unused anyway.
+		memcpy(&entry.matching.devices, devices, sizeof(devices));
+#else
 		mempcpy(&entry.matching.devices, devices, sizeof(devices));
+#endif
 		t_constellation_tracker_trace_log_push_entry(sample.trace_log.get(), &entry);
 	}
 }
