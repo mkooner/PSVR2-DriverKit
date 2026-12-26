@@ -6,9 +6,9 @@ every file with its SHA-256. Nothing is uploaded.
       -VcpkgInstalled <build folder>\vcpkg_installed\x64-windows -OrtDir <onnxruntime-win-x64-1.32.0> -OutDir <new folder>
 
 Makes in -OutDir:
-  PSVR2-DriverKit-<version>-windows-x64\       the package (package.json in it: version, commit, files, hashes)
-  PSVR2-DriverKit-<version>-windows-x64.zip    the same
-  windows-release.json                         what the app's Check for Updates reads: version, zip, size, SHA-256
+  PSVR2-DriverKit-<version>-Windows-Portable-x64\       the package (package.json in it: version, commit, files, hashes)
+  PSVR2-DriverKit-<version>-Windows-Portable-x64.zip    the same
+  windows-release.json                                  what the app's Check for Updates reads: version, zip, size, SHA-256
 
 -InstallDir is what build-driver.ps1 -SteamVRPlugin -Install made. Without the SteamVR plugin, the scripts, the app or a model it
 makes no package, and names all that is missing before it begins; -Check only looks at that. It also stops at a DLL without a
@@ -53,7 +53,7 @@ $OrtDir = (Resolve-Path -LiteralPath $OrtDir).ProviderPath
 if ($ScriptsDir -eq '') { $ScriptsDir = $PSScriptRoot }
 $ScriptsDir = (Resolve-Path -LiteralPath $ScriptsDir).ProviderPath
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
-$name = "PSVR2-DriverKit-$Version-windows-x64"
+$name = "PSVR2-DriverKit-$Version-Windows-Portable-x64"
 $pkg = Join-Path $OutDir $name
 $zip = "$pkg.zip"
 foreach ($p in $pkg, $zip) { if (Test-Path -LiteralPath $p) { throw "$p is there already: pick another -OutDir, or remove it yourself." } }

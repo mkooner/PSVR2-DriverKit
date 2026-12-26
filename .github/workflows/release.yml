@@ -76,12 +76,12 @@ jobs:
       - name: Put the files in the draft
         run: |
           cd files
-          # The names the README and the website give them
+          # The name the README and the website give it
           mv PSVR2-DriverKit-x86_64.AppImage "PSVR2-DriverKit-x86_64-v$VERSION.AppImage"
-          mv "PSVR2-DriverKit-$VERSION-windows-x64.zip" "PSVR2-DriverKit-$VERSION-Windows-Portable-x64.zip"
           ls -l
           [ -f "PSVR2-DriverKit-$VERSION-Linux-Portable-x64.tar.gz" ]
           [ -f "PSVR2-DriverKit-$VERSION-setup.exe" ]
+          [ -f "PSVR2-DriverKit-$VERSION-Windows-Portable-x64.zip" ]
           [ "$(ls | wc -l)" = 4 ]
           cat > ../notes.md <<NOTES
           ## Downloads
