@@ -125,9 +125,13 @@ cp -a "$BUILD/$T"/libmonado/libmonado.so* "$PKG/build/$T/libmonado/"
 sed -E 's#("(library_path|MND_libmonado_path)": *")[^"]*/build/#\1@FOLDER@/build/#' "$BUILD/openxr_monado-dev.json" >"$PKG/build/openxr_monado-dev.json.in"
 grep -q '"@FOLDER@/build/src/xrt/targets/openxr/libopenxr_monado.so"' "$PKG/build/openxr_monado-dev.json.in"
 
-# Before patchelf: a file that it changed may not survive strip.
+# strip before patchelf: a file that patchelf changed may not survive it. The search paths are this container's; the two programs
+# that need one get theirs below.
 find "$PKG/build" -type f | while IFS= read -r f; do
-	if head -c4 "$f" | grep -q $'^\x7fELF'; then strip --strip-unneeded "$f"; fi
+	if head -c4 "$f" | grep -q $'^\x7fELF'; then
+		strip --strip-unneeded "$f"
+		patchelf --remove-rpath "$f"
+	fi
 done
 
 PLUGIN="$PKG/build/steamvr-monado-psvr2/bin/linux64"
@@ -173,6 +177,7 @@ while IFS= read -r f; do
 		[[ "$need" =~ $MAY ]] || [ -n "$(find "$(dirname "$f")" "$PKG/build/lib" -maxdepth 1 -name "$need" 2>/dev/null)" ] ||
 			{ echo "${f#"$PKG"/} needs $need, which isn't in the package" >&2; bad=1; }
 	done
+	if readelf -dW "$f" | grep -E 'R(UN)?PATH' | grep -vE '\[\$ORIGIN[^:]*\]'; then echo "${f#"$PKG"/} looks for libraries outside the package" >&2; bad=1; fi
 	glibc="$(objdump -T "$f" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)"
 	[ "$(printf '%s\nGLIBC_2.35\n' "${glibc:-GLIBC_2.0}" | sort -V | tail -1)" = GLIBC_2.35 ] || { echo "${f#"$PKG"/} needs $glibc" >&2; bad=1; }
 done < <(find "$PKG" -type f)
