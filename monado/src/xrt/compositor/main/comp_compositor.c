@@ -68,6 +68,10 @@
 #include "main/comp_compositor.h"
 #include "main/comp_frame.h"
 
+#ifdef XRT_OS_OSX
+#include "main/comp_macos_flat.h"
+#endif
+
 #ifdef XRT_FEATURE_WINDOW_PEEK
 #include "main/comp_window_peek.h"
 #endif
@@ -485,6 +489,13 @@ static bool
 compositor_check_and_prepare_xdev(struct comp_compositor *c, struct xrt_device *xdev)
 {
 	COMP_TRACE_MARKER();
+
+#ifdef XRT_OS_OSX
+	// macOS "flat" mode (WP-09): with XRT_MACOS_FLAT=1, force the identity
+	// distortion mesh for the headset's 1080p flat-screen mode, before the
+	// model checks below fill in whatever mesh the driver declared.
+	comp_macos_flat_apply(xdev);
+#endif
 
 	// clang-format off
 	bool has_none = (xdev->hmd->distortion.models & XRT_DISTORTION_MODEL_NONE) != 0;
