@@ -107,12 +107,12 @@ Intel cards are untested ([how to test one](../windows/testing-amd-intel.md)).
 3. Download one of these from the [latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest):
    - **The setup program,** `PSVR2-DriverKit-<version>-setup.exe`. Close SteamVR, open it and press **Install**. It also
      registers our driver with SteamVR, and switches Sony's off there if it's on.
-   - **The zip,** `PSVR2-DriverKit-<version>-windows-x64.zip`, to use without installing. Unpack all of it into one folder,
+   - **The zip,** `PSVR2-DriverKit-<version>-Windows-Portable-x64.zip`, to use without installing. Unpack all of it into one folder,
      keep everything in it together, and open `PSVR2-DriverKit.exe`.
 4. In DriverKit, look at the **Driver** tab: it says if Windows still lacks something.
 
 **Windows will probably warn you** when you open the setup or the app, because they aren't signed. Download them only from
-the releases page above. The release notes have each file's SHA-256; `Get-FileHash <file>` in PowerShell shows yours.
+the releases page above. GitHub shows each file's SHA-256 beside it there; `Get-FileHash <file>` in PowerShell shows yours.
 
 ### Play
 

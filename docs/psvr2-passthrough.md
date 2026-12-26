@@ -1,4 +1,4 @@
-# PSVR2 passthrough on Linux: SteamVR and Monado
+# PSVR2 passthrough on Linux and Windows: SteamVR and Monado
 
 PSVR2-DriverKit shows your room through the PlayStation VR2's cameras:
 
@@ -48,7 +48,7 @@ While it's off, none of it is loaded and OpenXR apps are only offered the opaque
 
 **On Windows** it's on by default and needs no WayVR: monado-service shows the sky by itself whenever no game runs, and the
 button works as below. Your controllers, or your hands, are shown in front of the sky (**Controller Models**, also on by
-default there; not in the 0.6 download yet). Steps 3 and 4 fall away. **Camera passthrough** off (`PSVR2_PASSTHROUGH=0`) turns all of it off.
+default there; in the 0.6 zip, not yet in its setup program). Steps 3 and 4 fall away. **Camera passthrough** off (`PSVR2_PASSTHROUGH=0`) turns all of it off.
 
 ### The headset's function button (under the visor), while WayVR is running
 
@@ -71,6 +71,19 @@ The cameras deliver 60 pictures a second, and each one is moved to your newest h
 While your room is shown, the driver uses one CPU thread (about 10 ms per picture on our test PC). The cameras' passthrough mode
 stops about 2 seconds after the room was last shown.
 
+## Recolor camera (experimental, Linux)
+
+An AI model (DDColor-Tiny) colours the headset's black-and-white camera picture in mixed reality games, the ones that show your
+room behind or around them. Room View and the room behind WayVR stay black and white.
+
+1. Compile Driver tab: tick **Compile Camera Recolor** and press **Install dependencies**. This also downloads ONNX Runtime, its
+   WebGPU plugin and the model into `~/.local/share/PSVR2-DriverKit/recolor`, about 290 MB, each checked against its SHA-256.
+2. Press **Compile Driver**.
+3. Settings tab: turn on **Recolor camera** for SteamVR, Monado or both.
+
+It runs on your graphics card through Vulkan, on NVIDIA, AMD and Intel, x86_64 only. It uses part of the card while you play, and the
+colour is a frame or two behind the picture. Mixed reality games on SteamVR need **Direct mode** on.
+
 ## Limitations
 
 - **Monado:** the room is drawn as if it were 2 m away, so things much nearer or farther look slightly off in size and
@@ -78,6 +91,6 @@ stops about 2 seconds after the room was last shown.
 - **Monado:** not tested together with bare-hand tracking.
 - **Intel Arc GPUs:** SteamVR's compositor can crash while it builds the camera view (a Mesa driver issue). Set
   Headset cameras in SteamVR to `off` on those PCs.
-- The picture is the headset's grey tracking cameras, not colour.
+- The headset's cameras are black and white. Only Recolor camera adds colour, in mixed reality games.
 
 [Troubleshooting](troubleshooting.md) · [SteamVR](psvr2-steamvr-linux.md) · [OpenXR](psvr2-openxr-linux.md)

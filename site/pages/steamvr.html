@@ -2,8 +2,8 @@
 {"path": "steamvr/", "title": "PSVR2 SteamVR on Linux: Native Driver Setup and Settings", "description": "Run the PlayStation VR2 in SteamVR on Linux with a native driver: registration, controller bindings, Room View, room setup, Proton games and key settings.", "breadcrumb": "SteamVR", "link": "PSVR2 with SteamVR", "related": ["controllers/", "passthrough/", "wayland/", "troubleshooting/"]}
 -->
 <h1>PSVR2 with SteamVR on Linux</h1>
-<p class="lead">PSVR2-DriverKit adds the PlayStation VR2 to SteamVR with its own native driver. Steam then starts it like any
-  other headset, from your Library or from a game. For Windows 11, see <a href="{{root}}windows/">PSVR2-DriverKit on
+<p class="lead">PSVR2-DriverKit adds the PlayStation VR2 to SteamVR on Linux with its own native driver, without Wine or Sony's
+  Windows driver. Steam then starts it like any other headset, from your Library or from a game. For Windows 11, see <a href="{{root}}windows/">PSVR2-DriverKit on
   Windows</a>.</p>
 
 <h2>Set it up</h2>
@@ -58,7 +58,7 @@
     <tr><th scope="row">Lighter camera picture</th><td>Off</td><td>Turn it on if Room View stutters.</td></tr>
     <tr><th scope="row">Hand tracking</th><td>On</td><td>Turn it off to save processor time.</td></tr>
     <tr><th scope="row">Hand tracking: rate</th><td>60 fps</td><td>30 fps uses less of the processor; fast hands are followed less exactly.</td></tr>
-    <tr><th scope="row">Hand tracking: cameras</th><td>4 cameras</td><td>2 uses only the bottom pair, as while passthrough is on; raised hands are lost sooner.</td></tr>
+    <tr><th scope="row">Hand tracking: cameras</th><td>4 cameras</td><td>With 4, the top pair joins in when a hand goes up and to the side. With 2 it never does, and raised hands are lost sooner.</td></tr>
     <tr><th scope="row">Start WayVR with SteamVR</th><td>Off</td><td>Turn it on for your desktop in VR.</td></tr>
   </tbody>
 </table></div>
