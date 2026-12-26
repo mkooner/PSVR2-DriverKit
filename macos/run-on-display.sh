@@ -3,13 +3,21 @@
 # SPDX-License-Identifier: BSL-1.0
 #
 # Run Khronos hello_xr against a Monado build FULL SCREEN on one chosen display
-# (borderless window at that display's mode), with the simulated HMD and the
+# (borderless window at that display's mode), with the simulated HMD (or the
+# real headset's driver, see --headset) and the
 # "flat" setting (lens distortion off, XRT_MACOS_FLAT=1) for the headset's
 # future 1080p mode, then save the evidence.
 #
 #   macos/run-on-display.sh [--display-id N] [--seconds N] [--sample-secs N] [--no-flat]
 #                           [--set-mode WxH@Hz] [--test-display-gone] [--test-gone-sec N]
 #                           [--runtime-json PATH] [--hello-xr PATH] [--evidence DIR]
+#                           [--headset simulated|real]
+#
+# --headset: "simulated" (the default) is Monado's simulated head, also when a
+# headset is plugged in. "real" is the PS VR2 driver: it takes the headset's USB
+# interfaces and sends it settings (docs/macos-port/reports/WP-15.md lists every
+# one). With no headset on USB the script starts nothing and exits with 3; if the
+# runtime doesn't use the PS VR2 driver, it stops with a FAIL.
 #
 # Display choice: --display-id takes the CoreGraphics ID (the same XRT_MACOS_
 # DISPLAY_ID the runtime uses). Without it, the WP-05 `displays` tool picks the
@@ -47,7 +55,7 @@
 # only if needed (the WP-08 pattern).
 set -euo pipefail
 
-usage() { sed -n '5,47s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '5,54s/^# \{0,1\}//p' "$0"; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # This script lives in macos/, one level below the repository root.
@@ -66,6 +74,7 @@ test_gone_sec=2
 runtime_json=${XR_RUNTIME_JSON:-$root/build-macos-metal/openxr_monado-dev.json}
 hello_xr=${HELLO_XR_BIN:-$(cd "$main_root/.." && pwd)/openxr-sdk-source/build/src/tests/hello_xr/hello_xr}
 evidence=""
+headset=simulated
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -89,6 +98,11 @@ while [ $# -gt 0 ]; do
 		esac
 		shift
 		;;
+	--headset)
+		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 64; }
+		headset=$2
+		shift
+		;;
 	--no-flat) flat=0 ;;
 	--test-display-gone) test_display_gone=1 ;;
 	-h | --help) usage; exit 0 ;;
@@ -97,6 +111,10 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
+case "$headset" in
+simulated | real) ;;
+*) echo "--headset takes simulated or real, not '$headset'" >&2; exit 64 ;;
+esac
 [ "$(uname -s)" = Darwin ] || { echo "this script is for macOS" >&2; exit 1; }
 [ -x "$hello_xr" ] || { echo "hello_xr not found or not executable: $hello_xr (run macos/tools/build-hello-xr.sh)" >&2; exit 1; }
 [ -f "$runtime_json" ] || { echo "runtime manifest not found: $runtime_json (build Monado first; see this script's header)" >&2; exit 1; }
@@ -144,6 +162,31 @@ if [ -x "$displays_tool" ]; then
 		"$displays_tool" list >&2 || true
 		exit 1
 	fi
+fi
+
+# --headset real: the PS VR2 driver or nothing. Is the headset on USB (read-only)? Never on to the simulated one instead.
+simulated=1
+if [ "$headset" = real ]; then
+	simulated=0
+	if ! ioreg -p IOUSB -r -c IOUSBHostDevice -l -w0 2>/dev/null | awk '
+		/"idVendor" = / { sub(/.*= /, ""); v = $0 + 0 }
+		/"idProduct" = / { sub(/.*= /, ""); if (v == 1356 && $0 + 0 == 3294) found = 1 }
+		END { exit !found }'; then
+		echo "NO HEADSET: --headset real was asked for, but no PS VR2 (054c:0cde) is on USB. Nothing was started," >&2
+		echo "and the simulated headset is not used instead. Check the cable and the adapter's power" >&2
+		echo "(macos/tools/port-state.sh shows what is there), or run with --headset simulated." >&2
+		exit 3
+	fi
+	# The driver sends only what docs/macos-port/reports/WP-15.md lists, with its own defaults.
+	for name in $(compgen -e); do
+		case "$name" in
+		PSVR2_* | QWERTY_ENABLE | P_OVERRIDE_ACTIVE_CONFIG | XRT_COMPOSITOR_NULL)
+			echo "note: $name is ignored with --headset real" >&2
+			unset "$name"
+			;;
+		esac
+	done
+	export PSVR2_LOG=info PROBER_LOG=info
 fi
 
 if [ "$seconds" -gt 120 ]; then
@@ -210,10 +253,63 @@ stop_hello_xr() {
 	fi
 }
 
+# The runtime logs the headset's serial number; it doesn't belong in evidence (CLAUDE.md rule 7).
+hide_serial() {
+	[ "$headset" = real ] && [ -f "$log" ] || return 0
+	serial=$(sed -nE 's/.*head: PS VR2 HMD \(([^)]+)\).*/\1/p; s/.*psvr2-calibration-(.+)\.bin.*/\1/p' "$log" | head -1)
+	[ -n "$serial" ] || return 0
+	SERIAL=$serial perl -pi -e 's/\Q$ENV{SERIAL}\E/SERIAL-HIDDEN/g' "$log"
+}
+
+# With --headset real: which driver did the runtime take? Waits for its answer, at most 20 s; false if it isn't ours.
+check_driver() {
+	[ "$headset" = real ] || return 0
+	for _ in $(seq 100); do
+		used=$(sed -n 's/.*Using builder \([a-z0-9_]*\):.*/\1/p' "$log" | head -1)
+		if [ -n "$used" ] || ! alive "$pid"; then
+			break
+		fi
+		sleep 0.2
+	done
+	if [ "$used" = psvr2 ] && grep -q "head: PS VR2 HMD" "$log"; then
+		echo "driver:        PS VR2 (log: Using builder psvr2, head: PS VR2 HMD)" | tee -a "$summary"
+		return 0
+	fi
+	{
+		echo "driver:        NOT the PS VR2 driver (the runtime used: ${used:-nothing})"
+		grep -m3 -E "No PS VR2 headset on USB|Failed to (open|claim|set|submit)" "$log" || true
+		echo "RESULT: FAIL, the real headset was asked for and its driver did not start; see $log"
+		echo "        Another program may have the headset, or it left USB. The simulated headset does not count."
+	} | tee -a "$summary"
+	return 1
+}
+
+# With --headset real: what became of the headset, from the driver's log. Sets real_problem.
+real_problem=""
+report_headset() {
+	[ "$headset" = real ] || return 0
+	tracked="no"
+	grep -q "first head-tracking (SLAM) pose" "$log" && tracked="yes"
+	stopped="NO"
+	grep -q "USB shutdown: every interface released" "$log" && stopped="yes"
+	echo "head tracking: $tracked (did the headset send a position at all?)" | tee -a "$summary"
+	echo "headset off:   $stopped (streams stopped, interfaces released)" | tee -a "$summary"
+	if grep -q "The headset still sends nothing" "$log"; then
+		real_problem="the headset sent nothing: turn it off and on, then start again"
+	elif [ "$tracked" = no ]; then
+		real_problem="the headset sent no head position, so the app drew nothing: the picture is one grey or black area. Wear the headset, in a lit room"
+	elif grep -q "USB stream stopped" "$log"; then
+		real_problem="the headset left USB during the run, and the picture stood still from then on"
+	elif [ "$stopped" = NO ]; then
+		real_problem="the driver did not shut the headset down in order; if its screen stays grey, turn it off and on"
+	fi
+}
+
 # The one cleanup path: stops hello_xr (the window dies with the process),
 # restores the display mode when this script set one, removes the fifo.
 cleanup() {
 	stop_hello_xr || true
+	hide_serial || true
 	if [ "$mode_set_by_script" = 1 ] && [ -x "$displays_tool" ]; then
 		echo "restoring the display mode (displays restore)..."
 		"$displays_tool" restore || echo "WARNING: displays restore failed; check System Settings > Displays" >&2
@@ -245,7 +341,7 @@ fi
 	echo "runtime json:  $runtime_json"
 	echo "display:       id=$display_id ($display_source), borderless full screen (XRT_MACOS_DISPLAY_ID)"
 	echo "flat:          $([ "$flat" = 1 ] && echo 'XRT_MACOS_FLAT=1 (lens distortion off — headset 1080p mode)' || echo 'off (XRT_MACOS_FLAT=0)')"
-	echo "simulated:     SIMULATED_ENABLE=1"
+	echo "headset:       $headset (SIMULATED_ENABLE=$simulated)"
 	echo "mode change:   $([ -n "$set_mode" ] && echo "displays set $display_id $set_mode (restored on exit)" || echo 'none (display keeps its current mode)')"
 	echo "gone test:     $([ "$test_display_gone" = 1 ] && echo "SIMULATED (XRT_MACOS_TEST_DISPLAY_GONE=1, ${test_gone_sec}s)" || echo 'no')"
 	echo "run:           ${seconds}s, sampling every ${sample_secs}s"
@@ -262,7 +358,7 @@ XR_RUNTIME_JSON="$runtime_json" \
 	XRT_MACOS_DISPLAY_ID="$display_id" \
 	XRT_MACOS_WINDOWED=0 \
 	XRT_MACOS_FLAT="$flat" \
-	SIMULATED_ENABLE=1 \
+	SIMULATED_ENABLE="$simulated" \
 	XRT_COMPOSITOR_FRAME_LOG="$frames" \
 	XRT_MACOS_TEST_DISPLAY_GONE="$test_display_gone" \
 	XRT_MACOS_TEST_DISPLAY_GONE_SEC="$test_gone_sec" \
@@ -271,6 +367,7 @@ XR_RUNTIME_JSON="$runtime_json" \
 pid=$!
 echo "hello_xr pid:  $pid" | tee -a "$summary"
 sleep 1
+check_driver || exit 1
 if ! alive "$pid"; then
 	echo "hello_xr exited immediately; see $log" | tee -a "$summary"
 	exit 1
@@ -343,6 +440,7 @@ rc=0
 wait "$pid" 2>/dev/null || rc=$?
 
 screenshot fullscreen-end
+hide_serial
 
 frames_rendered=$(frame_count)
 frames_rendered=${frames_rendered:-0}
@@ -373,6 +471,7 @@ error_lines=${error_lines:-0}
 	echo "eyes:          $eye_swapchains eye swapchains created (hello_xr log)"
 	echo "errors:        $error_lines lines matching error|failed|failure; the lines are in $evidence/errors.txt"
 } | tee -a "$summary"
+report_headset
 
 # Done-when support: frames must exist, the process must exit cleanly (WP-08's
 # hardening), an early exit is a failure, and the gone-run must show the marker
@@ -390,6 +489,9 @@ elif [ "$stop_method" = SIGKILL ]; then
 elif [ "$rc" -ne 0 ]; then
 	echo "RESULT: FAIL, hello_xr exited with code $rc" | tee -a "$summary"
 	status=1
+elif [ -n "$real_problem" ]; then
+	echo "RESULT: FAIL, $real_problem" | tee -a "$summary"
+	status=1
 elif [ "$test_display_gone" = 1 ] && [ "$marker_seen" != 1 ]; then
 	echo "RESULT: FAIL, the simulated display-gone marker never appeared" | tee -a "$summary"
 	status=1
@@ -405,6 +507,8 @@ elif [ "$test_display_gone" = 1 ]; then
 	else
 		echo "RESULT: PASS (SIMULATED display-gone: marker seen and output stopped at ${frame_span_s:-?}s of a ~${elapsed}s run; simulated/monitor evidence, not headset success)" | tee -a "$summary"
 	fi
+elif [ "$headset" = real ]; then
+	echo "RESULT: PASS (the PS VR2 driver ran, full screen on display $display_id; whether there was a picture in the headset, only its wearer can say)" | tee -a "$summary"
 else
 	echo "RESULT: PASS (simulated/monitor evidence: full screen on display $display_id of this Mac, simulated HMD; not headset success)" | tee -a "$summary"
 fi

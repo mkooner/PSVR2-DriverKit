@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -328,6 +329,7 @@ class Run:
 
 CASES = collections.OrderedDict()
 WINDOW, FAULT = set(), set()
+NORMAL_DONE = threading.Event()
 
 
 def case(kind=None):
@@ -526,6 +528,7 @@ def slam_lost():
     """SLAM stops in the middle of the turn to the left: the motion samples have to carry the orientation on."""
     r = Run("slam_lost", "slam_until=2600").app(6.2).wait(20)
     r.used_driver()
+    NORMAL_DONE.wait(40)
     full = Recording(os.path.join(LOGS, "normal", "usb.log")).truth
     shift = r.usb.truth[0][0] - full[0][0]
     delay, deg, _, n = r.views.compare([(t + shift, p, q) for t, p, q in full], end=5.9, position=False)
@@ -587,7 +590,7 @@ def silent_for_good():
 
 @case()
 def ctrl_c_app():
-    """Ctrl-C straight to an app that doesn't handle it, as hello_xr doesn't: it is gone at once, on every system."""
+    """Ctrl-C to an app that doesn't handle it, with nothing else that does: it is gone at once, on every system."""
     r = Run("ctrl_c_app").app(20)
     time.sleep(2.5)
     r.process.send_signal(signal.SIGINT)
@@ -677,6 +680,158 @@ def hello_xr():
     return said
 
 
+@case(WINDOW)
+def hello_xr_ctrl_c():
+    """Ctrl-C straight to hello_xr in a window. SDL, which Monado starts for its peek window, catches it, and nobody asks SDL."""
+    r = Run("hello_xr_ctrl_c").hello()
+    time.sleep(4)
+    r.process.send_signal(signal.SIGINT)
+    time.sleep(1.5)
+    need(r.process.poll() is None, "it ended after all")
+    r.process.stdin.write(b"q")
+    r.process.stdin.flush()
+    r.wait(12)
+    r.used_driver()
+    r.ended_clean()
+    r.told_to_stop()
+    return "Ctrl-C does NOTHING to it (nor does SIGTERM); a key on its input still stops everything in order"
+
+
+# ---- through the scripts: hello_xr is a small wrapper that puts the fake headset in place, as macOS takes DYLD_LIBRARY_PATH
+# away from everything started through /bin/bash. ioreg and screencapture are stand-ins too: no real headset, no pictures.
+
+
+class ScriptRun(Run):
+    def script(self, argv, on_usb=True, wrapper_env=""):
+        tools = os.path.join(self.dir, "bin")
+        os.makedirs(tools)
+        ioreg = '"idVendor" = 1356\n"idProduct" = 3294' if on_usb else '"idVendor" = 1356\n"idProduct" = 1'
+        exports = "".join("export %s='%s'\n" % kv for kv in self.fake.items())
+        for name, text in {
+            "ioreg": "cat <<'END'\n%s\nEND\n" % ioreg,
+            "screencapture": "exit 1\n",
+            "hello_xr": "%s%s\nexec '%s' \"$@\"\n" % (exports, wrapper_env, args.hello_xr),
+        }.items():
+            with open(os.path.join(tools, name), "w") as f:
+                f.write("#!/bin/bash\n" + text)
+            os.chmod(os.path.join(tools, name), 0o755)
+        self.env["PATH"] = tools + ":" + self.env["PATH"]
+        self.evidence = os.path.join(self.dir, "evidence")
+        argv = argv + ["--sample-secs", "2", "--evidence", self.evidence, "--runtime-json", args.manifest,
+                       "--hello-xr", os.path.join(tools, "hello_xr")]  # fmt: skip
+        return self.start([os.path.join(ROOT, "macos", argv[0])] + argv[1:], fake=False, stdin=subprocess.DEVNULL)
+
+    def read(self):
+        with open(os.path.join(self.dir, "app.log"), errors="replace") as f:
+            self.said = f.read()
+        self.log = ""
+        if os.path.exists(os.path.join(self.evidence, "hello-xr.log")):
+            with open(os.path.join(self.evidence, "hello-xr.log"), errors="replace") as f:
+                self.log = f.read()
+            self.usb = Recording(self.fake["PSVR2_FAKE_HEADSET_LOG"])
+            self.usb.check_requests()
+
+    def says(self, text):
+        need(text in self.said, "the script doesn't say: " + text)
+
+    def no_serial(self):
+        found = subprocess.run(["grep", "-rl", "FAKESERIAL", self.evidence, os.path.join(self.dir, "app.log")],
+                               stdout=subprocess.PIPE, text=True).stdout  # fmt: skip
+        need(not found, "the serial number is in " + found)
+
+    def driver(self):
+        self.has("Using builder psvr2: PlayStation VR 2", "head: PS VR2 HMD (SERIAL-HIDDEN)")
+        self.no_serial()
+        self.gave_all_back()
+        self.told_to_stop()
+
+
+@case()
+def scripts_without_headset():
+    """--headset real with no headset on USB: they say so, start nothing and never take the simulated one."""
+    for script in ("run-hello-xr.sh", "run-on-display.sh"):
+        r = ScriptRun("scripts_without_headset").script([script, "--headset", "real", "--seconds", "4"]
+                                                        + (["--display-id", "1"] if "display" in script else []), on_usb=False)  # fmt: skip
+        r.wait(10)
+        need(r.code == 3 and not r.log, "%s: exit code %d, or hello_xr was started" % (script, r.code))
+        r.says("NO HEADSET")
+        r = ScriptRun("scripts_without_headset").script([script, "--headset", "maybe"]).wait(10)
+        need(r.code == 64, "%s took --headset maybe" % script)
+    return "both stop with exit code 3 and say why"
+
+
+@case(WINDOW)
+def script_headset_vanished():
+    """The headset leaves between the script's look and the driver's."""
+    r = ScriptRun("script_headset_vanished", "absent=1").script(["run-hello-xr.sh", "--headset", "real", "--seconds", "8"]).wait(30)
+    need(r.code == 1 and "Simulated HMD" not in r.log, "exit code %d, or the simulated headset" % r.code)
+    r.says("RESULT: FAIL, the real headset was asked for")
+    r.says("No PS VR2 headset on USB")
+    return "stops with a FAIL that says there is no headset on USB"
+
+
+@case(WINDOW)
+def script_simulated_instead():
+    """A runtime that takes the simulated headset all the same, as one built before SIMULATED_ENABLE=0 meant something."""
+    r = ScriptRun("script_simulated_instead", "absent=1").script(
+        ["run-hello-xr.sh", "--headset", "real", "--seconds", "8"], wrapper_env="unset SIMULATED_ENABLE").wait(30)  # fmt: skip
+    need(r.code == 1 and "Simulated HMD" in r.log, "exit code %d" % r.code)
+    r.says("NOT the PS VR2 driver (the runtime used: legacy)")
+    r.says("RESULT: FAIL, the real headset was asked for")
+    return "the script sees it in the log, stops the app and says FAIL"
+
+
+@case(WINDOW)
+def script_window():
+    r = ScriptRun("script_window").script(["run-hello-xr.sh", "--headset", "real", "--seconds", "6"]).wait(40)
+    need(r.code == 0, "exit code %d: %s" % (r.code, r.said[-300:]))
+    r.says("RESULT: PASS (the PS VR2 driver ran")
+    r.driver()
+    return "PASS with the driver; headset stopped in order; no serial number in the evidence"
+
+
+@case(WINDOW)
+def script_ctrl_c():
+    r = ScriptRun("script_ctrl_c").script(["run-hello-xr.sh", "--headset", "real", "--seconds", "15"])
+    time.sleep(6)
+    r.process.send_signal(signal.SIGINT)
+    r.wait(20)
+    need(r.code == 130, "exit code %d" % r.code)
+    r.driver()
+    return "the headset is stopped in order before the script ends"
+
+
+@case(WINDOW)
+def script_full_screen_no_position():
+    """run-on-display.sh with a headset that sends no head position."""
+    r = ScriptRun("script_full_screen_no_position", "slam_from=100000000").script(
+        ["run-on-display.sh", "--headset", "real", "--seconds", "6"]).wait(40)  # fmt: skip
+    need(r.code == 1, "exit code %d" % r.code)
+    r.says("RESULT: FAIL, the headset sent no head position")
+    r.driver()
+    return "says that nothing was drawn and why; headset stopped in order"
+
+
+@case(WINDOW)
+def script_full_screen():
+    r = ScriptRun("script_full_screen").script(["run-on-display.sh", "--headset", "real", "--seconds", "6"]).wait(40)
+    need(r.code == 0, "exit code %d: %s" % (r.code, r.said[-300:]))
+    r.says("RESULT: PASS (the PS VR2 driver ran, full screen")
+    r.driver()
+    return "PASS with the driver, on the Mac's own display"
+
+
+@case(WINDOW)
+def script_default():
+    """Without the option: the simulated headset as ever, and a real one is left alone."""
+    r = ScriptRun("script_default").script(["run-hello-xr.sh", "--seconds", "4"]).wait(30)
+    need(r.code == 0, "exit code %d: %s" % (r.code, r.said[-300:]))
+    r.says("simulated HMD; not headset success)")
+    r.has("Using builder simulated")
+    need(not r.usb.of("open") and not r.usb.of("control"), "the headset was opened")
+    return "the simulated headset, PASS as before"
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 
 
@@ -688,6 +843,9 @@ def run_case(name):
         return name, False, str(e), time.time() - began
     except Exception as e:  # a test that breaks is a failure of its case only
         return name, False, "%s: %s" % (type(e).__name__, e), time.time() - began
+    finally:
+        if name == "normal":
+            NORMAL_DONE.set()
 
 
 def main():
@@ -731,15 +889,13 @@ def main():
 
     if "normal" not in chosen and "slam_lost" in chosen:
         chosen.insert(0, "normal")
-    first = [n for n in chosen if n == "normal"]
-    quiet = [n for n in chosen if n not in WINDOW and n not in first]
-    for n in first:
-        tell(run_case(n))
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for result in pool.map(run_case, quiet):
-            tell(result)
-    for n in [n for n in chosen if n in WINDOW]:
-        tell(run_case(n))
+    window = [n for n in chosen if n in WINDOW]
+    # hello_xr itself alone, so that nothing disturbs its timing; full screen alone too.
+    alone = [n for n in window if n == "hello_xr" or "full_screen" in n]
+    for names, at_once in (([n for n in chosen if n not in WINDOW], 7), ([n for n in window if n not in alone], 3), (alone, 1)):
+        with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
+            for result in pool.map(run_case, names):
+                tell(result)
     faults = [n for n in chosen if n in FAULT and n not in failed]
     print("%d of %d cases as expected in %.0f s, %d of them show a known fault of the driver; logs: %s" % (
         len(chosen) - len(failed), len(chosen), time.time() - began, len(faults), os.path.relpath(LOGS, ROOT)))  # fmt: skip
