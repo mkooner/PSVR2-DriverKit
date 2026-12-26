@@ -1,0 +1,22 @@
++-o DualSense@01200000  <class IOUSBHostDevice, id 0x100000bbb, registered, matched, active, busy 0 (2 ms), retain 30>
+    {
+      "idProduct" = 3302
+      "USB Product Name" = "DualSense"
+      "idVendor" = 1356
+    }
++-o Other@01200000  <class IOUSBHostDevice, id 0x100000bbb, registered, matched, active, busy 0 (2 ms), retain 30>
+    {
+      "idProduct" = 3294
+      "USB Product Name" = "Other"
+      "idVendor" = 4660
+    }
++-o DualSense@01200000  <class IOUSBHostDevice, id 0x100000bbb, registered, matched, active, busy 0 (2 ms), retain 30>
+    {
+      "idProduct" = 3302
+      "USB Product Name" = "DualSense"
+      "idVendor" = 1356
+    }
++-o Nameless@01200000  <class IOUSBHostDevice, id 0x100000bbb, registered, matched, active, busy 0 (2 ms), retain 30>
+    {
+      "idProduct" = 3294
+    }

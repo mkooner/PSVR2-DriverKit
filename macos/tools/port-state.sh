@@ -173,9 +173,12 @@ fi
 HEADSET=$(ioreg -p IOUSB -r -c IOUSBHostDevice -l -w0 2>/dev/null \
           | awk -v vid="$HEADSET_VID_DEC" -v pid="$HEADSET_PID_DEC" '
     function num(key,   line) { line = $0; sub(".*\"" key "\" = ", "", line); return line + 0 }
+    # Compared when a device block ends: ioreg may list either number first.
+    function flush() { if (v == vid && p == pid) found = 1; v = ""; p = "" }
+    /^[ |]*\+-o / { flush(); next }
     /"idVendor" = / { v = num("idVendor") }
-    /"idProduct" = / { p = num("idProduct"); if (v == vid && p == pid) found = 1 }
-    END { print found ? "present" : "absent" }
+    /"idProduct" = / { p = num("idProduct") }
+    END { flush(); print found ? "present" : "absent" }
 ')
 echo "Headset (054c:0cde) on USB: $HEADSET"
 echo
