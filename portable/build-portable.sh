@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSL-1.0
 #
 # Builds the Linux download that needs no compiling: the driver, monado-service, the DriverKit app, the models and every library
-# they need that a desktop doesn't have. Meant for a fresh ubuntu:22.04 container (.github/workflows/nightly.yml), so that it runs
+# they need that a desktop doesn't have. Meant for a fresh ubuntu:22.04 container (.github/workflows/build.yml), so that it runs
 # on every distribution from then on:
 #
 #   docker run --rm -v "$PWD:/src" -v "<empty folder>:/work" -w /src ubuntu:22.04 portable/build-portable.sh 0.6-test

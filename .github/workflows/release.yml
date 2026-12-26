@@ -1,0 +1,106 @@
+# Makes the draft of a release: the ready-made Linux download, the Linux AppImage, the Windows zip and the Windows setup program,
+# built as the nightlies are (build.yml). Only when it's started by hand (Actions, Release, Run workflow) with the version's number.
+# Only those who can write to the repository see the draft. Publishing it, once the notes are written, is what makes the tag and "Latest".
+#
+# "Use workflow from" says what is built: main, or the tag nightly for exactly what the nightly page has, once that was tried.
+# Started again for a version that is still a draft, it replaces the files and leaves the notes alone.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The new version, such as 0.7
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WANTED: ${{ inputs.version }}
+    steps:
+      - name: Check it
+        id: version
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main) commit=$GITHUB_SHA ;;
+            refs/tags/nightly) commit=$(gh api "repos/$GH_REPO/commits/nightly" --jq .sha) ;; # the tag has an ID of its own
+            *) echo "::error::A release is built from main or from the tag nightly, not from $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          version=${WANTED#v}
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "::error::A version such as 0.7 or 0.7.1, not '$WANTED'"; exit 1; }
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$version" --jq '.[].ref')
+          if grep -qxF "refs/tags/v$version" <<<"$tags"; then echo "::error::v$version is already released"; exit 1; fi
+          { echo "version=$version"; echo "commit=$commit"; } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: version
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  draft:
+    name: Draft
+    needs: [version, build] # one that failed: no draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+          skip-decompress: true # the Windows zip stays a zip
+      - name: Put the files in the draft
+        run: |
+          cd files
+          # The names the README and the website give them
+          mv PSVR2-DriverKit-x86_64.AppImage "PSVR2-DriverKit-x86_64-v$VERSION.AppImage"
+          mv "PSVR2-DriverKit-$VERSION-windows-x64.zip" "PSVR2-DriverKit-$VERSION-Windows-Portable-x64.zip"
+          ls -l
+          [ -f "PSVR2-DriverKit-$VERSION-Linux-Portable-x64.tar.gz" ]
+          [ -f "PSVR2-DriverKit-$VERSION-setup.exe" ]
+          [ "$(ls | wc -l)" = 4 ]
+          cat > ../notes.md <<NOTES
+          ## Downloads
+
+          | Your PC | File |
+          |---|---|
+          | Linux, nothing to compile | \`PSVR2-DriverKit-$VERSION-Linux-Portable-x64.tar.gz\`: unpack all of it into your home folder and open \`PSVR2-DriverKit\` in it |
+          | Linux, compiles the driver on your PC | \`PSVR2-DriverKit-x86_64-v$VERSION.AppImage\` |
+          | Windows 11, with a setup program | \`PSVR2-DriverKit-$VERSION-setup.exe\` |
+          | Windows 11, without installing | \`PSVR2-DriverKit-$VERSION-Windows-Portable-x64.zip\`: unpack all of it and open \`PSVR2-DriverKit.exe\` in it |
+          NOTES
+          is_draft=$(gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.tagName == \"v$VERSION\") | .isDraft")
+          case "$is_draft" in
+            true)
+              gh release upload "v$VERSION" --clobber -- *
+              gh release edit "v$VERSION" --draft --target "$COMMIT"
+              ;;
+            "") gh release create "v$VERSION" --draft --target "$COMMIT" --title "PSVR2-DriverKit v$VERSION" --notes-file ../notes.md -- * ;;
+            *) echo "::error::v$VERSION was published in the meantime"; exit 1 ;;
+          esac
+          url=$(gh release view "v$VERSION" --json url --jq .url)
+          { echo "### Draft of v$VERSION"; echo "$url"; echo; echo '```'; sha256sum *; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

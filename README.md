@@ -9,6 +9,7 @@ One app, also called PSVR2-DriverKit, builds the driver on your PC, sets everyth
 
 **[Download](https://github.com/mkooner/PSVR2-DriverKit/releases/latest)** ·
 **[Install on Linux](#install-on-linux)** ·
+[Nightly build](https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly) ·
 [Windows 11](#windows-11) ·
 [Website](https://mkooner.github.io/PSVR2-DriverKit/) ·
 [Troubleshooting](docs/troubleshooting.md) ·
@@ -28,6 +29,10 @@ that has a free DisplayPort output.
 
 [Install on Linux](#install-on-linux) explains every step, and [Which Linux PCs work](#which-linux-pcs-work) lists the cards,
 desktops and distributions. On Windows 11 there's a [setup program](#windows-11) instead.
+
+**Want the newest changes before the next release?** Get the [nightly build](https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly):
+a ready-made Linux driver with nothing to compile, the AppImage, and the Windows 11 setup program and zip. A nightly may not have
+been tried with a headset yet.
 
 ## PSVR2 features on Linux
 
@@ -212,6 +217,9 @@ To set it up:
      uninstalling puts that back.
    - `PSVR2-DriverKit-<version>-Windows-Portable-x64.zip`, to use without installing. Unpack all of it into one folder and open
      `PSVR2-DriverKit.exe`.
+
+   Newer fixes come out first in the [nightly build](https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly), as the same two
+   kinds of file.
 3. **Look at the Driver tab.** It says if Windows still lacks something.
 4. **For SteamVR games,** press **Start SteamVR**. With the zip, our driver is used for that session only. Press **Register our
    driver** to keep it.
