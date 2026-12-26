@@ -87,19 +87,6 @@ destroy_old(struct comp_target_swapchain *cts, VkSwapchainKHR old)
 	}
 }
 
-//! Whether waiting until a picture is shown is what tells the pacer when the display refreshes.
-static bool
-refresh_from_present_wait(struct comp_target_swapchain *cts)
-{
-#ifdef XRT_OS_WINDOWS
-	return cts->display != VK_NULL_HANDLE && !cts->vblank.thread_running &&
-	       (cts->refresh.works || cts->refresh.failed == 0);
-#else
-	(void)cts;
-	return false;
-#endif
-}
-
 /*!
  * Only the first call creates the pacer, so a failed first swapchain creation
  * locks in a pacer picked without any swapchain properties.
@@ -781,7 +768,7 @@ comp_target_swapchain_create_images(struct comp_target *ct,
 	ct->wait_for_present_supported =
 	    ((vk->features.present_id && vk->features.present_wait) ||
 	     (cts->surface.present_id2_supported && cts->surface.present_wait2_supported)) &&
-	    (debug_get_bool_option_use_present_wait() || refresh_from_present_wait(cts));
+	    debug_get_bool_option_use_present_wait();
 
 	// Can we create swapchains from the surface on this device and queue.
 	ret = comp_target_queue_supports_present(ct, present_queue, &supported);
@@ -1027,9 +1014,6 @@ comp_target_swapchain_present(struct comp_target *ct,
 	assert(present_queue != NULL);
 	comp_frame_log_present(cts->current_frame_id, desired_present_time_ns);
 	assert(cts->current_frame_id > 0);
-#ifdef XRT_OS_WINDOWS
-	cts->refresh.desired_present_ns = desired_present_time_ns;
-#endif
 	assert(cts->current_frame_id <= UINT32_MAX);
 
 	VkPresentInfoKHR present_info = {
@@ -1116,7 +1100,7 @@ comp_target_swapchain_present(struct comp_target *ct,
 }
 
 static VkResult
-wait_for_present(struct comp_target *ct, time_duration_ns timeout_ns)
+comp_target_swapchain_wait_for_present(struct comp_target *ct, time_duration_ns timeout_ns)
 {
 	struct comp_target_swapchain *cts = (struct comp_target_swapchain *)ct;
 	struct vk_bundle *vk = get_vk(cts);
@@ -1145,62 +1129,6 @@ wait_for_present(struct comp_target *ct, time_duration_ns timeout_ns)
 #else
 	return VK_ERROR_EXTENSION_NOT_PRESENT;
 #endif
-}
-
-#ifdef XRT_OS_WINDOWS
-//! A picture was just shown.
-static void
-note_refresh(struct comp_target_swapchain *cts, int64_t now_ns)
-{
-	u_pc_update_vblank_from_display_control(cts->upc, now_ns);
-
-	const int64_t off_ns = now_ns - cts->refresh.desired_present_ns;
-	const int64_t period_ns = cts->base.c->frame_interval_ns;
-	cts->refresh.shown++;
-	if (off_ns > period_ns / 2) {
-		cts->refresh.late++;
-	} else if (llabs(off_ns) > llabs(cts->refresh.worst_ns)) {
-		cts->refresh.worst_ns = off_ns;
-	}
-	if (cts->refresh.shown >= 900) { // 10 s
-		COMP_INFO(cts->base.c, "Display timing: %u pictures, %u late; the others at most %.2f ms from when they were meant",
-		          cts->refresh.shown, cts->refresh.late, time_ns_to_ms_f(cts->refresh.worst_ns));
-		cts->refresh.shown = cts->refresh.late = 0;
-		cts->refresh.worst_ns = 0;
-	}
-}
-#endif
-
-static VkResult
-comp_target_swapchain_wait_for_present(struct comp_target *ct, time_duration_ns timeout_ns)
-{
-#ifdef XRT_OS_WINDOWS
-	struct comp_target_swapchain *cts = (struct comp_target_swapchain *)ct;
-	if (refresh_from_present_wait(cts) || cts->refresh.failed > 0) {
-		// Already shown: when isn't known, so the last refresh stands.
-		VkResult ret = wait_for_present(ct, 0);
-		const bool waited = ret == VK_TIMEOUT;
-		if (waited) {
-			ret = wait_for_present(ct, timeout_ns);
-		}
-		if (ret == VK_SUCCESS) {
-			if (!cts->refresh.works) {
-				COMP_INFO(ct->c, "Display timing: from the graphics driver, by when each picture is shown");
-			}
-			cts->refresh.works = true;
-			cts->refresh.failed = 0;
-			if (waited) {
-				note_refresh(cts, os_monotonic_get_ns());
-			}
-		} else if (++cts->refresh.failed >= 10 && !cts->refresh.works) {
-			COMP_WARN(ct->c, "Display timing: the graphics driver doesn't say when a picture is shown (%s), guessing it",
-			          vk_str_result(ret));
-			ct->wait_for_present_supported = false;
-		}
-		return ret;
-	}
-#endif
-	return wait_for_present(ct, timeout_ns);
 }
 
 static bool
