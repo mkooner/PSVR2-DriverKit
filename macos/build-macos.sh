@@ -38,6 +38,11 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
+# Keep --build-dir absolute. A relative value is stored relative in the CMake cache, where
+# find_package(Python3) ignores it and finds /usr/bin/python3 (3.9) instead, so the manifest
+# step runs without the wrapper below and dies on "str | None" (WP-08's relative-build-dir trap).
+[[ "$build" = /* || -z "$build" ]] || build="$PWD/$build"
+
 [ "$(uname -s)" = Darwin ] || { echo "this script is for macOS" >&2; exit 1; }
 brew_prefix=${HOMEBREW_PREFIX:-/opt/homebrew}
 export PATH="$brew_prefix/bin:$PATH"
@@ -70,8 +75,9 @@ options=(
 	# unconditionally (upstream wiring, base 8052f3e), so with PSVR2 now enabled
 	# on macOS, OFF breaks the dylib link (wave-2 checkpoint found it, 2026-12-26).
 	-DXRT_MODULE_CONSTELLATION_TRACKING=ON
-	# comp_sky_image.c embeds its JPEG pictures with ELF assembler directives (WP-06).
-	-DXRT_HAVE_JPEG=OFF
+	# Sky JPEGs: comp_sky_image.c embeds them with ELF assembler directives on Linux and
+	# the __APPLE__ Mach-O branch on macOS (WP-06), so ON works here (post-wave-2 cleanup).
+	-DXRT_HAVE_JPEG=ON
 )
 
 # The manifest generator needs Python 3.10 (it writes "str | None"), Apple's command line tools have 3.9. Without a newer
