@@ -1,21 +1,22 @@
 <!--
-{"path": "features/", "title": "PSVR2 Linux Features: What Works and What's Experimental", "description": "Every PSVR2-DriverKit feature with its status: SteamVR and OpenXR, 6DoF tracking, Sense controller inputs and haptics, eye tracking, passthrough, hand tracking.", "breadcrumb": "Features", "related": ["compatibility/", "comparison/", "installation/", "steamvr/"]}
+{"path": "features/", "title": "PSVR2-DriverKit Features: What Works and What's Experimental", "description": "Every PSVR2-DriverKit feature with its status: SteamVR and OpenXR, 6DoF tracking, Sense controller inputs and haptics, eye tracking, passthrough, hand tracking.", "breadcrumb": "Features", "related": ["compatibility/", "windows/", "comparison/", "installation/", "steamvr/"]}
 -->
 <h1>PSVR2 features on Linux</h1>
-<p class="lead">Everything PSVR2-DriverKit does with your PlayStation VR2 on Linux today, and how far along each part is.</p>
+<p class="lead">Everything PSVR2-DriverKit does with your PlayStation VR2 on Linux today, and how far along each part is. Windows 11 has
+  most of it too: <a href="{{root}}windows/">see what works there</a>.</p>
 
 <h2>Headset</h2>
 <div class="table-wrap"><table>
   <thead><tr><th>Feature</th><th>Status</th><th>What it does</th></tr></thead>
   <tbody>
-    <tr><th scope="row">6DoF head tracking</th><td><span class="status stable">Stable</span></td><td>Lean, crouch and walk around. No base stations needed.</td></tr>
+    <tr><th scope="row">6DoF head tracking</th><td><span class="status stable">Stable</span></td><td>Lean, crouch and walk around. No base stations needed. A slow slide of the headset's position is taken out.</td></tr>
     <tr><th scope="row">Lens correction</th><td><span class="status stable">Stable</span></td><td>Straight lines stay straight across the whole picture.</td></tr>
     <tr><th scope="row">Eye-distance dial</th><td><span class="status stable">Stable</span></td><td>The picture follows the dial on the headset.</td></tr>
     <tr><th scope="row">Wear sensor</th><td><span class="status stable">Stable</span></td><td>SteamVR knows when you take the headset off.</td></tr>
-    <tr><th scope="row">89.91 and 119.88 Hz</th><td><span class="status stable">Stable</span></td><td>119.88 Hz works best with Direct mode.</td></tr>
+    <tr><th scope="row">90 and 120 Hz</th><td><span class="status stable">Stable</span></td><td>Choose it on the app's Launcher tab. SteamVR's own refresh rate follows.</td></tr>
     <tr><th scope="row"><a href="{{root}}passthrough/">Passthrough</a></th><td><span class="status stable">Stable</span></td><td>See your room with the button under the visor.</td></tr>
     <tr><th scope="row"><a href="{{root}}eye-tracking/">Eye tracking</a></th><td><span class="status stable">Stable</span></td><td>Gaze for games and apps that use it.</td></tr>
-    <tr><th scope="row"><a href="{{root}}hand-tracking/">Hand tracking</a></th><td><span class="status stable">Works</span></td><td>Bare hands, when a controller is off. Best in a clear, well-lit space.</td></tr>
+    <tr><th scope="row"><a href="{{root}}hand-tracking/">Hand tracking</a></th><td><span class="status stable">Works</span></td><td>Bare hands with every finger in 3D, when a controller is off. Best in a clear, well-lit space.</td></tr>
   </tbody>
 </table></div>
 
@@ -28,6 +29,7 @@
     <tr><th scope="row">Touch and finger sensors</th><td><span class="status stable">Stable</span></td><td>Games that show hands move their fingers with yours.</td></tr>
     <tr><th scope="row">Vibration</th><td><span class="status stable">Stable</span></td><td>In SteamVR games and OpenXR apps.</td></tr>
     <tr><th scope="row">Layouts for older games</th><td><span class="status stable">Stable</span></td><td>Shown as Touch, Vive, Index or PS VR2 controllers.</td></tr>
+    <tr><th scope="row">Gamepad for flat games</th><td><span class="status part">New</span></td><td>Play non-VR games in Steam's theater screen. Off by default.</td></tr>
   </tbody>
 </table></div>
 
@@ -38,8 +40,9 @@
     <tr><th scope="row"><a href="{{root}}steamvr/">Native SteamVR driver</a></th><td><span class="status stable">Stable</span></td><td>Steam starts the PS VR2 like any other headset.</td></tr>
     <tr><th scope="row"><a href="{{root}}openxr/">OpenXR on Monado</a></th><td><span class="status stable">Stable</span></td><td>Native Linux OpenXR apps without SteamVR.</td></tr>
     <tr><th scope="row">Room setup in the headset</th><td><span class="status stable">Stable</span></td><td>Draw your play area while you see your floor.</td></tr>
+    <tr><th scope="row">A render size for one app</th><td><span class="status stable">Works</span></td><td>Set in App Settings, for apps on Monado.</td></tr>
     <tr><th scope="row"><a href="{{root}}wayland/">Desktop in VR</a></th><td><span class="status stable">Stable</span></td><td>Your Wayland or X11 screens, through WayVR.</td></tr>
-    <tr><th scope="row">Finding your saved play area</th><td><span class="status exp">Experimental</span></td><td>Recognises your room the next time you play.</td></tr>
+    <tr><th scope="row">Finding your saved play area</th><td><span class="status exp">Experimental</span></td><td>Recognises your room the next time you play. A map saved before version 0.6 has to be made again.</td></tr>
     <tr><th scope="row"><a href="{{root}}passthrough/">Colour passthrough</a></th><td><span class="status exp">Experimental</span></td><td>Colours the cameras in mixed reality games.</td></tr>
   </tbody>
 </table></div>
@@ -50,8 +53,9 @@
 </figure>
 <ul>
   <li><strong>Compile Driver</strong> installs packages, builds the driver, registers it with SteamVR and updates it later.</li>
-  <li><strong>Launcher</strong> starts and stops SteamVR or Monado, checks your setup first, and opens OpenXR apps.</li>
-  <li><strong>Settings</strong> holds render size, refresh rate, controller layouts, cameras, hand tracking and WayVR.</li>
+  <li><strong>Launcher</strong> starts and stops SteamVR or Monado, checks your setup first, opens OpenXR apps, and holds
+    refresh rate and render size.</li>
+  <li><strong>Settings</strong> holds controller layouts, cameras, hand tracking and WayVR.</li>
   <li><strong>Status</strong> shows whether the headset and controllers are connected, with the controllers' battery level.</li>
 </ul>
 
@@ -59,4 +63,5 @@
 <ul>
   <li>Less work for your graphics card, by skipping the parts of the picture you can't see.</li>
   <li>A steadier saved play area and hand tracking.</li>
+  <li>Windows on AMD and Intel cards, once somebody has tried it.</li>
 </ul>

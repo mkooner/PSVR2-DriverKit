@@ -1,0 +1,79 @@
+<!--
+{"path": "windows/", "title": "PSVR2 on Windows 11: Install PSVR2-DriverKit with SteamVR or OpenXR", "description": "Use the PlayStation VR2 on Windows 11 with PSVR2-DriverKit: what works, what you need, how to install it, and SteamVR or OpenXR games without SteamVR.", "breadcrumb": "Windows", "link": "PSVR2-DriverKit on Windows", "related": ["controllers/", "hand-tracking/", "compatibility/", "downloads/"]}
+-->
+<h1>PSVR2-DriverKit on Windows 11</h1>
+<p class="lead">Since version 0.6 the driver also runs on Windows 11, with SteamVR or without it. It's new there: it has been used
+  on one PC so far, with an NVIDIA RTX 5080.</p>
+
+<h2>What works</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Feature</th><th>Status</th><th>Good to know</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">SteamVR games</th><td><span class="status stable">Works</span></td><td>With both Sense controllers and Room View.</td></tr>
+    <tr><th scope="row">OpenXR games without SteamVR</th><td><span class="status stable">Works</span></td><td>On our own service, Monado. One game so far. Going back to SteamVR afterwards has worked, but was tried only once.</td></tr>
+    <tr><th scope="row"><a href="{{root}}hand-tracking/">Hand tracking</a></th><td><span class="status stable">Works</span></td><td>Best in a clear, well-lit space. A hand can slide off for a moment and jump.</td></tr>
+    <tr><th scope="row"><a href="{{root}}passthrough/">Passthrough without SteamVR</a></th><td><span class="status part">New</span></td><td>Little tested so far. Monado shows a sky while no game runs, and the button under the visor shows your room. On by default.</td></tr>
+    <tr><th scope="row">Calibrate eyes</th><td><span class="status part">Not tried yet</span></td><td>Included, but not tried with a headset.</td></tr>
+    <tr><th scope="row">AMD and Intel cards</th><td><span class="status part">Not tried yet</span></td><td><a href="{{repo}}/blob/main/windows/testing-amd-intel.md">Testers are welcome</a>.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>What you need</h2>
+<ul>
+  <li>Windows 11, and an NVIDIA graphics card with a free DisplayPort output.</li>
+  <li>The headset on Sony's PS VR2 PC adapter, and both Sense controllers.</li>
+  <li>Bluetooth, built in or from a USB adapter.</li>
+  <li><strong>Sony's PlayStation VR2 App</strong>, free on Steam. It brings the headset's USB driver.</li>
+  <li>Steam and SteamVR, for SteamVR games.</li>
+</ul>
+
+<h2>Install it</h2>
+<ol class="steps">
+  <li><strong>Install Sony's PlayStation VR2 App</strong> from Steam.</li>
+  <li><strong>Pair both controllers</strong> in Windows' Bluetooth settings. Hold PS and Create on the left one, PS and Options on
+    the right one, until the light blinks.</li>
+  <li><strong>Download PSVR2-DriverKit</strong> from the <a href="{{repo}}/releases/latest">latest release</a>: the setup program,
+    <code>PSVR2-DriverKit-&lt;version&gt;-setup.exe</code>, or the zip,
+    <code>PSVR2-DriverKit-&lt;version&gt;-windows-x64.zip</code>.</li>
+  <li><strong>Install or unpack it.</strong> Close SteamVR and press Install in the setup program. Or unpack the whole zip into one
+    folder, keep everything in it together, and open <code>PSVR2-DriverKit.exe</code> there.</li>
+  <li><strong>Look at the Driver tab.</strong> It says if Windows still lacks something.</li>
+</ol>
+<p class="note">Windows will probably warn you when you open the setup or the app, because they aren't signed. Download them only
+  from our releases page. The release notes have each file's SHA-256 to compare.</p>
+<p>The setup program registers our driver with SteamVR and switches Sony's off there. Uninstalling puts it back. The zip
+  registers nothing by itself.</p>
+
+<h2>Play SteamVR games</h2>
+<p>Press <strong>Start SteamVR</strong> on the Launcher tab. With the zip, our driver is used for that session only, and Sony's is
+  back afterwards. Press <strong>Register our driver</strong> on the Driver tab to keep it, so that you can start SteamVR from Steam
+  too. The 3D hands only show when you start SteamVR from the app.</p>
+<p>The first time, open the SteamVR dashboard, choose Playspace and draw your play area.</p>
+
+<h2>Play OpenXR games without SteamVR</h2>
+<ol class="steps">
+  <li>Close SteamVR.</li>
+  <li>Press <strong>Start Monado OpenXR</strong> on the Launcher tab.</li>
+  <li>Choose your game, then press <strong>Launch app</strong>.</li>
+  <li>Press <strong>Stop Monado OpenXR</strong> before you go back to SteamVR. If SteamVR then shows no picture in the headset, turn
+    the headset off and on, or restart your PC.</li>
+</ol>
+
+<h2>What isn't there yet</h2>
+<ul>
+  <li>Colour passthrough (Recolor camera), and Direct mode in SteamVR.</li>
+  <li>The Sense controllers as a gamepad for flat games.</li>
+  <li>SteamVR games on Monado, and your desktop in VR through WayVR.</li>
+  <li>A render size for one app.</li>
+</ul>
+<p>With Room View open, the controllers and the dashboard can seem to move when you move your head.</p>
+
+<h2>Update or uninstall it</h2>
+<p>To update, download the new version and install or unpack it the same way. To remove it, press Uninstall on the Driver tab, or
+  use Installed apps in Windows' settings. It puts SteamVR's driver and settings back as they were.</p>
+<p>If you only unpacked the zip, press Unregister on the Driver tab if you registered our driver, then delete the folder. Unregister
+  takes only our driver away, so it doesn't put Sony's back on SteamVR's list.</p>
+
+<h2>Tell us how it goes</h2>
+<p>Reports from other PCs help a lot, whether it works or not. Tell us on <a href="{{discord}}">our Discord server</a> or in a
+  <a href="{{repo}}/issues/new/choose">report on GitHub</a>. The logs are in the <code>kit\logs</code> folder beside the app.</p>

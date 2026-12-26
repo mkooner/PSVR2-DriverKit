@@ -1,9 +1,9 @@
 <!--
-{"path": "troubleshooting/", "title": "PSVR2 Linux Troubleshooting: First Start and Controller Tracking", "description": "Get started with the PSVR2 on Linux: connect the headset, let the Sense controllers lock on and settle, set up your play area and keep tracking steady.", "breadcrumb": "Troubleshooting", "related": ["installation/", "controllers/", "steamvr/", "faq/"]}
+{"path": "troubleshooting/", "title": "PSVR2 Linux Troubleshooting: First Start and Controller Tracking", "description": "Get started with the PSVR2 on Linux: connect the headset, let the Sense controllers lock on and settle, set up your play area and keep tracking steady.", "breadcrumb": "Troubleshooting", "related": ["installation/", "windows/", "controllers/", "steamvr/", "faq/"]}
 -->
 <h1>Get your PSVR2 going on Linux</h1>
 <p class="lead">The first minute matters most: connect everything, then give the Sense controllers a moment to lock on. After
-  that you're ready to play.</p>
+  that you're ready to play. For Windows 11, see also <a href="{{root}}windows/">the Windows guide</a>.</p>
 
 <h2>Start in this order</h2>
 <ol class="steps">
@@ -37,8 +37,8 @@
 <ul>
   <li>Press PS on it again. It can connect after SteamVR has started too.</li>
   <li>Bring it back in front of the headset and hold it still.</li>
-  <li>If it was last used with a PS5, pair it with your PC again: hold Create and PS until the light flashes, then pair it in
-    your Bluetooth settings.</li>
+  <li>If it was last used with a PS5, pair it with your PC again: hold PS and Create (left) or PS and Options (right)
+    until the light flashes, then pair it in your Bluetooth settings.</li>
   <li>If neither controller is found after a fresh install, press Set XR Hardware Rules on the Compile Driver tab. It turns
     off controllers that are on. Then press PS on each.</li>
 </ul>
@@ -54,10 +54,11 @@
 <h2>Set up your play area</h2>
 <p>Press PS to open the SteamVR dashboard, choose Playspace and draw around the space you have. Do it once the controllers have
   settled, so the line goes where you point.</p>
+<p>After updating from version 0.5 or older, draw it once more. The driver can only recognise your room with a new map.</p>
 
 <h2>Make games run smoother</h2>
 <ul>
-  <li>Lower Render size per eye in the app's Settings. The default is 140%, and 100% is much lighter.</li>
+  <li>Lower Render size per eye under Headset Modes on the app's Launcher tab. The default is 100%.</li>
   <li>Set GPU queue to High Priority on the Compile Driver tab, then restart SteamVR.</li>
   <li>Start SteamVR first and wait for its home before you start a game.</li>
 </ul>

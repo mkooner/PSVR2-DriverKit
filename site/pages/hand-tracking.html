@@ -1,9 +1,9 @@
 <!--
-{"path": "hand-tracking/", "title": "PSVR2 Hand Tracking on Linux: Bare Hands in SteamVR", "description": "Bare-hand tracking for the PlayStation VR2 on Linux: the headset's cameras, Mercury and MediaPipe, finger gestures as controller inputs in SteamVR.", "breadcrumb": "Hand tracking", "related": ["controllers/", "steamvr/", "compatibility/"]}
+{"path": "hand-tracking/", "title": "PSVR2 Hand Tracking: Bare Hands in SteamVR on Linux and Windows", "description": "Bare-hand tracking for the PlayStation VR2 on Linux and Windows: every finger in 3D from the headset's cameras, and pinches as clicks in SteamVR.", "breadcrumb": "Hand tracking", "related": ["controllers/", "steamvr/", "windows/", "compatibility/"]}
 -->
-<h1>PSVR2 hand tracking on Linux</h1>
-<p class="lead">Put a Sense controller down and the headset's cameras track your bare hand instead. It's on by default in
-  SteamVR.</p>
+<h1>PSVR2 hand tracking</h1>
+<p class="lead">Put a Sense controller down and the headset's cameras track your bare hand instead. It works on
+  Linux and Windows, and it's on by default in SteamVR.</p>
 
 <h2>Use your hands in SteamVR</h2>
 <ol class="steps">
@@ -12,6 +12,17 @@
   <li>Press the button under the visor to open the dashboard, and pinch to click.</li>
 </ol>
 <p>Turn a controller on and it takes over from that hand.</p>
+
+<h2>Better since version 0.6</h2>
+<ul>
+  <li>Every finger is followed in 3D.</li>
+  <li>Hands are followed better in a dim room.</li>
+  <li>Hands low in front of you or out to the side are no longer cut off.</li>
+  <li>When the driver is in doubt, it holds a hand in its place for a moment instead of letting it fly off.</li>
+  <li>Left and right are mixed up less, and a fist is lost less often.</li>
+  <li>A lost hand is looked for in more places, and the other hand goes on undisturbed meanwhile.</li>
+  <li>There are fewer false clicks, and pinching with one finger after another counts as separate clicks.</li>
+</ul>
 
 <h2>Gestures</h2>
 <div class="table-wrap"><table>
@@ -31,15 +42,19 @@
   <li>Keep other people and moving things out of view.</li>
   <li>Keep your hands apart, and move them steadily. Very fast movements can lose them.</li>
 </ul>
+<p class="note">A hand can still slide off for a moment and jump. We don't know the cause yet.</p>
 
 <h2>What you need</h2>
-<p>A driver compiled with hand tracking, which is the default. It needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an
+<p>On Windows it's always included. On Linux you need a driver compiled with hand tracking, which is the default. It needs Debian 13, Ubuntu 25.04, Fedora 43 or newer, or an
   Arch-based system. On older systems the driver is built without it.</p>
 
-<h2>Turn it off</h2>
-<p>Hand tracking uses several processor cores while it runs. If your PC struggles, or you only use the controllers, turn off
-  <strong>Hand tracking</strong> in Settings.</p>
+<h2>Make it lighter, or turn it off</h2>
+<p>Hand tracking uses several processor cores while it runs. If your PC struggles, choose 30 fps or 2 cameras in the
+  <strong>Hand tracking</strong> row in Settings. Fast or raised hands are then followed less well. If you only use the
+  controllers, turn Hand tracking off there.</p>
+<p>In OpenXR apps on Monado it's off by default. Turn it on under OpenXR service settings.</p>
 
 <h2>How it works</h2>
-<p>Monado's Mercury tracker finds your hands in the camera pictures, and Google's MediaPipe hand model works out where each
-  finger joint is. Everything runs on your own PC, and no pictures leave it.</p>
+<p>Monado's Mercury tracker finds your hands in the camera pictures. Meta's UmeTrack model follows each hand and its fingers in
+  3D. Google's MediaPipe model checks that the hand is really there, and reads its gestures. UmeTrack is for non-commercial use
+  only (<a href="{{repo}}/blob/main/models/umetrack/LICENSE">CC BY-NC 4.0</a>). Everything runs on your own PC, and no pictures leave it.</p>

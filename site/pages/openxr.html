@@ -4,13 +4,13 @@
 <h1>PSVR2 with OpenXR on Linux</h1>
 <p class="lead">OpenXR is the open standard VR apps use to talk to a headset. PSVR2-DriverKit includes its own version of
   <a href="https://monado.freedesktop.org/">Monado</a>, the open-source OpenXR runtime, so native Linux OpenXR apps run on the
-  PS VR2 without SteamVR.</p>
+  PS VR2 without SteamVR. It also runs OpenXR games on <a href="{{root}}windows/">Windows 11</a>.</p>
 
 <h2>Run an OpenXR app</h2>
 <ol class="steps">
   <li><a href="{{root}}installation/">Install and compile the driver</a>, and close SteamVR.</li>
   <li>Press PS on both Sense controllers.</li>
-  <li>On the Launcher tab, press <strong>Start monado-service</strong>.</li>
+  <li>On the Launcher tab, press <strong>Start Monado OpenXR</strong>.</li>
   <li>Choose your app, then press <strong>Launch app</strong>.</li>
 </ol>
 
@@ -27,7 +27,7 @@
     <tr><th scope="row">Headset</th><td><span class="status stable">Stable</span></td><td>6DoF tracking, lens correction and the eye-distance dial.</td></tr>
     <tr><th scope="row">Sense controllers</th><td><span class="status stable">Stable</span></td><td>6DoF tracking, every input and vibration.</td></tr>
     <tr><th scope="row">Eye gaze</th><td><span class="status stable">Stable</span></td><td>For apps that use <code>XR_EXT_eye_gaze_interaction</code>.</td></tr>
-    <tr><th scope="row">Hand tracking</th><td><span class="status stable">Works</span></td><td>Needs a driver compiled with hand tracking, which is the default.</td></tr>
+    <tr><th scope="row">Hand tracking</th><td><span class="status stable">Works</span></td><td>Off by default. Needs a driver compiled with hand tracking, which is the default.</td></tr>
     <tr><th scope="row">Passthrough</th><td><span class="status stable">Works</span></td><td>Off by default. Apps that ask for an alpha-blended background get your room behind them. <code>XR_FB_passthrough</code> isn't supported.</td></tr>
     <tr><th scope="row">Windows OpenXR games (Proton)</th><td><span class="status part">Should work, untested</span></td><td>Start them from Steam while Monado runs, with any Proton. Valve's Proton and proton-cachyos only turn on OpenXR after an OpenVR runtime answers their VR setup, so DriverKit's Proton VR setup answers it while Monado runs. GE-Proton and UMU-Proton don't need it. Tell us how it goes.</td></tr>
   </tbody>

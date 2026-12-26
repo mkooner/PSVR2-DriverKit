@@ -7,9 +7,9 @@
 
 <h2>Pair them over Bluetooth</h2>
 <ol class="steps">
-  <li>Hold <strong>Create</strong> and <strong>PS</strong> together on one controller until its light flashes.</li>
-  <li>Open your desktop's Bluetooth settings and pair the controller.</li>
-  <li>Do the same with the other controller.</li>
+  <li>On the left controller, hold <strong>PS</strong> and <strong>Create</strong> together until its light flashes.</li>
+  <li>Open your Bluetooth settings and pair the controller.</li>
+  <li>Do the same with the right controller, holding <strong>PS</strong> and <strong>Options</strong>.</li>
 </ol>
 <p>You only pair once. After that, press PS to connect a controller, before or after you start SteamVR. If the controllers
   were paired with a PS5, pair them with your PC again.</p>
@@ -17,6 +17,8 @@
 <h2>How the tracking works</h2>
 <p>Each controller has a ring of infrared lights. The headset's four cameras look for them, and the driver works out where the
   controller is from the lights it sees. Motion sensors inside the controller fill in the fast movements between pictures.</p>
+<p>Since version 0.6 the controllers stay in their place when you move your head. Before, they could go along with it by up to
+  3 cm.</p>
 <figure>
   <div class="dark-panel device">
     <img src="{{root}}assets/sense-controllers.webp" width="1100" height="516" alt="Both PS VR2 Sense controllers, with dots showing where their tracking lights sit around the rings">
@@ -47,5 +49,7 @@
 <p>Games with SteamVR Input get PS VR2 bindings, and the PS button opens the dashboard. Older games see Oculus Touch
   controllers, so their button prompts may show those. In Settings, Legacy games' controllers switches between Touch, Vive,
   Index and the PS VR2's own layout.</p>
+<p>On Linux you can also play flat games in Steam's theater screen with them. Turn on <strong>Sense controllers as a gamepad for
+  flat games</strong> in Settings, then press Set XR Hardware Rules on the Compile Driver tab once.</p>
 <p>To see the real Sense controllers in SteamVR, install Sony's free PlayStation VR2 App on Steam before you compile the
   driver.</p>

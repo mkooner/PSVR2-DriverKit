@@ -9,6 +9,9 @@ Windows, Wine or Sony's Windows driver. It includes:
 - the **PSVR2-DriverKit app**, which installs the packages, compiles the driver, registers it with Steam and
   launches it.
 
+Since version 0.6 it also runs on Windows 11: see [installing it there](psvr2-installation.md#windows-11). This page is about
+Linux.
+
 Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
 ## How it works
@@ -24,9 +27,12 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
                   SteamVR games, Proton games           native OpenXR apps
 ```
 
-- **Head tracking** comes from the headset's own inside-out tracking, smoothed by our pose filter.
+- **Head tracking** comes from the headset's own inside-out tracking, smoothed by our pose filter. Positions the headset
+  marks as not tracked are left out, and a slow slide of its position is taken out.
 - **Controller tracking** comes from the headset's cameras seeing the Sense controllers' LEDs, fused with the
   controllers' motion sensors.
+- **Hand tracking** comes from the same cameras: Monado's Mercury finds a hand, Meta's UmeTrack follows it and its fingers in
+  3D, and Google's MediaPipe checks it and reads its gestures.
 - **The display** belongs to SteamVR or Monado, which lease it from your desktop (DRM leasing). The driver supplies
   the lens distortion, the IPD from the headset's dial and the display timing.
 

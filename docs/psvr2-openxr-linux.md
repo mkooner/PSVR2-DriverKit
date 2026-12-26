@@ -4,6 +4,9 @@ PSVR2-DriverKit's `monado/` directory is a fork of [Monado](https://monado.freed
 runtime, with this project's PS VR2 headset and Sense controller drivers. Native Linux OpenXR apps can run on it
 directly through `monado-service`, without SteamVR.
 
+On Windows 11 it's the same service, for OpenXR games started from DriverKit: see
+[installing it on Windows](psvr2-installation.md#windows-11). This page is about Linux.
+
 Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
 ## What OpenXR apps get
@@ -13,7 +16,7 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 | Headset 6DoF tracking, distortion, IPD | Stable |
 | Sense controllers: 6DoF, inputs, haptics | Stable |
 | Eye gaze (`XR_EXT_eye_gaze_interaction`) | Stable |
-| Bare-hand tracking | Works (driver compiled with hand tracking) |
+| Bare-hand tracking | Works, off by default (driver compiled with hand tracking) |
 | Camera passthrough (WayVR, over games, alpha-blending apps) | Works, off by default. See [passthrough](psvr2-passthrough.md#monado) |
 
 ## Run an OpenXR app

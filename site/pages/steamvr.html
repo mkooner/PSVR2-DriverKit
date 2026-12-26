@@ -3,7 +3,8 @@
 -->
 <h1>PSVR2 with SteamVR on Linux</h1>
 <p class="lead">PSVR2-DriverKit adds the PlayStation VR2 to SteamVR with its own native driver. Steam then starts it like any
-  other headset, from your Library or from a game.</p>
+  other headset, from your Library or from a game. For Windows 11, see <a href="{{root}}windows/">PSVR2-DriverKit on
+  Windows</a>.</p>
 
 <h2>Set it up</h2>
 <ol class="steps">
@@ -44,13 +45,14 @@
   you set in SteamVR for one game always wins.</p>
 
 <h2>Settings worth knowing</h2>
-<p>These are on the app's Settings tab. They take effect the next time SteamVR starts.</p>
+<p>Render size and Refresh rate are under Headset Modes on the app's Launcher tab, the others on its Settings tab. They take
+  effect the next time SteamVR starts.</p>
 <div class="table-wrap"><table>
   <thead><tr><th>Setting</th><th>Default</th><th>When to change it</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Render size per eye</th><td>140%</td><td>Lower it if games stutter.</td></tr>
-    <tr><th scope="row">Display refresh</th><td>89.91 Hz</td><td>Choose 119.88 Hz for smoother motion on a fast graphics card, together with Direct mode.</td></tr>
-    <tr><th scope="row">Direct mode</th><td>Off</td><td>Monado draws to the headset instead of SteamVR. Needed for 119.88 Hz and for mixed reality games. Room View isn't available with it.</td></tr>
+    <tr><th scope="row">Render size per eye</th><td>100%</td><td>Lower it if games stutter.</td></tr>
+    <tr><th scope="row">Refresh rate</th><td>90 Hz</td><td>Choose 120 Hz for smoother motion on a fast graphics card.</td></tr>
+    <tr><th scope="row">Direct mode</th><td>Off</td><td>Monado draws to the headset instead of SteamVR. Needed for mixed reality games. Room View isn't available with it.</td></tr>
     <tr><th scope="row">Legacy games' controllers</th><td>Touch</td><td>Change it if an older game's buttons feel wrong.</td></tr>
     <tr><th scope="row">Headset cameras in SteamVR</th><td>On</td><td>Set it to <code>off</code> on Intel Arc.</td></tr>
     <tr><th scope="row">Lighter camera picture</th><td>Off</td><td>Turn it on if Room View stutters.</td></tr>

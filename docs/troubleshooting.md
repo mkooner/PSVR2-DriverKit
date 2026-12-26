@@ -1,6 +1,6 @@
-# PSVR2 Linux troubleshooting
+# PSVR2 troubleshooting on Linux and Windows
 
-Common problems with PSVR2-DriverKit and how to fix them. If yours isn't here, open an issue with your logs:
+Common problems with PSVR2-DriverKit and how to fix them. For Windows 11 see [the end of this page](#windows-11). If yours isn't here, open an issue with your logs:
 <https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose>
 
 ## Getting logs
@@ -18,7 +18,7 @@ says which files to attach, for SteamVR, Monado and Compile Driver.
   connects, so that button turns off the ones that are on. With `./install-deps.sh` from a terminal, turn Bluetooth off
   and on yourself.
 - **Not connected:** `paired but not connected: press its PS button`. Press PS on each controller.
-- **Never paired:** hold **Create + PS** until the light flashes, and pair it in your Bluetooth settings.
+- **Never paired:** hold **PS + Create** (left) or **PS + Options** (right) until the light flashes, and pair it in your Bluetooth settings.
 - **Tracking takes a few seconds:** hold both controllers in front of the headset. They need about 5 s to start.
 
 ## Something else holds the headset
@@ -83,5 +83,31 @@ These break the headset's display lease and reprojection. Use your distribution'
 
 The headset resets its own tracking once in the first 10–30 s. The driver carries the position over the reset, so
 it shouldn't jump. If it does, send logs: the summary's "Headset tracking resets" section shows it.
+
+## The driver doesn't recognise your room after an update
+
+A saved map from version 0.5 or older has to be made again: draw your play area once more in the SteamVR dashboard's
+**Playspace** menu. Room recognition is experimental.
+
+## A hand slides off or disappears
+
+- Use a well-lit area with a plain background, and keep other people and moving things out of view.
+- A hand can slide off for a moment and jump, even then. The cause isn't known yet. If it stays away, hold it in front of the
+  headset until it appears again.
+
+## Windows 11
+
+- **Windows warns about the setup or the app:** they aren't signed. Download them only from the
+  [releases page](https://github.com/mkooner/PSVR2-DriverKit/releases) and compare the file's SHA-256 with the release notes.
+- **DriverKit's Driver tab says that something isn't ready:** it says what to do beside it. The headset's USB driver comes with
+  Sony's PlayStation VR2 App from Steam.
+- **DriverKit says that a file isn't in its folder:** unpack the whole zip into one folder and open the app there.
+- **A controller doesn't connect:** see [pairing on Windows](../windows/controller-pairing.md).
+- **Start Monado OpenXR shows no picture:** close SteamVR and Sony's app, press **Stop Monado OpenXR**, then start it again.
+  Only NVIDIA cards have been tried.
+- **SteamVR shows no picture after Monado OpenXR:** press **Stop Monado OpenXR** and wait until it says "Stopped". If the
+  headset stays dark in SteamVR, turn it off and on, then restart the PC.
+- **Logs** are in `kit\logs` in DriverKit's folder. They contain your Windows user name in file paths and device serial
+  numbers.
 
 [Compatibility](compatibility.md) · [FAQ](faq.md) · [Installation](psvr2-installation.md)
