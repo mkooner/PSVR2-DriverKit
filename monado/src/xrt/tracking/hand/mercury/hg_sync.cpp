@@ -1342,6 +1342,51 @@ followed_off_mm(const struct HandTracking *hgt, int hand)
 	return best;
 }
 
+/*!
+ * MediaPipe on the hands that are looked for while someone else still has them somewhere: is there a hand? Without it a hand once
+ * in doubt stayed in doubt, also with the one who follows it right on it, until it was dropped (2026-12-25: 30 of 30 times). What
+ * the search has found and MediaPipe read there stays as it is. After the frame's keypoint jobs.
+ */
+static void
+read_doubted(struct HandTracking *hgt)
+{
+	hgt->doubted_off_mm[0] = hgt->doubted_off_mm[1] = -1.0f;
+	if (!hgt->gestures_enabled) {
+		return;
+	}
+	for (int h = 0; h < 2; h++) {
+		if (!hgt->doubted(h)) {
+			continue;
+		}
+		const Eigen::Array<float, 3, 21> own_points = hgt->pose_predicted_keypoints[h];
+		HandTracking::mp_view_output own_outputs[2];
+		HandTracking::mp_previous own_prev[2];
+		for (int v = 0; v < 2; v++) {
+			own_outputs[v] = hgt->mp_outputs[h][v];
+			own_prev[v] = hgt->mp_prev[h][v];
+			hgt->mp_outputs[h][v].valid = false;
+			hgt->mp_prev[h][v].valid = false; // the crop goes where the hand is said to be
+		}
+		for (int i = 0; i < 21; i++) {
+			hgt->pose_predicted_keypoints[h].col(i) = map_vec3(hgt->follow[h].points[i]);
+		}
+		for (int v = 0; v < 2; v++) {
+			if ((hgt->follow[h].views & (1u << v)) != 0) {
+				struct keypoint_estimation_run_info inf = {};
+				inf.view = &hgt->views[v];
+				inf.hand_idx = h;
+				run_gesture_mediapipe(&inf);
+			}
+		}
+		hgt->doubted_off_mm[h] = followed_off_mm(hgt, h);
+		hgt->pose_predicted_keypoints[h] = own_points;
+		for (int v = 0; v < 2; v++) {
+			hgt->mp_outputs[h][v] = own_outputs[v];
+			hgt->mp_prev[h][v] = own_prev[v];
+		}
+	}
+}
+
 //! One hand's 3D fit: the hands' fits share nothing that changes.
 struct hand_fit_job
 {
@@ -1703,6 +1748,7 @@ callback_process_unsafe(HandTracking *hgt,
 		}
 	}
 	u_worker_group_wait_all(hgt->group);
+	read_doubted(hgt);
 	const int64_t stage_keypoints_ns = (int64_t)os_monotonic_get_ns();
 	if (hgt->tuneable_values.mediapipe_keypoints) {
 		mediapipe_remember(hgt);
@@ -1984,7 +2030,7 @@ callback_process_unsafe(HandTracking *hgt,
 		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 			struct t_hand_gestures g = hgt->gestures_enabled ? hgt->gestures_pending[hand_idx] : t_hand_gestures{};
 			const bool elsewhere = hgt->followed(hand_idx) && hgt->follow[hand_idx].views != 0;
-			g.follow_off_mm = elsewhere ? followed_off_mm(hgt, hand_idx) : -1.0f;
+			g.follow_off_mm = elsewhere ? followed_off_mm(hgt, hand_idx) : hgt->doubted_off_mm[hand_idx];
 			if (elsewhere) {
 				gesture::Landmarks lm;
 				for (int i = 0; i < 21; i++) {

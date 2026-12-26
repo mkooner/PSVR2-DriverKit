@@ -3964,7 +3964,8 @@ ut_plan(struct psvr2_hand_tracking *h, int pair, bool all_four, int64_t ts)
 			if (on) {
 				ut_keep_bends(h, hd, &got);
 			}
-			const bool here = got.valid && got.follow_off_mm >= 0.0f && got.follow_off_mm < UT_ON_HAND_MM;
+			// Of a hand in doubt there's only this: the gestures (valid) are of what the search has.
+			const bool here = got.follow_off_mm >= 0.0f && got.follow_off_mm < UT_ON_HAND_MM;
 			if (!on || (here && got.timestamp_ns >= g->since_ns)) {
 				g->sure_ns = on ? got.timestamp_ns : ts; // without MediaPipe's models there's nothing to wait for
 				os_mutex_lock(&h->ut_lock);
@@ -4019,7 +4020,7 @@ ut_plan(struct psvr2_hand_tracking *h, int pair, bool all_four, int64_t ts)
 			follow[hd].points[i] = p.position;
 		}
 		follow[hd].placed = true;
-		// MediaPipe doesn't see it: the detector looks for it as for a missing one, in case UmeTrack is on something else.
+		// MediaPipe doesn't see it: the detector looks for it as for a missing one, in case UmeTrack is on something else. MediaPipe goes on.
 		if (doubted) {
 			follow[hd].search = true;
 			searching = true;
