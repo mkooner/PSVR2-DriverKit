@@ -276,6 +276,13 @@ option_with_deps(XRT_HAVE_SYSTEM_CJSON "Enable cJSON from system, instead of bun
 # Hand tracking deps
 option_with_deps(XRT_HAVE_ONNXRUNTIME "Enable ONNX runtime support" DEPENDS ONNXRUNTIME_FOUND)
 
+# macOS has the in-process runtime only. Set first, so that the option() below keeps this value.
+if(APPLE)
+	option(XRT_MODULE_IPC "Enable the build of the IPC layer" OFF)
+	if(XRT_MODULE_IPC)
+		message(FATAL_ERROR "macOS supports the in-process runtime only; configure XRT_MODULE_IPC=OFF")
+	endif()
+endif()
 option(XRT_MODULE_IPC "Enable the build of the IPC layer" ON)
 option(XRT_MODULE_COMPOSITOR "Enable the compositor at all" ON)
 option_with_deps(XRT_MODULE_COMPOSITOR_CLIENT "Build compositor client library" DEPENDS XRT_MODULE_COMPOSITOR)
@@ -630,6 +637,9 @@ add_subdirectory(doc)
 if(BUILD_TESTING)
 	include(CTest)
 	add_subdirectory(tests)
+	if(APPLE)
+		add_subdirectory(src/xrt/auxiliary/os/tests_macos)
+	endif()
 endif()
 
 ###

@@ -381,6 +381,8 @@ os_thread_name_self(const char *name)
 {
 #ifdef OS_THREAD_HAVE_SETNAME
 	pthread_setname_np(pthread_self(), name);
+#elif defined(XRT_OS_OSX)
+	pthread_setname_np(name);
 #else
 	(void)name;
 #endif

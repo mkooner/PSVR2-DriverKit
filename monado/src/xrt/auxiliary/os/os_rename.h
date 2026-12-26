@@ -32,6 +32,9 @@ os_rename_over(const char *from, const char *to)
 	}
 }
 #define XRT_RENAME(from, to) os_rename_over(from, to)
+#elif defined(XRT_OS_OSX)
+#include <stdio.h>
+#define XRT_RENAME(from, to) rename(from, to) // POSIX, as on Linux: replaces an existing file
 #else
 #include <stdio.h>
 #define XRT_RENAME(from, to) rename(from, to)
