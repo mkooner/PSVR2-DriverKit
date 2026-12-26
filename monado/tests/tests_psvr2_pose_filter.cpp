@@ -267,3 +267,55 @@ TEST_CASE("psvr2_pose_filter: the room correction is passed on")
 	CHECK(late < 0.035);                               // blended in over 0.1 s, so behind by that
 	CHECK(fastest < 0.25);                             // without steps
 }
+
+TEST_CASE("psvr2_pose_filter: the start: one position, then none for seconds, stays where it is")
+{
+	/*
+	 * As monado-service starts (2026-12-25 21:45): a first position the headset had left, the next one it tracked 3 s
+	 * later. The first orientation is an old one too, so gravity is first seen tilted.
+	 */
+	const float old_tilt = GENERATE(0.0f, 0.05f, 0.3f); // rad
+	psvr2_pose_filter_params params;
+	psvr2_pose_filter_default_params(&params);
+	params.accel_enable = true;
+	params.pos_blend_ns = 100000000;
+	psvr2_pose_filter f;
+	psvr2_pose_filter_init(&f, &params);
+	const xrt_vec3 zero = {0, 0, 0}, x_axis = {1, 0, 0};
+	const xrt_pose head = {{0, 0, 0, 1}, {0, 0, 0}};
+	xrt_pose first = head;
+	math_quat_from_angle_vector(old_tilt, &x_axis, &first.orientation);
+	const int64_t s = 1000000000, start = 10 * s, back = start + 3 * s;
+	psvr2_pose_filter_push_slam(&f, start, &first, nullptr);
+
+	auto off = [&](int64_t t) {
+		xrt_space_relation r;
+		REQUIRE(psvr2_pose_filter_get(&f, t, &r));
+		return m_vec3_len(r.pose.position);
+	};
+	std::mt19937 rng(5);
+	std::normal_distribution<float> noise(0.0f, 0.05f);
+	float waiting = 0, tracking = 0;
+	int64_t next = start + kSlamStep;
+	for (int64_t t = start + kImuStep; t < start + 6 * s; t += kImuStep) {
+		psvr2_pose_filter_push_gyro(&f, t, &zero);
+		const xrt_vec3 a = {0.1f + noise(rng), 9.81f + noise(rng), noise(rng)};
+		psvr2_pose_filter_push_accel(&f, t, &a);
+		if (t >= next) {
+			next += kSlamStep;
+			if (t < back) {
+				psvr2_pose_filter_push_slam_orientation(&f, t, &head.orientation);
+			} else {
+				psvr2_pose_filter_push_slam(&f, t, &head, nullptr);
+			}
+		}
+		if (t < back) {
+			waiting = std::max(waiting, off(t));
+		} else if (t > back + s / 2) { // that turn is blended out by then
+			tracking = std::max(tracking, off(t));
+		}
+	}
+	INFO("tilt " << old_tilt << " rad: at most " << 100 * waiting << " cm off waiting, " << 100 * tracking << " cm tracking");
+	CHECK(waiting < 0.05f); // the turn of the head about the neck by the old tilt: 0.3 rad x 10 cm
+	CHECK(tracking < 0.02f);
+}

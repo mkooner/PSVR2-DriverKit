@@ -637,6 +637,8 @@ update_position(struct psvr2_pose_filter *f,
 		f->velocity = (struct xrt_vec3)XRT_VEC3_ZERO;
 		f->pos_ts = ts;
 		f->have_position = true;
+		// A SLAM position too: when none follows, the accelerometer mustn't carry it away (psvr2_pose_filter_push_accel).
+		f->last_slam_pos_ts = ts;
 		f->blend_offset = (struct xrt_vec3)XRT_VEC3_ZERO;
 		u->position_reset = true;
 		return;
