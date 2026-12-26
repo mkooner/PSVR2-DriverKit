@@ -51,7 +51,7 @@ my $M = "int mac_line;\n";
 # --- Lines added for macOS only
 t 'unchanged',                 'same', "$L#ifdef __APPLE__\n$M#endif\n", "$L#ifdef __APPLE__\n$M#endif\n";
 t 'ifdef block added',         'same', $L, "#ifdef XRT_OS_OSX\n$M#endif\n$L";
-t 'every counted macro',       'same', $L, join('', map { "#ifdef $_\n$M#endif\n" } qw(XRT_OS_OSX __APPLE__ VK_USE_PLATFORM_METAL_EXT XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE)) . $L;
+t 'every counted macro',       'same', $L, join('', map { "#ifdef $_\n$M#endif\n" } qw(XRT_OS_OSX __APPLE__ VK_USE_PLATFORM_METAL_EXT XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE XRT_MACOS_METAL_HANDLES)) . $L;
 t 'if defined()',              'same', $L, "#if defined(XRT_OS_OSX)\n$M#endif\n$L";
 t 'if defined, no parens',     'same', $L, "#if defined XRT_OS_OSX\n$M#endif\n$L";
 t 'if bare macro',             'same', $L, "#if __APPLE__\n$M#endif\n$L";
@@ -172,6 +172,21 @@ t 'lone carriage return',      'undecided', $L, "// c \r int x;\n$L";
 t 'NUL byte',                  'undecided', $L, "\0$L";
 t 'digraph directive',         'undecided', $L, "%:ifdef XRT_OS_OSX\n$M%:endif\n$L";
 t 'trigraph directive',        'undecided', $L, "??=ifdef XRT_OS_OSX\n$M#endif\n$L";
+
+# --- WP-13: the full macOS macro list, and the tricky inputs from the WP-13 brief
+# (nested #ifdef/#elif/#else, macro names in comments and strings, #else as the macOS
+# branch, and the XRT_MACOS_METAL_HANDLES shape of xrt_handles.h:239).
+t 'metal handles macro guarded',   'same', $L, "#ifdef XRT_MACOS_METAL_HANDLES\n$M#endif\n$L";
+t 'xrt_handles elif shape',        'same', "#ifdef XRT_OS_LINUX\nint a;\n#elif defined(XRT_OS_OSX) && defined(XRT_MACOS_METAL_HANDLES)\nint m1;\n#else\nint l;\n#endif\n", "#ifdef XRT_OS_LINUX\nint a;\n#elif defined(XRT_OS_OSX) && defined(XRT_MACOS_METAL_HANDLES)\nint m2;\n#else\nint l;\n#endif\n";
+t 'nested elif macOS inner',       'same', "#ifdef A\n#ifdef B\nint b;\n#else\nint l2;\n#endif\n#else\nint l3;\n#endif\n", "#ifdef A\n#ifdef B\nint b;\n#elif defined(XRT_OS_OSX)\nint m;\n#else\nint l2;\n#endif\n#else\nint l3;\n#endif\n";
+t 'nested block in ifndef else',   'same', $L, "#ifndef XRT_OS_OSX\n$L#else\n#ifdef __APPLE__\n$M#endif\n#endif\n";
+t 'linux branch after macos else', 'leak', "#ifdef XRT_OS_OSX\n$M#else\nint a;\n#endif\n", "#ifdef XRT_OS_OSX\n$M#else\nint b;\n#endif\n";
+t 'string names macOS macro',      'leak', $L, "${L}const char *s = \"XRT_OS_OSX\";\n";
+t 'macos string names macro',      'same', "#ifdef XRT_OS_OSX\nconst char *s = \"XRT_OS_OSX\";\n#endif\n", "#ifdef XRT_OS_OSX\nconst char *s = \"__APPLE__\";\n#endif\n";
+t 'define text inside string',     'leak', $L, "${L}const char *s = \"a \\\n#define XRT_OS_OSX 1 \\\nb\";\n";
+t 'macos comment names macro',     'same', "#ifdef XRT_OS_OSX\n// XRT_OS_OSX handles\n$M#endif\n$L", "#ifdef XRT_OS_OSX\n// __APPLE__ handles\nint other;\n#endif\n$L";
+t 'comment names macro outside',   'leak', $L, "// XRT_OS_OSX\n$L";
+t 'metal handles macro defined',   'undecided', $L, "#define XRT_MACOS_METAL_HANDLES 1\n$L";
 
 # --- Random conditionals: clang must see the same in the original and in the stripped text.
 if ($have_clang) {

@@ -39,6 +39,9 @@ fresh; echo '#' >>CMakeLists.txt; echo 'int n;' >src/n.c; echo x >CLAUDE.md
 expect 'CMake is listed' 0 'changed  CMakeLists.txt'; expect 'new file is listed' 0 'new      src/n.c'
 expect 'ours is not shared' 0 '2 files NOT CHECKED'
 fresh; printf '#define XRT_OS_OSX\n' >src/n.h; expect 'macOS macro defined for all' 1 'src/n.h: UNDECIDED'
+fresh; printf '#define XRT_MACOS_METAL_HANDLES\n' >src/n.h; expect 'metal handles macro defined for all' 1 'src/n.h: UNDECIDED'
+fresh; printf '#ifdef XRT_MACOS_METAL_HANDLES\nint m;\n#endif\n' >>src/a.c; expect 'metal handles block' 0 'ok   src/a.c'
+fresh; mkdir -p monado/src/xrt/drivers/psvr2; printf '#ifdef XRT_OS_OSX\nint m;\n#endif\n' >monado/src/xrt/drivers/psvr2/psvr2_macos.m; expect 'new macos file under monado listed' 0 'new      monado/src/xrt/drivers/psvr2/psvr2_macos.m'
 fresh; expect 'unknown base' 2 'NOTHING WAS PROVEN' nonsense
 echo 'die "boom";' >macos/tools/strip_macos.pl; echo 'int q;' >>src/a.c; expect 'broken stripper' 2 'NOTHING WAS PROVEN'
 fresh; q add -A; q commit -m tools; q worktree add "$tmp/wt" -b other; echo 'int leak;' >>"$tmp/wt/src/a.c"
