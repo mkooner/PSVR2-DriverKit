@@ -8,6 +8,8 @@
  * while an app does. monado-service shows its layers only with WayVR and no app or room (comp_multi_models_shown). It talks
  * to the runtime next to it, without a loader: no other runtime and no API layers come into it.
  *
+ * On Windows, which has no WayVR, it's connected while monado-service runs, and shown over the sky.
+ *
  *   psvr2-xr-models                    until monado-service ends
  *   psvr2-xr-models --snapshot F.ppm   no headset: both controllers, both eyes
  */
@@ -31,6 +33,12 @@
 #define STBI_NO_STDIO
 #include "stb_image.h"
 
+#ifdef _WIN32
+#include "os/os_path_windows.hpp"
+#include "util/u_file.h"
+
+#include <timeapi.h>
+#endif
 #include <dlfcn.h>
 #include <limits.h>
 #include <signal.h>
@@ -48,6 +56,11 @@ using namespace hv;
 namespace {
 
 std::atomic<bool> g_stop{false};
+#ifdef _WIN32
+constexpr const char *kShown = "no app runs: shown over the sky";
+#else
+constexpr const char *kShown = "no app runs: shown over WayVR";
+#endif
 
 #define LOG(...) (std::fprintf(stderr, "xr models: " __VA_ARGS__), std::fputc('\n', stderr))
 
@@ -58,6 +71,66 @@ env(const char *name)
 	return v != nullptr ? v : "";
 }
 
+#ifdef _WIN32
+using xrt::auxiliary::os::path_from_utf8;
+
+std::string
+utf8(const wchar_t *w)
+{
+	char s[MAX_PATH * 3] = {};
+	WideCharToMultiByte(CP_UTF8, 0, w, -1, s, sizeof(s), nullptr, nullptr);
+	return s;
+}
+
+std::string
+exeDir()
+{
+	wchar_t p[MAX_PATH] = {};
+	const DWORD n = GetModuleFileNameW(nullptr, p, MAX_PATH);
+	const std::string s = n > 0 && n < MAX_PATH ? path_from_utf8(utf8(p)) : "";
+	const size_t cut = s.find_last_of("/\\");
+	return cut == std::string::npos ? "." : s.substr(0, cut);
+}
+
+//! Where Steam says it is, empty: nowhere.
+std::string
+steamRoot()
+{
+	wchar_t p[MAX_PATH] = {};
+	DWORD size = sizeof(p);
+	const LSTATUS r = RegGetValueW(HKEY_CURRENT_USER, L"SOFTWARE\\Valve\\Steam", L"SteamPath", RRF_RT_REG_SZ, nullptr, p, &size);
+	return r == ERROR_SUCCESS ? path_from_utf8(utf8(p)) : "";
+}
+
+//! There's no WayVR to wait for: whether monado-service takes programs yet. Its pipe is looked at, not opened.
+bool
+serviceRuns()
+{
+	char name[MAX_PATH + 16] = "\\\\.\\pipe\\";
+	const size_t n = std::strlen(name);
+	if (u_file_get_path_in_runtime_dir(XR_MODELS_SERVICE, name + n, sizeof(name) - n) <= 0) {
+		return false;
+	}
+	return WaitNamedPipeA(name, 1) || GetLastError() == ERROR_SEM_TIMEOUT; // that: it's there, and busy
+}
+
+//! monado-service holds the other end of our stdin: it closes when we're to end, and when the service is gone.
+void
+endWithStdin()
+{
+	const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+	if (in == nullptr || in == INVALID_HANDLE_VALUE || GetFileType(in) != FILE_TYPE_PIPE) {
+		return; // started by hand: Ctrl+C
+	}
+	// Looked at, not read: a read that waits holds up every library that looks at stdin as it's loaded.
+	std::thread([in] {
+		while (PeekNamedPipe(in, nullptr, 0, nullptr, nullptr, nullptr)) {
+			Sleep(100);
+		}
+		g_stop = true;
+	}).detach();
+}
+#else
 std::string
 exeDir()
 {
@@ -76,6 +149,7 @@ wayvrRuns()
 	const long pid = std::strtol(text.c_str(), nullptr, 10);
 	return pid > 0 && kill((pid_t)pid, 0) == 0;
 }
+#endif
 
 void
 nap(int ms)
@@ -122,21 +196,30 @@ void
 findControllers(Controller out[2])
 {
 	std::vector<std::string> roots;
+#ifdef _WIN32
+	const std::string ours = exeDir() + "/../steamvr-monado-psvr2/resources";
+	roots.push_back(steamRoot());
+#else
+	const std::string ours = exeDir() + "/../../../../steamvr-monado-psvr2/resources";
 	if (!env("STEAM_ROOT").empty()) {
 		roots.push_back(env("STEAM_ROOT"));
 	}
 	roots.push_back(env("HOME") + "/.local/share/Steam");
 	roots.push_back(env("HOME") + "/.steam/steam");
+#endif
 	std::vector<std::string> libraries = roots;
 	for (const std::string &r : roots) {
 		for (const std::string &l : steamLibraries(fileText(r + "/steamapps/libraryfolders.vdf"))) {
+#ifdef _WIN32
+			libraries.push_back(path_from_utf8(l));
+#else
 			libraries.push_back(l);
+#endif
 		}
 	}
 	for (int h = 0; h < 2; h++) {
 		const char *side = h == 0 ? "left" : "right";
-		for (const std::string &dir :
-		     modelFolders(h == 0, exeDir() + "/../../../../steamvr-monado-psvr2/resources", libraries)) {
+		for (const std::string &dir : modelFolders(h == 0, ours, libraries)) {
 			if (loadModel(dir, out[h].mesh)) {
 				out[h].found = true;
 				out[h].picture = readPicture(out[h].mesh.texture);
@@ -360,15 +443,18 @@ public:
 		return makeInstance() && makeSession() && makeActions();
 	}
 
-	//! Until WayVR or the service goes.
+	//! Until WayVR or the service goes (on Windows the service: every call then fails, and our stdin closes).
 	void
 	run()
 	{
+#ifndef _WIN32
 		int64_t next_look = 0;
+#endif
 		while (!g_stop && !m_done) {
 			if (!events()) {
 				return;
 			}
+#ifndef _WIN32
 			const auto now = std::chrono::steady_clock::now().time_since_epoch() / std::chrono::nanoseconds(1);
 			if (now >= next_look) {
 				next_look = now + 1000000000;
@@ -379,6 +465,7 @@ public:
 					}
 				}
 			}
+#endif
 			if (!m_running || (m_app && !m_leaving)) {
 				nap(50); // an app runs: nothing is drawn, no frames
 				continue;
@@ -663,7 +750,7 @@ private:
 				return false;
 			} else if (e.type == XR_TYPE_EVENT_DATA_MAIN_SESSION_VISIBILITY_CHANGED_EXTX) {
 				m_app = ((const XrEventDataMainSessionVisibilityChangedEXTX *)&e)->visible == XR_TRUE;
-				LOG("%s", m_app ? "an app runs: waiting" : "no app runs: shown over WayVR");
+				LOG("%s", m_app ? "an app runs: waiting" : kShown);
 			} else if (e.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED) {
 				switch (((const XrEventDataSessionStateChanged *)&e)->state) {
 				case XR_SESSION_STATE_READY: {
@@ -942,7 +1029,14 @@ private:
 PFN_xrGetInstanceProcAddr
 runtime()
 {
+#ifdef _WIN32
+	std::string lib = exeDir() + "/openxr_monado.dll"; // installed, else where the build has it
+	if (GetFileAttributesA(lib.c_str()) == INVALID_FILE_ATTRIBUTES) {
+		lib = exeDir() + "/../openxr/openxr_monado.dll";
+	}
+#else
 	const std::string lib = exeDir() + "/../openxr/libopenxr_monado.so";
+#endif
 	void *so = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
 	auto negotiate =
 	    so != nullptr ? (PFN_xrNegotiateLoaderRuntimeInterface)dlsym(so, "xrNegotiateLoaderRuntimeInterface") : nullptr;
@@ -970,7 +1064,9 @@ runtime()
 int
 main(int argc, char **argv)
 {
+#ifndef _WIN32
 	std::setvbuf(stderr, nullptr, _IOLBF, 0);
+#endif
 	if (argc == 3 && std::strcmp(argv[1], "--snapshot") == 0) {
 		return snapshot(argv[2]);
 	}
@@ -981,12 +1077,20 @@ main(int argc, char **argv)
 	for (int s : {SIGINT, SIGTERM}) {
 		signal(s, [](int) { g_stop = true; });
 	}
+#ifdef _WIN32
+	timeBeginPeriod(1); // sleeps of a few ms (until the process ends)
+	endWithStdin();
+	const auto wanted = serviceRuns;
+	LOG("waiting for monado-service");
+#else
 	// Nothing is loaded or opened until WayVR runs.
+	const auto wanted = wayvrRuns;
+	LOG("waiting for WayVR");
+#endif
 	PFN_xrGetInstanceProcAddr get = nullptr;
 	Controller controllers[2];
-	LOG("waiting for WayVR");
 	while (!g_stop) {
-		if (!wayvrRuns()) {
+		if (!wanted()) {
 			nap(1000);
 			continue;
 		}
@@ -998,7 +1102,11 @@ main(int argc, char **argv)
 			findControllers(controllers);
 		}
 		// The hands look as in SteamVR's dashboard.
+#ifdef _WIN32
+		const std::string dir = env("LOCALAPPDATA"); // its counterpart there
+#else
 		const std::string dir = env("XDG_CONFIG_HOME").empty() ? env("HOME") + "/.config" : env("XDG_CONFIG_HOME");
+#endif
 		const Config config = Config::parse(fileText(dir + "/PSVR2-DriverKit/hand-view.conf"));
 		{
 			App app(get, config, controllers);

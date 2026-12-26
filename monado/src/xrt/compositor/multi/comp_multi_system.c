@@ -359,9 +359,10 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 		pt_in.wayvr |= array[k]->xsi.is_wayvr && alpha;
 		pt_in.app |= !array[k]->xsi.is_overlay;
 	}
-	pt_in.wayvr |= pt_in.have_source && msc->passthrough_source->without_wayvr;
+	const bool without_wayvr = pt_in.have_source && msc->passthrough_source->without_wayvr;
+	pt_in.wayvr |= without_wayvr;
 	const struct comp_multi_passthrough_output pt = comp_multi_passthrough_update(&msc->passthrough, &pt_in);
-	const bool models_shown = comp_multi_models_shown(wayvr, &pt_in, pt.background);
+	const bool models_shown = comp_multi_models_shown(wayvr || without_wayvr, &pt_in, pt.background);
 	if (pt.want_camera) {
 		msc->passthrough_source->keep_alive(msc->passthrough_source);
 	}

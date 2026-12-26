@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-//! With PSVR2_CONTROLLER_MODELS=1. Its process, or -1. It waits for the service and WayVR itself.
+//! With PSVR2_CONTROLLER_MODELS=1; on Windows unless that's 0. Its process, or -1. It waits for the service and WayVR itself.
 int
 models_program_start(void);
 

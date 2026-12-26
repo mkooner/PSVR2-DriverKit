@@ -110,7 +110,8 @@ comp_multi_passthrough_update(struct comp_multi_passthrough *p, const struct com
 
 /*!
  * Whether the hands and controllers (is_models) are shown: over WayVR and what's behind it, not in apps and not over the
- * room, where the real ones are seen. @p wayvr: its overlay is shown, whatever its passthrough setting.
+ * room, where the real ones are seen. @p wayvr: its overlay is shown, whatever its passthrough setting, or the source doesn't
+ * need it (xrt_passthrough_source::without_wayvr).
  */
 static inline bool
 comp_multi_models_shown(bool wayvr, const struct comp_multi_passthrough_input *in, enum xrt_background background)

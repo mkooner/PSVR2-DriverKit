@@ -62,7 +62,7 @@ foreach ($p in $pkg, $zip) { if (Test-Path -LiteralPath $p) { throw "$p is there
 # (What the app looks for: launcher-gui/src/win/package.rs, whose test no_package_without_all_its_parts compares it with this. The
 # kit: windows\app-scripts.md.)
 $needed = [ordered]@{}
-foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\headset-visibility.exe', 'bin\monado-ctl.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe',
+foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\headset-visibility.exe', 'bin\monado-ctl.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-xr-models.exe', 'bin\psvr2-eye-calibration.exe',
     'steamvr-monado-psvr2\driver.vrdrivermanifest', 'steamvr-monado-psvr2\resources\driver.vrresources', 'steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll', 'steamvr-monado-psvr2\bin\win64\onnxruntime.dll') {
     $needed[$f] = Join-Path $InstallDir $f
 }
