@@ -59,7 +59,8 @@ fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], targe
                 }
             }
             ui.vertical(|ui| {
-                if let Some(why) = none {
+                let why = none.or((s.key == "PSVR2_SKYBOX" && !passthrough).then_some("Needs Camera passthrough: turn that on first."));
+                if let Some(why) = why {
                     ui.add(egui::Label::new(egui::RichText::new(why).strong().size(12.0)).wrap());
                 }
                 ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());

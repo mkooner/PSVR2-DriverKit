@@ -114,7 +114,12 @@ pub fn settings(mut all: Vec<Setting>) -> Vec<Setting> {
             ("PSVR2_HAND_TRACKING", _) => format!("Off by default. Use your bare hands in OpenXR apps: point, pinch to click, make a fist to grab (a held fist can let go by itself). Works in apps that support hands or the simple or generic controller. Uses the hand tracking models (Driver tab). {hands}"),
             ("RECOLOR_CAMERA", _) => "Experimental. Colours the headset's black-and-white camera picture with an AI model running on your GPU, for Mixed Reality games: games that show your room behind or around them.".into(),
             ("RECORD_HANDS", _) => "For finding out why hand tracking lost a hand: every camera picture for up to 2.5 minutes from when the headset is on (4 to 6 GB a minute, needs 20 GB free, logs folder). It ends earlier if the drive can't keep up; what was recorded until then is kept. The pictures show your room; they stay on this PC. Turn it off afterwards.".into(),
-            ("PSVR2_PASSTHROUGH", _) => "Shows your room through the headset's cameras over games.".into(),
+            ("PSVR2_PASSTHROUGH", _) => {
+                // There's no WayVR here: monado-service shows the sky and the room by itself.
+                s.enabled = true;
+                "On by default. Shows a sky in the headset while no game runs. The headset's function button switches between the sky and your room, and in a game between the game and your room. Off: the headset stays black until a game starts.".into()
+            }
+            ("PSVR2_SKYBOX", _) => "The sky shown while no game runs, until you switch to your room with the headset's function button.".into(),
             ("OVRN_THEATER_GAMEPAD", _) => "On: play flat games on the theater screen with the Sense controllers as a gamepad. Options is the menu button. D-pad: hold both grips and move the right stick.".into(),
             _ => continue,
         };
