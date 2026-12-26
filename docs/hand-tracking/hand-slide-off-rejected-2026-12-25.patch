@@ -1,0 +1,229 @@
+diff --git a/monado/src/xrt/drivers/psvr2/psvr2_hand_tracking.c b/monado/src/xrt/drivers/psvr2/psvr2_hand_tracking.c
+index 27641ab..e160bcd 100644
+--- a/monado/src/xrt/drivers/psvr2/psvr2_hand_tracking.c
++++ b/monado/src/xrt/drivers/psvr2/psvr2_hand_tracking.c
+@@ -574,6 +574,9 @@ struct ut_lens
+ 	int side;
+ };
+ 
++//! UmeTrack's last results of a hand: where its middle was in which picture.
++#define UT_MIDS 16
++
+ //! A hand as UmeTrack follows it.
+ struct ut_hand
+ {
+@@ -603,6 +606,10 @@ struct ut_hand
+ 	float name[2];         //!< how uncertain UmeTrack was in those as the left and as the right hand, summed
+ 	bool partly;          //!< two cameras have some of it and none the whole hand: MediaPipe can't tell whether it's there
+ 	int64_t own_since_ns; //!< UmeTrack has been certain of it since then without a break, 0: it isn't (UT_OWN_UNCERTAINTY)
++	int64_t mid_ns[UT_MIDS]; //!< the last results' pictures, the newest at mid_n - 1
++	float mid[UT_MIDS][3];   //!< and the hand's middle in them (room, mm)
++	uint32_t mid_n;
++	int64_t put_ns; //!< the last of MediaPipe's places the cut-out went to
+ };
+ 
+ //! A find UmeTrack wasn't sure enough of, and where it made the hand out: the next picture goes on from there.
+@@ -722,6 +729,8 @@ struct ut_seen
+ 	int64_t read_ns; //!< the last reading of any hand there, for the finger log:
+ 	float off_mm;    //!< how far from UmeTrack's
+ 	float bend[UT_BENDS]; //!< MediaPipe's
++	int64_t at_ns; //!< the last picture it saw a hand in, 0: none
++	float at[3];   //!< the hand's middle then, where MediaPipe has it (room, mm)
+ };
+ 
+ //! Degrees each joint is bent: the thumb's end joint, then every finger's middle and end joint.
+@@ -787,6 +796,9 @@ struct ut_watch
+ 	int64_t start_ns;    //!< the pick-up it counts for
+ 	int agreed;          //!< its pictures on the hand since then
+ 	int64_t avoid_ns[4]; //!< not this camera before then: MediaPipe saw no hand there
++	int64_t asked_ns;     //!< the picture MediaPipe was asked about last
++	float asked_mid[3];   //!< and the middle of the hand it was told (room, m)
++	struct xrt_quat asked_look; //!< the axes it was told that in, in the room
+ };
+ 
+ //! What the detector and MediaPipe had to do in the last 5 s, under ut_lock.
+@@ -2547,6 +2559,48 @@ ut_hear(struct psvr2_hand_tracking *h, struct ut_moment *m)
+ 	}
+ }
+ 
++static void
++ut_middle(const float lm[21][3], float out[3])
++{
++	for (int a = 0; a < 3; a++) {
++		out[a] = 0.0f;
++		for (int i = 0; i < 21; i++) {
++			out[a] += lm[i][a] / 21.0f;
++		}
++	}
++}
++
++/*!
++ * The next cut-out goes where MediaPipe has the hand, not where UmeTrack had it: from its own last place alone it stayed beside a hand
++ * once it had slid off it, took the fingers for the whole hand and followed them away from the camera (2026-12-25: 42 to 59 cm).
++ * MediaPipe's place is of a picture a few back, so it's compared with UmeTrack's in the same one.
++ */
++static void
++ut_put_on_hand(struct psvr2_hand_tracking *h, int hd, float seed[21][3])
++{
++	struct ut_hand *u = &h->ut_hand[hd];
++	os_mutex_lock(&h->ut_lock);
++	const int64_t at_ns = h->ut_seen[hd].at_ns;
++	float at[3];
++	memcpy(at, h->ut_seen[hd].at, sizeof(at));
++	os_mutex_unlock(&h->ut_lock);
++	if (at_ns <= u->put_ns || at_ns < u->start_ns) {
++		return;
++	}
++	for (uint32_t k = 0; k < UT_MIDS; k++) {
++		if (u->mid_ns[k] != at_ns) {
++			continue;
++		}
++		u->put_ns = at_ns;
++		for (int i = 0; i < 21; i++) {
++			for (int a = 0; a < 3; a++) {
++				seed[i][a] += at[a] - u->mid[k][a];
++			}
++		}
++		return;
++	}
++}
++
+ //! Works the hands @p now out from the moment's pictures and hands them over.
+ static void
+ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
+@@ -2562,6 +2616,9 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
+ 			m->in[hd].is_right = hd == 1;
+ 			m->in[hd].has_seed = h->ut_hand[hd].tracked;
+ 			memcpy(m->in[hd].seed, h->ut_hand[hd].lm, sizeof(m->in[hd].seed));
++			if (m->in[hd].has_seed) {
++				ut_put_on_hand(h, hd, m->in[hd].seed);
++			}
+ 		}
+ 	}
+ 	psvr2_ht_ut_process(h->ut, m->views, m->n_pairs * 2, m->in, 2, m->out);
+@@ -2686,6 +2743,8 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
+ 		memcpy(h->ut_result[hd].lm, m->out[hd].landmarks, sizeof(u->lm));
+ 		memcpy(h->ut_result[hd].held_lm, u->sure_lm, sizeof(u->sure_lm));
+ 		u->ns = h->ut_result[hd].ns = ts;
++		ut_middle(u->lm, u->mid[u->mid_n % UT_MIDS]);
++		u->mid_ns[u->mid_n++ % UT_MIDS] = ts;
+ 		u->head = h->ut_result[hd].head = m->head_now;
+ 		s->tracked[hd]++;
+ 		s->by_sum[hd] += m->out[hd].by;
+@@ -3982,6 +4041,17 @@ ut_plan(struct psvr2_hand_tracking *h, int pair, bool all_four, int64_t ts)
+ 			if (on) {
+ 				ut_keep_bends(h, hd, &got);
+ 			}
++			const struct xrt_vec3 by = got.follow_shift;
++			if (on && got.timestamp_ns == g->asked_ns && got.follow_off_mm >= 0.0f && (by.x != 0.0f || by.y != 0.0f || by.z != 0.0f)) {
++				struct xrt_vec3 to;
++				math_quat_rotate_vec3(&g->asked_look, &by, &to);
++				os_mutex_lock(&h->ut_lock);
++				h->ut_seen[hd].at_ns = got.timestamp_ns;
++				h->ut_seen[hd].at[0] = (g->asked_mid[0] + to.x) * 1000.0f;
++				h->ut_seen[hd].at[1] = (g->asked_mid[1] + to.y) * 1000.0f;
++				h->ut_seen[hd].at[2] = (g->asked_mid[2] + to.z) * 1000.0f;
++				os_mutex_unlock(&h->ut_lock);
++			}
+ 			// Of a hand in doubt there's only this: the gestures (valid) are of what the search has.
+ 			const bool here = got.follow_off_mm >= 0.0f && got.follow_off_mm < UT_ON_HAND_MM;
+ 			if (!on || (here && got.timestamp_ns >= g->since_ns)) {
+@@ -4032,10 +4102,21 @@ ut_plan(struct psvr2_hand_tracking *h, int pair, bool all_four, int64_t ts)
+ 		struct xrt_pose cam, inv;
+ 		math_pose_transform(&head, &h->view_pose[pair * 2], &cam);
+ 		math_pose_invert(&cam, &inv);
++		const bool asks = best >= 0 && best >> 1 == pair; // of the other pair MediaPipe isn't asked
++		if (asks) {
++			g->asked_ns = ts;
++			g->asked_look = cam.orientation;
++			memset(g->asked_mid, 0, sizeof(g->asked_mid));
++		}
+ 		for (int i = 0; i < 21; i++) {
+ 			struct xrt_pose p;
+ 			math_pose_transform(&inv, &room[i], &p);
+ 			follow[hd].points[i] = p.position;
++			if (asks) {
++				g->asked_mid[0] += room[i].position.x / 21.0f;
++				g->asked_mid[1] += room[i].position.y / 21.0f;
++				g->asked_mid[2] += room[i].position.z / 21.0f;
++			}
+ 		}
+ 		follow[hd].placed = true;
+ 		// MediaPipe doesn't see it: the detector looks for it as for a missing one, in case UmeTrack is on something else. MediaPipe goes on.
+diff --git a/monado/src/xrt/include/tracking/t_hand_tracking.h b/monado/src/xrt/include/tracking/t_hand_tracking.h
+index 59710f1..9fab4a4 100644
+--- a/monado/src/xrt/include/tracking/t_hand_tracking.h
++++ b/monado/src/xrt/include/tracking/t_hand_tracking.h
+@@ -179,6 +179,9 @@ struct t_hand_gestures
+ 	//! A hand followed elsewhere (t_hand_follow): how far MediaPipe's landmarks in the picture are from where it was said to be,
+ 	//! at its distance (mm, the median over the 21). Below 0: MediaPipe saw none.
+ 	float follow_off_mm;
++	//! And how far the middle of that hand would have to go to be where MediaPipe has it, at the same distance (m, in the axes of
++	//! t_hand_follow::points). Zero: MediaPipe saw none.
++	struct xrt_vec3 follow_shift;
+ 	//! joint_features of that 3D hand (only with tips_fit_led). False: not meaningful.
+ 	bool fit_features_valid;
+ 	float fit_features[22];
+diff --git a/monado/src/xrt/tracking/hand/mercury/hg_sync.cpp b/monado/src/xrt/tracking/hand/mercury/hg_sync.cpp
+index b658386..b4bcdbe 100644
+--- a/monado/src/xrt/tracking/hand/mercury/hg_sync.cpp
++++ b/monado/src/xrt/tracking/hand/mercury/hg_sync.cpp
+@@ -1273,7 +1273,9 @@ run_gestures(void *ptr)
+ 	if (hgt->gestures_enabled) {
+ 		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+ 			try {
++				const xrt_vec3 shift = hgt->gestures_pending[hand_idx].follow_shift; // read_doubted's, from before this
+ 				compute_hand_gestures(hgt, hand_idx, &hgt->gestures_pending[hand_idx]);
++				hgt->gestures_pending[hand_idx].follow_shift = shift;
+ 				compute_custom_gesture(hgt, hand_idx, &hgt->gestures_pending[hand_idx]);
+ 				{
+ 					// "J": what the pinch is decided from (frame time, hand, usable, thumb to index / palm width).
+@@ -1319,11 +1321,13 @@ run_gestures(void *ptr)
+ /*!
+  * How far MediaPipe's landmarks are from the followed hand's points in the camera it read them in (mm at the hand's distance,
+  * followed_hand_off_mm), below 0 when it saw no hand. Its crop is placed on that hand: seeing one isn't yet seeing that one.
++ * @p out_shift: from the middle of the followed hand to MediaPipe's (t_hand_gestures::follow_shift).
+  */
+ static float
+-followed_off_mm(const struct HandTracking *hgt, int hand)
++followed_off_mm(const struct HandTracking *hgt, int hand, xrt_vec3 *out_shift)
+ {
+ 	float best = -1.0f, presence = 0.0f;
++	*out_shift = {0.0f, 0.0f, 0.0f};
+ 	for (int v = 0; v < 2; v++) {
+ 		const HandTracking::mp_view_output &o = hgt->mp_outputs[hand][v];
+ 		if ((hgt->follow[hand].views & (1u << v)) == 0 || !o.valid || o.presence < hgt->tuneable_values.mediapipe_presence ||
+@@ -1338,6 +1342,15 @@ followed_off_mm(const struct HandTracking *hgt, int hand)
+ 		}
+ 		best = followed_hand_off_mm(points, dirs, hand == 1, o.handedness);
+ 		presence = o.presence;
++		Eigen::Vector3f from = Eigen::Vector3f::Zero(), to = Eigen::Vector3f::Zero();
++		float distance = 0.0f;
++		for (int i = 0; i < 21; i++) {
++			from += points[i].normalized() / 21.0f;
++			to += dirs[i].normalized() / 21.0f;
++			distance += points[i].norm() / 21.0f;
++		}
++		const Eigen::Vector3f shift = map_quat(move.orientation).conjugate() * ((to - from) * distance);
++		*out_shift = {shift.x(), shift.y(), shift.z()};
+ 	}
+ 	return best;
+ }
+@@ -1378,7 +1391,7 @@ read_doubted(struct HandTracking *hgt)
+ 				run_gesture_mediapipe(&inf);
+ 			}
+ 		}
+-		hgt->doubted_off_mm[h] = followed_off_mm(hgt, h);
++		hgt->doubted_off_mm[h] = followed_off_mm(hgt, h, &hgt->gestures_pending[h].follow_shift);
+ 		hgt->pose_predicted_keypoints[h] = own_points;
+ 		for (int v = 0; v < 2; v++) {
+ 			hgt->mp_outputs[h][v] = own_outputs[v];
+@@ -2030,7 +2043,7 @@ callback_process_unsafe(HandTracking *hgt,
+ 		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+ 			struct t_hand_gestures g = hgt->gestures_enabled ? hgt->gestures_pending[hand_idx] : t_hand_gestures{};
+ 			const bool elsewhere = hgt->followed(hand_idx) && hgt->follow[hand_idx].views != 0;
+-			g.follow_off_mm = elsewhere ? followed_off_mm(hgt, hand_idx) : hgt->doubted_off_mm[hand_idx];
++			g.follow_off_mm = elsewhere ? followed_off_mm(hgt, hand_idx, &g.follow_shift) : hgt->doubted_off_mm[hand_idx];
+ 			if (elsewhere) {
+ 				gesture::Landmarks lm;
+ 				for (int i = 0; i < 21; i++) {
