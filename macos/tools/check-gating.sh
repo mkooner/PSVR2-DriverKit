@@ -112,7 +112,7 @@ while IFS= read -r -d '' f; do
 done <"$tmp/untracked"
 
 # The stripping is only right while no shared file defines a macOS macro for other systems.
-g grep -zlE --untracked '(define|undef)[[:space:]]+(XRT_OS_OSX|__APPLE__|VK_USE_PLATFORM_METAL_EXT|XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE)' >"$tmp/defines"
+g grep -zlE --untracked '(define|undef)[[:space:]]+(XRT_OS_OSX|__APPLE__|VK_USE_PLATFORM_METAL_EXT|XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE|XRT_MACOS_METAL_HANDLES)' >"$tmp/defines"
 [ $? -le 1 ] || die "git grep failed"
 while IFS= read -r -d '' f; do
 	not_shared "$f" && continue
