@@ -13,7 +13,8 @@ DRIVER = -isystem $(ROOT)/monado/src/xrt/include -isystem $(ROOT)/monado/src/xrt
 
 HDR := $(wildcard *.h tests/*.h)
 DECODE := probe_decode.c
-TESTS := test_decode
+RECORD := probe_record.c $(DECODE)
+TESTS := test_decode test_record
 
 all: $(B)/psvr2_probe
 
@@ -24,9 +25,17 @@ $(B)/test_decode: tests/test_decode.c $(DECODE) $(HDR) | $(B)
 	$(CC) $(CFLAGS) $(DRIVER) $(filter %.c,$^) -o $@
 $(B)/test_decode_san: tests/test_decode.c $(DECODE) $(HDR) | $(B)
 	$(CC) $(CFLAGS) $(SAN) $(DRIVER) $(filter %.c,$^) -o $@
+$(B)/test_record: tests/test_record.c $(RECORD) $(HDR) | $(B)
+	$(CC) $(CFLAGS) $(DRIVER) $(filter %.c,$^) -o $@
+$(B)/test_record_san: tests/test_record.c $(RECORD) $(HDR) | $(B)
+	$(CC) $(CFLAGS) $(SAN) $(DRIVER) $(filter %.c,$^) -o $@
 
 test: $(TESTS:%=$(B)/%) $(TESTS:%=$(B)/%_san)
-	@set -e; for t in $(TESTS); do echo "== $$t"; $(B)/$$t; echo "== $$t, address and undefined-behaviour sanitizers"; $(B)/$${t}_san; done
+	@set -e; for t in $(TESTS); do \
+		rm -rf $(B)/tmp; mkdir $(B)/tmp; \
+		echo "== $$t"; $(B)/$$t $(B)/tmp; \
+		echo "== $$t, address and undefined-behaviour sanitizers"; $(B)/$${t}_san $(B)/tmp; \
+	done
 	@echo "ALL TESTS PASSED (no headset was used)"
 
 clean:
