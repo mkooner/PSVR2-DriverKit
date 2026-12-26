@@ -381,6 +381,9 @@ struct multi_system_compositor
 
 		//! Number of active sessions, protected by oth.
 		uint64_t active_count;
+
+		//! Frames are drawn with no active session too (the sky without WayVR), protected by oth.
+		bool always;
 	} sessions;
 
 	/*!

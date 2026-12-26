@@ -293,7 +293,7 @@ logs to issues (required; the form says where they are).
 - Controller tracking drops in bright sunlight.
 - The controllers' initial calibration takes about 5 seconds to start in SteamVR.
 - No async reprojection on Intel Arc GPUs; Room View can crash SteamVR's compositor on Intel Arc.
-- Camera passthrough on Monado / OpenXR is off by default
+- Camera passthrough on Monado / OpenXR is off by default on Linux, on by default on Windows
   ([limits](docs/psvr2-passthrough.md#limitations)).
 - SteamVR's own Desktop panel in the dashboard stays blank on Wayland
   ([a SteamVR bug](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/693)); use WayVR (Desktop in VR above).
