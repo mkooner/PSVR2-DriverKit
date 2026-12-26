@@ -144,7 +144,7 @@ install -D -m 644 "$ROOT/udev/70-xrhardware.rules" "$PKG/kit/udev/70-xrhardware.
 for f in steamvr_frame_shift.py steamvr_probe.py steamvr_timeline.py; do cp "$ROOT/analysis/$f" "$PKG/kit/analysis/"; done
 for f in openvr_paths.py stop-steamvr.sh cpusample.py gesture_prompts.py; do cp "$ROOT/tools/$f" "$PKG/kit/tools/"; done
 mkdir -p "$PKG/kit/tools/xr_layer"
-gcc-12 -O2 -s -fPIC -shared -o "$PKG/kit/tools/xr_layer/libxr_layer.so" "$ROOT/tools/xr_layer/xr_layer.c" -lpthread
+gcc-12 -O2 -s -fPIC -shared -o "$PKG/kit/tools/xr_layer/libxr_layer.so" "$ROOT/tools/xr_layer/xr_layer.c" -I"$ROOT/monado/src/external/openxr_includes" -lpthread
 for t in vrlaunch vrprobe vrframetiming vrposelog vrhandlog vrposeprobe vrdisplaydump; do
 	g++-12 -O2 -s -o "$PKG/kit/tools/$t" "$ROOT/tools/$t.cpp" -I"$ROOT/monado/src/external/openvr_includes" -L"$WORK/openvr" -lopenvr_api \
 		-Wl,--disable-new-dtags,-rpath,'$ORIGIN' -lpthread
