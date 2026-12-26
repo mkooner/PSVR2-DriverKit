@@ -101,7 +101,11 @@ struct t_hand_follow
 	 * where that one is. The detector often names one hand alone, or one at the side, the wrong way round.
 	 */
 	bool any_name;
-	uint32_t views;            //!< else, bit v: MediaPipe's gestures in view v, at the points below
+	/*!
+	 * Else, bit v: MediaPipe's gestures in view v, at the points below. With @ref search and @ref placed MediaPipe is asked there too,
+	 * for t_hand_gestures::follow_off_mm only: whoever follows the hand has doubts, and that is what can end them.
+	 */
+	uint32_t views;
 	bool placed;               //!< the points below are set: the detector doesn't take that hand for the other one
 	bool let_go;               //!< drop what is tracked as it, once, before the next frame's search. Never lost to a skipped frame.
 	struct xrt_vec3 points[21]; //!< MediaPipe's order, in the first camera's space (OpenXR axes, m)
