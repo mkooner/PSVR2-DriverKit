@@ -17,8 +17,11 @@
 
 #if defined(VK_EXT_calibrated_timestamps) || defined(VK_KHR_calibrated_timestamps)
 
-#if defined(XRT_OS_LINUX) || defined(XRT_OS_OSX)
+#if defined(XRT_OS_LINUX)
 #define CPU_TIME_DOMAIN VK_TIME_DOMAIN_CLOCK_MONOTONIC_EXT
+#elif defined(XRT_OS_OSX)
+// Use the Apple Vulkan host clock domain and convert its timestamps to uptime.
+#define CPU_TIME_DOMAIN VK_TIME_DOMAIN_CLOCK_MONOTONIC_RAW_EXT
 #elif defined(XRT_OS_WINDOWS)
 #define CPU_TIME_DOMAIN VK_TIME_DOMAIN_QUERY_PERFORMANCE_COUNTER_EXT
 #else
@@ -34,10 +37,20 @@
 uint64_t
 from_host_ticks_to_host_ns(uint64_t ticks)
 {
-#if defined(XRT_OS_LINUX) || defined(XRT_OS_OSX)
+#if defined(XRT_OS_LINUX)
 
 	// No-op on Linux.
 	return ticks;
+
+#elif defined(XRT_OS_OSX)
+
+	/*
+	 * The Vulkan CLOCK_MONOTONIC_RAW host domain keeps
+	 * counting during sleep. os_monotonic_get_ns() is CLOCK_UPTIME_RAW, which
+	 * does not, so move by their current difference; it only changes across sleep.
+	 */
+	int64_t raw_minus_uptime_ns = (int64_t)clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) - os_monotonic_get_ns();
+	return ticks - (uint64_t)raw_minus_uptime_ns;
 
 #elif defined(XRT_OS_WINDOWS)
 
@@ -146,6 +159,14 @@ vk_convert_device_timestamps_to_host_ns(struct vk_bundle *vk, uint32_t count, ui
 	uint64_t timestamps[2];
 	ret = get_calibrated_timestamps_other_and_cpu(vk, VK_TIME_DOMAIN_DEVICE_EXT, NULL, timestamps);
 	VK_CHK_AND_RET(ret, "get_calibrated_timestamps_other_and_cpu");
+
+#if defined(XRT_OS_OSX)
+	// The macOS host clock domain can answer zero when it is not supported.
+	if (timestamps[1] == 0) {
+		VK_ERROR(vk, "Calibrated host timestamp is zero; the host time domain is unsupported");
+		return VK_ERROR_FEATURE_NOT_PRESENT;
+	}
+#endif
 
 	uint64_t now_ticks = timestamps[0];
 	uint64_t now_ns = from_host_ticks_to_host_ns(timestamps[1]);

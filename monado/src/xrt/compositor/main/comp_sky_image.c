@@ -62,6 +62,20 @@ comp_sky_get(uint32_t index)
 #define EMBED(NAME)                                                                                                    \
 	extern const unsigned char comp_sky_##NAME##_data[];                                                           \
 	extern const unsigned char comp_sky_##NAME##_end[];
+#elif defined(__APPLE__)
+// Mach-O: C symbols get a leading underscore in asm, read-only data is __TEXT,__const,
+// .p2align 4 replaces .balign 16, and there is no ELF visibility to set.
+#define EMBED(NAME)                                                                                                    \
+	__asm__(".section __TEXT,__const\n"                                                                                   \
+	        ".globl _comp_sky_" #NAME "_data\n"                                                                           \
+	        ".p2align 4\n"                                                                                                \
+	        "_comp_sky_" #NAME "_data:\n"                                                                                 \
+	        ".incbin \"" COMP_SKY_DIR "/" #NAME ".jpg\"\n"                                                                \
+	        ".globl _comp_sky_" #NAME "_end\n"                                                                            \
+	        "_comp_sky_" #NAME "_end:\n"                                                                                  \
+	        ".byte 0\n");                                                                                                 \
+	extern const unsigned char comp_sky_##NAME##_data[];                                                                  \
+	extern const unsigned char comp_sky_##NAME##_end[];
 #else
 #define EMBED(NAME)                                                                                                    \
 	__asm__(".section .rodata\n"                                                                                   \
