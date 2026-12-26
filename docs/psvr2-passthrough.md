@@ -47,7 +47,8 @@ at 15. During SteamVR's room setup it is always 15.
 While it's off, none of it is loaded and OpenXR apps are only offered the opaque background.
 
 **On Windows** it's on by default and needs no WayVR: monado-service shows the sky by itself whenever no game runs, and the
-button works as below. Steps 3 and 4 fall away. **Camera passthrough** off (`PSVR2_PASSTHROUGH=0`) turns all of it off.
+button works as below. Your controllers, or your hands, are shown in front of the sky (**Controller Models**, also on by
+default there; not in the 0.6 download yet). Steps 3 and 4 fall away. **Camera passthrough** off (`PSVR2_PASSTHROUGH=0`) turns all of it off.
 
 ### The headset's function button (under the visor), while WayVR is running
 

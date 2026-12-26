@@ -30,7 +30,8 @@
 #include "target_builder_psvr2.h"
 #include "sense_disconnect.h"
 #endif
-#ifdef XRT_OS_LINUX
+#if defined(XRT_OS_LINUX) || (defined(XRT_OS_WINDOWS) && defined(XRT_BUILD_DRIVER_PSVR2))
+#define HAVE_MODELS_PROGRAM
 #include "models_program.h"
 #endif
 
@@ -66,14 +67,14 @@ main(int argc, char *argv[])
 	t_builder_psvr2_set_service_hotplug(true);
 #endif
 
-#ifdef XRT_OS_LINUX
+#ifdef HAVE_MODELS_PROGRAM
 	// Before anything else is open or runs in this process.
 	const int models = models_program_start();
 #endif
 
 	int ret = ipc_server_main(argc, argv, &ismi);
 
-#ifdef XRT_OS_LINUX
+#ifdef HAVE_MODELS_PROGRAM
 	models_program_stop(models);
 #endif
 

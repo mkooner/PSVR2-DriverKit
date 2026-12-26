@@ -194,7 +194,7 @@ headset is for the hardware session.
 | Start WayVR | `WAYVR` | the app | left out |
 | Camera passthrough | `PSVR2_PASSTHROUGH` | `target_builder_psvr2.c` | reaches it; on by default, and works without WayVR: the sky while no game runs, the headset's function button for the room |
 | Passthrough sky | `PSVR2_SKYBOX` | `comp_passthrough.c` | reaches it |
-| Controller Models | `PSVR2_CONTROLLER_MODELS` | `models_program.c`, Linux only | left out |
+| Controller Models | `PSVR2_CONTROLLER_MODELS` | `models_program_windows.c` | reaches it; on by default: `bin\psvr2-xr-models.exe` shows the controllers, or the hands, over the sky while no game runs. Not without Camera passthrough |
 | Hand tracking | `PSVR2_HAND_TRACKING` | `psvr2.c` | reaches it; Mercury's models are downloaded when it's first used |
 | Hand tracking: rate, cameras (two dropdowns in its row) | `PSVR2_HAND_RATE`, `PSVR2_HAND_CAMERAS` | `psvr2_hand_tracking.c` | reach it; its log says which it uses |
 | Recolor camera | `RECOLOR_CAMERA` | `comp_recolor.c`, only in a recolor build | shown as not available yet; decision C |
