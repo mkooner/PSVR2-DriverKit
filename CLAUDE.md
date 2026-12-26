@@ -1,0 +1,16 @@
+# PSVR2-DriverKit: rules for every Claude session and agent
+
+This repository is a PS VR2 driver for Linux (and Windows). We are adding a native Apple Silicon macOS port.
+
+**Start here, always, also after a compaction:** read [docs/macos-port/IMPLEMENTATION_REPORT.md](docs/macos-port/IMPLEMENTATION_REPORT.md). It holds the current state, what is merged, what is running, and where everything else is.
+
+## Rules that never change
+
+1. **macOS is fully gated from Linux and Windows.** New macOS files, or short `#ifdef XRT_OS_OSX` blocks in shared files. Never edit, move or delete a line Linux or Windows compiles. Full rules: [platform-gating.md](docs/macos-port/audit/platform-gating.md).
+2. **Subagents do the work; the lead checks it and merges into local `main`.** Process: [WORKFLOW.md](docs/macos-port/WORKFLOW.md). Work packages: [WORK_PACKAGES.md](docs/macos-port/WORK_PACKAGES.md).
+3. **Never push, open pull requests, contact outside projects or buy anything** without the owner's yes in chat.
+4. **Say exactly what was proven:** compiles, unit tested, simulated, hardware tested, independently verified. A window on a monitor is not headset success.
+5. **Headset safety:** no scan of USB GET reports (`0x80` hangs the headset), no 12 V settings in a Mac's port controller, no hand-wired 12 V.
+6. **No secondary features** (controllers, cameras, hands, eyes) before a picture is seen in the headset.
+7. No serial numbers, email addresses or other personal data in files, logs or commits.
+8. The Mac has 8 GB of memory: one heavy build at a time, through `macos/tools/with-build-lock.sh` once it exists.
