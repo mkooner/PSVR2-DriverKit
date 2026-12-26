@@ -1,20 +1,89 @@
-# Builds the Linux AppImage, the Windows zip and the Windows setup program from main. Only when it's started by hand (Actions,
-# Nightly, Run workflow): there is no schedule. Nothing is published: the files go away with the machine that built them.
+# Builds the ready-made Linux download, the Linux AppImage, the Windows zip and the Windows setup program from main. Only when it's
+# started by hand (Actions, Nightly, Run workflow): there is no schedule. The files are at the bottom of the run's page (Artifacts)
+# for 30 days, for whoever is signed in to GitHub. No release is made.
 name: Nightly
 
 on:
   workflow_dispatch:
+    inputs:
+      build:
+        description: What to build
+        type: choice
+        default: everything
+        options: [everything, Linux portable, Linux AppImage, Windows]
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly
+  group: nightly-${{ inputs.build }}
   cancel-in-progress: false
 
 jobs:
+  linux-portable:
+    name: Linux portable
+    if: ${{ inputs.build == 'everything' || inputs.build == 'Linux portable' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version comes from the last release's tag
+          persist-credentials: false
+      - name: Version
+        run: |
+          tag=$(git describe --tags --abbrev=0 --match 'v*')
+          echo "VERSION=${tag#v}-nightly.$(date -u +%Y%m%d)" | tee -a "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/work/vcpkg-cache"
+          df -h / | tail -1
+      - name: Libraries from an earlier build
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/work/vcpkg-cache
+          key: vcpkg-linux-portable-${{ hashFiles('portable/vcpkg.json', 'portable/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vcpkg-linux-portable-
+      # In Ubuntu 22.04: what is built there also runs on every newer distribution.
+      - name: Build
+        run: |
+          ls "$RUNNER_TEMP/work/vcpkg-cache" -R | grep -c '\.zip$' > "$RUNNER_TEMP/before" || true
+          docker run --rm -v "$GITHUB_WORKSPACE:/src" -v "$RUNNER_TEMP/work:/work" -w /src ubuntu:22.04 portable/build-portable.sh "$VERSION"
+      - name: Which libraries are new
+        id: libraries
+        if: ${{ !cancelled() }}
+        run: |
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/work"
+          now=$(ls "$RUNNER_TEMP/work/vcpkg-cache" -R | grep -c '\.zip$' || true)
+          [ "$now" = "$(cat "$RUNNER_TEMP/before")" ] || echo "new=true" >> "$GITHUB_OUTPUT"
+      # Also after a failure: what was built needn't be built again.
+      - name: Keep the libraries for the next build
+        if: ${{ !cancelled() && steps.libraries.outputs.new == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/work/vcpkg-cache
+          key: vcpkg-linux-portable-${{ hashFiles('portable/vcpkg.json', 'portable/triplets/*') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Start it on other distributions
+        run: |
+          failed=
+          for image in ubuntu:22.04 ubuntu:24.04 debian:12 debian:13 fedora:43 archlinux:latest; do
+            docker run --rm -v "$RUNNER_TEMP/work/out:/out:ro" -v "$PWD/portable:/portable:ro" "$image" /portable/test-portable.sh || failed="$failed $image"
+          done
+          [ -z "$failed" ] || { echo "::error::It doesn't work on:$failed"; exit 1; }
+      - name: Name, size and checksum
+        run: |
+          cd "$RUNNER_TEMP/work/out"
+          file=$(echo PSVR2-DriverKit-*.tar.gz)
+          { echo "### Linux portable"; echo "\`$file\`: $(du -h "$file" | cut -f1), SHA-256 \`$(sha256sum "$file" | cut -d' ' -f1)\`"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/work/out/PSVR2-DriverKit-*.tar.gz
+          archive: false # as it is: a zip around it would be unpacked twice
+          if-no-files-found: error
+          retention-days: 30
+
   linux:
     name: Linux AppImage
+    if: ${{ inputs.build == 'everything' || inputs.build == 'Linux AppImage' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -41,10 +110,17 @@ jobs:
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$file" --appimage-extract >/dev/null)
           test -x "$RUNNER_TEMP/squashfs-root/AppRun"
           test -x "$RUNNER_TEMP/squashfs-root/usr/bin/PSVR2-DriverKit"
-          { echo "### Linux"; echo "\`$file\`: $(du -h $file | cut -f1), SHA-256 \`$(sha256sum $file | cut -d' ' -f1)\`"; } | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "### Linux AppImage"; echo "\`$file\`: $(du -h $file | cut -f1), SHA-256 \`$(sha256sum $file | cut -d' ' -f1)\`"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: dist/PSVR2-DriverKit-x86_64.AppImage
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
 
   windows:
     name: Windows zip and setup
+    if: ${{ inputs.build == 'everything' || inputs.build == 'Windows' }}
     runs-on: windows-2022 # Visual Studio 2022, as package.ps1 names its libraries' licence
     timeout-minutes: 350
     env:
@@ -123,6 +199,18 @@ jobs:
           $said = @('### Windows') + @($files | ForEach-Object { '- `{0}`: {1:N0} MB, SHA-256 `{2}`' -f $_.Name, ($_.Length / 1MB), (Get-FileHash $_.FullName).Hash.ToLower() })
           $said | Write-Host
           $said | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - uses: actions/upload-artifact@v7
+        with:
+          path: C:\nightly\*.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v7
+        with:
+          path: C:\nightly\*.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 30
       - name: Space left
         if: ${{ always() }}
         run: Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, @{ n = 'Free GB'; e = { [Math]::Round($_.Free / 1GB, 1) } }
