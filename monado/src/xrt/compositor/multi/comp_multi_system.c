@@ -18,6 +18,8 @@
 #include "os/os_time.h"
 #include "os/os_threading.h"
 
+#include "math/m_api.h"
+
 #include "util/u_var.h"
 #include "util/u_misc.h"
 #include "util/u_time.h"
@@ -250,7 +252,47 @@ find_active_blend_mode(struct multi_compositor **overlay_sorted_clients, size_t 
 	return XRT_BLEND_MODE_OPAQUE;
 }
 
-static void
+/*!
+ * The middle of the play area to where the head is, forward to where it looks. The floor's height stays: where the real
+ * one is isn't known here. False: the head isn't tracked right now.
+ */
+static bool
+recenter(struct xrt_space_overseer *xso, int64_t now_ns)
+{
+	const struct xrt_pose identity = XRT_POSE_IDENTITY;
+	struct xrt_space_relation head = XRT_SPACE_RELATION_ZERO;
+	struct xrt_pose stage, local;
+	const enum xrt_space_relation_flags need =
+	    (enum xrt_space_relation_flags)(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+	                                    XRT_SPACE_RELATION_POSITION_VALID_BIT |
+	                                    XRT_SPACE_RELATION_POSITION_TRACKED_BIT);
+	if (xrt_space_overseer_locate_space(xso, xso->semantic.stage, &identity, now_ns, xso->semantic.view, &identity,
+	                                    &head) != XRT_SUCCESS ||
+	    (head.relation_flags & need) != need ||
+	    xrt_space_overseer_get_reference_space_offset(xso, XRT_SPACE_REFERENCE_TYPE_STAGE, &stage) != XRT_SUCCESS ||
+	    xrt_space_overseer_get_reference_space_offset(xso, XRT_SPACE_REFERENCE_TYPE_LOCAL, &local) != XRT_SUCCESS) {
+		return false;
+	}
+	const float height = head.pose.position.y;
+	head.pose.position.y = 0;
+	head.pose.orientation.x = 0; // only the turn around the vertical
+	head.pose.orientation.z = 0;
+	math_quat_normalize(&head.pose.orientation);
+	math_pose_transform(&stage, &head.pose, &stage);
+	local.orientation = stage.orientation;
+	local.position.x = stage.position.x;
+	local.position.z = stage.position.z;
+	if (xrt_space_overseer_set_reference_space_offset(xso, XRT_SPACE_REFERENCE_TYPE_STAGE, &stage) != XRT_SUCCESS ||
+	    xrt_space_overseer_set_reference_space_offset(xso, XRT_SPACE_REFERENCE_TYPE_LOCAL, &local) != XRT_SUCCESS) {
+		return false;
+	}
+	U_LOG_I("Re-centered with both sticks: moved %.2f %.2f m; head %.2f m above the floor as it's set",
+	        head.pose.position.x, head.pose.position.z, height);
+	return true;
+}
+
+//! Returns whether to re-center, for after the lock.
+static bool
 transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time_ns, int64_t system_frame_id)
 {
 	COMP_TRACE_MARKER();
@@ -363,6 +405,12 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 	pt_in.wayvr |= without_wayvr;
 	const struct comp_multi_passthrough_output pt = comp_multi_passthrough_update(&msc->passthrough, &pt_in);
 	const bool models_shown = comp_multi_models_shown(wayvr || without_wayvr, &pt_in, pt.background);
+	bool want_recenter = false;
+	if (without_wayvr && msc->passthrough_source->get_sticks_held != NULL) {
+		const bool waiting = !pt_in.app;
+		const bool held = waiting && msc->passthrough_source->get_sticks_held(msc->passthrough_source);
+		want_recenter = comp_multi_recenter_update(&msc->recenter, waiting, held, now_ns);
+	}
 	if (pt.want_camera) {
 		msc->passthrough_source->keep_alive(msc->passthrough_source);
 	}
@@ -409,6 +457,7 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 			}
 		}
 	}
+	return want_recenter;
 }
 
 static void
@@ -629,8 +678,14 @@ multi_main_loop(struct multi_system_compositor *msc)
 
 		// Make sure that the clients doesn't go away while we transfer layers.
 		os_mutex_lock(&msc->list_and_timing_lock);
-		transfer_layers_locked(msc, predicted_display_time_ns, frame_id);
+		const bool want_recenter = transfer_layers_locked(msc, predicted_display_time_ns, frame_id);
+		struct xrt_space_overseer *xso = want_recenter ? msc->passthrough_source->xso : NULL;
 		os_mutex_unlock(&msc->list_and_timing_lock);
+
+		// Without the lock: it tells the clients. Tried again while held if the head isn't tracked.
+		if (xso != NULL && recenter(xso, now_ns)) {
+			msc->recenter.done = true;
+		}
 
 		xrt_comp_layer_commit(xc, XRT_GRAPHICS_SYNC_HANDLE_INVALID);
 

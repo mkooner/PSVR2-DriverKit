@@ -20,6 +20,7 @@
 #include "math/m_api.h"
 #include "tracking/t_tracking.h"
 
+#include "psvr2.h"
 #include "psvr2_interface.h"
 #include "psvr2_passthrough.h"
 #include "psvr2_passthrough_view.h"
@@ -107,6 +108,27 @@ static uint32_t
 pt_get_button_presses(struct xrt_passthrough_source *src)
 {
 	return __atomic_load_n(&pt_from_base(src)->presses, __ATOMIC_RELAXED);
+}
+
+static bool
+pt_stick_held(struct xrt_device *controller)
+{
+	if (controller == NULL || xrt_device_update_inputs(controller) != XRT_SUCCESS) {
+		return false;
+	}
+	for (size_t i = 0; i < controller->input_count; i++) {
+		if (controller->inputs[i].name == XRT_INPUT_PSSENSE_THUMBSTICK_CLICK) {
+			return controller->inputs[i].active && controller->inputs[i].value.boolean;
+		}
+	}
+	return false;
+}
+
+static bool
+pt_get_sticks_held(struct xrt_passthrough_source *src)
+{
+	const struct psvr2_hmd *hmd = (const struct psvr2_hmd *)pt_from_base(src)->head;
+	return pt_stick_held(hmd->pssense_left) && pt_stick_held(hmd->pssense_right);
 }
 
 //! The lookup tables, once the headset has sent its calibration.
@@ -270,6 +292,7 @@ psvr2_passthrough_create(struct xrt_device *head)
 	pt->base.set_sink = pt_set_sink;
 	pt->base.keep_alive = pt_keep_alive;
 	pt->base.get_button_presses = pt_get_button_presses;
+	pt->base.get_sticks_held = pt_get_sticks_held;
 	pt->head = head;
 	pthread_mutex_init(&pt->lock, NULL);
 	pthread_mutex_init(&pt->sink_lock, NULL);
