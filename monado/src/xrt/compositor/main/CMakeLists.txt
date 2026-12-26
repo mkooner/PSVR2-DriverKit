@@ -195,10 +195,15 @@ endif()
 target_link_libraries(comp_main PRIVATE comp_multi)
 
 if(APPLE)
-	target_sources(comp_main PRIVATE comp_window_macos_wsi.m)
+	target_sources(comp_main PRIVATE
+		comp_window_macos_wsi.m
+		# WP-09: display mode read-back + gone-display watch, and the flat (no lens distortion) setting.
+		comp_macos_display.c
+		comp_macos_flat.c
+		)
 	target_compile_options(
 		comp_main
 		PRIVATE $<$<COMPILE_LANGUAGE:OBJC>:-fblocks;-Wall;-Wextra;-Wno-unused-parameter>
 		)
-	target_link_libraries(comp_main PRIVATE "-framework AppKit" "-framework QuartzCore")
+	target_link_libraries(comp_main PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework CoreGraphics")
 endif()

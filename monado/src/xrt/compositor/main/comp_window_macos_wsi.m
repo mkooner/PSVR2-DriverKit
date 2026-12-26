@@ -11,6 +11,7 @@
 #import <QuartzCore/CATransaction.h>
 
 #include "main/comp_window.h"
+#include "main/comp_macos_display.h"
 #include "util/u_debug.h"
 #include "util/u_misc.h"
 
@@ -22,6 +23,11 @@ struct comp_window_macos_wsi
 	struct comp_target_swapchain base;
 	NSWindow *window;
 	CAMetalLayer *layer;
+	// WP-09: display-gone watch (XRT_MACOS_DISPLAY_ID path only).
+	struct comp_macos_display_watch *display_watch;
+	//! The swapchain target's check_ready, wrapped by window_check_ready.
+	bool (*saved_check_ready)(struct comp_target *ct);
+	bool gone_handled;
 };
 
 static bool
@@ -66,6 +72,17 @@ window_init(struct comp_target *ct)
 			return false;
 		}
 		// The initializer positions content relative to the selected screen.
+		// WP-09: on the display-id (full-screen) path, read the display's
+		// current mode back and refuse to start when it cannot answer — a
+		// display that is gone or has no mode cannot host the window. The
+		// windowed path (display_id == 0, main screen) is unchanged.
+		struct comp_macos_display_info display_info;
+		if (display_id != 0 && (!comp_macos_display_query(display_id, &display_info) || !display_info.has_mode)) {
+			COMP_ERROR(ct->c,
+			           "macOS display %u has no readable current mode (display gone?); refusing to start",
+			           display_id);
+			return false;
+		}
 		NSSize screen_size = [screen frame].size;
 		NSRect rect =
 		    windowed ? NSMakeRect(0, 0, 1280, 720) : NSMakeRect(0, 0, screen_size.width, screen_size.height);
@@ -105,6 +122,34 @@ window_init(struct comp_target *ct)
 		           [NSStringFromRect([w->layer frame]) UTF8String],
 		           [w->layer presentationLayer] != nil ? "true" : "false",
 		           [w->window isVisible] ? "true" : "false");
+		// WP-09: log the display's mode next to the window extent, and start
+		// watching the display for going away (full-screen path only).
+		if (display_id != 0) {
+			COMP_INFO(ct->c,
+			          "macOS display %u mode: %ux%u @ %.2f Hz%s; window extent %ux%u",
+			          display_id,
+			          display_info.pixel_width,
+			          display_info.pixel_height,
+			          display_info.refresh_hz,
+			          display_info.builtin ? " (built-in panel; its mode is never changed by the runtime)" : "",
+			          w->base.override.extent.width,
+			          w->base.override.extent.height);
+			if (w->base.override.extent.width != display_info.pixel_width ||
+			    w->base.override.extent.height != display_info.pixel_height) {
+				COMP_WARN(ct->c,
+				          "macOS display %u: window extent %ux%u differs from the display's %ux%u mode",
+				          display_id,
+				          w->base.override.extent.width,
+				          w->base.override.extent.height,
+				          display_info.pixel_width,
+				          display_info.pixel_height);
+			}
+			w->display_watch = comp_macos_display_watch_start(display_id);
+			if (w->display_watch == NULL) {
+				COMP_WARN(ct->c, "macOS display %u could not be watched for removal; running unwatched",
+				          display_id);
+			}
+		}
 	}
 	return w->window != nil && w->layer != nil;
 }
@@ -153,10 +198,43 @@ window_set_title(struct comp_target *ct, const char *title)
 	}
 }
 
+/*!
+ * WP-09: wraps the swapchain target's check_ready. When the watched display
+ * has gone away, stop rendering and presenting into it (the renderer skips
+ * the frame) and take the window down once; the release stays in
+ * window_destroy. The marker log was already printed by the watch.
+ */
+static bool
+window_check_ready(struct comp_target *ct)
+{
+	struct comp_window_macos_wsi *w = (struct comp_window_macos_wsi *)ct;
+	if (comp_macos_display_watch_gone(w->display_watch)) {
+		if (!w->gone_handled) {
+			w->gone_handled = true;
+			NSWindow *window = w->window;
+			void (^close)(void) = ^{
+			  [window orderOut:nil];
+			  [window close];
+			};
+			if ([NSThread isMainThread]) {
+				close();
+			} else {
+				dispatch_async(dispatch_get_main_queue(), close);
+			}
+		}
+		return false;
+	}
+	if (w->saved_check_ready == NULL) {
+		return true;
+	}
+	return w->saved_check_ready(ct);
+}
+
 static void
 window_destroy(struct comp_target *ct)
 {
 	struct comp_window_macos_wsi *w = (struct comp_window_macos_wsi *)ct;
+	comp_macos_display_watch_stop(&w->display_watch);
 	comp_target_swapchain_cleanup(&w->base);
 	NSWindow *window = w->window;
 	CAMetalLayer *layer = w->layer;
@@ -190,6 +268,9 @@ window_create(const struct comp_target_factory *ctf, struct comp_compositor *c, 
 		return false;
 	// The generic target supplies display-feedback and non-feedback pacing.
 	comp_target_swapchain_init_and_set_fnptrs(&w->base, COMP_TARGET_USE_DISPLAY_IF_AVAILABLE);
+	// WP-09: wrap check_ready so a gone display stops the output (see above).
+	w->saved_check_ready = w->base.base.check_ready;
+	w->base.base.check_ready = window_check_ready;
 	w->base.base.name = "macOS Vulkan WSI";
 	w->base.base.c = c;
 	w->base.base.init_pre_vulkan = window_init;
