@@ -964,12 +964,17 @@ psvr2_room_hold_look(struct psvr2_room_hold *h, const struct psvr2_room_picture 
  */
 
 namespace {
-constexpr float kGain = 0.5f, kRateGain = 0.10f; //!< of a measurement, on the slide and its speed
+/*!
+ * Of a measurement, on the slide and its speed. One is 1-2 cm off, and a tracked position slides slowly: at 0.5 and 0.10 the
+ * noise alone moved the view 48 cm back and forth in 51 s, up to 4.6 cm/s (the 68 s recording); so 6 cm, at most 0.5 cm/s,
+ * and a slide of 5 cm in 20 s still within 2 cm.
+ */
+constexpr float kGain = 0.05f, kRateGain = 0.0f;
 constexpr float kFarM = 0.03f;                    //!< farther off than this isn't the slide going on: wait for more
 constexpr int kFarCount = 3;
 constexpr float kFollowS = 0.12f;
 constexpr float kMaxRate = 0.15f;                 //!< m/s: the headset's slides are slower (faster ones are held already)
-constexpr float kMaxStep = 0.08f;                 //!< m/s, beyond the slide's own speed
+constexpr float kMaxStep = 0.01f;                 //!< m/s, beyond the slide's own speed
 constexpr float kRateLastsS = 0.5f;               //!< without measurements
 } // namespace
 

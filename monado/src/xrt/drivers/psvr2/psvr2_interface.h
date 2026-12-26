@@ -45,9 +45,8 @@ struct xrt_device *
 psvr2_hmd_create(struct xrt_prober_device *xpdev);
 
 /*!
- * How many times this session the headset's SLAM re-originated its position without the driver carrying the position
- * over (during startup or in a reset loop), i.e. the tracking world's origin was replaced. @p xdev must be a PS VR2
- * headset (XRT_DEVICE_PSVR2).
+ * How many times this session the headset's own tracking was away or restarted and the position went on from where the head
+ * was (psvr2_slam_latch): what it moved unseen meanwhile isn't in it. @p xdev must be a PS VR2 headset (XRT_DEVICE_PSVR2).
  *
  * @ingroup drv_psvr2
  */
