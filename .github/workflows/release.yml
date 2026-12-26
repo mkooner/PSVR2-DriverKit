@@ -80,7 +80,7 @@ jobs:
           mv PSVR2-DriverKit-x86_64.AppImage "PSVR2-DriverKit-x86_64-v$VERSION.AppImage"
           ls -l
           [ -f "PSVR2-DriverKit-$VERSION-Linux-Portable-x64.tar.gz" ]
-          [ -f "PSVR2-DriverKit-$VERSION-setup.exe" ]
+          [ -f "PSVR2-DriverKit-$VERSION-Windows-Setup.exe" ]
           [ -f "PSVR2-DriverKit-$VERSION-Windows-Portable-x64.zip" ]
           [ "$(ls | wc -l)" = 4 ]
           cat > ../notes.md <<NOTES
@@ -90,7 +90,7 @@ jobs:
           |---|---|
           | Linux, nothing to compile | \`PSVR2-DriverKit-$VERSION-Linux-Portable-x64.tar.gz\`: unpack all of it into your home folder and open \`PSVR2-DriverKit\` in it |
           | Linux, compiles the driver on your PC | \`PSVR2-DriverKit-x86_64-v$VERSION.AppImage\` |
-          | Windows 11, with a setup program | \`PSVR2-DriverKit-$VERSION-setup.exe\` |
+          | Windows 11, with a setup program | \`PSVR2-DriverKit-$VERSION-Windows-Setup.exe\` |
           | Windows 11, without installing | \`PSVR2-DriverKit-$VERSION-Windows-Portable-x64.zip\`: unpack all of it and open \`PSVR2-DriverKit.exe\` in it |
           NOTES
           is_draft=$(gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.tagName == \"v$VERSION\") | .isDraft")

@@ -51,7 +51,7 @@ jobs:
           portable=$(ls | grep -E '^PSVR2-DriverKit-.*-Linux-Portable-x64\.tar\.gz$')
           image=$(ls | grep -E '\.AppImage$')
           zip=$(ls | grep -E '\.zip$')
-          setup=$(ls | grep -E '\-setup\.exe$')
+          setup=$(ls | grep -E '\-Windows-Setup\.exe$')
           [ "$(ls | wc -l)" = 4 ]
           [ "$(printf '%s\n' "$portable" "$image" "$zip" "$setup" | sort -u | grep -c .)" = 4 ]
           cat > ../notes.md <<NOTES

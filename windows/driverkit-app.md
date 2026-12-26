@@ -246,7 +246,7 @@ Leftovers of a crash (`*.part` downloads, `unpacked-*` folders) are deleted at t
 
 ### Setup and Uninstall
 
-`windows\installer\make-installer.ps1 -PackageDir <package.ps1's -OutDir>` makes `PSVR2-DriverKit-<version>-setup.exe`: the
+`windows\installer\make-installer.ps1 -PackageDir <package.ps1's -OutDir>` makes `PSVR2-DriverKit-<version>-Windows-Setup.exe`: the
 package's own app with the package's zip after its end. Started like that, the app is the setup (`src/win/setup.rs`), so it looks
 the same, installs with the same code as the Driver tab, and needs neither an administrator nor the Visual C++ libraries. One window:
 the folder, a line that says Sony's driver will be switched off if it's on, Install, and at the end Open DriverKit. It checks the zip

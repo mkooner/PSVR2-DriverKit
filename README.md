@@ -213,7 +213,7 @@ To set it up:
 1. **Install Sony's PlayStation VR2 App** from Steam, and SteamVR for SteamVR games. Pair both controllers in Windows' Bluetooth
    settings, with the same buttons as on Linux.
 2. **Download** one of these from the [latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest):
-   - `PSVR2-DriverKit-<version>-setup.exe`. Close SteamVR first. It registers our driver and switches Sony's off in SteamVR, and
+   - `PSVR2-DriverKit-<version>-Windows-Setup.exe`. Close SteamVR first. It registers our driver and switches Sony's off in SteamVR, and
      uninstalling puts that back.
    - `PSVR2-DriverKit-<version>-Windows-Portable-x64.zip`, to use without installing. Unpack all of it into one folder and open
      `PSVR2-DriverKit.exe`.
