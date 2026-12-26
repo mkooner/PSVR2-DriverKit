@@ -19,20 +19,22 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false # a newer push waits for the one being published
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # sitemap lastmod dates come from git history; all folders, as a page may link to any
       - name: Build
         run: python3 site/build.py
-      - name: Check site and docs
-        run: python3 site/check.py --markdown
-      - uses: actions/upload-pages-artifact@v3
+      - name: Check the website
+        run: python3 site/check.py
+      - name: Check the links in the README and docs # only a warning: the website doesn't depend on them. .githooks/pre-push stops them.
+        run: python3 site/check.py --markdown-only --warn
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site/_site
 
@@ -44,4 +46,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

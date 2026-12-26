@@ -1,0 +1,28 @@
+#!/bin/sh
+# Before a push to main: the check that GitHub runs on the website, the README and docs, on a clean copy of what is being pushed.
+# Turn it on once in each clone: git config core.hooksPath .githooks
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+py=
+for p in python3 python; do
+	"$p" -c 'import sys; sys.exit(sys.version_info < (3, 8))' >/dev/null 2>&1 && py=$p && break
+done
+if [ -z "$py" ]; then
+	echo "pre-push: no Python 3 here, the website and docs weren't checked" >&2
+	exit 0
+fi
+
+copy=$(git rev-parse --absolute-git-dir)/pre-push-copy.$$
+trap 'git worktree remove --force "$copy" >/dev/null 2>&1' EXIT
+trap 'exit 1' HUP INT TERM
+
+while read -r _ commit remote_ref _; do
+	[ "$remote_ref" = refs/heads/main ] || continue
+	case $commit in *[!0]*) ;; *) continue ;; esac # main is being deleted
+	git worktree add -q --detach "$copy" "$commit" || exit 1
+	if ! said=$(cd "$copy" && "$py" site/build.py 2>&1 && "$py" site/check.py --markdown 2>&1); then
+		printf '%s\n' "$said" "Not pushed: GitHub's check would fail with this." >&2
+		exit 1
+	fi
+	git worktree remove --force "$copy"
+done
+exit 0

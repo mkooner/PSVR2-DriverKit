@@ -8,8 +8,12 @@ description (description 70-170 characters), a canonical URL equal to its own UR
 html lang, a viewport, exactly one h1 and no skipped heading levels, alt text on every image, parseable JSON-LD,
 balanced HTML tags; sitemap.xml parses and lists exactly the indexable pages; robots.txt names the sitemap.
 
+A link to one of this repository's files counts as good only if git has the file, spelled exactly like that. That a file is on
+this disk proves nothing about GitHub: it may not be added yet, and Windows finds it in upper and lower case.
+
 --markdown: relative links (and #anchors, GitHub style) in README.md, CONTRIBUTING.md, SECURITY.md,
 CODE_OF_CONDUCT.md and docs/*.md resolve.
+--warn: say what is wrong, also as a warning in GitHub's run, but end with 0.
 --external: also request every external http(s) link once (slow; needs network).
 
 Exit status 1 on any problem. Python standard library only.
@@ -19,6 +23,7 @@ import glob
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -94,6 +99,31 @@ class Page(HTMLParser):
     def handle_data(self, data):
         if self._in:
             self._buf += data
+
+
+def files_in_git():
+    """Every file git has here and every folder they're in, or None without git."""
+    try:
+        out = subprocess.run(["git", "-C", REPO_ROOT, "ls-files", "-z"], capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    found = {""}
+    for name in out.decode("utf-8", "surrogateescape").split("\0"):
+        while name and name not in found:
+            found.add(name)
+            name = name.rpartition("/")[0]
+    return found
+
+
+IN_GIT = files_in_git()
+
+
+def in_repo(path):
+    """Whether GitHub has this file or folder of the repository."""
+    if IN_GIT is None:
+        return os.path.exists(path)
+    rel = os.path.relpath(path, REPO_ROOT).replace(os.sep, "/")
+    return ("" if rel == "." else rel) in IN_GIT
 
 
 def own_repo_file(url, repo):
@@ -190,9 +220,8 @@ def check_site(out, external):
                 else:
                     local_file = own_repo_file(href, cfg["repo"])
                     if local_file is not None:
-                        # Checked against the working tree, so it also works before the docs are pushed.
-                        if not os.path.exists(local_file):
-                            problem(rel, f"link to a repository file that doesn't exist: {href}")
+                        if not in_repo(local_file):
+                            problem(rel, f"link to a repository file that git doesn't have: {href}")
                     else:
                         ext_links.add(href.split("#")[0])
                     continue
@@ -268,8 +297,8 @@ def check_markdown(external):
                 continue
             path, _, anchor = link.partition("#")
             target = md if not path else os.path.normpath(os.path.join(os.path.dirname(md), unquote(path)))
-            if not os.path.exists(target):
-                problem(rel_md, f"broken link {link}")
+            if not in_repo(target):
+                problem(rel_md, f"broken link {link}: git doesn't have that file")
                 continue
             if anchor and target.endswith(".md") and anchor not in anchors_of(target):
                 problem(rel_md, f"anchor #{anchor} not found in {os.path.relpath(target, REPO_ROOT)}")
@@ -301,6 +330,7 @@ def main():
     ap.add_argument("--markdown", action="store_true", help="also check the repository's Markdown links")
     ap.add_argument("--markdown-only", action="store_true", help="only check Markdown links")
     ap.add_argument("--external", action="store_true", help="also request external links (network)")
+    ap.add_argument("--warn", action="store_true", help="only warn: end with 0 whatever is found")
     args = ap.parse_args()
     if not args.markdown_only:
         check_site(args.out, args.external)
@@ -308,8 +338,10 @@ def main():
         check_markdown(args.external)
     for p in problems:
         print("PROBLEM", p)
+        if args.warn:
+            print(f"::warning::{p}")
     print(f"{len(problems)} problems")
-    sys.exit(1 if problems else 0)
+    sys.exit(1 if problems and not args.warn else 0)
 
 
 if __name__ == "__main__":
