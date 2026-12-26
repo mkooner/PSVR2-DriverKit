@@ -237,6 +237,8 @@ struct os_precise_sleeper
 {
 #if defined(XRT_OS_WINDOWS)
 	HANDLE timer;
+#elif defined(XRT_OS_OSX)
+	mach_timebase_info_data_t timebase;
 #else
 	int unused_;
 #endif
@@ -247,6 +249,8 @@ os_precise_sleeper_init(struct os_precise_sleeper *ops)
 {
 #if defined(XRT_OS_WINDOWS)
 	ops->timer = CreateWaitableTimer(NULL, TRUE, NULL);
+#elif defined(XRT_OS_OSX)
+	(void)mach_timebase_info(&ops->timebase);
 #endif
 }
 
@@ -276,6 +280,24 @@ os_precise_sleeper_nanosleep(struct os_precise_sleeper *ops, int32_t nsec)
 			return;
 		}
 	}
+#elif defined(XRT_OS_OSX)
+	if (nsec <= 0) {
+		return;
+	}
+
+	/*
+	 * nanosleep() is subject to aggressive timer coalescing on macOS and can oversleep compositor-scale waits by
+	 * many display periods under load. mach_wait_until() uses the Mach absolute-time clock directly and avoids
+	 * that coalescing while retaining a blocking wait.
+	 */
+	if (ops->timebase.numer == 0) {
+		// Not initialized. A tick isn't a nanosecond on Apple Silicon (it is 125/3 ns), so don't guess.
+		(void)mach_timebase_info(&ops->timebase);
+	}
+	uint64_t numerator = ops->timebase.numer;
+	uint64_t ticks = ((uint64_t)nsec * ops->timebase.denom + numerator - 1) / numerator;
+	(void)mach_wait_until(mach_absolute_time() + ticks);
+	return;
 #endif
 	// If we fall through from an implementation, or there's no implementation needed for a platform, we
 	// delegate to the regular os_nanosleep.
@@ -334,7 +356,14 @@ os_ns_per_qpc_tick_get(void)
 static inline int64_t
 os_monotonic_get_ns(void)
 {
-#if defined(XRT_OS_LINUX) || defined(XRT_OS_OSX)
+#if defined(XRT_OS_OSX)
+	/*
+	 * mach_absolute_time in nanoseconds, not CLOCK_MONOTONIC: macOS slews CLOCK_MONOTONIC with time
+	 * synchronisation, by tens of milliseconds within a minute, which breaks device clock mappings. Like Linux
+	 * CLOCK_MONOTONIC, it does not advance during sleep.
+	 */
+	return (int64_t)clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+#elif defined(XRT_OS_LINUX)
 	struct timespec ts;
 	int ret = clock_gettime(CLOCK_MONOTONIC, &ts);
 	if (ret != 0) {

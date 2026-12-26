@@ -284,3 +284,8 @@ if(XRT_HAVE_OPENCV)
 	target_link_libraries(aux_util_scribble PUBLIC ${OpenCV_LIBRARIES})
 	target_include_directories(aux_util_scribble SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
 endif()
+
+# The Metal texture handles in u_handles.c are retained and released with CoreFoundation.
+if(APPLE)
+	target_link_libraries(aux_util PRIVATE "-framework CoreFoundation")
+endif()
