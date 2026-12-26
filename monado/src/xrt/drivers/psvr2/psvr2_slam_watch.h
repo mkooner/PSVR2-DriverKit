@@ -4,9 +4,8 @@
  * @file
  * @brief  PS VR2: what the headset says about its own head tracking (SLAM), and whether its positions still come in.
  *
- * Only watches, for the log: nothing here changes a pose, except that a position that stands still is reported (stuck), which
- * the driver then doesn't take for a position. The state's bytes in the 512 byte record are read as Sony's driver reads them;
- * what the values mean on a headset is still to be confirmed (2026-12-22), so they're logged and not acted on.
+ * The state's bytes in the 512 byte record are read as Sony's driver reads them. A position is only one while the headset
+ * tracks (psvr2_slam_tracked): without enough to see it guesses on from its motion sensors, and that guess slides away.
  *
  * Self contained, for the tests.
  * @ingroup drv_psvr2
@@ -62,6 +61,16 @@ psvr2_slam_state_read(const uint8_t record[512], struct psvr2_slam_state *out)
 }
 
 /*!
+ * Whether the headset tracked this position, as Sony's driver decides it (2026-12-25, its reader of the record): it takes no
+ * other for a position and goes on from the motion sensors.
+ */
+static inline bool
+psvr2_slam_tracked(const struct psvr2_slam_state *s)
+{
+	return s->state[0] == 3 || s->state[2] == 1 || s->state[1] == 5;
+}
+
+/*!
  * One record at @p ts (headset clock). Returns whether the headset's state changed (or came for the first time), with the one
  * before in @p out_before.
  */
@@ -94,7 +103,7 @@ psvr2_slam_watch_push(struct psvr2_slam_watch *w, timepoint_ns ts, const uint8_t
 		w->high[i] = fmaxf(w->high[i], p[i]);
 	}
 	w->poses++;
-	w->not_tracking += s.state[0] != 3 ? 1 : 0;
+	w->not_tracking += !psvr2_slam_tracked(&s) ? 1 : 0;
 	w->stuck_poses += w->same >= PSVR2_SLAM_STUCK_COUNT ? 1 : 0;
 	w->last_ts = ts;
 	w->now = s;
@@ -107,6 +116,55 @@ static inline bool
 psvr2_slam_watch_stuck(const struct psvr2_slam_watch *w)
 {
 	return w->same >= PSVR2_SLAM_STUCK_COUNT;
+}
+
+//! Tracking away for longer than this: where the headset has the position then is no longer where it had it before.
+#define PSVR2_SLAM_AWAY_NS (500 * U_TIME_1MS_IN_NS)
+
+/*!
+ * Takes the headset's positions only while it tracks. When the tracking was away or restarted, the headset's world may be
+ * somewhere else: the position goes on from where the head is, and the difference stays.
+ */
+struct psvr2_slam_latch
+{
+	bool have;            //!< a first position: where the session begins
+	bool tracked;         //!< the last record was
+	uint8_t restarts;     //!< at the last position taken
+	timepoint_ns last_ts; //!< of the last position taken
+	float offset[3];      //!< headset's world to ours
+	uint32_t latches;     //!< how often it changed
+};
+
+/*!
+ * One record: @p position as the headset has it, in our space, @p ours where the head is without it. Changes @p position to
+ * the one to use and returns true, or returns false: not one. A single tracked record between others isn't tracking yet.
+ */
+static inline bool
+psvr2_slam_latch_push(struct psvr2_slam_latch *l,
+                      timepoint_ns ts,
+                      const struct psvr2_slam_state *s,
+                      bool stuck,
+                      const float ours[3],
+                      float position[3])
+{
+	const bool before = l->tracked;
+	l->tracked = !stuck && psvr2_slam_tracked(s);
+	if (l->have && !(l->tracked && before)) {
+		return false;
+	}
+	if (l->have && (s->restarts != l->restarts || ts - l->last_ts > PSVR2_SLAM_AWAY_NS)) {
+		for (int i = 0; i < 3; i++) {
+			l->offset[i] = ours[i] - position[i];
+		}
+		l->latches++;
+	}
+	l->have = true;
+	l->restarts = s->restarts;
+	l->last_ts = ts;
+	for (int i = 0; i < 3; i++) {
+		position[i] += l->offset[i];
+	}
+	return true;
 }
 
 //! After a report: counts from here.
