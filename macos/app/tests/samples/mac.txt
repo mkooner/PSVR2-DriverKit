@@ -1,0 +1,5 @@
++-o J000AP  <class IOPlatformExpertDevice, id 0x100000200, registered, matched, active, busy 0 (0 ms), retain 40>
+    {
+      "IOPlatformUUID" = "00000000-1111-2222-3333-444444444444"
+      "IOPlatformSerialNumber" = "MACSERIAL99"
+    }

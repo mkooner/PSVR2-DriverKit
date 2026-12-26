@@ -1,0 +1,6 @@
++-o USB2.0 Hub@01100000  <class IOUSBHostDevice, id 0x100000aaa, registered, matched, active, busy 0 (2 ms), retain 12>
+    {
+      "idProduct" = 32775
+      "USB Product Name" = "USB2.0 Hub"
+      "idVendor" = 1452
+    }

@@ -1,0 +1,17 @@
++-o Port-USB-C@1  <class AppleHPMInterfaceType18, id 0x100000462, registered, matched, active, busy 0 (650 ms), retain 25>
+  | {
+  |   "ActiveCable" = No
+  |   "Pin Configuration" = {"sbu1"=2,"tx1"=6,"rx2"=4,"tx2"=3,"sbu2"=1,"rx1"=5}
+  |   "TransportsSupported" = ("CC","USB2","USB3","DisplayPort")
+  |   "ConnectionActive" = Yes
+  |   "TransportsActive" = ("CC")
+  |   "HPDAsserted" = No
+  |   "TransportsProvisioned" = ("CC","USB2","USB3","DisplayPort")
+  |   "TransportsUnauthorized" = ("USB2","USB3")
+  | }
+  +-o Port-USB-C@1/CC  <class IOPortTransportStateCC, id 0x100000999, registered, matched, active, busy 0 (0 ms), retain 7>
+      {
+        "VendorID" = 1356
+        "ProductID" = 3302
+        "MaxLaneCount" = 2
+      }

@@ -1,0 +1,7 @@
++-o PS VR2@01200000  <class IOUSBHostDevice, id 0x100000bbb, registered, matched, active, busy 0 (2 ms), retain 30>
+    {
+      "idProduct" = 3294
+      "USB Product Name" = "PS VR2"
+      "USB Serial Number" = "FAKESERIAL0042"
+      "idVendor" = 1356
+    }
