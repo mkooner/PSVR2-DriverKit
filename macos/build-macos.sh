@@ -65,9 +65,11 @@ options=(
 	-DXRT_FEATURE_SLAM=OFF
 	-DXRT_HAVE_OPENCV=OFF
 	-DXRT_HAVE_ONNXRUNTIME=OFF
-	# Left out until their files are ported; see docs/macos-port/reports/WP-02.md.
-	# t_constellation_tracker.cpp uses mempcpy(), which macOS doesn't have (WP-07).
-	-DXRT_MODULE_CONSTELLATION_TRACKING=OFF
+	# Constellation tracking is ON again: WP-07 ported the mempcpy blocker in
+	# t_constellation_tracker.cpp, and the PSVR2 driver links -lconstellation
+	# unconditionally (upstream wiring, base 8052f3e), so with PSVR2 now enabled
+	# on macOS, OFF breaks the dylib link (wave-2 checkpoint found it, 2026-12-26).
+	-DXRT_MODULE_CONSTELLATION_TRACKING=ON
 	# comp_sky_image.c embeds its JPEG pictures with ELF assembler directives (WP-06).
 	-DXRT_HAVE_JPEG=OFF
 )
