@@ -1699,16 +1699,21 @@ mod compile_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Monado's camera passthrough is a switch of its own, off for everyone until turned on, and not SteamVR's.
+    /// Monado's camera passthrough is a switch of its own, off until turned on (on Windows on until turned off), and not
+    /// SteamVR's.
     #[test]
     fn passthrough_is_behind_a_toggle() {
         let all = default_settings();
         let found: Vec<_> = all.iter().filter(|s| s.key == "PSVR2_PASSTHROUGH").collect();
         assert_eq!(found.len(), 1);
-        assert!(found[0].target == Target::Monado && !found[0].enabled);
+        assert!(found[0].target == Target::Monado && found[0].enabled == cfg!(windows));
         let mut c = Config { settings: all.clone(), ..Config::default() };
         let env = |c: &Config, t| c.env(t).into_iter().find(|(k, _)| k == "PSVR2_PASSTHROUGH").map(|(_, v)| v);
-        assert_ne!(env(&c, Target::Monado).as_deref(), Some("1"));
+        for s in c.settings.iter_mut().filter(|s| s.key == "PSVR2_PASSTHROUGH") {
+            s.enabled = false;
+        }
+        // Said, not left out: monado-service on Windows has it on by itself.
+        assert_eq!(env(&c, Target::Monado).as_deref(), Some("0"));
         for s in c.settings.iter_mut().filter(|s| s.key == "PSVR2_PASSTHROUGH") {
             s.enabled = true;
         }
