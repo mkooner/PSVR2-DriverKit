@@ -35,8 +35,10 @@
 #   bytes of partly unknown meaning and stay in the gitignored .refs/ folder — do not publish them.
 #
 # Usage:
-#   macos/headset-day.sh [--diagnose] [--probe-seconds N] [--hello-seconds N] [--display-id N]
+#   macos/headset-day.sh [--diagnose] [--real-driver] [--probe-seconds N] [--hello-seconds N] [--display-id N]
 #
+#   --real-driver    also run step 7, which sends the headset settings (the list is in reports/WP-15.md).
+#                    Without it the kit ends after step 6. Use it only once you have agreed to that list.
 #   --diagnose       run every step even after one stops at a missing piece, then print a summary.
 #                    This is the dry-run proof mode: on a Mac with no headset, every step stops at
 #                    its own missing piece with its own message, and the summary lists them all.
@@ -46,7 +48,7 @@
 #                    external display. The built-in screen is refused (headset-day rule).
 #
 # Exit codes: 0 = all steps OK. 1 = the kit itself failed (a tool would not build, unexpected).
-#   2 = usage. 11-16 = the guided run stopped at the missing piece (or failure) of step 1-7.
+#   2 = usage. 11-17 = the guided run stopped at the missing piece (or failure) of step 1-7.
 #   Step 7 stops at a headset that is not on USB; it never goes on with the simulated one.
 #   In --diagnose mode: 0 if every step was OK, else 1 with the summary.
 #
@@ -72,6 +74,7 @@ main_root=$(dirname "$common")
 sdk_root=$(cd "$main_root/.." && pwd)
 
 diagnose=0
+real_driver=0
 probe_seconds=60
 hello_seconds=60
 display_id=""
@@ -79,6 +82,7 @@ display_id=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--diagnose) diagnose=1 ;;
+	--real-driver) real_driver=1 ;;
 	--probe-seconds | --hello-seconds | --display-id)
 		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }
 		case "$1" in
@@ -705,7 +709,14 @@ run_step 3 "1080p60 — set the headset's mode" step3_set_mode
 run_step 4 "desktop picture — the first picture (M2-04)" step4_desktop_picture
 run_step 5 "probe — what does the headset send?" step5_probe
 run_step 6 "hello_xr on the headset — full screen, flat" step6_hello_xr
-run_step 7 "hello_xr with the real PS VR2 driver" step7_real_driver
+if [ "$real_driver" = 1 ]; then
+	run_step 7 "hello_xr with the real PS VR2 driver" step7_real_driver
+else
+	echo
+	echo "Step 7 (the real PS VR2 driver) was not run, and nothing was sent to the headset by the driver."
+	echo "It sends the settings listed in docs/macos-port/reports/WP-15.md. Once you have agreed to that"
+	echo "list, run the kit again with --real-driver."
+fi
 
 echo
 echo "=========================================================================="

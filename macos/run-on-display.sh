@@ -169,8 +169,10 @@ simulated=1
 if [ "$headset" = real ]; then
 	simulated=0
 	if ! ioreg -p IOUSB -r -c IOUSBHostDevice -l -w0 2>/dev/null | awk '
+		/\+-o / { v = p = 0 } # a device starts; ioreg lists its two numbers in either order
 		/"idVendor" = / { sub(/.*= /, ""); v = $0 + 0 }
-		/"idProduct" = / { sub(/.*= /, ""); if (v == 1356 && $0 + 0 == 3294) found = 1 }
+		/"idProduct" = / { sub(/.*= /, ""); p = $0 + 0 }
+		v == 1356 && p == 3294 { found = 1 }
 		END { exit !found }'; then
 		echo "NO HEADSET: --headset real was asked for, but no PS VR2 (054c:0cde) is on USB. Nothing was started," >&2
 		echo "and the simulated headset is not used instead. Check the cable and the adapter's power" >&2
