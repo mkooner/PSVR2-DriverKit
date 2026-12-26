@@ -38,6 +38,11 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
+# Keep --build-dir absolute. A relative value is stored relative in the CMake cache, where
+# find_package(Python3) ignores it and finds /usr/bin/python3 (3.9) instead, so the manifest
+# step runs without the wrapper below and dies on "str | None" (WP-08's relative-build-dir trap).
+[[ "$build" = /* || -z "$build" ]] || build="$PWD/$build"
+
 [ "$(uname -s)" = Darwin ] || { echo "this script is for macOS" >&2; exit 1; }
 brew_prefix=${HOMEBREW_PREFIX:-/opt/homebrew}
 export PATH="$brew_prefix/bin:$PATH"
