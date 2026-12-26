@@ -236,7 +236,9 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_passthrough.c
 			${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_decode_share.c
 		)
-	target_include_directories(tests_psvr2_passthrough_source PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers)
+	target_include_directories(
+		tests_psvr2_passthrough_source PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers ${LIBUSB1_INCLUDE_DIRS}
+		)
 	target_link_libraries(
 		tests_psvr2_passthrough_source PRIVATE xrt-interfaces aux_tracking aux_math aux_util aux_os
 							tracking-includes Threads::Threads
