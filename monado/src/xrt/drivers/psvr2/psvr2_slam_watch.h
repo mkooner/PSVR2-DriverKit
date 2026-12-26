@@ -122,11 +122,12 @@ psvr2_slam_watch_stuck(const struct psvr2_slam_watch *w)
 #define PSVR2_SLAM_AWAY_NS (500 * U_TIME_1MS_IN_NS)
 
 /*!
- * Two tracked records at most this far apart (3 records and some jitter) are tracking. Worn, the headset often tracks only every
- * second record for most of a second, and misses are 1 to 3 records long. On a table it tracks about 1 in 16 and slides
- * between them (2026-12-25, 15:00, 15:01 and 17:53).
+ * Two tracked records at most this far apart (up to 3 records missed between them, with jitter) are tracking. Worn, the
+ * headset often tracks only every second record for most of a second, and misses are 1 to 3 records long (4 record gaps:
+ * 4 x 16.7 ms, at most 4 x 18 ms in the logs). On a table it tracks about 1 in 16 and slides between them (2026-12-25,
+ * 15:00, 15:01 and 17:53).
  */
-#define PSVR2_SLAM_TOGETHER_NS (60 * U_TIME_1MS_IN_NS)
+#define PSVR2_SLAM_TOGETHER_NS (80 * U_TIME_1MS_IN_NS)
 
 /*!
  * Takes the headset's positions only while it tracks. When the tracking was away or restarted, the headset's world may be
