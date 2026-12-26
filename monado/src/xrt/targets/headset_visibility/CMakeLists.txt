@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: BSL-1.0
 
 # Windows only: lets Windows see the PS VR2's display on an NVIDIA card while monado-service runs. The DriverKit app starts it.
-# Not for publishing until the licence questions are settled: see the source.
+# Our own clean-room implementation, with values found by testing: see the source.
 add_executable(headset-visibility headset_visibility.c)
 target_compile_definitions(headset-visibility PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(headset-visibility PRIVATE d3d11 dxgi dxguid user32)

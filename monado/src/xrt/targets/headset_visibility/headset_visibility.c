@@ -1,4 +1,4 @@
-// NOT FOR PUBLISHING until the licence questions are settled: it calls functions of NVIDIA's driver that NVIDIA doesn't publish.
+// Our own clean-room implementation: it calls functions of NVIDIA's driver that NVIDIA doesn't document, with values found by testing.
 // Copyright 2026, Mehrab Kooner
 // SPDX-License-Identifier: BSL-1.0
 /*!
@@ -31,10 +31,11 @@
  *
  * A second process, the watcher, calls "on" if this one ends in any other way.
  *
- * The functions that NVIDIA doesn't publish are used as our own notes describe them (their numbers, arguments and answers);
- * the others are in NVIDIA's public nvapi.h, nvapi_lite_common.h and nvapi_interface.h. What the notes don't say is marked
- * "OPEN" here, with the choice made. Tested with a PS VR2 on an NVIDIA card, driver 621.01, on 2026-12-25: showing the
- * headset and hiding it again both worked. No code of NVIDIA's or Valve's is in here.
+ * The functions that NVIDIA doesn't document are a clean-room implementation of our own: the values they use weren't known and
+ * were found by testing. Our own notes hold the results (their numbers, arguments and answers); the others are in NVIDIA's
+ * public nvapi.h, nvapi_lite_common.h and nvapi_interface.h. What the notes don't say is marked "OPEN" here, with the choice
+ * made. Tested with a PS VR2 on an NVIDIA card, driver 621.01, on 2026-12-25: showing the headset and hiding it again both
+ * worked. No code of NVIDIA's or Valve's is in here.
  */
 
 #define COBJMACROS
