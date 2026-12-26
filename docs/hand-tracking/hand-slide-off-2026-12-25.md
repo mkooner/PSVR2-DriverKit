@@ -1,6 +1,6 @@
 # A hand slides off and jumps: findings (2026-12-25), open
 
-**The root cause is not proven, and nothing is fixed.** One fix was tried, didn't help and was taken out. `main` (`7d906be`) has none of it.
+**The root cause is not proven, and nothing is fixed.** One fix was tried, didn't help and was taken out. The driver has none of it.
 
 **What was seen:** SteamVR run of 18:19, session time 15624.8 to 15630.5 s: hand tracking good overall, but when the right hand was
 lowered at the end it glitched. From the log: it jumped 10 to 20 cm several times and vanished twice for a moment (15625.24 and 15630.11 to .31).
