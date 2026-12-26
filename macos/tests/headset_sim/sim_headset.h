@@ -314,8 +314,11 @@ struct Headset
 		hmd->use_pose_filter = true;                         // PSVR2_POSE_FILTER (psvr2.c:108)
 
 		// The SLAM->head correction starts at identity here so the axis assertions are exact; the driver
-		// starts at SLAM_POSE_CORRECTION, a 90 degree turn about z (psvr2.c:97, 3549-3550). One test case
-		// sets the driver's value and checks the composition.
+		// starts at SLAM_POSE_CORRECTION, a 90 degree turn about z (psvr2.c:97, 3549-3550).
+		// (Lead addendum at merge, WP-10 review B: NO test case here sets a non-identity correction —
+		// the composition of the driver's 90-degree value with the decoded motion is NOT re-checked by
+		// this suite. `driver_slam_correction()` above is currently unused; a composition case is a
+		// Check-later item for WP-11/headset day.)
 		hmd->slam_correction_pose = XRT_POSE_IDENTITY;
 		hmd->recenter_enabled = recenter; // PSVR2_RECENTER defaults to true (psvr2.c:116); the cases that
 		                                  // want absolute ground truth run with it off, one checks it on.

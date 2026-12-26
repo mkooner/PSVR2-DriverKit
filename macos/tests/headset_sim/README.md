@@ -21,8 +21,9 @@ The driver's decode entry points — `process_status_report` (psvr2.c:611), `pro
 (psvr2.c:483) and `process_slam_record` (psvr2.c:1171) — are `static` with no external entry point, so
 a **test-only seam** was added to `psvr2.c`: two `psvr2_sim_process_*` wrappers inside
 `#ifdef XRT_OS_OSX`, purely additive (no existing line changed, the driver never calls them,
-Linux/Windows strip to byte-identical). The tests feed raw 512-byte SLAM records and 1024-byte status
-reports (32-byte header + 41 x 24-byte IMU records) through those wrappers into the driver's real
+Linux/Windows strip to byte-identical). The tests feed raw 512-byte SLAM records and 1016-byte status
+reports (32-byte header + 41 x 24-byte IMU records; 1024 bytes is the USB transfer size) through those
+wrappers into the driver's real
 decoding, then compare the decoded poses against the motion that was encoded.
 
 The wire order is modelled faithfully: IMU records stream in 41-record status reports arriving at
@@ -56,7 +57,7 @@ ctest --test-dir build-macos -R tests_psvr2_simulated_motion --output-on-failure
 Run a single case with Catch2 name filters (commas split filters — use wildcards):
 
 ```sh
-./build-macos/macos/tests/headset_sim/tests_psvr2_simulated_motion "*turning left*" --success
+./build-macos/tests/headset_sim/tests_psvr2_simulated_motion "*turning left*" --success
 ```
 
 (`--success` shows the passing tests' `INFO` lines with the measured errors.)
