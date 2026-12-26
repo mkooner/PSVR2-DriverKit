@@ -9,7 +9,7 @@
 #
 # Exit codes: 0 everything is there, 1 something is missing, 64 wrong option.
 
-. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+. "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 
 case ${1:-} in
 '') ;;

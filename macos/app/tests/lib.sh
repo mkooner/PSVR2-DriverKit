@@ -76,9 +76,8 @@ started=()
 finish() {
 	local p
 	for p in ${started[@]+"${started[@]}"}; do kill -9 "$p" 2>/dev/null; done
-	for p in $(cat "$home/Library/Application Support/PSVR2-DriverKit"/run-*/pid 2>/dev/null); do
-		case $(ps -o command= -p "$p" 2>/dev/null) in *"$T"*) kill -9 "$p" ;; esac
-	done
+	# Whatever is left has this test's own folder in its command.
+	for p in $(pgrep -f "$T"); do kill -9 "$p" 2>/dev/null; done
 	rm -rf "$T"
 }
 trap finish EXIT

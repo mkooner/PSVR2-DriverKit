@@ -46,21 +46,25 @@ build_ready() {
 
 #
 # The program that launch.sh started last. Each start has a folder of its own, $state_dir/run-<time>-<number>:
-#   pid, start, path   which process it is
-#   parent             the process that looks after it and writes its exit code into "exit"
-#   program, mode, log what status.sh shows
-#   stdin              a pipe that is the program's standard input
+#   pid, start, path       which process it is. It leads a process group with the same number, which has what it started
+#   parent, parent-start   the watcher: a process that stays until the whole group is gone and then writes "exit"
+#   exit                   the program's exit code. Once it is there, nothing of this start is left
+#   program, mode, log     what status.sh shows
+#   stdin                  a pipe that is the program's standard input
 #
 
 # What ps says of process $1 now, into ps_parent, ps_start and ps_path. False if there is none.
 look_at() {
 	local line stat a b c d e
-	case $1 in '' | *[!0-9]*) return 1 ;; esac
+	# 0 and 1 aren't programs of ours, and as a group they would mean this script's own or every process.
+	case $1 in '' | *[!0-9]* | 0* | 1) return 1 ;; esac
 	line=$(TZ=UTC LC_ALL=C ps -ww -o ppid=,stat=,lstart=,comm= -p "$1" 2>/dev/null) || return 1
 	read -r ps_parent stat a b c d e ps_path <<<"$line"
 	ps_start="$a $b $c $d $e"
 	case $stat in Z*) return 1 ;; esac
 }
+# The processes in group $1, on one line.
+group_of() { ps -ax -o pgid=,pid=,stat= | awk -v g="$1" '$1 == g && $3 !~ /^Z/ { printf "%s%s", n++ ? " " : "", $2 }'; }
 
 value() { cat "$run/$1" 2>/dev/null; }
 
@@ -73,13 +77,59 @@ find_run() {
 	[ -d "$run" ]
 }
 
-# Whether the program of $run still runs. A process number alone proves nothing, macOS uses them again: the start time has
-# to be the same, and the program's path too. The path may differ only while the process still belongs to the one that
-# started it (a start script that turned into the real program).
-is_running() {
-	look_at "$(value pid)" || return 1
-	[ -s "$run/start" ] && [ "$ps_start" = "$(value start)" ] || return 1
-	[ "$ps_path" = "$(value path)" ] || [ "$ps_parent" = "$(value parent)" ]
+# What is left of the start in $run, into $state, with the process numbers in $left ($apart: the program, if it left its group):
+#   running   it runs, and it is certain that these processes belong to it
+#   ended     nothing is left
+#   reused    nothing is left; another program has its process number now
+#   unsure    a group with its number is there, but nothing proves that it is the same one
+# A number alone proves nothing, macOS uses them again. It is the program if the start time is the same and its path too;
+# the path may differ while the watcher is its parent (a start script that turned into the program). When the program has
+# ended but others of its group haven't, the watcher proves it: it stays only while the group does, and macOS gives nobody
+# a number that a group still has.
+look_up() {
+	local pid parent watched=0
+	state=ended left="" apart=""
+	pid=$(value pid)
+	case $pid in '' | *[!0-9]* | 0* | 1) return 0 ;; esac
+	[ ! -e "$run/exit" ] || return 0
+	parent=$(value parent)
+	if look_at "$parent" && [ -s "$run/parent-start" ] && [ "$ps_start" = "$(value parent-start)" ]; then watched=1; fi
+	left=$(group_of "$pid")
+	if look_at "$pid"; then
+		state=reused
+		if [ "$ps_start" = "$(value start)" ] && { [ "$ps_path" = "$(value path)" ] || [ "$ps_parent" = "$parent" ]; } ||
+			[ "$watched" = 1 -a "$ps_parent" = "$parent" ]; then
+			state=running
+			case " $left " in *" $pid "*) ;; *) apart=$pid left="$pid${left:+ $left}" ;; esac
+		fi
+	elif [ -n "$left" ]; then
+		if [ "$watched" = 1 ]; then state=running; else state=unsure; fi
+	fi
 }
-# Something else has that number now.
-number_reused() { look_at "$(value pid)" && ! is_running; }
+unsure_text() { echo "Something may be left of $(value program) (process $left), but this script can't be certain that it is the same program. Look at it in Activity Monitor and end it there."; }
+
+# Which headset the driver uses, as the log says, into $head: simulated, psvr2, unknown, or the driver's name for another one.
+# The driver writes "head: NAME (...), view count: 2" when it starts and "Head: 'NAME'" when the program asks for the headset.
+# The lines launch.sh wrote start with "==".
+read_head() {
+	local names
+	names=$(LC_ALL=C sed -n -E -e '/^==/d' -e "s/^[[:space:]]+head: (.*) \\(.*\\), view count: [0-9]+.*/\\1/p" -e "s/^[[:space:]]+Head: '(.*)'.*/\\1/p" \
+		"$(value log)" 2>/dev/null | grep -vxF '<none>')
+	case $names in
+	*"Simulated HMD"*) head=simulated ;;
+	*"PS VR2 HMD"*) head=psvr2 ;;
+	'') head=unknown ;;
+	*) head=${names##*$'\n'} ;;
+	esac
+}
+head_text() { # after read_head
+	case $head in
+	simulated)
+		printf 'the made-up one (simulated)'
+		[ "$(value mode)" != headset ] || printf '. --headset was asked for, but the picture is not in the PS VR2'
+		;;
+	psvr2) printf 'PS VR2, as the log says' ;;
+	unknown) printf 'not known yet, the log does not say. Asked for: %s' "$(value mode | sed 's/^headset$/PS VR2/')" ;;
+	*) printf '%s, as the log says' "$head" ;;
+	esac
+}

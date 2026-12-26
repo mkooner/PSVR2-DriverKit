@@ -17,7 +17,7 @@
 # Exit codes: 0 built, 3 packages are missing, 4 a program that uses the driver still runs, 5 the build failed,
 # 64 wrong option.
 
-. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+. "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 
 build=$(default_build_dir)
 options=()
@@ -47,7 +47,7 @@ if [ "$dry_run" = 1 ]; then
 fi
 
 /bin/bash "$app_dir/check-packages.sh" || die 3 "Not built: install what is missing first."
-if find_run && is_running; then
+if find_run && look_up && [ "$state" = running ]; then
 	die 4 "Not built: $(value program) is running with the driver. Stop it first: macos/app/stop.sh"
 fi
 

@@ -13,7 +13,7 @@
 #
 # Exit codes: 0 fine, 1 the file has lines that aren't used, 64 wrong option.
 
-. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+. "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 . "$app_dir/settings-list.sh"
 
 case ${1:-} in

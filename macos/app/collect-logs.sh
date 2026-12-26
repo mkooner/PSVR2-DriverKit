@@ -6,7 +6,8 @@
 # connection, and the newest logs. It stays on this Mac; nothing is sent.
 #
 # Your home folder, user name, full name, the Mac's name, serial numbers, email addresses and Bluetooth addresses are
-# taken out. A program can write other private things into its log, so read the file before you give it to anyone.
+# taken out, as far as they have a known form. A program can write them in another form, and other private things too, so
+# read the file before you give it to anyone.
 #
 #   macos/app/collect-logs.sh [--output FILE]
 #
@@ -14,7 +15,7 @@
 #
 # Exit codes: 0 made, 1 it couldn't be written or the file is there already, 64 wrong option.
 
-. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+. "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 
 output="$log_dir/report-$(date +%Y%m%d-%H%M%S).txt"
 while [ $# -gt 0 ]; do

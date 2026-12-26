@@ -11,7 +11,7 @@
 #
 # Exit codes: 0 connected and on, 1 not connected, 2 plugged in but without power, 3 can't tell, 64 wrong option.
 
-. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+. "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 
 details=0
 case ${1:-} in

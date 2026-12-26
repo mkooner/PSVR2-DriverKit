@@ -26,6 +26,29 @@ becomes 'controller A0:B1:c2:D3:e4:F5 connected' 'controller [address] connected
 becomes 'uuid 00000000-1111-2222-3333-444444444444' 'uuid [id]'
 becomes 'serial port is open, serialized 3 views' 'serial port is open, serialized 3 views'
 becomes '[13:11:42.802][Info ] swapchain Width=896 vendor 0x054C product 0x0CDE' '[13:11:42.802][Info ] swapchain Width=896 vendor 0x054C product 0x0CDE'
+S='[serial number]'
+becomes 'Serial No.: Q7' "Serial No.: $S"
+becomes 'serial-number: QX71' "serial-number: $S"
+becomes 'serial #QX71-2 found' "serial #$S found"
+becomes 'the serial number is QX7123.' "the serial number is $S."
+becomes 'serial [QX7123] ok' "serial [$S] ok"
+becomes 'S/N: QX7123' "S/N: $S"
+becomes 'SN=QX7123, ok' "SN=$S, ok"
+becomes 'S/N QX7123' "S/N $S"
+becomes 'pcb_id QX7123 read' "pcb_id $S read"
+becomes 'pcb_id: "QX7123"' "pcb_id: \"$S\""
+becomes '  iSerial                 3 QX7123' "  iSerial                 3 $S"
+becomes '  iSerial                 0' '  iSerial                 0'
+becomes 'serials: QX7123, QY8234 and more' "serials: $S and more"
+becomes 'serial numbers QX7123, QY8234' "serial numbers $S"
+becomes 'serial: QX71 2345 AB67, next' "serial: $S, next"
+becomes '"serial": "QX 71 b", "x": 1' "\"serial\": \"$S\", \"x\": 1"
+becomes '/dev/x/usb-Sony_PS_VR2_QX7123-if00 -> x' "/dev/x/usb-Sony_PS_VR2_$S-if00 -> x"
+becomes '/Users/other name/Library' '/Users/[name]/Library'
+becomes '"/Users/other name"' '"/Users/[name]"'
+becomes '/Users/one and /Users/two/x' '/Users/[name] and /Users/[name]/x'
+becomes '/home/name2/x, /home/name3' '/home/[name]/x, /home/[name]'
+becomes 'head: PS VR2 HMD (PS VR2 HMD S/N), view count: 2' 'head: PS VR2 HMD (PS VR2 HMD S/N), view count: 2'
 clean $'bad \xff byte jdoe'; case $out in *jdoe*) bad "a line that isn't text" "$out" ;; *) ok ;; esac
 
 # The whole report

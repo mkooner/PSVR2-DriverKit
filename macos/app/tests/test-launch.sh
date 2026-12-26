@@ -46,6 +46,13 @@ run status.sh; is_code 1 "stopped"; says "code 0" "stopped"
 check "the program's words are in the log" grep -q "fake app: key" "$home/Library/Logs/PSVR2-DriverKit"/launch-*.log
 run stop.sh; is_code 0 "stop again"
 
+# Through a link, to a script and to the folder
+run launch.sh "$fake" term
+ln -s "$app/status.sh" "$T/link status"; ln -s "$app" "$T/link app"
+rc=0; out=$(env -i HOME="$home" PATH=/usr/bin:/bin "$T/link status" 2>&1) || rc=$?; is_code 0 "script by a link"; says "$fake" "script by a link"
+rc=0; out=$(env -i HOME="$home" PATH=/usr/bin:/bin "$T/link app/stop.sh" --wait 1 2>&1) || rc=$?; is_code 0 "folder by a link"; says "Stopped" "folder by a link"
+rc=0; out=$(env -i HOME="$home" PATH=/usr/bin:/bin "$T/link status" --help 2>&1) || rc=$?; is_code 0 "help by a link"; says "Exit codes" "help by a link"
+
 # Two at the same moment: one wins
 (run launch.sh "$fake" term; echo "$rc" >"$T/a") & (run launch.sh "$fake" term; echo "$rc" >"$T/b") & wait
 check "two at the same moment: one starts, one is told" [ "$(sort "$T/a" "$T/b" | tr '\n' ' ')" = "0 4 " ]
@@ -94,6 +101,45 @@ printf '#!/bin/bash\n"%s" "$@"\necho after\n' "$fake" >"$T/starts it"; chmod +x 
 run launch.sh "$T/starts it" term
 child=$(pgrep -P "$(cat "$(run_dir)/pid")"); started+=("$child")
 run stop.sh --wait 1; is_code 0 "a script that started the program"; check "its program is gone too" gone "$child"
+# Such a script goes when asked, its program doesn't: it isn't stopped until both are gone
+run launch.sh "$T/starts it" stubborn
+p=$(cat "$(run_dir)/pid"); child=$(pgrep -P "$p"); started+=("$child")
+run stop.sh --wait 1; is_code 1 "its program doesn't end"; says_not "Stopped" "its program doesn't end"
+check "the script is gone" gone "$p"; check "its program isn't" alive "$child"
+run status.sh; is_code 0 "its program is left"; says "$child" "its program is left"
+run launch.sh "$fake" key; is_code 4 "its program is left: no second one"
+run stop.sh --wait 1 --force; is_code 0 "what is left, by force"; check "what is left is gone" gone "$child"
+run status.sh; is_code 1 "all gone"
+
+# A start script that ends at once while its program goes on
+printf '#!/bin/bash\n"%s" "$@" &\nexit 0\n' "$fake" >"$T/leaves it"; chmod +x "$T/leaves it"
+run launch.sh "$T/leaves it" term; is_code 0 "a script that leaves its program"; says "Started" "a script that leaves its program"
+r=$(run_dir); child=$(pgrep -g "$(cat "$r/pid")"); started+=("$child")
+run status.sh; is_code 0 "a script that leaves its program"; says "process $child" "a script that leaves its program"
+run launch.sh "$fake" key; is_code 4 "no second one beside it"; check "its record is kept" [ "$(run_dir)" = "$r" ]
+run stop.sh --wait 1; is_code 0 "a script that leaves its program"; check "that program is gone" gone "$child"
+
+# The same, but nobody watched any more: no signal without being certain
+run launch.sh "$T/leaves it" term
+r=$(run_dir); child=$(pgrep -g "$(cat "$r/pid")"); started+=("$child")
+kill -9 "$(cat "$r/parent")"; sleep 0.2
+run status.sh; is_code 1 "not certain"; says "can't be certain" "not certain"; says "$child" "not certain"
+run stop.sh --wait 1 --force; is_code 1 "not certain"; says "can't be certain" "not certain"; check "not certain: left alone" alive "$child"
+run launch.sh "$fake" key; is_code 4 "not certain: no second one"; check "not certain: record kept" [ "$(run_dir)" = "$r" ]
+kill -9 "$child"; sleep 0.2
+run status.sh; is_code 1 "ended after all"; says "nothing is running" "ended after all"
+
+# The watcher is gone, the program isn't: its number, start time and path still tell
+run launch.sh "$fake" term; r=$(run_dir); p=$(cat "$r/pid"); kill -9 "$(cat "$r/parent")"; sleep 0.2
+run status.sh; is_code 0 "without a watcher"
+run stop.sh --wait 1; is_code 0 "without a watcher"; check "without a watcher: gone" gone "$p"
+
+# Process numbers that mean "everything" or the system
+for n in 0 1 -1 01; do
+	echo "$n" >"$r/pid"; run status.sh; is_code 1 "process number $n"
+	run stop.sh --wait 0 --force; is_code 0 "process number $n"; says "Nothing to stop" "process number $n"
+done
+
 mkdir -p "$T/My Game.app/Contents/MacOS"; cp "$fake" "$T/My Game.app/Contents/MacOS/the game"
 plutil -create xml1 "$T/My Game.app/Contents/Info.plist"; plutil -insert CFBundleExecutable -string "the game" "$T/My Game.app/Contents/Info.plist"
 run launch.sh "$T/My Game.app/" exit 0; is_code 0 "an app folder"; file_has "$T/fake-out" "arg[exit]" "an app folder"
@@ -122,6 +168,8 @@ check "none of these started it" [ ! -e "$T/fake-out" ]
 run launch.sh --headset --display-id 5 "$fake" exit 0; is_code 0 "headset"
 file_has "$T/fake-out" "SIMULATED_ENABLE=0" "headset"; file_has "$T/fake-out" "XRT_MACOS_WINDOWED=0" "headset"
 file_has "$T/fake-out" "XRT_MACOS_DISPLAY_ID=5" "headset"; file_has "$T/fake-out" "XRT_MACOS_FLAT=1" "headset"
+
+run launch.sh --display-id 5 "$fake" exit 0; is_code 64 "a screen without --headset"
 
 # Settings
 conf="$home/.config/PSVR2-DriverKit/macos.conf"

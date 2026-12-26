@@ -16,12 +16,17 @@
 # PROGRAM is a program or an app (Something.app). What comes after it goes to the program as it is.
 # Example: macos/app/launch.sh /path/to/hello_xr -g Vulkan2
 #
+# With --headset it waits up to 10 seconds for the driver to say which headset it uses. A program that opens the driver
+# later isn't stopped: status.sh shows which one it got. What a program starts belongs to it, unless that makes itself
+# independent (a process group of its own): the scripts don't see such a process.
+#
 # What the program says goes to ~/Library/Logs/PSVR2-DriverKit/launch-<time>.log. Settings: settings.sh.
 #
 # Exit codes: 0 started, 3 the driver isn't built, 4 another program already runs, 5 the program ended at once with an
-# error, 6 PROGRAM can't be started, 7 the headset or its screen isn't there, 64 wrong option.
+# error, 6 PROGRAM can't be started, 7 the headset or its screen isn't there, 8 --headset, but the driver used the made-up
+# headset (the program is stopped then), 64 wrong option.
 
-. "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+. "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 . "$app_dir/settings-list.sh"
 
 given=("$@")
@@ -46,6 +51,7 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] && [ -n "$1" ] || bad_usage "Which program?"
 case $display in *[!0-9]*) bad_usage "--display-id needs a number" ;; esac
+[ -z "$display" ] || [ "$mode" = headset ] || bad_usage "--display-id is only for --headset"
 build=$(absolute "$build")
 program=$(absolute "$1")
 shift
@@ -83,7 +89,9 @@ fi
 unset DRIVERKIT_LOCKED
 
 if find_run; then
-	! is_running || die 4 "$(value program) is already running. Stop it first: macos/app/stop.sh"
+	look_up
+	[ "$state" != running ] || die 4 "$(value program) is already running. Stop it first: macos/app/stop.sh"
+	[ "$state" != unsure ] || die 4 "Not started. $(unsure_text)"
 	rm -rf "$run"
 fi
 
@@ -92,6 +100,7 @@ read_settings
 export XRT_LOG="${XRT_LOG:-info}" PSVR2_LOG="${PSVR2_LOG:-info}"
 export XR_RUNTIME_JSON="$build/openxr_monado-dev.json"
 if [ "$mode" = headset ]; then
+	unset OXR_NO_PRINTING OXR_NO_PRINTING_STDERR # the log has to say which headset is used
 	export SIMULATED_ENABLE=0 XRT_MACOS_WINDOWED=0 XRT_MACOS_DISPLAY_ID="$display" XRT_MACOS_FLAT="${XRT_MACOS_FLAT:-1}"
 else
 	export SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1
@@ -113,30 +122,36 @@ printf '%s\n' "$log" >"$run/log"
 	echo "== build: $build"
 } >"$log" || die 1 "Can't write $log"
 
-# A process of its own looks after the program and notes how it ended. "set -m" gives each a process group of its own: closing
-# the terminal or Ctrl+C there doesn't reach them, and stop.sh reaches what the program itself started.
+# A process of its own watches the program until nothing of it is left, and notes how it ended. "set -m" gives each a
+# process group of its own: closing the terminal or Ctrl+C there doesn't reach them, and stop.sh reaches what the program
+# itself started.
 set -m
 (
 	set -m # a subshell starts without it
 	trap '' HUP
 	# Opened for reading and writing, the pipe never ends: programs like hello_xr quit when their input does.
 	"$program" "$@" <>"$run/stdin" >>"$log" 2>&1 &
-	echo $! >"$run/pid.new" && mv "$run/pid.new" "$run/pid"
-	wait $!
-	echo $? >"$run/exit.new" && mv "$run/exit.new" "$run/exit"
+	pid=$!
+	echo "$pid" >"$run/pid.new" && mv "$run/pid.new" "$run/pid"
+	wait "$pid"
+	code=$?
+	while [ -n "$(group_of "$pid")" ]; do sleep 0.5; done
+	echo "$code" >"$run/exit.new" && mv "$run/exit.new" "$run/exit"
 ) </dev/null >/dev/null 2>&1 &
-looks_after=$!
+watcher=$!
 disown
 set +m
-echo "$looks_after" >"$run/parent"
+! look_at "$watcher" || printf '%s\n' "$ps_start" >"$run/parent-start"
+echo "$watcher" >"$run/parent"
 echo "${run##*/}" >"$state_dir/last"
 
 # Which process it is, once it has turned from a copy of this script into the program.
-own=$(ps -ww -o command= -p "$looks_after")
+own=$(ps -ww -o command= -p "$watcher")
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
 	pid=$(value pid)
 	[ ! -e "$run/exit" ] || break
-	if look_at "$pid" && [ "$(ps -ww -o command= -p "$pid")" != "$own" ]; then break; fi
+	[ -z "$pid" ] || look_at "$pid" || break
+	if [ -n "$pid" ] && [ "$(ps -ww -o command= -p "$pid")" != "$own" ]; then break; fi
 	sleep 0.1
 done
 if look_at "$pid"; then
@@ -144,11 +159,21 @@ if look_at "$pid"; then
 	printf '%s\n' "$ps_start" >"$run/start"
 fi
 
-# Most mistakes show at once.
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-	[ ! -e "$run/exit" ] || break
+# Most mistakes show at once. The driver takes the made-up headset by itself if it can't open the real one.
+n=0
+while [ "$n" -lt 100 ] && [ ! -e "$run/exit" ]; do
+	read_head
+	if [ "$mode" = headset ]; then [ "$head" != simulated ] || break; fi
+	if [ "$n" -ge 15 ]; then [ "$mode" = headset ] && [ "$head" = unknown ] || break; fi
+	n=$((n + 1))
 	sleep 0.1
 done
+read_head
+if [ "$mode" = headset ] && [ "$head" = simulated ]; then
+	echo "The driver didn't open the PS VR2 and used the made-up headset instead." >&2
+	[ -e "$run/exit" ] || /bin/bash "$app_dir/stop.sh" --wait 3 >&2
+	die 8 "Log: $log"
+fi
 if [ -e "$run/exit" ]; then
 	code=$(value exit)
 	[ "$code" != 0 ] || { echo "$program has already ended, without an error. Log: $log"; exit 0; }
@@ -156,6 +181,8 @@ if [ -e "$run/exit" ]; then
 	tail -n 15 "$log" | sed 's/^/  /' >&2
 	die 5 "All of it: $log"
 fi
-echo "Started $program (process $pid, $mode headset)."
+look_up
+echo "Started $program (process $left)."
+echo "Headset in use: $(head_text)"
 echo "Log: $log"
 echo "Stop it with: macos/app/stop.sh"
