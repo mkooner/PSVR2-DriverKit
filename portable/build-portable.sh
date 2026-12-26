@@ -27,6 +27,10 @@ TRIPLET=x64-linux-portable
 LIBS="$WORK/libs/$TRIPLET"
 OPENVR=v2.15.6 # the version of monado/src/external/openvr_includes
 OPENVR_SHA=cb68c5788b0ddab32c0402e58820956a489ef6cb99ecf2e1fa997533ead54475
+# Only their headers, newer than Ubuntu 22.04's, for flat games in SteamVR's theater: PipeWire 1.2.7 and Linux 6.1.
+PIPEWIRE=1.2.7
+PIPEWIRE_COMMIT=cc7439187f61dd73b81ca69f5dbccbb52ce970b2
+DMA_BUF_SHA=f9e4cff5ae3a9e5d9b0db9a22cb98720d4d9d656544e0088d80c17a436c5b8f2
 [ ! -e "$PKG" ] || { echo "$PKG is there already" >&2; exit 1; }
 mkdir -p "$WORK/out" "$WORK/vcpkg-cache"
 
@@ -41,7 +45,7 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -qy --no-install-recommends build-essential gcc-12 g++-12 git cmake ninja-build python3 pkg-config patchelf curl ca-certificates \
 	zip unzip tar xz-utils nasm autoconf autoconf-archive automake libtool bison flex \
-	libudev-dev libdbus-1-dev libpipewire-0.3-dev libx11-dev libx11-xcb-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-damage0-dev \
+	libudev-dev libdbus-1-dev libx11-dev libx11-xcb-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-damage0-dev \
 	libxrandr-dev libxext-dev libwayland-dev wayland-protocols libdrm-dev libgl-dev libglx-dev libopengl-dev libegl-dev libgles-dev libxkbcommon-dev >"$WORK/apt.log" 2>&1 ||
 	{ tail -20 "$WORK/apt.log"; exit 1; }
 export CC=gcc-12 CXX=g++-12
@@ -70,6 +74,19 @@ mkdir -p "$WORK/ort" "$WORK/openvr"
 fetch "$ORT_URL" "$ORT_SHA" "$WORK/ort.tgz"
 tar -xzf "$WORK/ort.tgz" -C "$WORK/ort" --strip-components=1
 fetch "https://raw.githubusercontent.com/ValveSoftware/openvr/$OPENVR/bin/linux64/libopenvr_api.so" "$OPENVR_SHA" "$WORK/openvr/libopenvr_api.so"
+H="$WORK/headers"
+git init -q "$WORK/pipewire"
+git -C "$WORK/pipewire" fetch -q --depth 1 https://github.com/PipeWire/pipewire.git "$PIPEWIRE_COMMIT"
+git -C "$WORK/pipewire" checkout -q FETCH_HEAD
+mkdir -p "$H/include/linux" "$H/pkgconfig"
+cp -r "$WORK/pipewire/spa/include/spa" "$H/include/"
+(cd "$WORK/pipewire/src" && find pipewire -name '*.h' -exec cp --parents -t "$H/include" {} +)
+IFS=. read -r major minor micro <<<"$PIPEWIRE"
+sed -e "s/@PIPEWIRE_VERSION_MAJOR@/$major/g; s/@PIPEWIRE_VERSION_MINOR@/$minor/g; s/@PIPEWIRE_VERSION_MICRO@/$micro/g" \
+	-e 's/@PIPEWIRE_API_VERSION@/"0.3"/' "$WORK/pipewire/src/pipewire/version.h.in" >"$H/include/pipewire/version.h"
+fetch https://raw.githubusercontent.com/torvalds/linux/v6.1/include/uapi/linux/dma-buf.h "$DMA_BUF_SHA" "$H/include/linux/dma-buf.h"
+printf 'Name: libpipewire-0.3\nDescription: its headers\nVersion: %s\nCflags: -I%s/include\n' "$PIPEWIRE" "$H" >"$H/pkgconfig/libpipewire-0.3.pc"
+export PKG_CONFIG_PATH="$H/pkgconfig"
 
 step "Driver"
 # The options are build-driver.sh's.
@@ -143,7 +160,7 @@ install -m 755 "$HERE/start.sh" "$PKG/PSVR2-DriverKit"
 printf 'DRIVERKIT_VERSION="%s"\nSOURCE_COMMIT="%s"\nSOURCE_DATE="%s"\n' "$VERSION" "$COMMIT" "$DATE" >"$PKG/version.env"
 
 step "Licences"
-python3 -I "$HERE/licenses.py" "$ROOT" "$PKG" "$LIBS/share" "$WORK/ort" "$VERSION" "${CARGO_HOME:-$HOME/.cargo}"
+python3 -I "$HERE/licenses.py" "$ROOT" "$PKG" "$LIBS/share" "$WORK/ort" "$VERSION" "${CARGO_HOME:-$HOME/.cargo}" "$WORK/pipewire/COPYING"
 
 step "Checks"
 # What our programs may take from the system: what every desktop with a graphics driver has, and Steam's own runtime too.
@@ -160,6 +177,11 @@ while IFS= read -r f; do
 	[ "$(printf '%s\nGLIBC_2.35\n' "${glibc:-GLIBC_2.0}" | sort -V | tail -1)" = GLIBC_2.35 ] || { echo "${f#"$PKG"/} needs $glibc" >&2; bad=1; }
 done < <(find "$PKG" -type f)
 if grep -rlaE "$ROOT/(monado|launcher-gui)|$WORK/(build|libs|vcpkg)/" "$PKG" --include='*' | grep -v '/licenses/'; then echo "   (above: files that name the folders they were built in)"; fi
+# Opened when it's needed, never linked: a function that isn't looked up by name would stop SteamVR's compositor.
+if nm -D --undefined-only "$PLUGIN/libVkLayer_psvr2_display_mode_order.so" | grep -E ' (pw|dbus|xcb)_'; then
+	echo "the SteamVR layer calls these without looking them up" >&2
+	bad=1
+fi
 [ "$bad" = 0 ]
 
 step "Pack"

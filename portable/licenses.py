@@ -4,7 +4,7 @@
 """What is in the ready-made Linux download and under which licence: <package>/licenses, as windows/package.ps1 does for Windows.
 Stops at a library, a crate or a part of Monado that comes without one.
 
-  licenses.py <repository> <package> <vcpkg's share folder> <onnxruntime> <version> <cargo's home>
+  licenses.py <repository> <package> <vcpkg's share folder> <onnxruntime> <version> <cargo's home> <PipeWire's COPYING>
 """
 import json
 import os
@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 
-REPO, PKG, SHARE, ORT, VERSION, CARGO = sys.argv[1:]
+REPO, PKG, SHARE, ORT, VERSION, CARGO, PIPEWIRE = sys.argv[1:]
 OUT = os.path.join(PKG, "licenses")
 LICENCE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE|COPYRIGHT)", re.I)
 SOURCE = re.compile(r"\.(c|h|cpp|hpp|proto|comp|vert|frag|glsl|license)$")
@@ -103,6 +103,8 @@ for f in ("LICENSE", "ThirdPartyNotices.txt"):
 notices.append(("ONNX Runtime (Microsoft)", read(os.path.join(ORT, "VERSION_NUMBER")).strip(), "MIT", "onnxruntime/"))
 write("openvr.txt", read(os.path.join(REPO, "monado/src/external/openvr_includes/LICENSE")))
 notices.append(("OpenVR (Valve): kit/tools/libopenvr_api.so", "", "BSD-3-Clause", "openvr.txt"))
+write("pipewire.txt", read(PIPEWIRE))
+notices.append(("PipeWire: functions from its headers, in the SteamVR layer", "", "MIT", "pipewire.txt"))
 notices.append(("MediaPipe hand models (Google)", "", "Apache-2.0", "../models/mediapipe/NOTICE"))
 notices.append(("UmeTrack hand models (Meta)", "", "CC-BY-NC-4.0: not for commercial use", "../models/umetrack/NOTICE, LICENSE"))
 
