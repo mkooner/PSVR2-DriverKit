@@ -111,7 +111,13 @@ serviceRuns()
 	if (u_file_get_path_in_runtime_dir(XR_MODELS_SERVICE, name + n, sizeof(name) - n) <= 0) {
 		return false;
 	}
-	return WaitNamedPipeA(name, 1) || GetLastError() == ERROR_SEM_TIMEOUT; // that: it's there, and busy
+	// The folder's name ends in '\' and '/' follows: CreateFile takes them as one, WaitNamedPipe doesn't and finds nothing.
+	char full[sizeof(name)] = {};
+	const DWORD got = GetFullPathNameA(name, sizeof(full), full, nullptr);
+	if (got == 0 || got >= sizeof(full)) {
+		return false;
+	}
+	return WaitNamedPipeA(full, 1) || GetLastError() == ERROR_SEM_TIMEOUT; // that: it's there, and busy
 }
 
 //! monado-service holds the other end of our stdin: it closes when we're to end, and when the service is gone.
