@@ -24,7 +24,7 @@ run build.sh; is_code 5 "a failed build"; says "failed" "a failed build"
 extra_env=()
 run build.sh --nonsense; is_code 64 "unknown option"
 for s in "$app"/*.sh; do
-	s=$(basename "$s"); [ "$s" != common.sh ] || continue
+	[ -x "$s" ] || continue; s=$(basename "$s") # the others are only read by these
 	run "$s" --help; is_code 0 "$s --help"; says "Exit codes" "$s --help"
 done
 check "brew was never run" [ ! -e "$T/brew-was-run" ]

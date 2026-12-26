@@ -67,7 +67,7 @@ run launch.sh "$fake" exit 9; is_code 5 "ends at once, badly"; says "code 9" "en
 run status.sh; is_code 1 "after it ended"; says "code 9" "after it ended"
 
 # A process number that another program has now
-sleep 60 & other=$!; started+=("$other")
+sleep 60 & other=$!; disown; started+=("$other")
 run launch.sh "$fake" term
 r=$(run_dir); p=$(cat "$r/pid"); kill -9 "$p"; for _ in 1 2 3 4 5 6 7 8 9 10; do [ -e "$r/exit" ] && break; sleep 0.1; done
 rm -f "$r/exit"
