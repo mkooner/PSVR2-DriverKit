@@ -42,7 +42,7 @@ apt-get update -q
 apt-get install -qy --no-install-recommends build-essential gcc-12 g++-12 git cmake ninja-build python3 pkg-config patchelf curl ca-certificates \
 	zip unzip tar xz-utils nasm autoconf autoconf-archive automake libtool bison flex \
 	libudev-dev libdbus-1-dev libpipewire-0.3-dev libx11-dev libx11-xcb-dev libxcb-randr0-dev libxcb-dri3-dev libxcb-damage0-dev \
-	libxrandr-dev libxext-dev libwayland-dev wayland-protocols libdrm-dev libgl-dev libegl-dev libgles-dev libxkbcommon-dev >"$WORK/apt.log" 2>&1 ||
+	libxrandr-dev libxext-dev libwayland-dev wayland-protocols libdrm-dev libgl-dev libglx-dev libopengl-dev libegl-dev libgles-dev libxkbcommon-dev >"$WORK/apt.log" 2>&1 ||
 	{ tail -20 "$WORK/apt.log"; exit 1; }
 export CC=gcc-12 CXX=g++-12
 git config --global --add safe.directory "$ROOT"
