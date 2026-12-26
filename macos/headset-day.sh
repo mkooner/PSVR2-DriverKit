@@ -4,13 +4,14 @@
 #
 # headset-day.sh — the one guided run for the day the cable arrives (WP-11).
 #
-# Six steps, in the order the hardware comes up:
+# Seven steps, in the order the hardware comes up:
 #   1  port state      WP-05 port-state.sh — is the headset on a port, on the USB bus, is the DP link up?
 #   2  display list    WP-05 displays list — does the headset show up as an external display?
 #   3  1080p60         WP-05 displays set <id> 1920x1080@60 — the H-03 mode (built-in refused by design)
 #   4  desktop picture checks + what you should see: the Mac desktop in the headset (M2-04, the first picture)
 #   5  probe           WP-04 psvr2_probe — what does the headset send over USB?
 #   6  hello_xr        WP-09 run-on-display.sh — full screen on the headset display, flat, simulated HMD
+#   7  real driver     the same with the PS VR2 driver (--headset real): the picture follows the head
 # Each step says what the owner should see, saves its log under .refs/headset-day/run-<ts>/, and can
 # be repeated: fix a missing piece, re-run the same command — every run gets a fresh log folder and
 # every step is idempotent (the only state the kit changes is the headset display's mode in step 3,
@@ -18,9 +19,13 @@
 #
 # Safety (CLAUDE.md rule 5 and rule 7 — binding, restated in every run):
 # - NEVER scans USB GET reports: report 0x80 hangs the headset. The kit only runs tools that are
-#   allow-listed themselves: the probe asks for report 0x81 only and refuses 0x80; port-state.sh
+#   allow-listed themselves: the probe asks for report 0x81 only and refuses 0x80; the PS VR2 driver
+#   (step 7) asks for 0x81 and 0x8f only, which its tests check; port-state.sh
 #   only reads the IORegistry; the displays tool changes external display modes and refuses the
 #   built-in screen (WP-05 interlock, which the kit also enforces on --display-id).
+# - Step 7 is the ONLY step that sends the headset settings (brightness, LED detector, camera mode, eye
+#   tracking off, room pictures): docs/macos-port/reports/WP-15.md lists every one with its source line.
+#   Steps 1-6 send none.
 # - NEVER writes 12 V to a Mac port controller: the kit makes no port-controller writes of any kind.
 # - NEVER hand-wires 12 V.
 # - Opens no device beyond what the existing tools already do: the kit orchestrates and adds no
@@ -30,8 +35,10 @@
 #   bytes of partly unknown meaning and stay in the gitignored .refs/ folder — do not publish them.
 #
 # Usage:
-#   macos/headset-day.sh [--diagnose] [--probe-seconds N] [--hello-seconds N] [--display-id N]
+#   macos/headset-day.sh [--diagnose] [--real-driver] [--probe-seconds N] [--hello-seconds N] [--display-id N]
 #
+#   --real-driver    also run step 7, which sends the headset settings (the list is in reports/WP-15.md).
+#                    Without it the kit ends after step 6. Use it only once you have agreed to that list.
 #   --diagnose       run every step even after one stops at a missing piece, then print a summary.
 #                    This is the dry-run proof mode: on a Mac with no headset, every step stops at
 #                    its own missing piece with its own message, and the summary lists them all.
@@ -41,7 +48,8 @@
 #                    external display. The built-in screen is refused (headset-day rule).
 #
 # Exit codes: 0 = all steps OK. 1 = the kit itself failed (a tool would not build, unexpected).
-#   2 = usage. 11-16 = the guided run stopped at the missing piece (or failure) of step 1-6.
+#   2 = usage. 11-17 = the guided run stopped at the missing piece (or failure) of step 1-7.
+#   Step 7 stops at a headset that is not on USB; it never goes on with the simulated one.
 #   In --diagnose mode: 0 if every step was OK, else 1 with the summary.
 #
 # Evidence levels (rule 4): a dry run on a headset-less Mac is SOFTWARE-ONLY proof — it proves the
@@ -49,13 +57,13 @@
 # steps are headset day; the aggregated "confirm on hardware" checklist they feed lives in
 # docs/macos-port/HEADSET_DAY.md. A window on a Mac monitor is not headset success.
 #
-# The hello_xr step (6) needs a runtime built with -DXRT_MACOS_METAL_HANDLES=ON (WP-06 Decision 8:
+# The hello_xr steps (6 and 7) need a runtime built with -DXRT_MACOS_METAL_HANDLES=ON (WP-06 Decision 8:
 # the FD fallback needs VK_KHR_EXTERNAL_MEMORY_FD, which MoltenVK lacks). The kit NEVER builds it
 # itself — that is a 15-20 minute build under the build lock, the owner's/lead's call (HEADSET_DAY.md
-# "Before you start" has the exact command). If the build is missing, step 6 stops with the command.
+# "Before you start" has the exact command). If the build is missing, they stop with the command.
 set -euo pipefail
 
-usage() { sed -n '5,55s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '5,61s/^# \{0,1\}//p' "$0"; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # This script lives in macos/, one level below the repository root.
@@ -66,6 +74,7 @@ main_root=$(dirname "$common")
 sdk_root=$(cd "$main_root/.." && pwd)
 
 diagnose=0
+real_driver=0
 probe_seconds=60
 hello_seconds=60
 display_id=""
@@ -73,6 +82,7 @@ display_id=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--diagnose) diagnose=1 ;;
+	--real-driver) real_driver=1 ;;
 	--probe-seconds | --hello-seconds | --display-id)
 		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 2; }
 		case "$1" in
@@ -124,7 +134,9 @@ cleanup() {
 	if [ -n "$child_pid" ] && kill -0 "$child_pid" 2>/dev/null; then
 		echo "stopping the running step (pid $child_pid)..."
 		kill -TERM "$child_pid" 2>/dev/null || true
-		for _ in 1 2 3 4 5; do
+		# The runner notices after its current sample (5 s) and then gives hello_xr time to shut the headset
+		# down; killing the runner sooner would leave hello_xr running.
+		for _ in $(seq 40); do
 			kill -0 "$child_pid" 2>/dev/null || break
 			sleep 1
 		done
@@ -532,15 +544,26 @@ step5_probe() {
 	return 2
 }
 
-# --- step 6: hello_xr on the headset ------------------------------------------------------------
-step6_hello_xr() {
+# --- steps 6 and 7: hello_xr on the headset -----------------------------------------------------
+step6_hello_xr() { hello_step 6 simulated; }
+step7_real_driver() { hello_step 7 real; }
+
+hello_step() {
+	local n=$1 headset=$2
 	if [ -n "$headset_display_id" ]; then
 		echo "Runs the WP-09 runner: hello_xr full screen on display $headset_display_id, flat"
 	else
 		echo "Runs the WP-09 runner: hello_xr full screen on the headset display (ID unknown —"
 		echo "see the missing pieces below), flat"
 	fi
-	echo "(XRT_MACOS_FLAT=1, lens distortion off), simulated HMD, for ${hello_seconds}s. Its own"
+	if [ "$headset" = real ]; then
+		echo "(XRT_MACOS_FLAT=1, lens distortion off), for ${hello_seconds}s, with the REAL PS VR2 driver: it"
+		echo "takes the headset's USB interfaces and sends it settings, the first step to do so (the list:"
+		echo "docs/macos-port/reports/WP-15.md). Wear the headset in a lit room: without a head position"
+		echo "from it the app draws nothing. The runner's own"
+	else
+		echo "(XRT_MACOS_FLAT=1, lens distortion off), simulated HMD, for ${hello_seconds}s. Its own"
+	fi
 	echo "trap restores the display mode if it set one and watches the runtime's DISPLAY-GONE marker."
 
 	# The missing pieces, checked all at once so one message lists everything.
@@ -580,7 +603,7 @@ step6_hello_xr() {
 	if [ -n "$problems" ]; then
 		step_msg="missing pieces for the hello_xr run (see message)"
 		echo
-		echo "STEP 6 MISSING PIECES:"
+		echo "STEP $n MISSING PIECES:"
 		printf '%b\n' "$problems"
 		return 2
 	fi
@@ -588,12 +611,12 @@ step6_hello_xr() {
 	# Everything is present: run it. When step 3 already set the mode, do NOT pass --set-mode:
 	# the mode is set, and a second `displays set` would overwrite the saved "previous" mode
 	# (the save chain HEADSET_DAY.md documents) and the trap would "restore" 1080p60 itself.
-	local args=(--display-id "$headset_display_id" --seconds "$hello_seconds" --evidence "$run_dir/06-hello-xr")
+	local args=(--display-id "$headset_display_id" --seconds "$hello_seconds" --evidence "$run_dir/0$n-hello-xr" --headset "$headset")
 	if [ "$mode_set_ok" != 1 ]; then
 		args+=(--set-mode 1920x1080@60)
 	fi
 	echo "running (this takes about ${hello_seconds}s plus startup; Ctrl-C stops it and restores the mode)..."
-	local log="$run_dir/06-run-on-display.log" rc=0
+	local log="$run_dir/0$n-run-on-display.log" rc=0
 	bash "$root/macos/run-on-display.sh" "${args[@]}" >"$log" 2>&1 &
 	child_pid=$!
 	wait "$child_pid" 2>/dev/null || rc=$?
@@ -601,22 +624,39 @@ step6_hello_xr() {
 	cat "$log"
 	if [ "$rc" -eq 0 ]; then
 		echo
-		echo "PASS: the full-screen run finished. Evidence: $run_dir/06-hello-xr/summary.txt (the"
+		echo "PASS: the full-screen run finished. Evidence: $run_dir/0$n-hello-xr/summary.txt (the"
 		echo "RESULT line), compositor-frames.log, errors.txt, screenshots if TCC allowed them."
+		if [ "$headset" = real ]; then
+			echo "What only YOU can see: the cubes stay where they are in the room while you turn your head."
+			echo "Turn left, right, up and down, then step aside. If they move with your head, turn the wrong"
+			echo "way or lag, write down which. Report it as 'flat 1080p with head tracking' (rule 4)."
+			step_msg="hello_xr ran with the PS VR2 driver on display $headset_display_id"
+			return 0
+		fi
 		echo "What only YOU can see: hello_xr's picture in the headset, flat and undistorted"
 		echo "(XRT_MACOS_FLAT=1). Report it as 'flat 1080p', not as VR (rule 4). M2-05's evidence"
 		echo "is 10 minutes: re-run with --hello-seconds 600 (or the runner directly)."
-		echo "Note (no guessing, observe): with the headset attached, the runtime may also create"
-		echo "the real psvr2 device (WP-07's driver) alongside the simulated HMD — which device"
-		echo "hello_xr binds to, and whether the driver's claim succeeds, is a headset-day"
-		echo "observation (HEADSET_DAY.md checklist, WP-07 items)."
+		echo "This was the SIMULATED head: the picture sways by itself and does not follow yours, and the"
+		echo "PS VR2 driver was not used. Step 7 does that."
 		step_msg="hello_xr ran full screen on display $headset_display_id"
 		return 0
 	fi
+	if [ "$headset" = real ] && [ "$rc" -eq 3 ]; then
+		step_msg="no headset on USB for the real driver"
+		echo
+		echo "STEP 7 MISSING PIECE: the headset is not on USB, so the real driver was not started (and the"
+		echo "simulated headset was not used instead). If step 5 passed, it dropped off since: reseat the"
+		echo "cable, check the adapter's power supply, then re-run."
+		return 2
+	fi
 	step_msg="run-on-display.sh exited $rc"
 	echo
-	echo "STEP 6 FAILED: the full-screen run exited $rc. Read $log and"
-	echo "$run_dir/06-hello-xr/summary.txt (the RESULT line and the error lines). The runner's own"
+	if [ "$headset" = real ]; then
+		echo "If the picture was grey or black: the RESULT line says whether the headset sent a head position."
+		echo "HEADSET_DAY.md, 'If the picture is grey in step 7', says what to do."
+	fi
+	echo "STEP $n FAILED: the full-screen run exited $rc. Read $log and"
+	echo "$run_dir/0$n-hello-xr/summary.txt (the RESULT line and the error lines). The runner's own"
 	echo "trap has already stopped hello_xr and restored any mode it set."
 	return 3
 }
@@ -669,13 +709,21 @@ run_step 3 "1080p60 — set the headset's mode" step3_set_mode
 run_step 4 "desktop picture — the first picture (M2-04)" step4_desktop_picture
 run_step 5 "probe — what does the headset send?" step5_probe
 run_step 6 "hello_xr on the headset — full screen, flat" step6_hello_xr
+if [ "$real_driver" = 1 ]; then
+	run_step 7 "hello_xr with the real PS VR2 driver" step7_real_driver
+else
+	echo
+	echo "Step 7 (the real PS VR2 driver) was not run, and nothing was sent to the headset by the driver."
+	echo "It sends the settings listed in docs/macos-port/reports/WP-15.md. Once you have agreed to that"
+	echo "list, run the kit again with --real-driver."
+fi
 
 echo
 echo "=========================================================================="
 if [ "$diagnose" = 1 ]; then
 	echo "== diagnose summary =="
 	cat "$status_file"
-	if [ "$(grep -c ': OK ' "$status_file" || true)" = 6 ]; then
+	if [ "$(grep -c ': OK ' "$status_file" || true)" = 7 ]; then
 		echo "every step was OK."
 		echo "logs: $run_dir"
 		exit 0
@@ -684,6 +732,6 @@ if [ "$diagnose" = 1 ]; then
 	echo "logs: $run_dir"
 	exit 1
 fi
-echo "DONE: all six steps ran. Logs: $run_dir"
+echo "DONE: all seven steps ran. Logs: $run_dir"
 echo "When you are done with the headset: $displays_tool restore"
 exit 0
