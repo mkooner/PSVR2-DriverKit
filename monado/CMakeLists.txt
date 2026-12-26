@@ -278,6 +278,10 @@ option_with_deps(XRT_HAVE_ONNXRUNTIME "Enable ONNX runtime support" DEPENDS ONNX
 
 # macOS has the in-process runtime only. Set first, so that the option() below keeps this value.
 if(APPLE)
+	option(XRT_MACOS_METAL_HANDLES "Share graphics buffers as Metal textures instead of file descriptors" OFF)
+	if(XRT_MACOS_METAL_HANDLES)
+		add_compile_definitions(XRT_MACOS_METAL_HANDLES)
+	endif()
 	option(XRT_MODULE_IPC "Enable the build of the IPC layer" OFF)
 	if(XRT_MODULE_IPC)
 		message(FATAL_ERROR "macOS supports the in-process runtime only; configure XRT_MODULE_IPC=OFF")
@@ -597,6 +601,9 @@ if(WIN32)
 endif()
 if(XRT_HAVE_VULKAN AND NOT ANDROID)
 	set(VK_USE_PLATFORM_DISPLAY_KHR TRUE)
+endif()
+if(APPLE)
+	set(VK_USE_PLATFORM_METAL_EXT TRUE)
 endif()
 
 include(CompilerFlags.cmake)
