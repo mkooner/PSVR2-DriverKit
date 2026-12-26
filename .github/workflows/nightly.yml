@@ -1,6 +1,7 @@
 # Builds the ready-made Linux download, the Linux AppImage, the Windows zip and the Windows setup program from main. Only when it's
 # started by hand (Actions, Nightly, Run workflow): there is no schedule. The files are at the bottom of the run's page (Artifacts)
-# for 30 days, for whoever is signed in to GitHub. No release is made.
+# for 30 days, for whoever is signed in to GitHub. When everything was built and nothing failed, they also replace the files on
+# the public page https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly, a pre-release: the last version stays "Latest".
 name: Nightly
 
 on:
@@ -214,3 +215,59 @@ jobs:
       - name: Space left
         if: ${{ always() }}
         run: Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, @{ n = 'Free GB'; e = { [Math]::Round($_.Free / 1GB, 1) } }
+
+  publish:
+    name: Nightly page
+    if: ${{ inputs.build == 'everything' && github.ref == 'refs/heads/main' }}
+    needs: [linux-portable, linux, windows] # one that failed: the page stays as it is
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+          skip-decompress: true # the Windows zip stays a zip
+      - name: Replace the files on the nightly page
+        run: |
+          cd files
+          ls -l
+          portable=$(ls | grep -E '^PSVR2-DriverKit-.*-Linux-Portable-x64\.tar\.gz$')
+          image=$(ls | grep -E '\.AppImage$')
+          zip=$(ls | grep -E '\.zip$')
+          setup=$(ls | grep -E '\-setup\.exe$')
+          [ "$(ls | wc -l)" = 4 ] && [ "$(printf '%s\n' "$portable" "$image" "$zip" "$setup" | sort -u | grep -c .)" = 4 ]
+          cat > ../notes.md <<NOTES
+          The newest state of PSVR2-DriverKit, built by GitHub on $(date -u +%Y-%m-%d) from commit $GITHUB_SHA. It has changes that aren't in a numbered release yet, and **nobody has tried this build with a headset before it was put here**. For the tried one, take the [latest release](https://github.com/$GH_REPO/releases/latest).
+
+          | Your PC | File |
+          |---|---|
+          | Linux, nothing to compile | \`$portable\`: unpack all of it into your home folder and open \`PSVR2-DriverKit\` in it |
+          | Linux, compiles the driver on your PC | \`$image\` |
+          | Windows 11, with a setup program | \`$setup\` |
+          | Windows 11, without installing | \`$zip\`: unpack all of it and open \`PSVR2-DriverKit.exe\` in it |
+
+          If the ready-made Linux driver doesn't work on your system, build one with **Compile Driver** in the same app.
+
+          SHA-256:
+          \`\`\`
+          $(sha256sum *)
+          \`\`\`
+          NOTES
+          sed -i 's/^          //' ../notes.md
+          if gh release view nightly >/dev/null 2>&1; then
+            # The new files first, so that there is always something to download.
+            old=$(gh release view nightly --json assets -q '.assets[].name')
+            gh release upload nightly --clobber -- *
+            for f in $old; do [ -e "$f" ] || gh release delete-asset nightly "$f" --yes; done
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+            gh release edit nightly --title "Nightly" --notes-file ../notes.md --prerelease
+          else
+            gh release create nightly --target "$GITHUB_SHA" --title "Nightly" --notes-file ../notes.md --prerelease --latest=false -- *
+          fi
+          echo "### https://github.com/$GH_REPO/releases/tag/nightly" >> "$GITHUB_STEP_SUMMARY"
