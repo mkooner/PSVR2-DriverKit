@@ -420,7 +420,6 @@ psvr2_pose_filter_push_accel(struct psvr2_pose_filter *f, timepoint_ns ts, const
 	f->gravity = m_vec3_add(f->gravity, m_vec3_mul_scalar(m_vec3_sub(a_w, f->gravity), k));
 	struct xrt_vec3 a_lin = m_vec3_sub(a_w, f->gravity);
 	f->v_imu = m_vec3_add(f->v_imu, m_vec3_mul_scalar(a_lin, dt));
-	f->settle.accel_sq += (m_vec3_dot(a_lin, a_lin) - f->settle.accel_sq) * (dt / (0.15f + dt));
 
 	// The pivot moves with the IMU point minus the turn's lever arm velocity w x (R r).
 	struct xrt_vec3 w_w, lever, lever_v;
@@ -617,11 +616,7 @@ update_position_accel(struct psvr2_pose_filter *f,
 	f->pending_correction = m_vec3_add(f->pending_correction, corr);
 	// History as if already corrected, so the next comparison doesn't see this again.
 	pos_history_shift(f, corr);
-	const struct xrt_vec3 dv = m_vec3_mul_scalar(residual, beta / dt);
-	f->v_imu = m_vec3_add(f->v_imu, dv);
-	const uint32_t at = f->settle.put_in_next++ % ARRAY_SIZE(f->settle.put_in);
-	f->settle.put_in[at].ts = ts;
-	f->settle.put_in[at].dv = dv;
+	f->v_imu = m_vec3_add(f->v_imu, m_vec3_mul_scalar(residual, beta / dt));
 }
 
 static void
@@ -720,107 +715,23 @@ psvr2_pose_filter_push_ref(struct psvr2_pose_filter *f, timepoint_ns ts, const s
 	}
 }
 
-//! The speed SLAM's corrections put into v_imu since @p since.
-static struct xrt_vec3
-settle_put_in(const struct psvr2_pose_filter *f, timepoint_ns since)
+void
+psvr2_pose_filter_shift(struct psvr2_pose_filter *f, const struct xrt_vec3 *d)
 {
-	struct xrt_vec3 sum = XRT_VEC3_ZERO;
-	for (uint32_t i = 0; i < ARRAY_SIZE(f->settle.put_in); i++) {
-		if (f->settle.put_in[i].ts > since) {
-			sum = m_vec3_add(sum, f->settle.put_in[i].dv);
-		}
+	if (!f->have_position) {
+		return;
 	}
-	return sum;
-}
-
-bool
-psvr2_pose_filter_settle(struct psvr2_pose_filter *f, timepoint_ns ts, bool restarted, struct xrt_pose *pose)
-{
-	const struct xrt_vec3 raw = pose->position;
-	struct xrt_vec3 pivot;
-	pose->position = m_vec3_add(raw, f->settle.offset);
-	if (!f->params.accel_enable || !f->have_accel || !f->have_orientation || !f->have_position ||
-	    !pos_history_at(f, ts, &pivot)) {
-		f->settle.active = false;
-		return false;
+	if (f->params.accel_enable && f->have_accel) {
+		f->pending_correction = m_vec3_add(f->pending_correction, *d);
+	} else {
+		f->position = m_vec3_add(f->position, *d);
 	}
-	const float accel = sqrtf(f->settle.accel_sq);
-	if (f->settle.accel_ts == 0) {
-		f->settle.accel_ts = ts;
+	pos_history_shift(f, *d);
+	f->pending = m_vec3_add(f->pending, *d);
+	f->ref_prev_slam = m_vec3_add(f->ref_prev_slam, *d);
+	for (uint32_t k = 0; k < f->pend_count; k++) {
+		f->pend[k].slam = m_vec3_add(f->pend[k].slam, *d);
 	}
-	if (accel >= PSVR2_SETTLE_STILL_M_S2) {
-		f->settle.moved_ts = ts;
-	}
-	if (restarted) {
-		f->settle.restart_ts = ts;
-	}
-	bool begins = false;
-	if (!f->settle.active) {
-		const bool slides =
-		    m_vec3_len(settle_put_in(f, ts - 150 * U_TIME_1MS_IN_NS)) > PSVR2_SETTLE_SLIDE_M_S;
-		// What SLAM's slide has already put into the speed isn't the head's.
-		const struct xrt_vec3 dv = settle_put_in(f, ts - 250 * U_TIME_1MS_IN_NS);
-		const bool slow = m_vec3_len(m_vec3_sub(f->velocity, dv)) < PSVR2_SETTLE_STILL_M_S;
-		const bool after = f->settle.restart_ts != 0 && ts - f->settle.restart_ts < PSVR2_SETTLE_AFTER_NS;
-		const float speed = m_vec3_len(f->velocity);
-		if (accel >= PSVR2_SETTLE_STILL_M_S2) {
-			return false;
-		}
-		struct xrt_vec3 not_ours = dv;
-		if (slow && (restarted || (slides && ts - f->settle.moved_ts > PSVR2_SETTLE_STILL_NS &&
-		                              ts - f->settle.accel_ts > PSVR2_SETTLE_WARM_NS))) {
-			begins = true;
-		} else if (after && !restarted && ts - f->settle.moved_ts > 150 * U_TIME_1MS_IN_NS &&
-		           speed > PSVR2_SETTLE_SLIDE_M_S && speed < PSVR2_SETTLE_AFTER_M_S) {
-			begins = true;
-			not_ours = f->velocity;
-		}
-		if (!begins) {
-			return false;
-		}
-		f->velocity = m_vec3_sub(f->velocity, not_ours);
-		f->v_imu = m_vec3_sub(f->v_imu, not_ours);
-		memset(f->settle.put_in, 0, sizeof(f->settle.put_in));
-		f->settle.active = true;
-		f->settle.start = ts;
-		f->settle.n = 0;
-	} else if (accel > PSVR2_SETTLE_MOVES_M_S2) {
-		f->settle.active = false; // the head really moves: with SLAM, from where the head is
-		return false;
-	} else if (restarted) {
-		begins = true;
-		f->settle.start = ts;
-		f->settle.n = 0;
-	}
-
-	// The position the filter has for that time: SLAM then corrects nothing.
-	struct xrt_vec3 lever;
-	math_quat_rotate_vec3(&pose->orientation, &f->params.pivot_offset, &lever);
-	const struct xrt_vec3 ours = m_vec3_add(m_vec3_add(pivot, f->pending_correction), lever);
-	if (!begins) {
-		f->settle.extra[f->settle.n++ % PSVR2_SETTLE_WINDOW] =
-		    m_vec3_sub(m_vec3_sub(raw, f->settle.prev_raw), m_vec3_sub(ours, f->settle.prev_ours));
-		struct xrt_vec3 sum = XRT_VEC3_ZERO;
-		for (uint32_t i = 0; i < PSVR2_SETTLE_WINDOW; i++) {
-			sum = m_vec3_add(sum, f->settle.extra[i]);
-		}
-		if ((f->settle.n >= PSVR2_SETTLE_WINDOW && m_vec3_len(sum) < PSVR2_SETTLE_AGREE_M) ||
-		    ts - f->settle.start > PSVR2_SETTLE_MAX_NS) {
-			f->settle.active = false;
-		}
-		// The pivot's speed fades; v_imu is the IMU's, which a turn moves as well (psvr2_pose_filter_push_accel).
-		const float dt = (float)time_ns_to_s(ts - f->settle.prev_ts);
-		const struct xrt_vec3 fade =
-		    m_vec3_mul_scalar(f->velocity, 1.0f - expf(-(dt > 0.0f ? dt : 0.0f) / PSVR2_SETTLE_FADE_S));
-		f->velocity = m_vec3_sub(f->velocity, fade);
-		f->v_imu = m_vec3_sub(f->v_imu, fade);
-	}
-	f->settle.prev_ts = ts;
-	f->settle.prev_raw = raw;
-	f->settle.prev_ours = ours;
-	f->settle.offset = m_vec3_sub(ours, raw);
-	pose->position = ours;
-	return true;
 }
 
 void
@@ -894,98 +805,4 @@ psvr2_pose_filter_get(const struct psvr2_pose_filter *f, timepoint_ns at_ts, str
 		out_relation->relation_flags &= ~XRT_SPACE_RELATION_POSITION_TRACKED_BIT;
 	}
 	return true;
-}
-
-void
-psvr2_slam_carry_init(struct psvr2_slam_carry *c, bool enabled)
-{
-	*c = (struct psvr2_slam_carry){.enabled = enabled};
-}
-
-struct xrt_vec3
-psvr2_slam_carry_push(struct psvr2_slam_carry *c,
-                      timepoint_ns ts,
-                      const struct xrt_vec3 *raw,
-                      bool lying,
-                      enum psvr2_slam_carry_event *out_event,
-                      float *out_jump_m)
-{
-	enum psvr2_slam_carry_event event = PSVR2_SLAM_CARRY_NONE;
-	if (!c->have_raw) {
-		// The headset re-originates at where this session's tracking started, which isn't always (0, 0, 0): after
-		// Sony's driver ran it was (-25.0, -6.4, -35.2) m (18:11 and 18:33 runs).
-		c->start = *raw;
-	}
-	float jump = c->have_raw ? m_vec3_len(m_vec3_sub(*raw, c->raw_prev)) : 0.0f;
-	// Also a smaller step that lands right on it: with the head near there, a slide began unnoticed (2026-12-21).
-	const float to_start = m_vec3_len(m_vec3_sub(*raw, c->start));
-	bool reset = c->have_raw && ((to_start < 0.01f && jump > 0.05f) || (to_start < 0.001f && jump > 0.01f));
-	c->raw_prev = *raw;
-	c->have_raw = true;
-	if (c->first_ts == 0) {
-		c->first_ts = ts;
-		c->reset_pos = *raw;
-		c->reset_ts = ts;
-	}
-
-	if (reset) {
-		/*
-		 * Carried from the start too (2026-11-18, the user's choice): resets in the first 20 s used to replace the
-		 * world, which moved the view 5-49 cm in one frame at startup (17:24 run: 4 resets in the first 8 s, up to
-		 * 0.487 m) and dropped the SteamVR room. Carried, the view stays continuous; the price is the carry's error
-		 * (cm) accumulating while the headset settles, which a later room capture absorbs.
-		 */
-		bool spaced = c->last_reset_ts == 0 || ts - c->last_reset_ts >= U_TIME_1S_IN_NS;
-		if (c->enabled && lying && ts - c->reset_ts < 10 * (time_duration_ns)U_TIME_1S_IN_NS) {
-			c->rebase = m_vec3_sub(c->reset_pos, *raw);
-			c->pos[0] = c->reset_pos; // no speed from the step back
-			c->undone++;
-			event = PSVR2_SLAM_CARRY_SLIDE_UNDONE;
-		} else if (c->enabled && c->count >= 2) {
-			float dt_prev = (float)time_ns_to_s(c->ts[0] - c->ts[1]);
-			struct xrt_vec3 v = {0, 0, 0};
-			if (dt_prev > 0.0f) {
-				v = m_vec3_mul_scalar(m_vec3_sub(c->pos[0], c->pos[1]), 1.0f / dt_prev);
-			}
-			float speed = m_vec3_len(v);
-			if (speed > 2.0f) {
-				v = m_vec3_mul_scalar(v, 2.0f / speed);
-			}
-			struct xrt_vec3 predicted =
-			    m_vec3_add(c->pos[0], m_vec3_mul_scalar(v, (float)time_ns_to_s(ts - c->ts[0])));
-			c->rebase = m_vec3_sub(predicted, *raw);
-			c->carried++;
-			event = PSVR2_SLAM_CARRY_CARRIED;
-			if (!spaced) {
-				// A reset loop: carried too (in replay of the 18:33 run, jumps over 5 cm 10 -> 3 instead of 5),
-				// but the position may have drifted, so the world counts as replaced for the room calibration.
-				c->world_changes++;
-				event = PSVR2_SLAM_CARRY_CARRIED_LOOP;
-			}
-		} else {
-			c->world_changes++;
-			event = !c->enabled ? PSVR2_SLAM_CARRY_NOT_CARRIED_DISABLED : PSVR2_SLAM_CARRY_NOT_CARRIED_SETTLING;
-		}
-		c->last_reset_ts = ts;
-	}
-
-	struct xrt_vec3 out = m_vec3_add(*raw, c->rebase);
-	if (reset) {
-		c->reset_pos = out;
-		c->reset_ts = ts;
-	}
-	c->pos[1] = c->pos[0];
-	c->ts[1] = c->ts[0];
-	c->pos[0] = out;
-	c->ts[0] = ts;
-	if (c->count < 2) {
-		c->count++;
-	}
-	if (out_event != NULL) {
-		*out_event = event;
-	}
-	if (out_jump_m != NULL) {
-		*out_jump_m = jump;
-	}
-	return out;
 }

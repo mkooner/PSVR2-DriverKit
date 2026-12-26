@@ -20,6 +20,7 @@
 #include "hg_detection_select.hpp"
 #include "hg_detection_pair.hpp"
 #include "hg_joint_flags.hpp"
+#include "hg_followed_off.hpp"
 #include "util/u_hand_tracking.h"
 #include "math/m_vec2.h"
 #include "util/u_misc.h"
@@ -1317,7 +1318,7 @@ run_gestures(void *ptr)
 
 /*!
  * How far MediaPipe's landmarks are from the followed hand's points in the camera it read them in (mm at the hand's distance,
- * the median over the points), below 0 when it saw no hand. Its crop is placed on that hand: seeing one isn't yet seeing that one.
+ * followed_hand_off_mm), below 0 when it saw no hand. Its crop is placed on that hand: seeing one isn't yet seeing that one.
  */
 static float
 followed_off_mm(const struct HandTracking *hgt, int hand)
@@ -1330,19 +1331,60 @@ followed_off_mm(const struct HandTracking *hgt, int hand)
 			continue;
 		}
 		const xrt_pose move = v == 0 ? xrt_pose XRT_POSE_IDENTITY : hgt->left_in_right;
-		std::array<float, 21> off;
+		std::array<Eigen::Vector3f, 21> points, dirs;
 		for (int i = 0; i < 21; i++) {
-			const Eigen::Vector3f p =
-			    map_quat(move.orientation) * map_vec3(hgt->follow[hand].points[i]) + map_vec3(move.position);
-			const Eigen::Vector3f d =
-			    mediapipe_crop_direction(o.rot, o.radius, o.landmarks[i * 3], o.landmarks[i * 3 + 1]).normalized();
-			off[i] = 1e3f * p.norm() * acosf(std::clamp(p.normalized().dot(d), -1.0f, 1.0f));
+			points[i] = map_quat(move.orientation) * map_vec3(hgt->follow[hand].points[i]) + map_vec3(move.position);
+			dirs[i] = mediapipe_crop_direction(o.rot, o.radius, o.landmarks[i * 3], o.landmarks[i * 3 + 1]);
 		}
-		std::nth_element(off.begin(), off.begin() + 10, off.end());
-		best = off[10];
+		best = followed_hand_off_mm(points, dirs, hand == 1, o.handedness);
 		presence = o.presence;
 	}
 	return best;
+}
+
+/*!
+ * MediaPipe on the hands that are looked for while someone else still has them somewhere: is there a hand? Without it a hand once
+ * in doubt stayed in doubt, also with the one who follows it right on it, until it was dropped (2026-12-25: 30 of 30 times). What
+ * the search has found and MediaPipe read there stays as it is. After the frame's keypoint jobs.
+ */
+static void
+read_doubted(struct HandTracking *hgt)
+{
+	hgt->doubted_off_mm[0] = hgt->doubted_off_mm[1] = -1.0f;
+	if (!hgt->gestures_enabled) {
+		return;
+	}
+	for (int h = 0; h < 2; h++) {
+		if (!hgt->doubted(h)) {
+			continue;
+		}
+		const Eigen::Array<float, 3, 21> own_points = hgt->pose_predicted_keypoints[h];
+		HandTracking::mp_view_output own_outputs[2];
+		HandTracking::mp_previous own_prev[2];
+		for (int v = 0; v < 2; v++) {
+			own_outputs[v] = hgt->mp_outputs[h][v];
+			own_prev[v] = hgt->mp_prev[h][v];
+			hgt->mp_outputs[h][v].valid = false;
+			hgt->mp_prev[h][v].valid = false; // the crop goes where the hand is said to be
+		}
+		for (int i = 0; i < 21; i++) {
+			hgt->pose_predicted_keypoints[h].col(i) = map_vec3(hgt->follow[h].points[i]);
+		}
+		for (int v = 0; v < 2; v++) {
+			if ((hgt->follow[h].views & (1u << v)) != 0) {
+				struct keypoint_estimation_run_info inf = {};
+				inf.view = &hgt->views[v];
+				inf.hand_idx = h;
+				run_gesture_mediapipe(&inf);
+			}
+		}
+		hgt->doubted_off_mm[h] = followed_off_mm(hgt, h);
+		hgt->pose_predicted_keypoints[h] = own_points;
+		for (int v = 0; v < 2; v++) {
+			hgt->mp_outputs[h][v] = own_outputs[v];
+			hgt->mp_prev[h][v] = own_prev[v];
+		}
+	}
 }
 
 //! One hand's 3D fit: the hands' fits share nothing that changes.
@@ -1706,6 +1748,7 @@ callback_process_unsafe(HandTracking *hgt,
 		}
 	}
 	u_worker_group_wait_all(hgt->group);
+	read_doubted(hgt);
 	const int64_t stage_keypoints_ns = (int64_t)os_monotonic_get_ns();
 	if (hgt->tuneable_values.mediapipe_keypoints) {
 		mediapipe_remember(hgt);
@@ -1987,7 +2030,7 @@ callback_process_unsafe(HandTracking *hgt,
 		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
 			struct t_hand_gestures g = hgt->gestures_enabled ? hgt->gestures_pending[hand_idx] : t_hand_gestures{};
 			const bool elsewhere = hgt->followed(hand_idx) && hgt->follow[hand_idx].views != 0;
-			g.follow_off_mm = elsewhere ? followed_off_mm(hgt, hand_idx) : -1.0f;
+			g.follow_off_mm = elsewhere ? followed_off_mm(hgt, hand_idx) : hgt->doubted_off_mm[hand_idx];
 			if (elsewhere) {
 				gesture::Landmarks lm;
 				for (int i = 0; i < 21; i++) {

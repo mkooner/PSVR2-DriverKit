@@ -250,18 +250,21 @@ struct psvr2_hmd
 	uint32_t last_slam_vts_us;      //< Last slam timestamp, in microseconds
 	struct xrt_pose last_slam_pose; //< Last SLAM pose reading
 
-	//! Carries the position across mid-session SLAM resets; its world_changes are psvr2_get_slam_reset_count.
-	struct psvr2_slam_carry slam_carry;
-	//! SLAM slides: the position comes from the motion sensors (psvr2_pose_filter_settle), and since when.
-	bool slam_held;
+	//! Takes the headset's positions only while it tracks, and goes on from there after a restart.
+	struct psvr2_slam_latch slam_latch;
 	//! What the headset says about its own tracking, and how its positions come in (psvr2_slam_watch_*).
 	struct psvr2_slam_watch slam_watch;
 	uint32_t slam_changes_logged; //!< since the last summary
+	//! For the log every 5 s: what the headset's tracking has to work with, beside how far it moved. Under data_lock.
+	struct
+	{
+		timepoint_ns since;
+		uint32_t poses, not_tracking;
+		float from[3], max_gyro;
+		uint32_t pictures, points, fewest_points, brightness;
+	} slam_sight;
 	bool position_lost;
 	timepoint_ns position_lost_since;
-	timepoint_ns slam_held_since;
-	//! The fastest turn (rad/s) since its last reset: whether the headset lay still.
-	float slam_reset_max_gyro;
 
 	//! The LED detector's gain and exposure the headset last echoed (LD header), to log changes. LD thread.
 	float ld_echo_gain, ld_echo_exposure;
