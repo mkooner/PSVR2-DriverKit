@@ -6,9 +6,14 @@
  *
  * Adapted from Nick Kennedy's comp_macos_display.m (.refs/nikclean, BSL-1.0):
  * the current-mode read-back pattern (CGDisplayCopyDisplayMode + pixel size +
- * refresh) and the caution around the built-in panel. The gone watch
- * (reconfiguration callback + throttled online poll + test hook) and the pure
- * gone decision are new in this package.
+ * refresh) and the caution around the built-in panel. (Lead addendum at merge,
+ * WP-09 review: nikclean's comp_window_macos_wsi.m also carries the same watch
+ * building blocks — a reconfiguration callback with the same gone-mask, a
+ * check_ready that fails on display-lost, and a throttled poll. What is new
+ * here: the pure testable gone decision, the test-injection hook, the
+ * DISPLAY-GONE marker contract, the CGDisplayIsOnline poll (nikclean polls
+ * CGDisplayIsActive for mode tracking), and the deliberate divergence that a
+ * transiently-inactive display is NOT gone.)
  *
  * This file only reads display state. Changing a display's mode is the WP-05
  * `displays` tool's job (it refuses the built-in screen).
