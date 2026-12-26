@@ -187,6 +187,22 @@ t 'define text inside string',     'leak', $L, "${L}const char *s = \"a \\\n#def
 t 'macos comment names macro',     'same', "#ifdef XRT_OS_OSX\n// XRT_OS_OSX handles\n$M#endif\n$L", "#ifdef XRT_OS_OSX\n// __APPLE__ handles\nint other;\n#endif\n$L";
 t 'comment names macro outside',   'leak', $L, "// XRT_OS_OSX\n$L";
 t 'metal handles macro defined',   'undecided', $L, "#define XRT_MACOS_METAL_HANDLES 1\n$L";
+# defined(A) || defined(XRT_OS_OSX) together with an #else the Linux side really uses
+t 'or-guard with else, linux changed', 'leak', "#if defined(A) || defined(XRT_OS_OSX)\nint a;\n#else\nint linux_only;\n#endif\n", "#if defined(A) || defined(XRT_OS_OSX)\nint a;\n#else\nint linux_only2;\n#endif\n";
+t 'or-guard with else, macos elif added', 'same', "#if defined(A) || defined(XRT_OS_OSX)\nint a;\n#else\nint linux_only;\n#endif\n", "#if defined(A) || defined(XRT_OS_OSX)\nint a;\n#elif defined(__APPLE__)\nint m;\n#else\nint linux_only;\n#endif\n";
+# directive text inside a string literal stays ordinary code
+t 'ifdef text inside string',      'leak', $L, "${L}const char *s = \"#ifdef XRT_OS_OSX\";\n";
+# a trailing comment that names a macOS macro on a real code line
+t 'trailing comment names macro',  'leak', $L, "${L}int x; // uses XRT_OS_OSX\n";
+# #ifndef X ... #else (the macOS branch) ... #endif: changing each side
+t 'ifndef else macos branch changed', 'same', "#ifndef XRT_OS_OSX\nint a;\n#else\nint m;\n#endif\n", "#ifndef XRT_OS_OSX\nint a;\n#else\nint m2;\n#endif\n";
+t 'ifndef else linux branch changed', 'leak', "#ifndef XRT_OS_OSX\nint a;\n#else\nint m;\n#endif\n", "#ifndef XRT_OS_OSX\nint a2;\n#else\nint m;\n#endif\n";
+# a macOS macro in a comparison: "XRT_OS_OSX != 1" is true on Linux, so the branch is Linux-visible
+t 'macos macro != 1 is linux-true', 'same', $L, "#if XRT_OS_OSX != 1\nint linux_line;\n#endif\n";
+# a macOS macro name split over a backslash continuation inside a combined expression
+t 'split macro name in or expr',   'same', "#ifdef A\nint a;\n#endif\n", "#if defined(A) || defined(XRT_OS_\\\nOSX)\nint a;\n#endif\n";
+# nested: macOS on the outside, a changed Linux line two levels down is still reported
+t 'nested macos outside, linux changed inside', 'leak', "#ifdef XRT_OS_OSX\nint m;\n#else\n#ifdef A\nint a;\n#else\nint inner;\n#endif\n#endif\n", "#ifdef XRT_OS_OSX\nint m;\n#else\n#ifdef A\nint a;\n#else\nint inner2;\n#endif\n#endif\n";
 
 # --- Random conditionals: clang must see the same in the original and in the stripped text.
 if ($have_clang) {
