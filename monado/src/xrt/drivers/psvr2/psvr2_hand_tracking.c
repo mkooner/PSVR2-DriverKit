@@ -583,6 +583,8 @@ struct ut_hand
 	struct xrt_pose head; //!< at ns, as it was known then (room_moved)
 	uint32_t apart; //!< pictures in a row in which the detector had this hand somewhere else
 	int64_t start_ns; //!< picked up
+	int64_t fresh_ns; //!< UmeTrack's memory of it began: picked up, back or moved
+	int64_t mp_ns;    //!< the last of MediaPipe's pictures on it since then, 0: none
 	bool at_wrong;     //!< picked up where there was no hand a moment ago (struct ut_wrong)
 	uint32_t seen;     //!< MediaPipe's pictures on it since it was picked up or moved
 	int64_t silent_ns; //!< MediaPipe asked for it and seeing none there for so long (UT_SEEN_WORTH_NS)
@@ -2225,9 +2227,17 @@ ut_pick_up(struct psvr2_hand_tracking *h, const struct xrt_pose *head, int hd, c
 	if (!was) {
 		u->start_ns = back ? u->known_start_ns : ts;
 	}
+	/*
+	 * MediaPipe's silence was about the place it left, unless it has seen no hand there since the last move either: a hand moved from
+	 * one wrong place to the next never got to the time it's dropped after.
+	 */
+	const bool unseen = was && u->seen == 0;
+	u->silent_ns = unseen ? u->silent_ns : 0;
+	u->unseen_ns = unseen ? u->unseen_ns : 0;
 	u->tracked = true;
 	u->seen = back ? u->known_seen : 0;
-	u->silent_ns = 0; // that was about the place it left
+	u->fresh_ns = ts;
+	u->mp_ns = 0;
 	u->own_since_ns = 0;
 	u->partly = false;
 	u->ns = ts;
@@ -2237,7 +2247,7 @@ ut_pick_up(struct psvr2_hand_tracking *h, const struct xrt_pose *head, int hd, c
 	memcpy(u->lm, lm, sizeof(u->lm));
 	memcpy(u->sure_lm, lm, sizeof(u->sure_lm));
 	u->sure_at_ns = was || back ? ts : 0; // the detector sees it there too
-	u->alone_ns = u->unseen_ns = 0;
+	u->alone_ns = 0;
 	u->sure_n = 0;
 	psvr2_ht_ut_reset_hand(h->ut, hd);
 }
@@ -2493,6 +2503,7 @@ ut_hear(struct psvr2_hand_tracking *h, struct ut_moment *m)
 			u->silent_ns = u->silent_ns > 0 ? u->silent_ns : 0;
 		}
 		u->seen += (uint32_t)mp[place].on;
+		u->mp_ns = mp[place].on > 0 ? ts : u->mp_ns;
 		if (u->tracked && mp[place].on > 0 && u->seen >= UT_SEEN_NEEDED) {
 			memcpy(u->known_lm, u->lm, sizeof(u->known_lm));
 			u->known_ns = ts;
@@ -2565,7 +2576,13 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 		m->wait[hd] = m->in[hd].has_seed && !m->out[hd].tracked;
 		s->between[hd] += m->wait[hd];
 		m->unc[hd] = ut_uncertainty(&m->out[hd]);
-		const float most = ts - h->ut_hand[hd].start_ns < UT_NEW_NS ? UT_NEW_UNCERTAINTY : UT_MAX_UNCERTAINTY;
+		/*
+		 * From when its memory of the hand began, not from the pick-up: a hand back after a short loss was let go at once for being as
+		 * uncertain as it was taken. With MediaPipe on it there's a hand, however uncertain its shape.
+		 */
+		const struct ut_hand *had = &h->ut_hand[hd];
+		const bool lately = ts - had->fresh_ns < UT_NEW_NS || (had->mp_ns != 0 && ts - had->mp_ns < UT_SEEN_WORTH_NS);
+		const float most = lately ? UT_NEW_UNCERTAINTY : UT_MAX_UNCERTAINTY;
 		if (m->out[hd].tracked && !(m->unc[hd] <= most)) {
 			m->out[hd].tracked = false;
 			m->wait[hd] = true;
@@ -2924,7 +2941,8 @@ ut_search(struct psvr2_hand_tracking *h, struct ut_moment *m)
 		if (!o->tracked && ut_uncertainty(&which[1 - hd]) <= UT_MAX_UNCERTAINTY) {
 			*o = *u;
 			memcpy(o->lm, which[1 - hd].landmarks, sizeof(o->lm));
-			o->start_ns = ts;
+			o->start_ns = o->fresh_ns = ts;
+			o->mp_ns = 0;
 			o->seen = 0;
 			o->silent_ns = 0;
 			o->at_wrong = false;
