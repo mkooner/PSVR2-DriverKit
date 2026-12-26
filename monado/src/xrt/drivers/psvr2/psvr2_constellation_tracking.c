@@ -62,10 +62,8 @@ DEBUG_GET_ONCE_BOOL_OPTION(psvr2_cam_align, "PSVR2_CAM_ALIGN", true)
  */
 DEBUG_GET_ONCE_OPTION(psvr2_cam_rig_offset, "PSVR2_CAM_RIG_OFFSET", NULL)
 
-#ifdef _WIN32
-//! The head pose at the picture's time for the controllers (psvr2_head_at_windows.h); 0: the headset's newest, as on Linux.
+//! The head pose at the picture's time for the controllers (psvr2_head_at.h); 0: the headset's newest.
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_tracker_head_at, "PSVR2_TRACKER_HEAD_AT", true)
-#endif
 
 /*!
  * Offset in the calibration block of camera 0's camera-to-head rotation (row-major 3x3 floats); camera 1's is at
@@ -114,12 +112,10 @@ psvr2_constellation_tracking_source_push(struct psvr2_constellation_tracking_sou
                                          timepoint_ns vts_ns)
 {
 	src->current_pose = *cam0_relation;
-#ifdef _WIN32
 	const struct xrt_vec3 sensor = m_vec3_inverse(src->hmd->T_imu_head.position); // T_imu_head doesn't turn
 	os_mutex_lock(&src->hmd->data_lock);
 	psvr2_head_at_push(&src->head_at, vts_ns, &cam0_relation->pose, &sensor, src->hmd->ff_accel);
 	os_mutex_unlock(&src->hmd->data_lock);
-#endif
 	m_relation_history_push(src->history, cam0_relation, vts_ns);
 }
 
@@ -141,7 +137,6 @@ psvr2_constellation_get_tracked_pose(struct t_constellation_tracker_tracking_sou
 	if (res == M_RELATION_HISTORY_RESULT_INVALID) {
 		*out_relation = source->current_pose;
 	}
-#ifdef _WIN32
 	/*
 	 * Newer than the headset's newest pose, as every picture is (the slow search keeps the pose its picture got): the
 	 * lookup above gave that one as it is.
@@ -160,7 +155,6 @@ psvr2_constellation_get_tracked_pose(struct t_constellation_tracker_tracking_sou
 			out_relation->pose = now;
 		}
 	}
-#endif
 
 	// The head pose each camera sample was placed from, paired with the pssense "OPT" log by timestamp.
 	if (source->hmd->record_file != NULL) {

@@ -13,9 +13,7 @@
 #include "psvr2.h"
 #include "xrt/xrt_byte_order.h"
 #include "tracking/t_constellation.h"
-#ifdef _WIN32
-#include "psvr2_head_at_windows.h"
-#endif
+#include "psvr2_head_at.h"
 
 #ifdef _MSC_VER
 #pragma pack(push, 1)
@@ -93,10 +91,8 @@ struct psvr2_constellation_tracking_source
 	//! Camera 0 poses from the headset SLAM, in headset VTS time.
 	struct m_relation_history *history;
 
-#ifdef _WIN32
 	//! The newest of them and the last speeds, for pictures newer than it (under the headset's data_lock).
 	struct psvr2_head_at head_at;
-#endif
 };
 
 void
