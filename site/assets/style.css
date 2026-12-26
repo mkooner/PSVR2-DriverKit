@@ -162,6 +162,7 @@ figcaption .credit { display: block; margin-top: 0.15rem; }
 .article > * + * { margin-top: 1rem; }
 .article > h1 + .lead { margin-top: 0.8rem; }
 .article > figure:first-child { margin-top: 1.8rem; }
+.article > p:first-child { margin-top: 1rem; }
 .article > h2 { margin-top: 3rem; }
 .article > h3 { margin-top: 2rem; }
 .article > h2 + *, .article > h3 + * { margin-top: 0.6rem; }
@@ -196,6 +197,8 @@ thead th { font-weight: 600; border-bottom: 2px solid var(--line); }
 tbody tr + tr > * { border-top: 1px solid var(--line); }
 tbody th { font-weight: 500; }
 .table-wrap.wide table { min-width: 46rem; }
+.table-wrap.both th small { font-size: 0.95rem; font-weight: 400; color: var(--soft); }
+.table-wrap.both td, .table-wrap.both thead th + th { width: 21%; }
 
 /* Next guides */
 .next { grid-column: 2; max-width: 46rem; margin-top: 3.5rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
@@ -249,4 +252,10 @@ tbody th { font-weight: 500; }
 @media (max-width: 30rem) {
   .footer-grid { grid-template-columns: 1fr; }
   th, td { padding: 0.65rem 0.8rem; }
+}
+
+@media (max-width: 34rem) {
+  .table-wrap.both th, .table-wrap.both td { padding-inline: 0.6rem; }
+  .table-wrap.both td, .table-wrap.both thead th + th { width: 25%; }
+  .table-wrap.both .status { padding-inline: 0.35rem; font-size: 0.8rem; }
 }

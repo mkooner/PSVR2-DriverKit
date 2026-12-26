@@ -73,6 +73,7 @@ Arch-based system (onnxruntime packages).
 | Camera passthrough on Monado (WayVR, over games) | – | ✓ | Works, off by default |
 | Room setup in the headset | ✓ | – | Stable |
 | Bare-hand tracking | ✓ | ✓ | Works; on by default in SteamVR, off on Monado; best in a clear area |
+| Colour for the camera picture in mixed reality games (Recolor camera) | ✓ | ✓ | Experimental, off by default |
 | Desktop in VR (WayVR) | ✓ | ✓ | Stable |
 | Async reprojection | GPU-dependent | Monado's own | Not on Intel Arc |
 

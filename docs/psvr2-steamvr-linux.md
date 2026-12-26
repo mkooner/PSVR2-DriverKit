@@ -54,7 +54,7 @@ The others are in DriverKit's Settings tab. The SteamVR driver reads them when S
 | Lighter camera picture | off | Half-size camera picture for slower PCs. |
 | Hand tracking | on | While a controller is off. Needs a driver compiled with hand tracking (the default). |
 | Hand tracking: rate | 60 fps | 30 fps uses less of the processor; fast hands are followed less exactly. |
-| Hand tracking: cameras | 4 cameras | 2 cameras: only the bottom pair, as while passthrough is on; raised hands are lost sooner. |
+| Hand tracking: cameras | 4 cameras | 4 cameras: the bottom pair does most of it, and the top pair joins in when a hand goes up and to the side. 2 cameras: only ever the bottom pair, as while passthrough is on; raised hands are lost sooner. |
 | Sense controllers as a gamepad | off | Off: normal VR controllers everywhere; on Steam's theater screen the laser is the mouse and the trigger clicks. On: while a flat game is on that screen they're its gamepad, and click the dashboard's buttons only while the laser is on them; PS is always SteamVR's. Options is the menu button; hold L1 and R1 and move the right stick for the D-pad. The gamepad is only there while a flat game is on that screen; VR games always get the VR controllers. Needs Set XR Hardware Rules pressed once (Compile Driver tab). After changing it: PS on both controllers, restart SteamVR. |
 | Start WayVR with SteamVR | off | Desktop in VR, see [Wayland](psvr2-wayland.md). |
 
@@ -62,6 +62,12 @@ The others are in DriverKit's Settings tab. The SteamVR driver reads them when S
 
 Proton games that support OpenVR or OpenXR through SteamVR run as usual. For the best results in VR, use
 [UMU-Proton](https://github.com/Open-Wine-Components/umu-proton). Start SteamVR first, then the game.
+
+## Flat games in Steam's theater screen
+
+Steam shows a non-VR game there at 30 pictures a second and holds the game itself to that. With our driver a 60 fps game runs
+and shows at 60, up to the headset's refresh rate. This is for X11 games, which Proton games are by default; Wayland games stay
+at Steam's 30. Tested on NVIDIA. To play them with the Sense controllers, see "Sense controllers as a gamepad" above.
 
 ## Limitations
 

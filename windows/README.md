@@ -14,7 +14,8 @@ switches it over for the service and back afterwards (`headset-display.md`).
 
 ## Using the zip
 
-`PSVR2-DriverKit-<version>-windows-x64.zip` has the app, both ways into VR and the models; nothing has to be compiled.
+The zip (`PSVR2-DriverKit-<version>-Windows-Portable-x64.zip` in the releases, `...-windows-x64.zip` as `package.ps1` names it) has
+the app, both ways into VR and the models; nothing has to be compiled.
 
 1. Windows needs Sony's WinUSB driver for the headset, which the PlayStation VR2 App from Steam brings, and both Sense
    controllers paired in its Bluetooth settings (`controller-pairing.md`). The app's Driver tab says what is missing.

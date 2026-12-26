@@ -1,12 +1,12 @@
 <!--
-{"path": "", "title": "PSVR2 Driver for Linux and Windows: SteamVR and OpenXR | PSVR2-DriverKit", "description": "Open-source PSVR2 driver for Linux and Windows 11: SteamVR and OpenXR through Monado, 6DoF headset and Sense controllers, hand and eye tracking, Room View.", "breadcrumb": "Home"}
+{"path": "", "title": "PSVR2 Linux Driver: Native SteamVR and OpenXR | PSVR2-DriverKit", "description": "Play PSVR2 on Linux with a native, open-source driver for SteamVR and OpenXR: 6DoF Sense controllers, hand and eye tracking, passthrough. Also for Windows 11.", "breadcrumb": "Home"}
 -->
 <div class="visor">
   <div>
-    <h1>Play PSVR2 on Linux and Windows</h1>
-    <p>PSVR2-DriverKit is a free, open-source PlayStation VR2 driver for Linux and, since version 0.6, Windows 11.
-      It's based on <a href="https://monado.freedesktop.org/">Monado</a> and runs your headset and Sense controllers in
-      SteamVR games and OpenXR apps.</p>
+    <h1>Play PSVR2 on Linux, natively</h1>
+    <p>PSVR2-DriverKit is a free, open-source PlayStation VR2 driver, based on
+      <a href="https://monado.freedesktop.org/">Monado</a>. It runs your headset and Sense controllers in SteamVR games and
+      OpenXR apps, with no Wine or Sony driver underneath. The same driver now runs on Windows 11 too.</p>
     <div class="buttons">
       <a class="btn" href="{{root}}installation/">Install on Linux</a>
       <a class="btn" href="{{root}}windows/">Install on Windows</a>
@@ -23,7 +23,7 @@
 <p class="credit">Headset photo: <a href="https://commons.wikimedia.org/wiki/User:C.Suthorn">C.Suthorn</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>, <a href="https://commons.wikimedia.org/wiki/File:PSVR2_(Non-Stereoscopic).png">Wikimedia Commons</a>. Controller photo: <a href="https://commons.wikimedia.org/wiki/User:ArlindoPereira">ArlindoPereira</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, <a href="https://commons.wikimedia.org/wiki/File:PlayStation_VR2.jpg">Wikimedia Commons</a>.<br>Cut out, combined and recoloured. This picture is shared under CC BY-SA 4.0.</p>
 
 <section>
-  <h2>Will it work on your PC?</h2>
+  <h2>Will PSVR2 work on your PC?</h2>
   <p>You need the headset, Sony's PS VR2 PC adapter, a free DisplayPort output on your graphics card, Bluetooth for the
     controllers, and Steam. On Linux, use Steam from your distribution's own packages.</p>
   <div class="table-wrap" style="margin-top:1.4rem"><table>
@@ -41,7 +41,7 @@
 
 <section class="split">
   <div>
-    <h2>Set it up from one app on Linux</h2>
+    <h2>Install the PSVR2 driver on Linux from one app</h2>
     <ol class="steps">
       <li><strong>Install dependencies.</strong> Adds the build packages and the rules that let you use the headset without root.</li>
       <li><strong>Compile Driver.</strong> Downloads the latest version and builds it for your PC.</li>
@@ -50,30 +50,16 @@
     </ol>
     <p class="more">It takes about 15 minutes, and most of that is compiling.
       <a href="{{root}}installation/">Follow the installation guide</a></p>
-    <p class="more">On Windows nothing has to be compiled. <a href="{{root}}windows/">Follow the Windows guide</a></p>
+    <p class="more">On Windows 11 you run a setup program and press Start SteamVR; nothing has to be compiled.
+      <a href="{{root}}windows/">Follow the Windows guide</a></p>
   </div>
   <img src="{{root}}assets/driverkit-app.webp" width="1225" height="572" alt="The PSVR2-DriverKit app: the headset and both controllers along the top, and the Compile Driver tab with its install location and Compile Driver button">
 </section>
 
 <section>
-  <h2>New in version 0.6</h2>
-  <dl class="abilities">
-    <div><dt><a href="{{root}}windows/">Windows 11</a> <span class="status part">New</span></dt>
-      <dd>SteamVR games with both Sense controllers, and OpenXR games without SteamVR, on NVIDIA cards.</dd></div>
-    <div><dt><a href="{{root}}hand-tracking/">Better hand tracking</a></dt>
-      <dd>Every finger is followed in 3D. Hands are lost or mixed up less often, also in a dim room, and there are fewer false clicks.</dd></div>
-    <div><dt>A steadier view</dt>
-      <dd>Positions the headset marks as not tracked are left out, and a slow slide of its position is taken out again.</dd></div>
-    <div><dt><a href="{{root}}controllers/">Controllers that stay in place</a></dt>
-      <dd>They no longer go along when you move your head.</dd></div>
-  </dl>
-  <p class="more"><a href="{{repo}}/releases">Read the release notes</a></p>
-</section>
-
-<section>
-  <h2>What works today</h2>
-  <p>The same headset and controller drivers serve SteamVR and OpenXR. The statuses are for Linux;
-    <a href="{{root}}windows/">Windows has its own list</a>.</p>
+  <h2>What works on Linux today</h2>
+  <p>The same headset and controller drivers serve SteamVR and OpenXR. The statuses here are for Linux; the
+    <a href="{{root}}features/">feature list</a> has Linux and Windows side by side.</p>
   <dl class="abilities">
     <div><dt><a href="{{root}}steamvr/">SteamVR games</a> <span class="status stable">Stable</span></dt>
       <dd>Start SteamVR from your Library or from a game, like any other headset. On Linux, Windows VR games run through Proton.</dd></div>
@@ -92,13 +78,28 @@
     <div><dt><a href="{{root}}passthrough/">Colour passthrough</a> <span class="status exp">Experimental</span></dt>
       <dd>An AI model on your graphics card colours the black-and-white cameras in mixed reality games.</dd></div>
   </dl>
-  <p class="more"><a href="{{root}}features/">See the full feature list</a></p>
+  <p class="more"><a href="{{root}}features/">See every feature on Linux and Windows</a></p>
+</section>
+
+<section>
+  <h2>New in version 0.6</h2>
+  <dl class="abilities">
+    <div><dt><a href="{{root}}windows/">Windows 11</a> <span class="status part">New</span></dt>
+      <dd>SteamVR games with both Sense controllers, and OpenXR games without SteamVR, on NVIDIA cards.</dd></div>
+    <div><dt><a href="{{root}}hand-tracking/">Better hand tracking</a></dt>
+      <dd>Every finger is followed in 3D. Hands are lost or mixed up less often, also in a dim room, and there are fewer false clicks.</dd></div>
+    <div><dt>A steadier view</dt>
+      <dd>Positions the headset marks as not tracked are left out, and a slow slide of its position is taken out again.</dd></div>
+    <div><dt><a href="{{root}}controllers/">Controllers that stay in place</a></dt>
+      <dd>They no longer go along when you move your head.</dd></div>
+  </dl>
+  <p class="more"><a href="{{repo}}/releases">Read the release notes</a></p>
 </section>
 
 <section>
   <h2>Common questions</h2>
   <div class="asked">
-    <div><h3>Do I need Windows?</h3><p>No. On Linux you don't need Windows, Wine or Sony's Windows driver to play.</p></div>
+    <div><h3>Does PSVR2 work on Linux?</h3><p>Yes, with this native driver. You don't need Windows, Wine or Sony's Windows driver to play.</p></div>
     <div><h3>Do I need Sony's PC adapter?</h3><p>Yes. The headset connects to your PC through it.</p></div>
     <div><h3>Can I play Windows VR games on Linux?</h3><p>Yes, through Proton, if the game supports SteamVR or OpenXR.</p></div>
     <div><h3>Is it free?</h3><p>Yes. The driver and the app are open source, and there's nothing to buy.</p></div>
