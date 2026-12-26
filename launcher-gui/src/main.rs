@@ -504,6 +504,14 @@ fn driver_env() -> Vec<(String, String)> {
         .collect()
 }
 
+/// The ready-made Linux download is in use, not a compiled driver (portable/start.sh writes that): its version and folder.
+#[cfg(unix)]
+fn ready_made() -> Option<(String, String)> {
+    let env = driver_env();
+    let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default();
+    (get("READY_MADE") == "1").then(|| (get("DRIVERKIT_VERSION"), get("PSVR2_DRIVERKIT_HOME")))
+}
+
 /// %LOCALAPPDATA%\PSVR2-DriverKit: what is in ~/.config on Linux is there on Windows, where our drivers look too.
 #[cfg(windows)]
 fn config_path() -> PathBuf {
@@ -604,6 +612,10 @@ fn load_config() -> Config {
     if let Some((_, b)) = driver_env().into_iter().find(|(k, _)| k == "MONADO_BUILD") {
         if Path::new(&b).join("steamvr-monado-psvr2").exists() {
             cfg.monado_build = b;
+            // The ready-made download (portable/start.sh) has its scripts beside it; Compile Driver saves its own.
+            if let Some((_, home)) = ready_made() {
+                cfg.test_kit = format!("{home}/kit");
+            }
         }
     }
     cfg
@@ -2463,7 +2475,8 @@ impl Launcher {
             app_settings: None,
             dropped: Vec::new(),
             drag_over: false,
-            message: String::new(),
+            // From portable/start.sh: why the ready-made driver isn't used.
+            message: std::env::var("PSVR2_DRIVERKIT_SAYS").unwrap_or_default(),
             headset_prompt: false,
             saved_at: None,
             build: Arc::new(Mutex::new(BuildState::default())),
@@ -2908,7 +2921,7 @@ impl Launcher {
             let err = out.try_clone().ok();
             let mut cmd = Command::new(&bin);
             cmd.args(["--openxr", "--log-to"]).arg(&log).env("XR_RUNTIME_JSON", &manifest);
-            for v in ["APPIMAGE", "APPDIR", "ARGV0", "OWD", "PSVR2_DRIVERKIT_FROM_APPIMAGE"] {
+            for v in ["APPIMAGE", "APPDIR", "ARGV0", "OWD", "PSVR2_DRIVERKIT_FROM_APPIMAGE", "PSVR2_DRIVERKIT_SAYS"] {
                 cmd.env_remove(v);
             }
             cmd.stdin(Stdio::null()).stdout(out);
@@ -3235,6 +3248,15 @@ fn ref_has_recolor(r: &str) -> bool {
 fn check_build(dest: &Path) -> CheckResult {
     // A release built on purpose (Version list): say so instead of offering nightly as an update.
     let env = driver_env();
+    if let Some((version, home)) = ready_made() {
+        let has = env.iter().find(|(k, _)| k == "SOURCE_COMMIT").map(|(_, v)| v.clone()).unwrap_or_default();
+        return match latest_on_github() {
+            Ok((c, _, _)) if c == has => CheckResult::UpToDate(format!("Up to date: the ready-made driver {version} in {home} is the latest on GitHub.")),
+            Ok((c, d, _)) => CheckResult::NewBuild(format!(
+                "The ready-made driver {version} in {home} is in use. GitHub has {} ({}): Compile Driver builds that one for this PC.", &c[..7.min(c.len())], short_date(&d))),
+            Err(e) => CheckResult::Failed(e),
+        };
+    }
     let built_ref = env.iter().find(|(k, _)| k == "SOURCE_REF").map(|(_, v)| v.clone()).unwrap_or_default();
     if built_ref.starts_with('v') {
         if let Some((ic, id)) = installed_build(dest) {

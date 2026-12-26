@@ -1,0 +1,15 @@
+{
+    "name": "psvr2-driverkit-portable",
+    "version-string": "1",
+    "dependencies": [
+        "eigen3",
+        { "name": "glslang", "features": ["tools"] },
+        "vulkan-headers",
+        "vulkan-loader",
+        "libusb",
+        "zlib",
+        "libjpeg-turbo",
+        { "name": "ceres", "default-features": false, "features": ["eigensparse"] },
+        { "name": "opencv4", "default-features": false, "features": ["calib3d", "fs", "intrinsics", "jpeg", "png", "thread"] }
+    ]
+}
