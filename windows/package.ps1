@@ -328,7 +328,7 @@ Add-Notice "$($crates.Count) Rust crates in PSVR2-DriverKit.exe" '' ((@($crates 
 $lines = @("PSVR2-DriverKit $Version for Windows: what is in it, and under which licence.", '',
     'libusb is under the LGPL 2.1 or later: it is a DLL of its own (bin\libusb-1.0.dll), which you may replace with your own build.',
     'Its source: https://github.com/libusb/libusb/releases',
-    'bin\headset-visibility.exe calls functions of NVIDIA''s driver that NVIDIA doesn''t publish: this package is for testing, not for publishing, until the licence questions about that are settled.',
+    'bin\headset-visibility.exe is our own clean-room implementation. It calls functions of NVIDIA''s driver that NVIDIA doesn''t document, with values found by testing, and holds no code of NVIDIA''s.',
     'Hand tracking also uses two models by Mercury, which are not in this package: the app downloads them when hand tracking is first used.', '')
 $lines += $notices | ForEach-Object { "$($_.What) $($_.Version)".Trim(); "    Licence: $($_.Licence)"; "    Text:    $($_.Files)" }
 Write-Text 'licenses\NOTICES.txt' (($lines -join "`r`n") + "`r`n")
