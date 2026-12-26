@@ -127,5 +127,59 @@ if case .exact(let m) = selectMode(modes: shuffled,
     check("shuffled list still selects the same exact mode", false)
 }
 
+// --- mirrored-headset warning (GAV technique, round 2) ----------------------
+
+check("looksLikePSVR2: EDID vendor 0x4DD9 alone matches",
+      looksLikePSVR2(vendorNumber: 0x4DD9, modePixelWidths: []))
+check("looksLikePSVR2: a 4000-pixel-wide mode alone matches",
+      looksLikePSVR2(vendorNumber: 0x0610, modePixelWidths: [1920, 4000]))
+check("looksLikePSVR2: ordinary vendor and no 4000 mode does not match",
+      !looksLikePSVR2(vendorNumber: 0x0610, modePixelWidths: [1920, 2560, 3024]))
+check("looksLikePSVR2: 3999 or 4001 pixels is not the headset width",
+      !looksLikePSVR2(vendorNumber: 0, modePixelWidths: [3999, 4001]))
+
+check("mirroringWarning: not mirroring -> no warning",
+      mirroringWarning(displayID: 1, isMirroring: false,
+                       vendorNumber: 0x4DD9, modePixelWidths: [4000]) == nil)
+
+let baseWarning = mirroringWarning(displayID: 2, isMirroring: true,
+                                   vendorNumber: 0x0610, modePixelWidths: [1920])
+check("mirroringWarning: mirroring an ordinary display warns",
+      baseWarning == "WARNING: display 2 is mirroring another display — "
+        + "a mirrored headset cannot carry per-eye stereo; "
+        + "unmirror in System Settings > Displays")
+
+let headsetWarning = mirroringWarning(displayID: 3, isMirroring: true,
+                                      vendorNumber: 0x4DD9, modePixelWidths: [1920])
+let expectedHeadsetLine = "WARNING: display 3 is mirroring another display — "
+    + "a mirrored headset cannot carry per-eye stereo; "
+    + "unmirror in System Settings > Displays"
+    + " — this looks like the PS VR2 headset; set it to an Extended display"
+check("mirroringWarning: EDID 0x4DD9 adds the explicit headset wording",
+      headsetWarning == expectedHeadsetLine)
+
+let wideWarning = mirroringWarning(displayID: 4, isMirroring: true,
+                                   vendorNumber: 0, modePixelWidths: [4000, 2040])
+check("mirroringWarning: a 4000-pixel mode adds the explicit headset wording",
+      wideWarning?.contains("this looks like the PS VR2 headset") == true)
+
+// --- mode read-back (GAV technique, round 2) --------------------------------
+
+let asked60 = ModeInfo(width: 1920, height: 1080, refreshHz: 59.94)
+check("modeStuck: identical mode stuck",
+      modeStuck(asked: asked60, actual: ModeInfo(width: 1920, height: 1080, refreshHz: 59.94)))
+check("modeStuck: 60.0 vs 59.94 within tolerance",
+      modeStuck(asked: ModeInfo(width: 1920, height: 1080, refreshHz: 60),
+                actual: ModeInfo(width: 1920, height: 1080, refreshHz: 59.94)))
+check("modeStuck: 0.6 Hz off is outside tolerance",
+      !modeStuck(asked: ModeInfo(width: 1920, height: 1080, refreshHz: 60),
+                 actual: ModeInfo(width: 1920, height: 1080, refreshHz: 60.6)))
+check("modeStuck: wrong width is not stuck",
+      !modeStuck(asked: asked60, actual: ModeInfo(width: 1280, height: 1080, refreshHz: 59.94)))
+check("modeStuck: wrong height is not stuck",
+      !modeStuck(asked: asked60, actual: ModeInfo(width: 1920, height: 720, refreshHz: 59.94)))
+check("modeStuck: fallback to another refresh is not stuck",
+      !modeStuck(asked: asked60, actual: ModeInfo(width: 1920, height: 1080, refreshHz: 30)))
+
 print("\(checks - failures)/\(checks) checks passed")
 exit(failures == 0 ? 0 : 1)

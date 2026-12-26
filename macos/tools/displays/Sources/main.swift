@@ -25,6 +25,7 @@ enum ExitCode: Int32 {
     case noSuchMode = 4     // resolution or refresh not offered
     case applyFailed = 5    // CoreGraphics refused the change
     case noSavedState = 6   // nothing to restore
+    case modeDidNotStick = 7 // the display did not keep the mode we set
 }
 
 func fail(_ message: String, _ code: ExitCode) -> Never {
@@ -124,6 +125,17 @@ func describeDisplay(_ id: CGDirectDisplayID) -> String {
     return s
 }
 
+/// The mirroring warning for one display, via the pure function in
+/// ModeSelect.swift (GAV technique; audit/gav-learnings.md rec 1,
+/// .refs/gav/player/main.swift:2060-2080). nil when not mirroring.
+func mirroringWarningLine(_ id: CGDirectDisplayID) -> String? {
+    let mirrored = CGDisplayMirrorsDisplay(id)
+    return mirroringWarning(displayID: UInt32(id),
+                            isMirroring: mirrored != 0,
+                            vendorNumber: CGDisplayVendorNumber(id),
+                            modePixelWidths: modeInfos(id).map(\.width))
+}
+
 // MARK: - Saved state for `restore`
 
 struct SavedMode: Codable {
@@ -188,6 +200,10 @@ func cmdList() {
             let mark = (cur != nil && cur == m) ? "*" : " "
             print("   \(mark) \(describeMode(m))\(note)")
         }
+        // GAV technique: a mirrored headset cannot carry per-eye stereo.
+        if let warning = mirroringWarningLine(id) {
+            print("  \(warning)")
+        }
     }
     print("\n* = current mode")
 }
@@ -243,12 +259,21 @@ func cmdSet(_ args: [String]) {
         guard err == .success else {
             fail("displays set: CoreGraphics error \(err.rawValue) setting \(chosen.description)", .applyFailed)
         }
-        var result = "display \(id) set to \(describeMode(chosen))"
-        if let cur = currentModeInfo(CGDirectDisplayID(id)) {
-            result += "; now reporting \(describeMode(cur))"
+        // GAV technique (audit/gav-learnings.md rec 2, .refs/gav/player/
+        // main.swift:2226-2229): read the mode back; trust the display,
+        // not the call.
+        guard let actual = currentModeInfo(CGDirectDisplayID(id)) else {
+            fail("WARNING: display \(id): mode did not stick — asked \(describeMode(chosen)), "
+                + "but the display reports no current mode after the change", .modeDidNotStick)
         }
-        result += ". Run `displays restore` to put the previous mode back."
-        print(result)
+        print("display \(id) set to \(describeMode(chosen))")
+        print("actual mode after set: \(describeMode(actual))")
+        guard modeStuck(asked: chosen, actual: actual) else {
+            fail("WARNING: display \(id): the mode did not stick — asked \(describeMode(chosen)), "
+                + "the display now reports \(describeMode(actual)). "
+                + "Run `displays restore` to put the previous mode back.", .modeDidNotStick)
+        }
+        print("Run `displays restore` to put the previous mode back.")
     case .noResolution(let asked, let available):
         var msg = "displays set: display \(id) does not offer \(asked.width)x\(asked.height) at \(asked.refreshHz) Hz.\nModes offered:"
         for m in available { msg += "\n  \(m.description)" }
@@ -264,6 +289,7 @@ func cmdRestore(_ args: [String]) {
         fail("displays restore: no saved mode in \(savedStateURL.path). Nothing to restore.", .noSavedState)
     }
     let online = onlineDisplays()
+    var didNotStick = false
     for entry in saved {
         let id = CGDirectDisplayID(entry.displayID)
         guard online.contains(id) else {
@@ -284,11 +310,28 @@ func cmdRestore(_ args: [String]) {
             continue
         }
         let err = CGDisplaySetDisplayMode(id, modeObj, nil)
-        if err == .success {
-            print("display \(entry.displayID) restored to \(info.description)")
-        } else {
+        guard err == .success else {
             print("display \(entry.displayID): CoreGraphics error \(err.rawValue) restoring \(info.description)")
+            didNotStick = true
+            continue
         }
+        // Same read-back as `set`: trust the display, not the call.
+        guard let actual = currentModeInfo(id) else {
+            print("WARNING: display \(entry.displayID): restore did not stick — "
+                + "asked \(info.description), but the display reports no current mode")
+            didNotStick = true
+            continue
+        }
+        print("display \(entry.displayID) set back to \(info.description)")
+        print("actual mode after restore: \(describeMode(actual))")
+        if !modeStuck(asked: info, actual: actual) {
+            print("WARNING: display \(entry.displayID): the mode did not stick — "
+                + "asked \(info.description), the display now reports \(describeMode(actual))")
+            didNotStick = true
+        }
+    }
+    if didNotStick {
+        exit(ExitCode.modeDidNotStick.rawValue)
     }
 }
 
@@ -311,6 +354,13 @@ func cmdWatch() {
         let online = onlineDisplays().map(String.init).joined(separator: ",")
         let stamp = ISO8601DateFormatter().string(from: Date())
         print("[\(stamp)] display \(display): \(events.joined(separator: ", ").isEmpty ? "changed" : events.joined(separator: ", ")); online: [\(online)]")
+        // GAV technique: flag any online display that is mirroring, with the
+        // headset wording when it looks like the PS VR2.
+        for d in onlineDisplays() {
+            if let warning = mirroringWarningLine(d) {
+                print("[\(stamp)] \(warning)")
+            }
+        }
         fflush(stdout)
     }
     let err = CGDisplayRegisterReconfigurationCallback(callback, nil)
@@ -342,6 +392,11 @@ func cmdUsage() {
       displays restore
 
     notes:
+      - `set` and `restore` read the mode back from the display after
+        changing it; if the mode did not stick they warn and exit 7
+      - `list` and `watch` warn when a display is mirroring another one:
+        a mirrored headset cannot carry per-eye stereo (GAV technique,
+        docs/macos-port/audit/gav-learnings.md rec 1)
       - `set` saves the previous mode to
         ~/Library/Application Support/psvr2-displays/restore.json
       - the change applies to this login session's window server; run
