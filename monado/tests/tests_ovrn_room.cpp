@@ -6,6 +6,7 @@
  */
 
 #include "ovrn_room.hpp"
+#include "../src/xrt/targets/service/room_floor.hpp"
 
 #include "math/m_api.h"
 #include "util/u_json.h"
@@ -1101,4 +1102,29 @@ TEST_CASE("room: the default play area without walls until the room is recognise
 	CHECK(open.find("collision_bounds") == std::string::npos);            // no walls, as SteamVR stores it
 	CHECK(open.find("\"standing\"") != std::string::npos);
 	CHECK(ovrd_room_square_universe("5022", 2.0f).find("collision_bounds") != std::string::npos); // the walled one stays
+}
+
+TEST_CASE("monado-service: the stage from the saved playspace")
+{
+	// Saved with the floor at y = -0.4 and the middle at (1, 2) in its frame: an origin's translation is minus its place.
+	const std::string saved =
+	    "{\"universeID\": \"5022\", \"play_area\": [2, 2], \"standing\": {\"translation\": [-1, 0.4, -2], \"yaw\": 0.5}}";
+	xrt_pose stage;
+	REQUIRE(service_room_stage(saved, ovrd_room_transform_identity(), &stage));
+	CHECK(stage.position.x == Catch::Approx(1.0f));
+	CHECK(stage.position.y == Catch::Approx(-0.4f));
+	CHECK(stage.position.z == Catch::Approx(2.0f));
+	CHECK(ovrd_room_heading(stage.orientation) == Catch::Approx(0.5f));
+
+	// This session began turned by a quarter and 0.3 m lower: the same point of the room.
+	const ovrd_room_transform T = {ovrd_room_quat_from_yaw((float)M_PI_2), {0.5f, 0.3f, 0.0f}};
+	REQUIRE(service_room_stage(saved, T, &stage));
+	const xrt_vec3 want = ovrd_room_apply(T, {1.0f, -0.4f, 2.0f});
+	CHECK(stage.position.x == Catch::Approx(want.x));
+	CHECK(stage.position.y == Catch::Approx(-0.1f));
+	CHECK(stage.position.z == Catch::Approx(want.z));
+	CHECK(ovrd_room_heading(stage.orientation) == Catch::Approx(0.5f + (float)M_PI_2));
+
+	CHECK_FALSE(service_room_stage("{\"play_area\": [2, 2]}", T, &stage));
+	CHECK_FALSE(service_room_stage("no playspace", T, &stage));
 }

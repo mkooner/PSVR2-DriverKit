@@ -32,6 +32,19 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	target_link_libraries(monado-service PRIVATE Threads::Threads)
 	if(WIN32)
 		target_link_libraries(monado-service PRIVATE bthprops)
+		# The floor from SteamVR's Room Setup, as our SteamVR driver saved it.
+		if(XRT_HAVE_OPENCV)
+			target_sources(
+				monado-service
+				PRIVATE room_windows.cpp room_windows.h room_floor.hpp "${OVRN_DIR}/ovrn_reloc.cpp"
+					"${OVRN_DIR}/ovrn_room.cpp"
+				)
+			target_compile_definitions(monado-service PRIVATE HAVE_SERVICE_ROOM OVRN_LOG_SERVICE)
+			target_include_directories(monado-service SYSTEM PRIVATE ${OpenCV_INCLUDE_DIRS})
+			target_link_libraries(
+				monado-service PRIVATE aux_math aux_util drv_psvr2 drv_includes xrt-external-cjson ${OpenCV_LIBRARIES}
+				)
+		endif()
 	endif()
 	if(XRT_HAVE_DBUS)
 		target_link_libraries(monado-service PRIVATE ${DBUS_LIBRARIES})

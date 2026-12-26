@@ -112,6 +112,28 @@ t_builder_psvr2_set_passthrough(bool enable)
 	force_passthrough = enable;
 }
 
+//! See t_builder_psvr2_set_room.
+static struct
+{
+	void (*start)(struct xrt_device *head, struct xrt_space_overseer *xso);
+	void (*stop)(void);
+	void (*destroy)(struct xrt_space_overseer *xso);
+} room;
+
+void
+t_builder_psvr2_set_room(void (*start)(struct xrt_device *head, struct xrt_space_overseer *xso), void (*stop)(void))
+{
+	room.start = start;
+	room.stop = stop;
+}
+
+static void
+room_spaces_destroy(struct xrt_space_overseer *xso)
+{
+	room.stop();
+	room.destroy(xso);
+}
+
 //! See t_builder_psvr2_get_sense_addresses. Written by the builder, then by the hotplug thread.
 static char sense_addresses[2][18];
 
@@ -604,6 +626,11 @@ psvr2_open_system(struct xrt_builder *xb,
                   struct xrt_space_overseer **out_xso)
 {
 	xrt_result_t xret = t_builder_open_system_static_roles(xb, config, xp, broadcast, out_xsysd, out_xso);
+	if (xret == XRT_SUCCESS && room.start != NULL) {
+		room.destroy = (*out_xso)->destroy;
+		(*out_xso)->destroy = room_spaces_destroy;
+		room.start((*out_xsysd)->static_roles.head, *out_xso);
+	}
 #ifdef XRT_BUILD_DRIVER_PSSENSE
 	struct psvr2_builder *pb = psvr2_builder(xb);
 	if (xret != XRT_SUCCESS || !service_hotplug || (pb->pssense_left == NULL && pb->pssense_right == NULL)) {

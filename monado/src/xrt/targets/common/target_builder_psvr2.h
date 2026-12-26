@@ -28,6 +28,16 @@ t_builder_psvr2_set_service_hotplug(bool enable);
 void
 t_builder_psvr2_set_passthrough(bool enable);
 
+struct xrt_device;
+struct xrt_space_overseer;
+
+/*!
+ * What finds the real floor: @p start once the system is there, @p stop before its spaces and devices go. Call before the
+ * system is created.
+ */
+void
+t_builder_psvr2_set_room(void (*start)(struct xrt_device *head, struct xrt_space_overseer *xso), void (*stop)(void));
+
 /*!
  * The Bluetooth addresses ("88:03:4C:C1:17:6F") of the Sense controllers used since the start, left and right, those that
  * connected later included; empty for a side that had none. Once the system is destroyed.

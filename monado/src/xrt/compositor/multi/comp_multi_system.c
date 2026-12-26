@@ -253,8 +253,9 @@ find_active_blend_mode(struct multi_compositor **overlay_sorted_clients, size_t 
 }
 
 /*!
- * The middle of the play area to where the head is, forward to where it looks. The floor's height stays: where the real
- * one is isn't known here. False: the head isn't tracked right now.
+ * The middle of the play area to where the head is, forward to where it looks. For seated apps (local space) the head's
+ * height too, as SteamVR's; the floor's height stays: it's Room Setup's, or not known. False: the head isn't tracked right
+ * now.
  */
 static bool
 recenter(struct xrt_space_overseer *xso, int64_t now_ns)
@@ -280,8 +281,8 @@ recenter(struct xrt_space_overseer *xso, int64_t now_ns)
 	math_quat_normalize(&head.pose.orientation);
 	math_pose_transform(&stage, &head.pose, &stage);
 	local.orientation = stage.orientation;
-	local.position.x = stage.position.x;
-	local.position.z = stage.position.z;
+	local.position = stage.position;
+	local.position.y += height;
 	if (xrt_space_overseer_set_reference_space_offset(xso, XRT_SPACE_REFERENCE_TYPE_STAGE, &stage) != XRT_SUCCESS ||
 	    xrt_space_overseer_set_reference_space_offset(xso, XRT_SPACE_REFERENCE_TYPE_LOCAL, &local) != XRT_SUCCESS) {
 		return false;
@@ -685,6 +686,7 @@ multi_main_loop(struct multi_system_compositor *msc)
 		// Without the lock: it tells the clients. Tried again while held if the head isn't tracked.
 		if (xso != NULL && recenter(xso, now_ns)) {
 			msc->recenter.done = true;
+			__atomic_store_n(&msc->passthrough_source->recentered, true, __ATOMIC_RELAXED);
 		}
 
 		xrt_comp_layer_commit(xc, XRT_GRAPHICS_SYNC_HANDLE_INVALID);

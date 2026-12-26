@@ -21,6 +21,29 @@ extern "C" {
 }
 #endif
 
+#ifdef OVRN_LOG_SERVICE
+// In monado-service: its log, no SteamVR.
+#include "util/u_logging.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static inline void
+ovrd_log(const char *fmt, ...) XRT_PRINTF_FORMAT(1, 2);
+
+static inline void
+ovrd_log(const char *fmt, ...)
+{
+	va_list args;
+	va_start(args, fmt);
+	char buf[1024];
+	vsnprintf(buf, sizeof(buf), fmt, args);
+	va_end(args);
+	buf[strcspn(buf, "\n")] = '\0';
+	U_LOG_I("%s", buf);
+}
+#else
+
 #include "openvr_driver.h"
 
 static vr::IVRDriverLog *s_pLogFile = NULL;
@@ -60,3 +83,5 @@ ovrd_log_cleanup()
 {
 	s_pLogFile = nullptr;
 }
+
+#endif

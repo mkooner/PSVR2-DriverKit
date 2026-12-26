@@ -99,6 +99,9 @@ struct xrt_passthrough_source
 
 	//! Both controllers' sticks are pressed in right now. NULL: not known.
 	bool (*get_sticks_held)(struct xrt_passthrough_source *src);
+
+	//! Atomic: the user re-centered, so the middle and forward are theirs.
+	bool recentered;
 };
 
 #ifdef __cplusplus
