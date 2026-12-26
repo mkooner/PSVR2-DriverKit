@@ -7,7 +7,7 @@ This repository is a PS VR2 driver for Linux (and Windows). We are adding a nati
 ## Rules that never change
 
 1. **macOS is fully gated from Linux and Windows.** New macOS files, or short `#ifdef XRT_OS_OSX` blocks in shared files. Never edit, move or delete a line Linux or Windows compiles. Full rules: [platform-gating.md](docs/macos-port/audit/platform-gating.md).
-2. **Subagents do the work; the lead checks it and merges into local `main`.** Process: [WORKFLOW.md](docs/macos-port/WORKFLOW.md). Work packages: [WORK_PACKAGES.md](docs/macos-port/WORK_PACKAGES.md).
+2. **Subagents do the work; the lead checks it and merges into local `main`.** Process: [WORKFLOW.md](docs/macos-port/WORKFLOW.md). Work packages: [WORK_PACKAGES.md](docs/macos-port/WORK_PACKAGES.md). Commit only work that is complete and working; no "wip" commits.
 3. **Never push, open pull requests, contact outside projects or buy anything** without the owner's yes in chat.
 4. **Say exactly what was proven:** compiles, unit tested, simulated, hardware tested, independently verified. A window on a monitor is not headset success.
 5. **Headset safety:** no scan of USB GET reports (`0x80` hangs the headset), no 12 V settings in a Mac's port controller, no hand-wired 12 V.
