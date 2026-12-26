@@ -398,6 +398,13 @@ public:
 	{
 		return follow_on && !follow[hand].search;
 	}
+	//! Looked for, and MediaPipe says whether it's still where someone else has it (read_doubted).
+	bool
+	doubted(int hand) const
+	{
+		return follow_on && follow[hand].search && follow[hand].placed && follow[hand].views != 0;
+	}
+	float doubted_off_mm[2] = {-1.0f, -1.0f}; //!< followed_off_mm of such a hand in this frame
 	//! Look for @p hand under either name.
 	bool
 	any_name(int hand) const
