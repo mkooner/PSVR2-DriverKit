@@ -1370,6 +1370,27 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	m_relation_history_push_with_motion_estimation(hmd->slam_relation_history, &relation, pose_sample.timestamp_ns);
 }
 
+#ifdef XRT_OS_OSX
+/*
+ * WP-10 (macOS port): test-only seam for macos/tests/headset_sim — the simulated-headset test feeds raw USB
+ * transfers (a status report with its IMU records, a 512 byte SLAM record) into this file's own decoding
+ * (process_status_report, process_slam_record), which are static here and have no other entry point. Purely
+ * additive: no other line of this file changes, the driver never calls these, and Linux/Windows do not compile
+ * this block at all.
+ */
+void
+psvr2_sim_process_status_report(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read, timepoint_ns received_ns)
+{
+	process_status_report(hmd, buf, bytes_read, received_ns);
+}
+
+void
+psvr2_sim_process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
+{
+	process_slam_record(hmd, buf, bytes_read);
+}
+#endif
+
 /*
  *
  * The room's pictures against the headset's slide (psvr2_room_hold.h).

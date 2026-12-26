@@ -127,6 +127,11 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		list(APPEND tests tests_psvr2_passthrough_gpu)
 	endif()
 endif()
+# WP-10 (macOS port): the simulated-headset motion tests. macOS only — they exercise the
+# XRT_OS_OSX-guarded psvr2_sim_* decode seams in psvr2.c, which do not exist on Linux/Windows.
+if(APPLE AND XRT_BUILD_DRIVER_PSVR2)
+	add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../macos/tests/headset_sim headset_sim)
+endif()
 if(TARGET ipc_server)
 	list(APPEND tests tests_ipc_app_sizes tests_ipc_thread_shutdown)
 endif()
