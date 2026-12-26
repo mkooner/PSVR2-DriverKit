@@ -12,9 +12,11 @@
 # Anything else is a fault of this script. It never guesses.
 use strict; use warnings;
 
-# The last one is made by !3110 in xrt_handles.h, inside a macOS branch only. That is not
-# taken on trust: a #define of any of these that Linux or Windows would see is refused.
-my $mac = qr/(?:XRT_OS_OSX|__APPLE__|VK_USE_PLATFORM_METAL_EXT|XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE)/;
+# XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE is made by !3110 in xrt_handles.h, inside a
+# macOS branch only; XRT_MACOS_METAL_HANDLES is set only by the macOS-only test CMake
+# (auxiliary/os/tests_macos). These are not taken on trust: a #define of any of these that
+# Linux or Windows would see is refused.
+my $mac = qr/(?:XRT_OS_OSX|__APPLE__|VK_USE_PLATFORM_METAL_EXT|XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE|XRT_MACOS_METAL_HANDLES)/;
 
 my $line = 1;    # line on which the current logical line starts
 sub undecided { print STDERR "line $line: $_[0]\n"; close STDOUT; exit 3 }
