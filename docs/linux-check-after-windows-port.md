@@ -6,16 +6,16 @@ MSVC and played on one PC.
 
 Compare with `git diff 1e6dbf4 main -- <file>`. The commit messages say why; those named here are a good start.
 
-## Try this first: the controller timing patch
+## Controller timing patch — tried and kept (2026-12-25)
 
-`docs/controller-tracking/linux-head-timing-to-try-2026-12-25.patch`, for this `main`: `git apply` it.
+The fault, on Linux too by the code: a camera picture of the controllers' lights is about 24 ms newer than the newest head position. The tracker
+took the old one, so with the head moving the controllers were up to 3 cm off and went along with the head.
 
-- **The fault, on Linux too by the code:** a camera picture of the controllers' lights is about 24 ms newer than the newest head position. The tracker
-  took the old one, so with the head moving the controllers were up to 3 cm off and went along with the head.
-- **The fix** carries the head pose on to the picture's time with the gyro (`psvr2_head_at_windows.h`). On Windows it's on: `350ff65`, `15e416e`.
-- **On Linux it's off,** behind `#ifdef _WIN32`. The patch only takes those switches away. It was never compiled or tried on Linux.
-- `PSVR2_TRACKER_HEAD_AT=0` turns it off again to compare. Move the head with the controllers held still: they shouldn't go along.
-- If it stays, the header's name and its comment ("Windows only") and the gate of `tests_psvr2_head_at_windows` have to follow.
+- **The fix** carries the head pose on to the picture's time with the gyro and accelerometer (`psvr2_head_at.h`). It was Windows-only; it is now
+  on for Linux too, and its test (`tests_psvr2_head_at`) runs on both. `5568bc2`.
+- It was tried on Linux 2026-12-25: controller LED timing stayed locked and tracking stayed healthy. `PSVR2_TRACKER_HEAD_AT=0` still turns it off
+  to compare. Move the head with the controllers held still: they shouldn't go along.
+- The patch `docs/controller-tracking/linux-head-timing-to-try-2026-12-25.patch` is now in `main`; don't apply it again.
 
 Do the check of `main` without the patch as well, or a new fault can't be told from the old ones.
 
