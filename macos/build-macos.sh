@@ -1,0 +1,101 @@
+#!/bin/bash
+# Copyright 2026, PSVR2-DriverKit contributors
+# SPDX-License-Identifier: BSL-1.0
+#
+# Configure, build and optionally test the Monado tree in this checkout for Apple Silicon.
+#
+#   macos/build-macos.sh [--clean] [--test] [--configure-only] [--jobs N] [--build-dir DIR] [-- CMake options]
+#
+# Works from any directory. Homebrew does not have to be on PATH. Options after "--" come last, so they win over
+# the ones below. On a Mac with little memory, run it alone:
+#   macos/tools/with-build-lock.sh macos/build-macos.sh --test
+set -euo pipefail
+
+usage() { sed -n '5,11s/^# \{0,1\}//p' "$here/build-macos.sh"; }
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$here/.." && pwd)
+build="$root/build-macos"
+jobs=4
+clean=0
+run_tests=0
+configure_only=0
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--clean) clean=1 ;;
+	--test) run_tests=1 ;;
+	--configure-only) configure_only=1 ;;
+	--jobs | --build-dir)
+		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 64; }
+		if [ "$1" = --jobs ]; then jobs=$2; else build=$2; fi
+		shift
+		;;
+	-h | --help) usage; exit 0 ;;
+	--) shift; break ;;
+	*) echo "unknown option: $1" >&2; usage >&2; exit 64 ;;
+	esac
+	shift
+done
+
+[ "$(uname -s)" = Darwin ] || { echo "this script is for macOS" >&2; exit 1; }
+brew_prefix=${HOMEBREW_PREFIX:-/opt/homebrew}
+export PATH="$brew_prefix/bin:$PATH"
+for tool in cmake ninja glslangValidator pkg-config; do
+	command -v "$tool" >/dev/null || { echo "$tool not found; see docs/macos-port/WORK_PACKAGES.md, WP-00" >&2; exit 1; }
+done
+
+if [ "$clean" = 1 ] && [ -e "$build" ]; then
+	# Only ever delete something that is a CMake build folder.
+	[ -f "$build/CMakeCache.txt" ] || [ "$build" = "$root/build-macos" ] || { echo "$build is not a CMake build folder, not deleting it" >&2; exit 1; }
+	rm -rf "$build"
+fi
+
+options=(
+	-DCMAKE_BUILD_TYPE=RelWithDebInfo
+	-DCMAKE_PREFIX_PATH="$brew_prefix"
+	-DCMAKE_FIND_FRAMEWORK=LAST
+	-DCMAKE_OSX_ARCHITECTURES=arm64
+	-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+	# In-process runtime only.
+	-DXRT_MODULE_IPC=OFF
+	-DXRT_FEATURE_SERVICE=OFF
+	-DXRT_FEATURE_STEAMVR_PLUGIN=OFF
+	# Not before a picture is seen in the headset.
+	-DXRT_FEATURE_SLAM=OFF
+	-DXRT_HAVE_OPENCV=OFF
+	-DXRT_HAVE_ONNXRUNTIME=OFF
+	# Left out until their files are ported; see docs/macos-port/reports/WP-02.md.
+	# t_constellation_tracker.cpp uses mempcpy(), which macOS doesn't have (WP-07).
+	-DXRT_MODULE_CONSTELLATION_TRACKING=OFF
+	# comp_sky_image.c embeds its JPEG pictures with ELF assembler directives (WP-06).
+	-DXRT_HAVE_JPEG=OFF
+)
+
+# The manifest generator needs Python 3.10 (it writes "str | None"), Apple's command line tools have 3.9. Without a newer
+# one, run Python scripts with their annotations left unevaluated, which is the only part 3.9 can't do.
+python=$(command -v python3)
+if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+	mkdir -p "$build"
+	cat >"$build/python3-macos" <<EOF
+#!/bin/sh
+case "\${1:-}" in
+*.py) exec "$python" -c 'import __future__, os, sys
+sys.argv = sys.argv[1:]
+sys.path[0] = os.path.dirname(os.path.abspath(sys.argv[0]))
+__file__ = sys.argv[0]
+exec(compile(open(__file__).read(), __file__, "exec", __future__.annotations.compiler_flag))' "\$@" ;;
+*) exec "$python" "\$@" ;;
+esac
+EOF
+	chmod +x "$build/python3-macos"
+	python="$build/python3-macos"
+fi
+options+=(-DPython3_EXECUTABLE="$python")
+
+cmake -S "$root/monado" -B "$build" -G Ninja "${options[@]}" "$@"
+[ "$configure_only" = 0 ] || exit 0
+cmake --build "$build" --parallel "$jobs"
+if [ "$run_tests" = 1 ]; then
+	ctest --test-dir "$build" --output-on-failure
+fi
