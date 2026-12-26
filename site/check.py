@@ -152,7 +152,7 @@ def check_site(out, external):
     titles, descs, indexable = {}, {}, []
     ext_links = set()
     for path in files:
-        rel = os.path.relpath(path, out)
+        rel = os.path.relpath(path, out).replace(os.sep, "/")
         url_path = "" if rel == "index.html" else rel[: -len("index.html")] if rel.endswith("/index.html") else rel
         url = base + url_path
         p = Page()
