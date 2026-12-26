@@ -122,13 +122,20 @@ psvr2_slam_watch_stuck(const struct psvr2_slam_watch *w)
 #define PSVR2_SLAM_AWAY_NS (500 * U_TIME_1MS_IN_NS)
 
 /*!
+ * Two tracked records at most this far apart (3 records and some jitter) are tracking. Worn, the headset often tracks only every
+ * second record for most of a second, and misses are 1 to 3 records long. On a table it tracks about 1 in 16 and slides
+ * between them (2026-12-25, 15:00, 15:01 and 17:53).
+ */
+#define PSVR2_SLAM_TOGETHER_NS (60 * U_TIME_1MS_IN_NS)
+
+/*!
  * Takes the headset's positions only while it tracks. When the tracking was away or restarted, the headset's world may be
  * somewhere else: the position goes on from where the head is, and the difference stays.
  */
 struct psvr2_slam_latch
 {
 	bool have;            //!< a first position: where the session begins
-	bool tracked;         //!< the last record was
+	timepoint_ns seen_ts; //!< of the last tracked record, taken or not
 	uint8_t restarts;     //!< at the last position taken
 	timepoint_ns last_ts; //!< of the last position taken
 	float offset[3];      //!< headset's world to ours
@@ -137,7 +144,7 @@ struct psvr2_slam_latch
 
 /*!
  * One record: @p position as the headset has it, in our space, @p ours where the head is without it. Changes @p position to
- * the one to use and returns true, or returns false: not one. A single tracked record between others isn't tracking yet.
+ * the one to use and returns true, or returns false: not one. A tracked record alone among others isn't tracking.
  */
 static inline bool
 psvr2_slam_latch_push(struct psvr2_slam_latch *l,
@@ -147,9 +154,12 @@ psvr2_slam_latch_push(struct psvr2_slam_latch *l,
                       const float ours[3],
                       float position[3])
 {
-	const bool before = l->tracked;
-	l->tracked = !stuck && psvr2_slam_tracked(s);
-	if (l->have && !(l->tracked && before)) {
+	const bool tracked = !stuck && psvr2_slam_tracked(s);
+	const bool together = l->seen_ts != 0 && ts - l->seen_ts <= PSVR2_SLAM_TOGETHER_NS;
+	if (tracked) {
+		l->seen_ts = ts;
+	}
+	if (l->have && !(tracked && together)) {
 		return false;
 	}
 	if (l->have && (s->restarts != l->restarts || ts - l->last_ts > PSVR2_SLAM_AWAY_NS)) {
