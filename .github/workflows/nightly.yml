@@ -1,0 +1,128 @@
+# Builds the Linux AppImage, the Windows zip and the Windows setup program from main. Only when it's started by hand (Actions,
+# Nightly, Run workflow): there is no schedule. Nothing is published: the files go away with the machine that built them.
+name: Nightly
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Linux AppImage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ZIG: 0.17.1
+      ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Get the build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy pkg-config libwayland-dev libxkbcommon-dev
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/zig.tar.xz" "https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz"
+          echo "$ZIG_SHA256  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c
+          tar -xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/zig-x86_64-linux-$ZIG" >> "$GITHUB_PATH"
+      - name: Build the AppImage
+        run: appimage/build-appimage.sh
+      - name: Look at it
+        run: |
+          cd dist
+          file=PSVR2-DriverKit-x86_64.AppImage
+          (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/dist/$file" --appimage-extract >/dev/null)
+          test -x "$RUNNER_TEMP/squashfs-root/AppRun"
+          test -x "$RUNNER_TEMP/squashfs-root/usr/bin/PSVR2-DriverKit"
+          { echo "### Linux"; echo "\`$file\`: $(du -h $file | cut -f1), SHA-256 \`$(sha256sum $file | cut -d' ' -f1)\`"; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  windows:
+    name: Windows zip and setup
+    runs-on: windows-2022 # Visual Studio 2022, as package.ps1 names its libraries' licence
+    timeout-minutes: 350
+    env:
+      VCPKG_BINARY_SOURCES: clear;files,C:\vcpkg-cache,readwrite
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version comes from the last release's tag
+          persist-credentials: false
+      # package.ps1 lets no file through that names the folder it was built in. GitHub's own folder is in D:\a, and so is the one
+      # Microsoft built its libraries in.
+      - name: Copy the source to a folder of its own
+        run: |
+          git clone -q $env:GITHUB_WORKSPACE C:\driverkit
+          if ($LASTEXITCODE -ne 0) { throw 'git clone failed' }
+          $tag = git -C C:\driverkit describe --tags --abbrev=0 --match 'v*'
+          if ($LASTEXITCODE -ne 0) { throw 'no release tag found' }
+          $version = '{0}-nightly.{1}' -f $tag.TrimStart('v'), (Get-Date).ToUniversalTime().ToString('yyyyMMdd')
+          "VERSION=$version" | Out-File $env:GITHUB_ENV -Append -Encoding ascii
+          New-Item -ItemType Directory -Force C:\vcpkg-cache | Out-Null
+          Write-Host "== $version"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, @{ n = 'Free GB'; e = { [Math]::Round($_.Free / 1GB, 1) } }
+      - name: Libraries from an earlier build
+        uses: actions/cache/restore@v6
+        with:
+          path: C:\vcpkg-cache
+          key: vcpkg-windows-2022-${{ hashFiles('monado/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            vcpkg-windows-2022-${{ hashFiles('monado/vcpkg.json') }}-
+            vcpkg-windows-2022-
+      - name: Build the libraries (OpenCV, Ceres and others)
+        id: libraries
+        run: |
+          $before = @(Get-ChildItem C:\vcpkg-cache -Recurse -File).Count
+          $baseline = (Get-Content C:\driverkit\monado\vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          git -C C:\vcpkg cat-file -e "$baseline^{commit}"
+          if ($LASTEXITCODE -ne 0) { git -C C:\vcpkg fetch -q origin; if ($LASTEXITCODE -ne 0) { throw 'git fetch of vcpkg failed' } }
+          C:\vcpkg\vcpkg.exe install --vcpkg-root=C:\vcpkg --x-manifest-root=C:\driverkit\monado --x-install-root=C:\driverkit\build-win\vcpkg_installed `
+              --triplet=x64-windows --host-triplet=x64-windows --x-feature=psvr2-windows --clean-after-build
+          $code = $LASTEXITCODE
+          if (@(Get-ChildItem C:\vcpkg-cache -Recurse -File).Count -gt $before) { 'new=true' | Out-File $env:GITHUB_OUTPUT -Append -Encoding ascii }
+          if ($code -ne 0) { throw "vcpkg install failed ($code)" }
+      # Also after a failure: what was built needn't be built again.
+      - name: Keep the libraries for the next build
+        if: ${{ !cancelled() && steps.libraries.outputs.new == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: C:\vcpkg-cache
+          key: vcpkg-windows-2022-${{ hashFiles('monado/vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Build the driver
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\driverkit\windows\build-driver.ps1 -VcpkgRoot C:\vcpkg -SteamVRPlugin -Install -SkipModels
+          if ($LASTEXITCODE -ne 0) { throw "build-driver.ps1 failed ($LASTEXITCODE)" }
+      - name: Make the zip
+        run: |
+          $ort = @(Get-ChildItem C:\driverkit\build-win\ort -Directory -Filter 'onnxruntime-win-x64-*')[0].FullName
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\driverkit\windows\package.ps1 -Version $env:VERSION -InstallDir C:\driverkit\install-win `
+              -VcpkgInstalled C:\driverkit\build-win\vcpkg_installed\x64-windows -OrtDir $ort -OutDir C:\nightly
+          if ($LASTEXITCODE -ne 0) { throw "package.ps1 failed ($LASTEXITCODE)" }
+      - name: Make the setup program
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File C:\driverkit\windows\installer\make-installer.ps1 -PackageDir C:\nightly
+          if ($LASTEXITCODE -ne 0) { throw "make-installer.ps1 failed ($LASTEXITCODE)" }
+      - name: Look at them
+        run: |
+          $files = @(Get-ChildItem C:\nightly -File | Where-Object { $_.Extension -match '^\.(zip|exe)$' })
+          if ($files.Count -ne 2) { throw "there are $($files.Count) files, not a zip and a setup program" }
+          $in = & "$env:SystemRoot\System32\tar.exe" -tf ($files | Where-Object { $_.Extension -eq '.zip' }).FullName
+          if (-not ($in -match '/bin/headset-visibility\.exe$')) { throw 'the zip has no headset-visibility.exe' }
+          if ($in -match '/kit/logs/.') { throw 'the zip has logs in it' }
+          $notices = Get-ChildItem C:\nightly -Recurse -Filter NOTICES.txt | Get-Content -Raw
+          if ($notices -notmatch 'headset-visibility\.exe is our own clean-room implementation') { throw 'NOTICES.txt says nothing about headset-visibility.exe' }
+          $said = @('### Windows') + @($files | ForEach-Object { '- `{0}`: {1:N0} MB, SHA-256 `{2}`' -f $_.Name, ($_.Length / 1MB), (Get-FileHash $_.FullName).Hash.ToLower() })
+          $said | Write-Host
+          $said | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+      - name: Space left
+        if: ${{ always() }}
+        run: Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, @{ n = 'Free GB'; e = { [Math]::Round($_.Free / 1GB, 1) } }
