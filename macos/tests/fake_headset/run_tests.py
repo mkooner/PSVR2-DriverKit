@@ -512,6 +512,18 @@ def slam_silent():
 
 
 @case()
+def only_status():
+    """Status reports come, but no SLAM, no cameras and no calibration block: does the driver take that for a dead headset?"""
+    r = Run("only_status", "slam_from=100000000,calib=0").app(9).wait(25)
+    r.used_driver()
+    resets = [c for c in r.usb.calls if c[2] == "reset"]
+    need(len(resets) == 1 and not r.views.valid(), "%d resets" % len(resets))
+    r.has("The headset answers but sends nothing", "The headset still sends nothing")
+    r.ended_clean()
+    return "YES: streams started again after 2 s, one USB reset after 4 s, given up after 7 s; no view"
+
+
+@case()
 def slam_late():
     """SLAM starts after 1.5 s, as when the headset is put on."""
     r = Run("slam_late", "slam_from=1500").app(12.5).wait(25)
