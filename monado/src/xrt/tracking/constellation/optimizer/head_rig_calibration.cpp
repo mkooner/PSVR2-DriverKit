@@ -567,6 +567,9 @@ HeadRigCalibration::checkThread(std::vector<Frame> batch, std::vector<Frame> lev
 #ifdef XRT_OS_WINDOWS
 	// Windows has no per-thread nice value; below-normal is the native "background worker" equivalent.
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(XRT_OS_OSX)
+	// macOS: POSIX nice is per process, so this would lower the whole runtime, tracking included,
+	// below other apps. The calibration threads keep the process priority (WP-07 decision).
 #else
 	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
 #endif
@@ -653,6 +656,9 @@ HeadRigCalibration::saveThread(std::vector<Frame> data, Correction c, bool is_se
 #ifdef XRT_OS_WINDOWS
 	// Windows has no per-thread nice value; below-normal is the native "background worker" equivalent.
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(XRT_OS_OSX)
+	// macOS: POSIX nice is per process, so this would lower the whole runtime, tracking included,
+	// below other apps. The calibration threads keep the process priority (WP-07 decision).
 #else
 	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
 #endif
@@ -704,6 +710,9 @@ HeadRigCalibration::fitThread(std::vector<Frame> data, Correction start)
 #ifdef XRT_OS_WINDOWS
 	// Windows has no per-thread nice value; below-normal is the native "background worker" equivalent.
 	SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(XRT_OS_OSX)
+	// macOS: POSIX nice is per process, so this would lower the whole runtime, tracking included,
+	// below other apps. The calibration threads keep the process priority (WP-07 decision).
 #else
 	setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 15);
 #endif

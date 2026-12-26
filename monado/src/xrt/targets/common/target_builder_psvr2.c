@@ -277,7 +277,12 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			PSVR2_ERROR(psvr2_builder(xb), "PSVR2 HMD device creation failed");
 			goto unlock_and_fail;
 		}
+#ifdef XRT_OS_OSX
+		// macOS builds no PS Sense, so the PSSENSE-only timing_event_source member is not there, and the
+		// HMD's timing source has no sink. (WP-07; the PSVR2-without-PSSENSE config gap is reported, not fixed.)
+#else
 		pb->timing_event_source = psvr2_hmd_get_timing_event_source((struct psvr2_hmd *)head_xdev);
+#endif
 		xsysd->static_xdevs[xsysd->static_xdev_count++] = head_xdev;
 
 		// The SteamVR plugin has its own camera path, except in direct mode.

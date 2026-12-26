@@ -183,7 +183,11 @@ pt_process(struct psvr2_passthrough *pt, int64_t exposure_ns)
 static void *
 pt_run(void *ptr)
 {
+#ifdef XRT_OS_OSX
+	pthread_setname_np("PSVR2 passthru"); // the macOS version takes only the name; it names the calling thread
+#else
 	pthread_setname_np(pthread_self(), "PSVR2 passthru");
+#endif
 	struct psvr2_passthrough *pt = ptr;
 	int64_t log_ns = 0, spent_ns = 0, slowest_ns = 0;
 	uint32_t shown = 0, skipped = 0;
@@ -208,7 +212,9 @@ pt_run(void *ptr)
 
 		if (!pt->have_pending) {
 			struct timespec until;
-#ifdef _MSC_VER
+#ifdef XRT_OS_OSX
+			clock_gettime(CLOCK_REALTIME, &until); // macOS's cond waits on the wall clock (measured)
+#elif defined(_MSC_VER)
 			timespec_get(&until, TIME_UTC); // pthreads4w only waits on the wall clock
 #else
 			clock_gettime(CLOCK_MONOTONIC, &until);
@@ -276,7 +282,12 @@ psvr2_passthrough_create(struct xrt_device *head)
 	pthread_condattr_t attr;
 	pthread_condattr_init(&attr);
 #ifndef _MSC_VER
+#ifdef XRT_OS_OSX
+	// macOS has no pthread_condattr_setclock; its cond waits on the wall clock (measured), and
+	// pt_run builds the deadline on that clock. Decision, WP-07.
+#else
 	pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+#endif
 #endif
 	pthread_cond_init(&pt->cond, &attr);
 	pthread_condattr_destroy(&attr);
