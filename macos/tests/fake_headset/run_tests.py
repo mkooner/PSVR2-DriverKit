@@ -413,6 +413,38 @@ def no_headset():
 
 
 @case()
+def no_headset_simulated_off():
+    """The same with SIMULATED_ENABLE=0, as the scripts set it for the real driver: a clear failure, no simulated headset."""
+    r = Run("no_headset_simulated_off", "absent=1", {"SIMULATED_ENABLE": "0"}).app(2).wait(15)
+    need("Simulated HMD" not in r.log, "a simulated headset was used")
+    need(r.code == 3, "exit code %s" % r.code)
+    r.has("No PS VR2 headset on USB")
+    need(not r.usb.of("open") and not r.usb.of("control"), "something was opened or sent")
+    r.gave_all_back()
+    return "the app gets no system: " + re.search(r"app: xr.*", r.log).group(0)
+
+
+@case()
+def headset_simulated_off():
+    """SIMULATED_ENABLE=0 with the headset there."""
+    r = Run("headset_simulated_off", env={"SIMULATED_ENABLE": "0"}).app(2).wait(15)
+    r.used_driver()
+    need(r.views.valid(), "no views")
+    r.ended_clean()
+    return "the PS VR2 driver"
+
+
+@case()
+def simulated_on():
+    """SIMULATED_ENABLE=1, today's default of the scripts, goes before a headset that is there."""
+    r = Run("simulated_on", env={"SIMULATED_ENABLE": "1"}).app(2).wait(15)
+    r.has("Using builder simulated", "head: Simulated HMD")
+    need(not r.usb.of("open") and not r.usb.of("control"), "the headset was opened or something sent")
+    r.ended_clean()
+    return "the simulated headset, although one is on USB, which is left alone"
+
+
+@case()
 def open_refused():
     r = Run("open_refused", "open_error=-3").app(2).wait(15)
     need(r.code == 3, "exit code %s" % r.code)

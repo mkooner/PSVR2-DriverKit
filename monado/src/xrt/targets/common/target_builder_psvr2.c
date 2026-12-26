@@ -81,6 +81,10 @@ psvr2_builder(struct xrt_builder *xb)
  */
 
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
+#ifdef XRT_OS_OSX
+//! Not set: true. Set to 0: the real headset or nothing, see simulated_prober.c.
+DEBUG_GET_ONCE_BOOL_OPTION(simulated_not_forbidden, "SIMULATED_ENABLE", true)
+#endif
 //! monado-service: the headset's cameras as OpenXR apps' background. Off: nothing of it is made, no alpha blending.
 #ifdef XRT_OS_WINDOWS
 #define PASSTHROUGH_DEFAULT true
@@ -167,6 +171,10 @@ psvr2_estimate_system(struct xrt_builder *xb,
 		estimate->certain.head = true;
 		estimate->certain.dof6 = true;
 	}
+#ifdef XRT_OS_OSX
+	// Without a headset the start then fails here and says why. The legacy builder would go on without any head and crash.
+	estimate->maybe.head = !debug_get_bool_option_simulated_not_forbidden();
+#endif
 
 #ifdef XRT_BUILD_DRIVER_PSSENSE
 	struct xrt_prober_device *dev_controller_left =
@@ -256,6 +264,12 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 	struct xrt_device *head_xdev = NULL;
 	struct xrt_prober_device *head_xpdev =
 	    u_builder_find_prober_device(xpdevs, xpdev_count, PSVR2_VID, PSVR2_PID, XRT_BUS_TYPE_USB);
+#ifdef XRT_OS_OSX
+	if (head_xpdev == NULL) {
+		U_LOG_E("No PS VR2 headset on USB, and SIMULATED_ENABLE=0 rules out the simulated one");
+		goto unlock_and_fail;
+	}
+#endif
 	if (head_xpdev != NULL) {
 		// No hand tracking while Sense controllers are connected (switched off, they aren't, and hands are used).
 		bool have_sense = false;

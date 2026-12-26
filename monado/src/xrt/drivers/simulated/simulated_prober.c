@@ -19,6 +19,10 @@
 
 
 DEBUG_GET_ONCE_BOOL_OPTION(simulated_rotate, "SIMULATED_ROTATE", false)
+#ifdef XRT_OS_OSX
+//! SIMULATED_ENABLE set to 0 also keeps the simulated headset from standing in for a missing one. Not set: true, as elsewhere.
+DEBUG_GET_ONCE_BOOL_OPTION(simulated_not_forbidden, "SIMULATED_ENABLE", true)
+#endif
 
 /*!
  * @implements xrt_auto_prober
@@ -59,6 +63,11 @@ simulated_prober_autoprobe(struct xrt_auto_prober *xap,
 	if (no_hmds) {
 		return 0;
 	}
+#ifdef XRT_OS_OSX
+	if (!debug_get_bool_option_simulated_not_forbidden()) {
+		return 0;
+	}
+#endif
 
 	// Select the type of movement.
 	enum simulated_movement movement = SIMULATED_MOVEMENT_WOBBLE;
