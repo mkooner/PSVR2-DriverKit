@@ -306,3 +306,23 @@ TEST_CASE("the hands and controllers: over WayVR and what's behind it only")
 	CHECK_FALSE(comp_multi_models_shown(true, &in, XRT_BACKGROUND_NONE));
 	CHECK_FALSE(comp_multi_models_shown(true, &in, XRT_BACKGROUND_SKY));
 }
+
+TEST_CASE("Re-center: both sticks held for a second, only with no app")
+{
+	const int64_t s = 1000LL * 1000 * 1000;
+	comp_multi_recenter r = {};
+	CHECK_FALSE(comp_multi_recenter_update(&r, true, true, 10 * s));
+	CHECK_FALSE(comp_multi_recenter_update(&r, true, true, 10 * s + s / 2));
+	CHECK(comp_multi_recenter_update(&r, true, true, 11 * s));
+	CHECK(comp_multi_recenter_update(&r, true, true, 11 * s + 1)); // not tracked: tried again
+	r.done = true;
+	CHECK_FALSE(comp_multi_recenter_update(&r, true, true, 13 * s)); // once per hold
+	CHECK_FALSE(comp_multi_recenter_update(&r, true, false, 14 * s));
+	CHECK_FALSE(comp_multi_recenter_update(&r, true, true, 15 * s));
+	CHECK(comp_multi_recenter_update(&r, true, true, 16 * s));
+	// In a game never, and not from a hold that began there.
+	CHECK_FALSE(comp_multi_recenter_update(&r, false, true, 20 * s));
+	CHECK_FALSE(comp_multi_recenter_update(&r, false, true, 30 * s));
+	CHECK_FALSE(comp_multi_recenter_update(&r, true, true, 31 * s));
+	CHECK_FALSE(comp_multi_recenter_update(&r, true, true, 33 * s));
+}

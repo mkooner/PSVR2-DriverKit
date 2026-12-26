@@ -96,6 +96,9 @@ struct xrt_passthrough_source
 
 	//! How many times the headset's passthrough button was pressed so far (wraps).
 	uint32_t (*get_button_presses)(struct xrt_passthrough_source *src);
+
+	//! Both controllers' sticks are pressed in right now. NULL: not known.
+	bool (*get_sticks_held)(struct xrt_passthrough_source *src);
 };
 
 #ifdef __cplusplus

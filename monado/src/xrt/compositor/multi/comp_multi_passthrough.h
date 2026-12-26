@@ -108,6 +108,39 @@ comp_multi_passthrough_update(struct comp_multi_passthrough *p, const struct com
 	return out;
 }
 
+//! Both sticks held this long in the waiting area: re-center.
+#define COMP_MULTI_RECENTER_HOLD_NS (1000LL * 1000 * 1000)
+
+//! Zero initialised is the start state.
+struct comp_multi_recenter
+{
+	int64_t since_ns; //!< Held since, 0: not held.
+	bool done;        //!< Re-centered: only again once let go.
+};
+
+/*!
+ * Whether to re-center now; set @ref comp_multi_recenter::done once that worked. @p waiting: no app is shown. Sticks that
+ * were already held when the app went don't count until they were let go.
+ */
+static inline bool
+comp_multi_recenter_update(struct comp_multi_recenter *r, bool waiting, bool held, int64_t now_ns)
+{
+	if (!waiting) {
+		r->since_ns = 0;
+		r->done = true;
+		return false;
+	}
+	if (!held) {
+		r->since_ns = 0;
+		r->done = false;
+		return false;
+	}
+	if (r->since_ns == 0) {
+		r->since_ns = now_ns;
+	}
+	return !r->done && now_ns - r->since_ns >= COMP_MULTI_RECENTER_HOLD_NS;
+}
+
 /*!
  * Whether the hands and controllers (is_models) are shown: over WayVR and what's behind it, not in apps and not over the
  * room, where the real ones are seen. @p wayvr: its overlay is shown, whatever its passthrough setting, or the source doesn't
