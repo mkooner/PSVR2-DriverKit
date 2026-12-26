@@ -270,8 +270,10 @@ error_lines=${error_lines:-0}
 	echo "errors:        $error_lines lines matching error|failed|failure; the lines themselves are in $evidence/errors.txt (read them for context)"
 } | tee -a "$summary"
 
-# Done-when support: frames must exist and the process must not have died early. SIGKILL means it had to be
-# forced, which also fails the soak.
+# Done-when support: frames must exist, the process must not have died early, and it must exit cleanly
+# (a crash inside the final sample interval — after the last sample, before the stop byte — would
+# otherwise slip through as a pass with the stop method mislabeled; lead merge-time hardening per the
+# WP-08 review). SIGKILL means it had to be forced, which also fails the soak.
 status=0
 if [ "$frames_rendered" -eq 0 ]; then
 	echo "RESULT: FAIL, no rendered frames recorded" | tee -a "$summary"
@@ -281,6 +283,9 @@ elif [ "$stop_method" = already-exited ] && [ "$elapsed" -lt $((seconds - sample
 	status=1
 elif [ "$stop_method" = SIGKILL ]; then
 	echo "RESULT: FAIL, hello_xr had to be killed with SIGKILL" | tee -a "$summary"
+	status=1
+elif [ "$rc" -ne 0 ]; then
+	echo "RESULT: FAIL, hello_xr exited with code $rc" | tee -a "$summary"
 	status=1
 else
 	echo "RESULT: PASS (simulated/monitor evidence: window on the Mac's display, simulated HMD; not headset success)" | tee -a "$summary"
