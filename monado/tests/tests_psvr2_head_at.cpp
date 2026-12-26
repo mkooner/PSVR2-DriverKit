@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  Windows only: the head pose at a picture's time while the headset's own is still on its way
- *         (psvr2_head_at_windows.h). A controller that lies still has to stay where it is while the head moves.
+ * @brief  The head pose at a picture's time while the headset's own is still on its way (psvr2_head_at.h).
+ *         A controller that lies still has to stay where it is while the head moves.
  */
 
-#include "psvr2_head_at_windows.h"
+#include "psvr2_head_at.h"
 
 #include "catch_amalgamated.hpp"
 

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  Windows only: where the head was when a camera picture was taken, before the headset has said so.
+ * @brief  Where the head was when a camera picture was taken, before the headset has said so.
  *
  * The headset's position (SLAM) arrives about 24 ms after the moment it describes, a picture's LEDs after about 8 ms, so
  * the controllers' tracker always asks for a head pose that isn't there yet. It got the newest one, 26-28 ms old: with the
@@ -27,10 +27,6 @@
  */
 
 #pragma once
-
-#ifndef _WIN32
-#error "Windows only"
-#endif
 
 #include "math/m_api.h"
 #include "math/m_filter_fifo.h"
