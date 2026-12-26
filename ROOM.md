@@ -140,8 +140,6 @@ captures, tracking restarts and jumps.
   (`ovrd_room_check_universe`): SteamVR's own rectangle and a traced L-shaped room valid in both directions; an open
   boundary, crossing walls, a repeated corner, a play area outside the room, a wall off the floor, a slanted quad, a
   short quad and a missing standing origin reported.
-- `tests/tests_psvr2_slam_carry.cpp`: tracking restarts carried from the start, including a burst like the 17:24 run
-  (no step bigger than walking).
 - `ovrn_driver_harness --room`: the whole start-up against a scratch SteamVR config folder: the published file path,
   both universes in it, the session universe active, SteamVR's own file untouched, inside-out tracking style.
 - Replay (`pose-sim/steamvr_sim`) of three 2026-11-18 recordings: the largest start-up position step is 4-5 mm (a
@@ -220,7 +218,7 @@ Rejections:
 
 ## Tracking restarts and jumps (old text: the room used to be dropped; since 2026-11-18 it is kept and logged)
 
-- The headset's SLAM re-originates and the driver can't carry the position over. A reset is a jump of at least 5 cm landing within 1 cm of the origin. After the first 20 s, and at least 1 s after the previous reset, the driver carries the position across it (`psvr2_slam_carry_push`) and the room stays. Resets during startup or in a reset loop replace the tracking world; the driver counts those in `psvr2_get_slam_reset_count`, and the room is dropped.
+- The headset's SLAM re-originates, or doesn't track for more than 0.5 s: the position goes on from where the head is (`psvr2_slam_latch_push`), and the room stays. `psvr2_get_slam_reset_count` counts how often.
 - The head moves more than 0.3 m within 50 ms (tracking runaway).
 
 Commands: `echo forget > $XDG_RUNTIME_DIR/monado-room-command` deletes the saved anchor. `anchor-test` (debug only) switches to universe 2 without a capture.

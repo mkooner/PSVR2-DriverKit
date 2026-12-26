@@ -137,8 +137,6 @@ DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_gravity_pause_deg, "PSVR2_GRAVITY_PAUSE_DEG", 
  * module in real time: fast-move position jitter worst-10% 0.71 -> 0.34 mm, worst-1% 1.65 -> 0.79 mm, still unchanged.
  */
 DEBUG_GET_ONCE_BOOL_OPTION(psvr2_basalt, "PSVR2_BASALT", false)
-//! Carry the head position across mid-session SLAM resets (PSVR2_SLAM_CARRY=0 for the previous behaviour).
-DEBUG_GET_ONCE_BOOL_OPTION(psvr2_slam_carry, "PSVR2_SLAM_CARRY", true)
 /*!
  * Head position correction blend time (ms, 0: take each correction at once), see pos_blend_ns. 100 ms: replay of two
  * 2026-11-17 recordings, worst-1% position jitter still 1.63 -> 0.71 mm, turning 0.61 -> 0.40, fast moves worst-10%
@@ -447,8 +445,9 @@ position_lost_locked(struct psvr2_hmd *hmd, timepoint_ns now)
 	if (lost) {
 		hmd->position_lost_since = now;
 		PSVR2_WARN(hmd, "Head position lost (%s): rotation only until it's back; headset %s",
-		           psvr2_slam_watch_stuck(&hmd->slam_watch) ? "the headset sends the same one again and again"
-		                                                    : "none from the headset",
+		           psvr2_slam_watch_stuck(&hmd->slam_watch)       ? "the headset sends the same one again and again"
+		           : !psvr2_slam_tracked(&hmd->slam_watch.now) ? "the headset doesn't track"
+		                                                       : "none from the headset",
 		           hmd->proximity_sensor != 0 ? "worn" : "not worn");
 	} else {
 		PSVR2_INFO(hmd, "Head position back after %.2f s", time_ns_to_s(now - hmd->position_lost_since));
@@ -536,7 +535,6 @@ process_imu_record(struct psvr2_hmd *hmd, size_t index, struct imu_usb_record *i
 	hmd->last_accel.y = imu_data.accel[2] * ACCEL_SCALE;
 	hmd->last_accel.z = -imu_data.accel[0] * ACCEL_SCALE;
 
-	hmd->slam_reset_max_gyro = fmaxf(hmd->slam_reset_max_gyro, m_vec3_len(hmd->last_gyro));
 
 	// @note Overflow expected and fine, since this is an unsigned subtraction
 	uint32_t imu_vts_delta_us = imu_data.vts_us - last_imu_vts_us;
@@ -1140,6 +1138,39 @@ slam_watch_locked(struct psvr2_hmd *hmd, timepoint_ns vts_ns, const uint8_t *rec
 	}
 }
 
+/*!
+ * Every 5 s: how far the headset's position went, how fast it turned, and how many points of the room and how much light its
+ * tracking had. A slide with the head still shows here with what the headset saw then. Only for the log.
+ */
+static void
+slam_sight_locked(struct psvr2_hmd *hmd, timepoint_ns vts_ns, const uint8_t *record)
+{
+	float p[3], in_map[3];
+	memcpy(p, record + 0x10, sizeof(p));
+	memcpy(in_map, record + 0x2C, sizeof(in_map)); // where its own world is in the map it was told of, if any
+	if (hmd->slam_sight.poses > 0 && vts_ns - hmd->slam_sight.since >= 5 * (timepoint_ns)U_TIME_1S_IN_NS) {
+		const uint32_t n = hmd->slam_sight.pictures > 0 ? hmd->slam_sight.pictures : 1;
+		const float *from = hmd->slam_sight.from;
+		PSVR2_INFO(hmd,
+		           "Headset's sight (%.0f s): moved %.1f cm, turned at most %.0f deg/s, %s; %u of %u not tracking; %u pictures "
+		           "with %u points (fewest %u), brightness %u; map offset %.2f %.2f %.2f",
+		           time_ns_to_s(vts_ns - hmd->slam_sight.since),
+		           100.0f * sqrtf((p[0] - from[0]) * (p[0] - from[0]) + (p[1] - from[1]) * (p[1] - from[1]) +
+		                          (p[2] - from[2]) * (p[2] - from[2])),
+		           hmd->slam_sight.max_gyro * 180.0f / (float)M_PI, hmd->proximity_sensor != 0 ? "worn" : "not worn",
+		           hmd->slam_sight.not_tracking, hmd->slam_sight.poses, hmd->slam_sight.pictures,
+		           hmd->slam_sight.points / n, hmd->slam_sight.fewest_points, hmd->slam_sight.brightness / n, in_map[0],
+		           in_map[1], in_map[2]);
+		U_ZERO(&hmd->slam_sight);
+	}
+	if (hmd->slam_sight.poses++ == 0) {
+		hmd->slam_sight.since = vts_ns;
+		memcpy(hmd->slam_sight.from, p, sizeof(p));
+	}
+	hmd->slam_sight.not_tracking += !psvr2_slam_tracked(&hmd->slam_watch.now) ? 1 : 0;
+	hmd->slam_sight.max_gyro = fmaxf(hmd->slam_sight.max_gyro, m_vec3_len(hmd->last_gyro));
+}
+
 static void
 process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 {
@@ -1150,6 +1181,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	os_mutex_lock(&hmd->data_lock);
 
 	const struct xrt_quat old_pose_orientation = hmd->last_slam_pose.orientation;
+	const struct xrt_vec3 last_position = hmd->pose.position;
 
 	uint32_t last_slam_vts_us = hmd->last_slam_vts_us;
 	hmd->last_slam_vts_us = __le32_to_cpu(slam.vts_ts_us);
@@ -1157,6 +1189,7 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	    (timepoint_ns)(hmd->last_slam_vts_us - last_slam_vts_us) * U_TIME_1US_IN_NS;
 
 	slam_watch_locked(hmd, vts_ns, buf);
+	slam_sight_locked(hmd, vts_ns, buf);
 	const bool stuck = psvr2_slam_watch_stuck(&hmd->slam_watch);
 
 	//@todo: Manual axis correction should come from calibration somewhere I think
@@ -1167,56 +1200,6 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	hmd->last_slam_pose.orientation.x = -__lef32_to_cpu(slam.orient[2]);
 	hmd->last_slam_pose.orientation.y = -__lef32_to_cpu(slam.orient[1]);
 	hmd->last_slam_pose.orientation.z = __lef32_to_cpu(slam.orient[3]);
-
-	/*
-	 * SLAM reset: the headset's SLAM re-originates its position, jumping back to (nearly) where this session's
-	 * tracking started; the orientation carries on. Detected as a step of at least 5 cm landing within 1 cm of
-	 * the origin (while walking the first sample after it has already moved a few mm, 18:11 run).
-	 *
-	 * After the first 20 s (SLAM settles with bursts of resets, carrying those over left offsets of up to 1.7 m in
-	 * replay) and at least 1 s after the previous reset (reset loops are drift, carrying them builds it up), the
-	 * position is carried over: an offset makes it continue from where the head was heading, so games and the
-	 * controllers (placed from the head pose) don't see the jump. Simulated on 8 recordings
-	 * (psvr2-test/analysis/slam_rebase_sim.py): the 18:11 run's largest jump 36 -> 6 cm, 03:02's 18.5 -> 1 cm,
-	 * no change where there were no mid-session resets. Resets not carried over replace the tracking world, which the
-	 * SteamVR room calibration has to know (psvr2_get_slam_reset_count).
-	 */
-	bool restarted = false;
-	bool world_replaced = false;
-	{
-		enum psvr2_slam_carry_event event;
-		float jump_m;
-		// Not worn and at most bumped: in somebody's hands it turns faster.
-		const float max_dps = hmd->slam_reset_max_gyro * 180.0f / (float)M_PI;
-		const bool lying = hmd->proximity_sensor == 0 && max_dps < 60.0f;
-		hmd->last_slam_pose.position =
-		    psvr2_slam_carry_push(&hmd->slam_carry, vts_ns, &hmd->last_slam_pose.position, lying, &event, &jump_m);
-		restarted = event != PSVR2_SLAM_CARRY_NONE; // each steps SLAM's position somewhere else
-		world_replaced = event == PSVR2_SLAM_CARRY_NOT_CARRIED_DISABLED || event == PSVR2_SLAM_CARRY_NOT_CARRIED_SETTLING;
-		if (event != PSVR2_SLAM_CARRY_NONE) {
-			hmd->slam_reset_max_gyro = 0.0f;
-			static const char *what[] = {
-			    "", "position carried over", "position carried over (reset loop, counted as a world change)",
-			    "not carried (PSVR2_SLAM_CARRY=0), tracking world replaced",
-			    "not carried (SLAM still settling), tracking world replaced", // (no longer happens: carried)
-			    "lying still, the slide since the last one taken back"};
-			/*
-			 * With what the headset was doing: in 9 of 50 sessions (11-19/20) its own tracking reset again and
-			 * again for 10-32 s after starting, often every ~2 s, which looks like the 10-30 s "no positional
-			 * tracking yet" reports; whether that's while it lies still or isn't worn is the open question. Only
-			 * values already kept (wear sensor, the latest gyro sample): nothing more per frame or per sample.
-			 * Moving above 5 deg/s, well over the gyro's ~1 deg/s bias. mono: the startup lines' clock.
-			 */
-			const float gyro_dps =
-			    m_vec3_len(hmd->last_gyro) * 180.0f / (float)M_PI;
-			PSVR2_INFO(hmd,
-			           "SLAM reset (%.3f m jump, %.1f s in): %s; headset %s, %s (gyro %.1f deg/s, at most %.0f since "
-			           "the last); mono %.1f ms",
-			           jump_m, time_ns_to_s(vts_ns - hmd->slam_carry.first_ts), what[event],
-			           hmd->proximity_sensor != 0 ? "worn" : "not worn", gyro_dps > 5.0f ? "moving" : "still",
-			           gyro_dps, max_dps, (double)os_monotonic_get_ns() / 1e6);
-		}
-	}
 
 	// Always choose nearest quaternion to last slam pose. This prevents the motion estimation from thinking the
 	// device has rotated nearly 360 degrees when the SLAM tracker gives us the 2nd poled quaternion for the
@@ -1254,39 +1237,56 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	}
 
 	// Before anything uses the pose: the view, the controllers' cameras and the room all get the same position.
+	struct xrt_vec3 room_step = XRT_VEC3_ZERO;
 	if (hmd->room_hold != NULL) {
+		const struct xrt_vec3 before = hmd->room_correction.now;
+		const struct xrt_vec3 added = psvr2_room_correction_step(&hmd->room_correction, vts_ns);
+		math_vec3_accum(&before, &hmd->pose.position);
+		room_step = m_vec3_sub(added, before);
+	}
+
+	/*
+	 * Only a position the headset tracked is one. Where it can't see enough (on a table, in the dark, a hand before the
+	 * cameras) it guesses on from its motion sensors: 17-41 cm away within seconds on a table, 94% of the records marked so
+	 * (2026-12-25 17:53). Until it tracks again the filter goes on from the motion sensors for a moment, then stays.
+	 */
+	struct xrt_space_relation here = {.pose.position = hmd->slam_latch.have ? last_position : hmd->pose.position};
+	if (hmd->use_pose_filter) {
+		psvr2_pose_filter_get(&hmd->pose_filter, vts_ns, &here);
+	}
+	const float ours[3] = {here.pose.position.x, here.pose.position.y, here.pose.position.z};
+	float at[3] = {hmd->pose.position.x, hmd->pose.position.y, hmd->pose.position.z};
+	const uint32_t latches = hmd->slam_latch.latches;
+	const timepoint_ns last_taken = hmd->slam_latch.last_ts;
+	const uint8_t restarts = hmd->slam_latch.restarts;
+	const bool taken = psvr2_slam_latch_push(&hmd->slam_latch, vts_ns, &hmd->slam_watch.now, stuck, ours, at);
+	hmd->pose.position = taken ? (struct xrt_vec3){at[0], at[1], at[2]} : here.pose.position;
+	if (hmd->slam_latch.latches != latches) {
+		const float *off = hmd->slam_latch.offset;
+		PSVR2_INFO(hmd, "Headset tracks again after %.2f s (restarts %u -> %u): on from where the head is, its world %.1f %.1f %.1f cm off",
+		           time_ns_to_s(vts_ns - last_taken), restarts, hmd->slam_latch.restarts, off[0] * 100.0f, off[1] * 100.0f,
+		           off[2] * 100.0f);
+	}
+	if (taken) {
 		if (hmd->room_hold_since == 0 || vts_ns - hmd->room_hold_last > (timepoint_ns)U_TIME_1S_IN_NS) {
-			hmd->room_hold_since = vts_ns; // the first pose, or the first one after a gap
+			hmd->room_hold_since = vts_ns; // the first position, or the first one after a gap
 		}
 		hmd->room_hold_last = vts_ns;
-		if (world_replaced) {
-			psvr2_room_correction_forget(&hmd->room_correction);
-			hmd->room_hold_reset_due = true;
-		}
-		const struct xrt_vec3 added = psvr2_room_correction_step(&hmd->room_correction, vts_ns);
-		math_vec3_accum(&added, &hmd->pose.position);
 	}
-	if (hmd->use_pose_filter && !stuck) {
-		const bool held = psvr2_pose_filter_settle(&hmd->pose_filter, vts_ns, restarted, &hmd->pose);
-		if (held && !hmd->slam_held) {
-			hmd->slam_held_since = vts_ns;
-		} else if (!held && hmd->slam_held) {
-			const struct xrt_vec3 *off = &hmd->pose_filter.settle.offset;
-			PSVR2_INFO(hmd, "SLAM slid with the head still: position held %.2f s, slides left out so far %.1f %.1f %.1f cm",
-			           time_ns_to_s(vts_ns - hmd->slam_held_since), off->x * 100.0f, off->y * 100.0f, off->z * 100.0f);
-		}
-		hmd->slam_held = held;
-	}
-
-	// Copied under the lock for the constellation tracker's camera placement below.
-	const struct xrt_pose head_pose_for_tracker = hmd->pose;
 
 	struct psvr2_pose_filter_update filter_update = {0};
-	if (stuck) {
+	if (!taken) {
 		psvr2_pose_filter_push_slam_orientation(&hmd->pose_filter, vts_ns, &hmd->pose.orientation);
 	} else {
 		psvr2_pose_filter_push_slam(&hmd->pose_filter, vts_ns, &hmd->pose, &filter_update);
 	}
+	// What the room correction adds from this pose on: by itself, so the filter doesn't take it for movement or a slide.
+	psvr2_pose_filter_shift(&hmd->pose_filter, &room_step);
+	math_vec3_accum(&room_step, &hmd->pose.position);
+
+	// Copied under the lock for the constellation tracker's camera placement below.
+	const struct xrt_pose head_pose_for_tracker = hmd->pose;
+
 	if (hmd->basalt != NULL) {
 		if (hmd->ref_pend_count == ARRAY_SIZE(hmd->ref_pend)) {
 			memmove(&hmd->ref_pend[0], &hmd->ref_pend[1], sizeof(hmd->ref_pend[0]) * (ARRAY_SIZE(hmd->ref_pend) - 1));
@@ -1403,7 +1403,19 @@ room_hold_packet(struct psvr2_hmd *hmd, const uint8_t *packet, size_t size, int6
 	if (hmd->room_hold == NULL || size < ROOM_PACKET_HEADER + ROOM_PACKET_TAIL + ROOM_PACKET_TAIL_SIZE) {
 		return;
 	}
-	uint32_t camera;
+	uint32_t camera, points, light = 0;
+	memcpy(&points, packet + ROOM_PACKET_HEADER + 4, sizeof(points)); // the room points the headset found in it
+	points = __le32_to_cpu(points);
+	for (int i = 0; i < ROOM_PICTURE_SIZE; i += ROOM_PICTURE_SIZE / 1024) {
+		light += packet[ROOM_PACKET_HEADER + ROOM_PACKET_IMAGE + i];
+	}
+	os_mutex_lock(&hmd->data_lock);
+	hmd->slam_sight.fewest_points =
+	    hmd->slam_sight.pictures == 0 || points < hmd->slam_sight.fewest_points ? points : hmd->slam_sight.fewest_points;
+	hmd->slam_sight.pictures++;
+	hmd->slam_sight.points += points;
+	hmd->slam_sight.brightness += light / 1024;
+	os_mutex_unlock(&hmd->data_lock);
 	memcpy(&camera, packet + ROOM_PACKET_HEADER + ROOM_PACKET_TAIL, sizeof(camera));
 	if (__le32_to_cpu(camera) > 1) {
 		return; // the top cameras: nothing gives their distances
@@ -1447,7 +1459,9 @@ room_hold_compare(struct psvr2_hmd *hmd, const struct room_hold_picture *p)
 	const int32_t old_us = (int32_t)(hmd->last_slam_vts_us - __le32_to_cpu(p->ts_us));
 	const bool known = old_us > -50 * 1000 && old_us < 400 * 1000;
 	const timepoint_ns ts = hmd->last_slam_vts_ns - (known ? (timepoint_ns)old_us * U_TIME_1US_IN_NS : 90 * U_TIME_1MS_IN_NS);
-	const bool ready = hmd->room_hold_since != 0 && ts - hmd->room_hold_since > 3 * (timepoint_ns)U_TIME_1S_IN_NS;
+	// And while the headset tracked: a picture from where the head only seems to be teaches the wrong room.
+	const bool ready = hmd->room_hold_since != 0 && ts - hmd->room_hold_since > 3 * (timepoint_ns)U_TIME_1S_IN_NS &&
+	                   hmd->room_hold_last >= ts;
 	const bool reset = hmd->room_hold_reset_due;
 	hmd->room_hold_reset_due = false;
 	os_mutex_unlock(&hmd->data_lock);
@@ -1472,6 +1486,9 @@ room_hold_compare(struct psvr2_hmd *hmd, const struct room_hold_picture *p)
 	math_pose_transform(&now.pose, &hmd->T_imu_head, &picture.head);
 	const float dot = fminf(1.0f, fabsf(math_quat_dot(&now.pose.orientation, &before.pose.orientation)));
 	picture.turn_rad_s = 2.0f * acosf(dot) / (float)time_ns_to_s(apart);
+	os_mutex_lock(&hmd->data_lock);
+	picture.added = psvr2_room_correction_added(&hmd->room_correction, ts);
+	os_mutex_unlock(&hmd->data_lock);
 
 	struct psvr2_room_hold_info info;
 	psvr2_room_hold_look(hmd->room_hold, &picture, &info);
@@ -3375,7 +3392,6 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 		hmd->reloc_recorder =
 		    psvr2_camera_recorder_create(debug_get_option_psvr2_record_reloc(), 0.0f, USB_RP_XFER_SIZE, 0.0f);
 	}
-	psvr2_slam_carry_init(&hmd->slam_carry, debug_get_bool_option_psvr2_slam_carry());
 
 	os_mutex_init(&hmd->camera_mode_lock);
 	if (os_mutex_init(&hmd->data_lock) != 0) {
@@ -3768,7 +3784,7 @@ psvr2_get_slam_reset_count(struct xrt_device *xdev)
 {
 	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
 	os_mutex_lock(&hmd->data_lock);
-	uint32_t count = hmd->slam_carry.world_changes;
+	uint32_t count = hmd->slam_latch.latches;
 	os_mutex_unlock(&hmd->data_lock);
 	return count;
 }
