@@ -1,14 +1,15 @@
 <!--
-{"path": "", "title": "PSVR2 Linux Driver: Native SteamVR and OpenXR Support | PSVR2-DriverKit", "description": "Open-source PSVR2 Linux driver: native SteamVR driver and OpenXR through Monado, 6DoF headset and Sense controllers, eye tracking, Room View and haptics.", "breadcrumb": "Home"}
+{"path": "", "title": "PSVR2 Driver for Linux and Windows: SteamVR and OpenXR | PSVR2-DriverKit", "description": "Open-source PSVR2 driver for Linux and Windows 11: SteamVR and OpenXR through Monado, 6DoF headset and Sense controllers, hand and eye tracking, Room View.", "breadcrumb": "Home"}
 -->
 <div class="visor">
   <div>
-    <h1>Play PSVR2 on Linux</h1>
-    <p>PSVR2-DriverKit is a free, open-source PlayStation VR2 driver for Linux, based on
-      <a href="https://monado.freedesktop.org/">Monado</a>. It runs your headset and Sense controllers in SteamVR games
-      and OpenXR apps, with no Windows or Wine.</p>
+    <h1>Play PSVR2 on Linux and Windows</h1>
+    <p>PSVR2-DriverKit is a free, open-source PlayStation VR2 driver for Linux and, since version 0.6, Windows 11.
+      It's based on <a href="https://monado.freedesktop.org/">Monado</a> and runs your headset and Sense controllers in
+      SteamVR games and OpenXR apps.</p>
     <div class="buttons">
-      <a class="btn" href="{{root}}installation/">Install the driver</a>
+      <a class="btn" href="{{root}}installation/">Install on Linux</a>
+      <a class="btn" href="{{root}}windows/">Install on Windows</a>
       <a class="btn quiet" href="{{root}}compatibility/">Check your PC</a>
       <a class="btn quiet" href="{{discord}}">Join our Discord</a>
       <a class="btn quiet" href="{{repo}}">View on GitHub</a>
@@ -24,14 +25,15 @@
 <section>
   <h2>Will it work on your PC?</h2>
   <p>You need the headset, Sony's PS VR2 PC adapter, a free DisplayPort output on your graphics card, Bluetooth for the
-    controllers, and Steam from your distribution's own packages.</p>
+    controllers, and Steam. On Linux, use Steam from your distribution's own packages.</p>
   <div class="table-wrap" style="margin-top:1.4rem"><table>
     <tbody>
-      <tr><th scope="row">NVIDIA</th><td><span class="status stable">Works</span></td><td>RTX 40 and 50 series tested, with the open kernel module.</td></tr>
-      <tr><th scope="row">AMD Radeon</th><td><span class="status stable">Works</span></td><td>RX 6000 and 9000 series, with Mesa.</td></tr>
-      <tr><th scope="row">Intel Arc</th><td><span class="status exp">Works, with limits</span></td><td>No async reprojection, and SteamVR's camera view has to stay off.</td></tr>
-      <tr><th scope="row">Desktop</th><td><span class="status stable">Works</span></td><td>GNOME, KDE Plasma and niri on Wayland. Other desktops that can lease a display should work too.</td></tr>
-      <tr><th scope="row">Distribution</th><td><span class="status stable">Works</span></td><td>Packages install by themselves on Arch, Debian, Ubuntu, Fedora and systems based on them.</td></tr>
+      <tr><th scope="row">NVIDIA on Linux</th><td><span class="status stable">Works</span></td><td>RTX 40 and 50 series tested, with the open kernel module.</td></tr>
+      <tr><th scope="row">AMD Radeon on Linux</th><td><span class="status stable">Works</span></td><td>RX 6000 and 9000 series, with Mesa.</td></tr>
+      <tr><th scope="row">Intel Arc on Linux</th><td><span class="status exp">Works, with limits</span></td><td>No async reprojection, and SteamVR's camera view has to stay off.</td></tr>
+      <tr><th scope="row">Linux desktop</th><td><span class="status stable">Works</span></td><td>GNOME, KDE Plasma and niri on Wayland. Other desktops that can lease a display should work too.</td></tr>
+      <tr><th scope="row">Linux distribution</th><td><span class="status stable">Works</span></td><td>Packages install by themselves on Arch, Debian, Ubuntu, Fedora and systems based on them.</td></tr>
+      <tr><th scope="row">Windows 11</th><td><span class="status part">New, NVIDIA only</span></td><td>Used on one PC so far, with an RTX 5080. AMD and Intel cards are untested. <a href="{{root}}windows/">See what works on Windows</a>.</td></tr>
     </tbody>
   </table></div>
   <p class="more"><a href="{{root}}compatibility/">See every GPU, desktop and distribution</a></p>
@@ -39,7 +41,7 @@
 
 <section class="split">
   <div>
-    <h2>Set it up from one app</h2>
+    <h2>Set it up from one app on Linux</h2>
     <ol class="steps">
       <li><strong>Install dependencies.</strong> Adds the build packages and the rules that let you use the headset without root.</li>
       <li><strong>Compile Driver.</strong> Downloads the latest version and builds it for your PC.</li>
@@ -48,18 +50,35 @@
     </ol>
     <p class="more">It takes about 15 minutes, and most of that is compiling.
       <a href="{{root}}installation/">Follow the installation guide</a></p>
+    <p class="more">On Windows nothing has to be compiled. <a href="{{root}}windows/">Follow the Windows guide</a></p>
   </div>
   <img src="{{root}}assets/driverkit-app.webp" width="1225" height="572" alt="The PSVR2-DriverKit app: the headset and both controllers along the top, and the Compile Driver tab with its install location and Compile Driver button">
 </section>
 
 <section>
+  <h2>New in version 0.6</h2>
+  <dl class="abilities">
+    <div><dt><a href="{{root}}windows/">Windows 11</a> <span class="status part">New</span></dt>
+      <dd>SteamVR games with both Sense controllers, and OpenXR games without SteamVR, on NVIDIA cards.</dd></div>
+    <div><dt><a href="{{root}}hand-tracking/">Better hand tracking</a></dt>
+      <dd>Every finger is followed in 3D. Hands are lost or mixed up less often, also in a dim room, and there are fewer false clicks.</dd></div>
+    <div><dt>A steadier view</dt>
+      <dd>Positions the headset marks as not tracked are left out, and a slow slide of its position is taken out again.</dd></div>
+    <div><dt><a href="{{root}}controllers/">Controllers that stay in place</a></dt>
+      <dd>They no longer go along when you move your head.</dd></div>
+  </dl>
+  <p class="more"><a href="{{repo}}/releases">Read the release notes</a></p>
+</section>
+
+<section>
   <h2>What works today</h2>
-  <p>Everything here runs as native Linux code. The same headset and controller drivers serve SteamVR and OpenXR.</p>
+  <p>The same headset and controller drivers serve SteamVR and OpenXR. The statuses are for Linux;
+    <a href="{{root}}windows/">Windows has its own list</a>.</p>
   <dl class="abilities">
     <div><dt><a href="{{root}}steamvr/">SteamVR games</a> <span class="status stable">Stable</span></dt>
-      <dd>Start SteamVR from your Library or from a game, like any other headset. Windows VR games run through Proton.</dd></div>
+      <dd>Start SteamVR from your Library or from a game, like any other headset. On Linux, Windows VR games run through Proton.</dd></div>
     <div><dt><a href="{{root}}openxr/">OpenXR without SteamVR</a> <span class="status stable">Stable</span></dt>
-      <dd>Native Linux OpenXR apps run straight on Monado.</dd></div>
+      <dd>OpenXR apps run straight on Monado.</dd></div>
     <div><dt><a href="{{root}}controllers/">Sense controllers</a> <span class="status stable">Stable</span></dt>
       <dd>6DoF tracking, every button, touch and finger sensor, and vibration.</dd></div>
     <div><dt><a href="{{root}}passthrough/">Passthrough</a> <span class="status stable">Stable</span></dt>
@@ -79,9 +98,9 @@
 <section>
   <h2>Common questions</h2>
   <div class="asked">
-    <div><h3>Do I need Windows?</h3><p>No. You don't need Windows, Wine or Sony's Windows driver to play.</p></div>
+    <div><h3>Do I need Windows?</h3><p>No. On Linux you don't need Windows, Wine or Sony's Windows driver to play.</p></div>
     <div><h3>Do I need Sony's PC adapter?</h3><p>Yes. The headset connects to your PC through it.</p></div>
-    <div><h3>Can I play Windows VR games?</h3><p>Yes, through Proton, if the game supports SteamVR or OpenXR.</p></div>
+    <div><h3>Can I play Windows VR games on Linux?</h3><p>Yes, through Proton, if the game supports SteamVR or OpenXR.</p></div>
     <div><h3>Is it free?</h3><p>Yes. The driver and the app are open source, and there's nothing to buy.</p></div>
   </div>
   <p class="more"><a href="{{root}}faq/">Read all questions and answers</a>, or

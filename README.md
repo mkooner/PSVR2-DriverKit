@@ -1,24 +1,41 @@
-# PSVR2-DriverKit – PlayStation VR2 Linux Driver
+# PSVR2-DriverKit – PlayStation VR2 Driver for Linux and Windows
 
-**PSVR2-DriverKit is an open-source Linux driver and management toolkit for the Sony PlayStation VR2 headset and
-Sense controllers, based on [Monado](https://monado.freedesktop.org/).** It extends Monado's PS VR2 headset and
-Sense controller drivers, and adds a native SteamVR driver built on them. It runs SteamVR games and native OpenXR
-apps, with 6DoF headset and controller tracking, eye tracking, Room View passthrough and haptics. The PSVR2-DriverKit
-app installs, compiles, registers and launches everything.
+**PSVR2-DriverKit is an open-source driver and management toolkit for the Sony PlayStation VR2 headset and Sense
+controllers on Linux and, since version 0.6, Windows 11, based on [Monado](https://monado.freedesktop.org/).** It extends
+Monado's PS VR2 headset and Sense controller drivers, and adds a native SteamVR driver built on them. It runs SteamVR games
+and native OpenXR apps, with 6DoF headset and controller tracking, eye tracking, Room View passthrough and haptics. The
+PSVR2-DriverKit app installs, registers and launches everything, and on Linux compiles it too.
 
-Everything runs as native Linux code: no Windows, Wine or Sony Windows driver underneath. The same Monado-based PS VR2
-and Sense drivers serve both SteamVR games and native OpenXR apps.
+On Linux everything runs as native Linux code: no Windows, Wine or Sony Windows driver underneath. On Windows it's the same
+driver, ready-made; it's newer there and has been used on one PC so far. The same Monado-based PS VR2 and Sense drivers
+serve both SteamVR games and native OpenXR apps.
 
 **[Join our Discord server](https://discord.gg/hBH6unnwT)** to ask questions, get help or talk to us.
 
 **[Download the latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest)** ·
-**[Website: PSVR2 Linux driver documentation](https://mkooner.github.io/PSVR2-DriverKit/)** ·
-[Installation guide](docs/psvr2-installation.md) · [Compatibility](docs/compatibility.md) ·
+**[Website: PSVR2 driver documentation](https://mkooner.github.io/PSVR2-DriverKit/)** ·
+[Installation guide](docs/psvr2-installation.md) · [Windows](#windows-11) · [Compatibility](docs/compatibility.md) ·
 [Troubleshooting](docs/troubleshooting.md) · [Report a problem](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose)
 
 ![PSVR2-DriverKit, Compile Driver tab](docs/images/driverkit-compile.png)
 
+## New in version 0.6
+
+- **Windows 11:** SteamVR games with both Sense controllers, and OpenXR games without SteamVR, on NVIDIA cards. See
+  [Windows 11](#windows-11).
+- **Better hand tracking,** on Linux and Windows: every finger is followed in 3D, hands are lost or mixed up less often, and
+  there are fewer false clicks. See [Hand tracking](#hand-tracking).
+- **A steadier view:** positions that the headset itself marks as not tracked are left out, and a slow slide of its
+  position is taken out again.
+- **Controllers stay in place when you move your head.** They could go along with it by up to 3 cm.
+- **Room recognition** needs less light and leaves your monitor out of the saved map. It's still experimental. **Draw your
+  play area once more after updating:** a map saved by an older version has to be made again.
+
+All changes: [release notes](https://github.com/mkooner/PSVR2-DriverKit/releases).
+
 ## Features
+
+The table is for Linux. What works on Windows, and what isn't there yet, is under [Windows 11](#windows-11).
 
 | Feature | Status |
 |---|---|
@@ -35,12 +52,13 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | Recolor camera: colour for the camera picture in Mixed Reality games | Experimental, off by default |
 | Room setup in the headset (SteamVR Playspace menu) | Stable |
 | Eye tracking (SteamVR and OpenXR `XR_EXT_eye_gaze_interaction`) | Stable |
-| Bare-hand tracking (Meta's UmeTrack, Monado's Mercury, MediaPipe) | Works, on by default; best in a clear area |
+| Bare-hand tracking (Meta's UmeTrack, Monado's Mercury, MediaPipe) | Works, on by default in SteamVR; best in a clear area |
 | Your desktop in VR through [WayVR](https://github.com/wayvr-org/wayvr) | Stable, off by default |
 | PSVR2-DriverKit app: install, compile, register, launch, settings, device status | Stable |
 
 ### Headset
-- **6DoF head tracking** from the headset's own inside-out tracking, smoothed by our pose filter.
+- **6DoF head tracking** from the headset's own inside-out tracking, smoothed by our pose filter. Positions the headset marks
+  as not tracked are left out, and a slow slide of its position is taken out.
 - **Display:** distortion correction, IPD from the headset's dial.
 - **Wear sensor:** SteamVR knows when the headset is on your head.
 - **Function button** (under the visor): opens Room View in SteamVR; on Monado with WayVR, switches camera passthrough.
@@ -57,21 +75,31 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **PS button:** opens the SteamVR dashboard. See [Sense controllers](docs/psvr2-sense-controllers.md).
 
 ### Hand tracking
-- **Bare-hand tracking** with all four of the headset's cameras while a Sense controller is off: Monado's Mercury finds
-  the hands, Meta's UmeTrack follows them and their fingers, MediaPipe reads the gestures. While the camera picture is
-  shown (Room View, passthrough), two cameras. On by default in SteamVR; DriverKit's Settings tab turns it off. It uses several CPU
-  cores while it runs.
+- **Bare-hand tracking** with the headset's cameras while a Sense controller is off: Monado's Mercury finds the hands,
+  Meta's UmeTrack follows them and their fingers in 3D, MediaPipe checks them and reads the gestures. The two bottom cameras
+  do most of it; the top two join in when a hand goes up and to the side, except while the camera picture is shown (Room View,
+  passthrough). On by default in SteamVR, off by default on Monado; DriverKit's Settings tab switches it. It uses several
+  CPU cores while it runs.
+- **Better since 0.6,** on Linux and Windows:
+  - Hands are followed better in a dim room.
+  - Hands low in front of you or out to the side are no longer cut off.
+  - When the driver is in doubt, it holds a hand in its place for a moment instead of letting it fly off.
+  - Left and right are mixed up less, and a fist is lost less often.
+  - A lost hand is looked for in more places, and the other hand goes on undisturbed meanwhile.
+  - Hands shake less, and their distance is more accurate.
+  - Fewer false clicks, and pinching with one finger after another counts as separate clicks.
+- **Rate and cameras** (Settings tab): 60 or 30 pictures a second, four cameras or two. Less of either saves CPU time.
 - **Finger tracking** in SteamVR games: a pinch (the thumb on any finger) as the trigger, a closed hand as the grip.
   The headset's button opens the dashboard, where the index pinch clicks.
-- Compiled in by default (Compile Hand Tracking on DriverKit's Compile Driver tab); a distribution without onnxruntime
-  gets the driver without it.
+- On Linux it's compiled in by default (Compile Hand Tracking on DriverKit's Compile Driver tab); a distribution without
+  onnxruntime gets the driver without it. On Windows it's always included.
 - **Known limitations:** background clutter and background noise make tracking less reliable. Clutter (shelves,
   cables, plants, busy patterns) behind or around your hands can be mistaken for fingers or hide where a hand ends;
   noise (people or things moving behind you, flickering lights, a dim room's grainy camera picture) confuses it too.
   Use a clear, well-lit area with a plain background for the best results. Hands can also be lost in very fast
-  movements or at the edge of the cameras' view.
+  movements or at the edge of the cameras' view. A hand can still slide off for a moment and jump; we don't know the cause yet.
 
-### Recolor camera (experimental)
+### Recolor camera (experimental, Linux)
 - **Colour for the camera picture in Mixed Reality games:** an AI model (DDColor-Tiny) colours the headset's
   black-and-white camera picture for games that show your room behind or around them. It isn't used for the default
   passthrough (SteamVR's Room View, the room behind WayVR).
@@ -123,9 +151,10 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
   folder. It can also register the driver with SteamVR, turn on SteamVR's camera features, and set SteamVR's
   GPU queue priority.
 - **Launcher tab:** start and stop SteamVR with the driver; set the play area; start Monado OpenXR and launch
-  OpenXR apps, with Xrizer for OpenVR (SteamVR) games if you have it.
+  OpenXR apps, with Xrizer for OpenVR (SteamVR) games if you have it. App Settings gives an app a render size of its own.
 - **Settings tab:** driver options.
 - **Device status:** headset and controllers.
+- **On Windows** a Driver tab takes the place of Compile Driver: nothing has to be compiled there.
 
 ## Supported hardware
 
@@ -133,6 +162,7 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 - **PS VR2 Sense controllers** over Bluetooth.
 - A Linux PC with a free DisplayPort output. GPUs: NVIDIA and AMD work; Intel Arc runs with limits. See
   the [compatibility matrix](docs/compatibility.md).
+- Or a Windows 11 PC with an NVIDIA card and a free DisplayPort output. AMD and Intel cards are untested there.
 
 ## Compatibility
 
@@ -144,16 +174,18 @@ and Sense drivers serve both SteamVR games and native OpenXR apps.
 | X11 | Works (new; not confirmed with a headset yet, [tell us how it goes](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose)) |
 | Sway / Hyprland Wayland | Expected (DRM leasing); untested |
 | Arch-, Debian-, Fedora-based distributions | Automatic package install; used on CachyOS, Fedora and Bazzite |
-| NVIDIA | Works |
-| Intel Arc | Runs; no async reprojection; Room View can crash SteamVR (set Headset cameras to `off`) |
-| AMD | Works |
-| Windows 11 | For testing, NVIDIA cards only; AMD and Intel untested. See [Windows](#windows-for-testing) |
+| NVIDIA on Linux | Works |
+| Intel Arc on Linux | Runs; no async reprojection; Room View can crash SteamVR (set Headset cameras to `off`) |
+| AMD on Linux | Works |
+| Windows 11 with an NVIDIA card | Works; used on one PC so far (RTX 5080). See [Windows 11](#windows-11) |
+| Windows 11 with an AMD or Intel card | Untested, testers welcome |
 
 Full details: [docs/compatibility.md](docs/compatibility.md).
 
 ## Installation
 
-Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
+These are the steps for Linux; for Windows see [Windows 11](#windows-11). Full guide for both:
+[docs/psvr2-installation.md](docs/psvr2-installation.md).
 
 ### What you need
 - **A Linux PC with Steam and SteamVR installed.** Run SteamVR once so it creates its settings.
@@ -206,30 +238,55 @@ Full guide: [docs/psvr2-installation.md](docs/psvr2-installation.md).
 6. **Start SteamVR from Steam** (or start a VR game). On the first start, set up your room from the dashboard's
    Playspace menu.
 
-## Windows (for testing)
+## Windows 11
 
-The same driver also runs on Windows 11, for testing. It has been used on one PC, with an NVIDIA RTX 5080.
+Since version 0.6 the same driver also runs on Windows 11. It's new there: it has been used on one PC so far, with an NVIDIA
+RTX 5080.
 
 | | Status |
 |---|---|
-| SteamVR with our driver, both Sense controllers | Works on NVIDIA |
-| OpenXR apps on our own service (`monado-service`), without SteamVR | Works on NVIDIA, new: one game so far. Stop gave the headset back to SteamVR once on a real headset (2026-12-25) |
-| Bare-hand tracking | Still being worked on: hands can be lost and run off |
-| AMD and Intel cards | Never tried with a PS VR2; testers welcome |
+| SteamVR games with our driver, both Sense controllers, Room View | Works on NVIDIA |
+| OpenXR games on our own service (`monado-service`), without SteamVR | Works on NVIDIA; one game so far. Going back to SteamVR afterwards has worked, but was tried only once |
+| Bare-hand tracking | Works, with the [limits](#hand-tracking) above |
+| Camera passthrough and a sky on our own service, without WayVR | New, on by default, little tested so far |
+| Setup program | New; so far only the unpacked package has been used with a headset |
+| AMD and Intel cards | Never tried with a PS VR2; [testers welcome](windows/testing-amd-intel.md) |
 
-1. Install Sony's PlayStation VR2 App from Steam (it brings the headset's USB driver) and pair both Sense controllers in
-   Windows' Bluetooth settings.
-2. Unpack the whole `PSVR2-DriverKit-<version>-windows-x64.zip` into one folder and keep everything in it together. If the
-   [releases](https://github.com/mkooner/PSVR2-DriverKit/releases) don't have one yet, it can be built from source.
-3. Open `PSVR2-DriverKit.exe` in that folder and press **Start SteamVR**. Our driver is used for that session, even if
-   Sony's is installed; Sony's is back afterwards.
-4. To start SteamVR from Steam instead, press **Register our driver** once (Driver tab).
+**What you need**
+- Windows 11, an NVIDIA graphics card with a free DisplayPort output, and Bluetooth.
+- The PS VR2 on Sony's PC adapter, and both Sense controllers.
+- Sony's PlayStation VR2 App from Steam (free): it brings the headset's USB driver. For SteamVR games, SteamVR too.
+
+**Install**
+1. Install Sony's PlayStation VR2 App from Steam, and pair both Sense controllers in Windows' Bluetooth settings.
+2. Download one of these from the [latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest):
+   - `PSVR2-DriverKit-<version>-setup.exe`, the setup program. It also registers our driver with SteamVR and switches Sony's
+     off there; uninstalling puts it back. Close SteamVR first.
+   - `PSVR2-DriverKit-<version>-windows-x64.zip`, to use without installing. Unpack all of it into one folder and keep
+     everything in it together.
+3. Open DriverKit (from the zip: `PSVR2-DriverKit.exe`). Its **Driver** tab says if something is missing.
+4. Press **Start SteamVR** on the Launcher tab. With the zip our driver is used for that session only, and Sony's is back
+   afterwards; **Register our driver** (Driver tab) makes it stay, so that you can start SteamVR from Steam.
+5. To play an OpenXR game without SteamVR: close SteamVR, press **Start Monado OpenXR**, choose the game, then
+   **Launch app**.
+
+**Windows will probably warn you** when you open the setup or the app, because they aren't signed. Download them only from
+this repository's releases page; the release notes have each file's SHA-256 to compare.
+
+**Not on Windows yet:** Recolor camera, the Sense controllers as a gamepad for flat games, flat games at their own frame rate
+in Steam's theater screen, SteamVR games on Monado (Xrizer), a render size for one app, WayVR, and Direct mode in SteamVR.
+Not tried with a headset there: Calibrate eyes.
+
+To update, download the new version and install or unpack it the same way. To remove it, see the
+[installation guide](docs/psvr2-installation.md#update-and-uninstall).
 
 More, with what has been tried and what hasn't, and how to build it: [windows/README.md](windows/README.md). Results from
 other PCs are welcome on [Discord](https://discord.gg/hBH6unnwT) or as a
 [report](https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose).
 
 ## Configuration
+
+This and the next sections describe Linux; most of it is the same in the app on Windows.
 
 DriverKit's **Launcher** tab has **Headset Modes**: the refresh rate (90 or 120 Hz) and the render size per eye (50 to
 200%, 100% is the panel's 2000×2040), for SteamVR and Monado alike. While Monado runs, a new render size is used by
@@ -286,6 +343,9 @@ logs to issues (required; the form says where they are).
 - Hand tracking is less reliable with background clutter (shelves, cables, plants, busy patterns) and background
   noise (people or things moving behind you, flickering lights, a dim room's grainy picture). Use a clear, well-lit
   area with a plain background for the best results.
+- A hand can slide off for a moment and jump back.
+- On Windows it has been used on one PC, with an NVIDIA card. With Room View open, the controllers and the dashboard can seem
+  to move when you move your head.
 - Mixed reality games on SteamVR need Direct mode; tested with native Linux OpenXR games, not yet with games running
   through Proton.
 - Recolor camera is experimental: it uses part of your GPU, its colour is a frame or two behind the picture, and
@@ -304,9 +364,8 @@ logs to issues (required; the form says where they are).
 Planned, not available yet:
 - a built-in hidden-area mask (less GPU work per frame);
 - steadier room anchoring;
-- more robust bare-hand tracking.
-
-Windows runs for testing ([above](#windows-for-testing)).
+- more robust bare-hand tracking;
+- Windows on AMD and Intel cards, once somebody has tried it.
 
 ## Contributing
 
@@ -318,7 +377,7 @@ Contributions, test reports and hardware reports are welcome: see [CONTRIBUTING.
 
 ## FAQ
 
-Common questions (do I need Windows? does eye tracking work? which GPUs?) are answered in [docs/faq.md](docs/faq.md).
+Common questions (does it run on Windows? does eye tracking work? which GPUs?) are answered in [docs/faq.md](docs/faq.md).
 How this project relates to other PS VR2 Linux projects: [docs/PROJECT_COMPARISON.md](docs/PROJECT_COMPARISON.md).
 
 ## Credits
@@ -361,6 +420,8 @@ This project is independent and not affiliated with or endorsed by either.
 | `site/` | The project website (static, built by `site/build.py`, deployed to GitHub Pages). |
 
 ## Building by hand (developers)
+
+On Linux (for Windows see [windows/README.md](windows/README.md#building)):
 
     cmake -S monado -B monado/build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
     ninja -C monado/build                        # monado-service, the SteamVR driver, tests

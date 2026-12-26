@@ -1,9 +1,9 @@
 <!--
-{"path": "compatibility/", "title": "PSVR2 Linux Compatibility: GPUs, Desktops and Distributions", "description": "Which graphics cards, desktops and Linux distributions work with the PSVR2: NVIDIA, AMD and Intel Arc, GNOME, KDE Plasma and niri, Arch, Ubuntu and Fedora.", "breadcrumb": "Compatibility", "related": ["installation/", "features/", "wayland/", "troubleshooting/"]}
+{"path": "compatibility/", "title": "PSVR2 Compatibility: Linux, Windows 11, GPUs and Desktops", "description": "Which PCs work with the PSVR2 and PSVR2-DriverKit: NVIDIA, AMD and Intel Arc on Linux, desktops and distributions, and Windows 11 with NVIDIA cards.", "breadcrumb": "Compatibility", "related": ["installation/", "windows/", "features/", "wayland/", "troubleshooting/"]}
 -->
-<h1>PSVR2 Linux compatibility</h1>
-<p class="lead">What you need to use the PlayStation VR2 on Linux, and which graphics cards, desktops and distributions work
-  with PSVR2-DriverKit.</p>
+<h1>PSVR2 compatibility</h1>
+<p class="lead">What you need to use the PlayStation VR2 with PSVR2-DriverKit, and which graphics cards, desktops and
+  distributions work. This page is about Linux, except the part on Windows 11.</p>
 
 <h2>What you need</h2>
 <ul>
@@ -14,7 +14,7 @@
   <li>Steam from your distribution's own packages, with SteamVR installed. OpenXR apps can also run without SteamVR.</li>
 </ul>
 
-<h2>Graphics cards</h2>
+<h2>Graphics cards on Linux</h2>
 <div class="table-wrap"><table>
   <thead><tr><th>Graphics card</th><th>Status</th><th>Good to know</th></tr></thead>
   <tbody>
@@ -23,8 +23,19 @@
     <tr><th scope="row">Intel Arc</th><td><span class="status exp">Works, with limits</span></td><td>A750 and A770. SteamVR can't fill in missed frames, and Headset cameras in SteamVR has to be <code>off</code>.</td></tr>
   </tbody>
 </table></div>
-<p>The PS VR2 has a 2000 × 2040 panel for each eye, so VR games are demanding. On a slower card, lower Render size per eye in
-  Settings from its default of 140%.</p>
+<p>The PS VR2 has a 2000 × 2040 panel for each eye, so VR games are demanding. On a slower card, lower Render size per eye under
+  Headset Modes on the app's Launcher tab. The default is 100%.</p>
+
+<h2>Windows 11</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th>Graphics card</th><th>Status</th><th>Good to know</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">NVIDIA GeForce</th><td><span class="status stable">Works</span></td><td>Used on one PC so far, with an RTX 5080.</td></tr>
+    <tr><th scope="row">AMD and Intel</th><td><span class="status part">Untested</span></td><td>Never tried with a PS VR2. <a href="{{repo}}/blob/main/windows/testing-amd-intel.md">Testers are welcome</a>.</td></tr>
+  </tbody>
+</table></div>
+<p>You also need Sony's free PlayStation VR2 App from Steam, for the headset's USB driver. See
+  <a href="{{root}}windows/">PSVR2-DriverKit on Windows</a>.</p>
 
 <h2>Desktops</h2>
 <p>SteamVR borrows the headset's display from your desktop. On Wayland, the desktop has to support DRM leasing.</p>
@@ -54,7 +65,7 @@
 <p>CachyOS, Fedora and Bazzite have been used. On older releases the driver is built without hand tracking, and everything
   else works.</p>
 
-<h2>SteamVR and OpenXR features</h2>
+<h2>SteamVR and OpenXR features on Linux</h2>
 <div class="table-wrap"><table>
   <thead><tr><th>Feature</th><th>SteamVR</th><th>OpenXR on Monado</th></tr></thead>
   <tbody>
@@ -65,13 +76,13 @@
     <tr><th scope="row">Passthrough</th><td>Room View and wall camera</td><td>Behind WayVR or over a game</td></tr>
     <tr><th scope="row">Room setup in the headset</th><td>Yes</td><td>No</td></tr>
     <tr><th scope="row">Desktop in VR with WayVR</th><td>Yes</td><td>Yes</td></tr>
-    <tr><th scope="row">Windows games through Proton</th><td>Yes</td><td>No</td></tr>
+    <tr><th scope="row">Windows games through Proton</th><td>Yes</td><td>OpenXR games should work, untested</td></tr>
   </tbody>
 </table></div>
 
 <h2>What isn't supported</h2>
 <ul>
   <li>Steam from Flatpak or Snap.</li>
-  <li>Windows.</li>
+  <li>Windows versions before Windows 11: untested.</li>
   <li>The first PlayStation VR for the PS4.</li>
 </ul>
