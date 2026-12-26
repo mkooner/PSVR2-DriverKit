@@ -198,9 +198,6 @@ main(int argc, char **argv)
 		       &params.pivot_offset.z);
 	static psvr2_pose_filter filt;
 	psvr2_pose_filter_init(&filt, &params);
-	// As the driver: SLAM positions go through the reset carry-over before the filter (SIM_CARRY=0 to skip).
-	psvr2_slam_carry carry;
-	psvr2_slam_carry_init(&carry, !(getenv("SIM_CARRY") && atoi(getenv("SIM_CARRY")) == 0));
 	time_duration_ns hw2mono = 0;
 
 	const int64_t frame_ns = 11122334; // 89.91 Hz
@@ -285,7 +282,6 @@ main(int argc, char **argv)
 			psvr2_pose_filter_push_ref(&filt, ref[e.idx].first, &ref[e.idx].second);
 		} else {
 			xrt_pose sp = slam[e.idx].second;
-			sp.position = psvr2_slam_carry_push(&carry, slam[e.idx].first, &sp.position, false, nullptr, nullptr);
 			psvr2_pose_filter_update upd{};
 			psvr2_pose_filter_push_slam(&filt, slam[e.idx].first, &sp, &upd);
 			if (resid_csv) {
