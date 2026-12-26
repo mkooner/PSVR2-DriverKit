@@ -438,6 +438,12 @@ struct pssense_device
 		struct xrt_quat align;
 		//! Learned at least once: used for display.
 		bool align_valid;
+		/*!
+		 * Until then, from the latest optical pose alone. While the LED timing is searched for, the cameras lose the
+		 * controller again and again; shown by the unaligned 3DoF orientation it turned by 26-108 deg each time.
+		 */
+		struct xrt_quat align_first;
+		bool align_first_valid;
 		//! Learned from recent solves (else bootstrapping). Cleared after PSSENSE_ALIGN_STALE_NS.
 		bool align_gate_trusted;
 		struct xrt_quat align_boot[PSSENSE_ALIGN_BOOT_N];
@@ -1016,6 +1022,7 @@ pssense_update_fusion(struct pssense_device *pssense)
 	if (debug_get_bool_option_pssense_imu_rest()) {
 		bool was_leveled = pssense->tracking.rest.leveled;
 		bool had_bias = pssense->tracking.rest.bias_valid;
+		const struct xrt_quat before = pssense->tracking.fusion.rot;
 		const bool rested = pssense_imu_rest_push(&pssense->tracking.rest, &pssense->tracking.fusion,
 		                                          (int64_t)pssense->timing.latest_imu_time_ns, &gyro, &accel);
 		if (rested) {
@@ -1029,6 +1036,13 @@ pssense_update_fusion(struct pssense_device *pssense)
 			             RAD_TO_DEG(b->y), RAD_TO_DEG(b->z), was_leveled ? "" : ", orientation leveled");
 			if (!was_leveled) {
 				pssense_pose_check_restart_gravity(&pssense->tracking.pose_check);
+				if (pssense->tracking.align_first_valid) { // the controller didn't turn, the 3DoF world did
+					struct xrt_quat inv, turn, q = pssense->tracking.align_first;
+					math_quat_invert(&pssense->tracking.fusion.rot, &inv);
+					math_quat_rotate(&before, &inv, &turn);
+					math_quat_rotate(&q, &turn, &pssense->tracking.align_first);
+					math_quat_normalize(&pssense->tracking.align_first);
+				}
 			}
 		}
 	}
@@ -1884,13 +1898,37 @@ pssense_quat_angle_deg(const struct xrt_quat *a, const struct xrt_quat *b)
 static void
 pssense_align_imu_relation(struct pssense_device *pssense, struct xrt_space_relation *rel)
 {
-	if (!pssense->tracking.align_valid) {
+	if (!pssense->tracking.align_valid && !pssense->tracking.align_first_valid) {
 		return;
 	}
+	const struct xrt_quat *align = pssense->tracking.align_valid ? &pssense->tracking.align : &pssense->tracking.align_first;
 	struct xrt_quat q = rel->pose.orientation;
-	math_quat_rotate(&pssense->tracking.align, &q, &rel->pose.orientation);
+	math_quat_rotate(align, &q, &rel->pose.orientation);
 	struct xrt_vec3 w = rel->angular_velocity;
-	math_quat_rotate_vec3(&pssense->tracking.align, &w, &rel->angular_velocity);
+	math_quat_rotate_vec3(align, &w, &rel->angular_velocity);
+}
+
+/*!
+ * The rotation from the 3DoF orientation's world to the tracking world, by one optical pose at @p ts. Called with the thread
+ * lock held.
+ */
+static bool
+pssense_alignment_at_locked(struct pssense_device *pssense, timepoint_ns ts, const struct xrt_quat *optical, struct xrt_quat *out)
+{
+	timepoint_ns imu_ts;
+	if (!pssense_host_ts_to_imu(pssense, ts, &imu_ts)) {
+		return false;
+	}
+	struct xrt_space_relation rel = {0};
+	m_relation_history_get(pssense->tracking.imu_relation_history, imu_ts, &rel);
+	if ((rel.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) == 0) {
+		return false;
+	}
+	struct xrt_quat imu_inv;
+	math_quat_invert(&rel.pose.orientation, &imu_inv);
+	math_quat_rotate(optical, &imu_inv, out);
+	math_quat_normalize(out);
+	return true;
 }
 
 /*!
@@ -1900,19 +1938,10 @@ pssense_align_imu_relation(struct pssense_device *pssense, struct xrt_space_rela
 static void
 pssense_learn_alignment_locked(struct pssense_device *pssense, timepoint_ns ts, const struct xrt_quat *optical)
 {
-	timepoint_ns imu_ts;
-	if (!pssense_host_ts_to_imu(pssense, ts, &imu_ts)) {
+	struct xrt_quat y;
+	if (!pssense_alignment_at_locked(pssense, ts, optical, &y)) {
 		return;
 	}
-	struct xrt_space_relation rel = {0};
-	m_relation_history_get(pssense->tracking.imu_relation_history, imu_ts, &rel);
-	if ((rel.relation_flags & XRT_SPACE_RELATION_ORIENTATION_VALID_BIT) == 0) {
-		return;
-	}
-	struct xrt_quat imu_inv, y;
-	math_quat_invert(&rel.pose.orientation, &imu_inv);
-	math_quat_rotate(optical, &imu_inv, &y);
-	math_quat_normalize(&y);
 
 	if (pssense->tracking.align_last_ns != 0 && ts - pssense->tracking.align_last_ns > PSSENSE_ALIGN_STALE_NS) {
 		pssense->tracking.align_gate_trusted = false;
@@ -2885,6 +2914,11 @@ pssense_push_constellation_tracker_sample(struct t_constellation_tracker_device 
 		if (sample->timestamp_ns > pssense->tracking.last_optical_fix_ns) {
 			pssense->tracking.last_optical_fix_ns = sample->timestamp_ns;
 			pssense->tracking.last_optical_fix_pose = sample->world_pose;
+			if (!pssense->tracking.align_valid &&
+			    pssense_alignment_at_locked(pssense, sample->timestamp_ns, &sample->world_pose.orientation,
+			                                &pssense->tracking.align_first)) {
+				pssense->tracking.align_first_valid = true;
+			}
 			if (sync_locked) {
 				pssense_learn_alignment_locked(pssense, sample->timestamp_ns,
 				                               &sample->world_pose.orientation);
