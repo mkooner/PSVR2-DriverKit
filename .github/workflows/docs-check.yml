@@ -20,15 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          sparse-checkout: |
-            site
-            docs
-            README.md
-            CONTRIBUTING.md
-            SECURITY.md
-            CODE_OF_CONDUCT.md
-            LICENSE
+          fetch-depth: 0 # all of it, no sparse checkout: a page may link to any folder
       - name: Build website
         run: python3 site/build.py
       - name: Check website and docs

@@ -27,16 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # sitemap lastmod dates come from git history
-          sparse-checkout: |
-            site
-            docs
-            models/umetrack
-            README.md
-            CONTRIBUTING.md
-            SECURITY.md
-            CODE_OF_CONDUCT.md
-            LICENSE
+          fetch-depth: 0 # sitemap lastmod dates come from git history; all folders, as a page may link to any
       - name: Build
         run: python3 site/build.py
       - name: Check site and docs
