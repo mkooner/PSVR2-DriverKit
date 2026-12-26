@@ -22,7 +22,8 @@ struct comp_multi_passthrough_input
 {
 	//! A headset with cameras.
 	bool have_source;
-	//! WayVR's overlay is shown and asks for alpha blending (its "Enable passthrough" setting is on).
+	//! WayVR's overlay is shown and asks for alpha blending (its "Enable passthrough" setting is on), or the source
+	//! doesn't need it (xrt_passthrough_source::without_wayvr).
 	bool wayvr;
 	//! An app (not an overlay) is shown.
 	bool app;

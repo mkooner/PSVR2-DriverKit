@@ -192,7 +192,7 @@ headset is for the hardware session.
 | Refresh rate | `PSVR2_REFRESH_HZ` | `psvr2.c` | reaches it |
 | Render size per eye | `XRT_COMPOSITOR_SCALE_PERCENTAGE` | `comp_settings.c` | reaches it; a running service gets it through `monado-ctl` |
 | Start WayVR | `WAYVR` | the app | left out |
-| Camera passthrough | `PSVR2_PASSTHROUGH` | `target_builder_psvr2.c` | reaches it |
+| Camera passthrough | `PSVR2_PASSTHROUGH` | `target_builder_psvr2.c` | reaches it; on by default, and works without WayVR: the sky while no game runs, the headset's function button for the room |
 | Passthrough sky | `PSVR2_SKYBOX` | `comp_passthrough.c` | reaches it |
 | Controller Models | `PSVR2_CONTROLLER_MODELS` | `models_program.c`, Linux only | left out |
 | Hand tracking | `PSVR2_HAND_TRACKING` | `psvr2.c` | reaches it; Mercury's models are downloaded when it's first used |

@@ -359,6 +359,7 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 		pt_in.wayvr |= array[k]->xsi.is_wayvr && alpha;
 		pt_in.app |= !array[k]->xsi.is_overlay;
 	}
+	pt_in.wayvr |= pt_in.have_source && msc->passthrough_source->without_wayvr;
 	const struct comp_multi_passthrough_output pt = comp_multi_passthrough_update(&msc->passthrough, &pt_in);
 	const bool models_shown = comp_multi_models_shown(wayvr, &pt_in, pt.background);
 	if (pt.want_camera) {
@@ -482,6 +483,7 @@ static void
 update_session_state_locked(struct multi_system_compositor *msc)
 {
 	struct xrt_compositor *xc = &msc->xcn->base;
+	const bool wanted = msc->sessions.active_count > 0 || msc->sessions.always;
 
 	//! @todo Make this not be hardcoded.
 	const struct xrt_begin_session_info begin_session_info = {
@@ -514,7 +516,7 @@ update_session_state_locked(struct multi_system_compositor *msc)
 		break;
 
 	case MULTI_SYSTEM_STATE_STOPPED:
-		if (msc->sessions.active_count == 0) {
+		if (!wanted) {
 			break;
 		}
 
@@ -531,7 +533,7 @@ update_session_state_locked(struct multi_system_compositor *msc)
 		break;
 
 	case MULTI_SYSTEM_STATE_RUNNING:
-		if (msc->sessions.active_count > 0) {
+		if (wanted) {
 			break;
 		}
 
@@ -541,7 +543,7 @@ update_session_state_locked(struct multi_system_compositor *msc)
 
 	case MULTI_SYSTEM_STATE_STOPPING:
 		// Just in case
-		if (msc->sessions.active_count > 0) {
+		if (wanted) {
 			msc->sessions.state = MULTI_SYSTEM_STATE_RUNNING;
 			U_LOG_D("Restarting native session, %u active app session(s).",
 			        (uint32_t)msc->sessions.active_count);
@@ -973,4 +975,12 @@ comp_multi_set_passthrough_source(struct xrt_system_compositor *xsysc, struct xr
 	os_mutex_lock(&msc->list_and_timing_lock);
 	msc->passthrough_source = source;
 	os_mutex_unlock(&msc->list_and_timing_lock);
+
+	// The sky with no app connected: the thread may already sleep, as there's no session.
+	if (source != NULL && source->without_wayvr) {
+		os_thread_helper_lock(&msc->oth);
+		msc->sessions.always = true;
+		os_thread_helper_signal_locked(&msc->oth);
+		os_thread_helper_unlock(&msc->oth);
+	}
 }

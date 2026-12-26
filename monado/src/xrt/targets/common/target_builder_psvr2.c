@@ -10,6 +10,7 @@
 
 #include "psvr2/psvr2.h"
 #include "xrt/xrt_config_drivers.h"
+#include "xrt/xrt_passthrough.h"
 #include "xrt/xrt_prober.h"
 #include "xrt/xrt_system.h"
 
@@ -81,7 +82,12 @@ psvr2_builder(struct xrt_builder *xb)
 
 DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
 //! monado-service: the headset's cameras as OpenXR apps' background. Off: nothing of it is made, no alpha blending.
-DEBUG_GET_ONCE_BOOL_OPTION(psvr2_passthrough, "PSVR2_PASSTHROUGH", false)
+#ifdef XRT_OS_WINDOWS
+#define PASSTHROUGH_DEFAULT true
+#else
+#define PASSTHROUGH_DEFAULT false
+#endif
+DEBUG_GET_ONCE_BOOL_OPTION(psvr2_passthrough, "PSVR2_PASSTHROUGH", PASSTHROUGH_DEFAULT)
 
 #undef PSVR2_ERROR
 #undef PSVR2_DEBUG
@@ -279,6 +285,12 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		    !psvr2_hmd_enable_passthrough(head_xdev)) {
 			PSVR2_ERROR(pb, "PS VR2 passthrough couldn't be set up, OpenXR apps get none");
 		}
+#ifdef XRT_OS_WINDOWS
+		// No WayVR on Windows: monado-service shows the sky and takes the button by itself.
+		if (service_hotplug && head_xdev->hmd->passthrough != NULL) {
+			head_xdev->hmd->passthrough->without_wayvr = true;
+		}
+#endif
 	}
 
 	tbo->head = head_xdev;

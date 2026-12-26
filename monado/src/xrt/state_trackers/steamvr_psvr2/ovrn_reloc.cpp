@@ -13,6 +13,7 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/core.hpp>
 #include <opencv2/features2d.hpp>
+#include <opencv2/imgproc.hpp>
 
 #ifndef _WIN32
 #include <sys/resource.h>
@@ -157,6 +158,16 @@ constexpr int64_t kRetryNs = 10LL * 1000 * 1000 * 1000;
  * any session after it.
  */
 constexpr double kFrameResetM = 0.25, kFrameResetMps = 2.5;
+/*!
+ * How much contrast makes a feature. OpenCV's 0.04 is for daylight pictures: in the user's dark room (a middle brightness of 29
+ * of 255, 2026-12-25 14:17) it left 2 features in a picture without the monitor, this 295, and 88% of the pictures were then
+ * located without it (the recording's second half in a map of its first). A bright room has more than enough either way: the
+ * clearest OVRN_RELOC_FEATURES are kept.
+ */
+constexpr double kContrast = 0.006;
+//! Map points this close together are one spot of the room; so many of the nearest are looked at for another one.
+constexpr double kSpotM = 0.10;
+constexpr int kSpotLooks = 20;
 //! Map files: version 1 raw SIFT descriptors, version 2 RootSIFT (x255).
 constexpr char kMagic1[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '1'};
 constexpr char kMagic[8] = {'O', 'V', 'R', 'N', 'M', 'A', 'P', '2'};
@@ -189,6 +200,34 @@ root_sift(cv::Mat &d)
 			p[c] = (float)(255.0 * std::sqrt(std::abs(p[c]) * k));
 		}
 	}
+}
+
+/*!
+ * Leaves out what is on something lit by itself, a screen or a lamp: its content isn't the room's. In a dark room the monitor
+ * had most of the clear points, the saved map was mostly its text, and with other text on it no picture was located any more
+ * (the user's map of 2026-12-24 against 171 pictures of 2026-12-25: none). The same limit as psvr2_room_hold.cpp's: brighter
+ * than so many times the picture's middle brightness, and so much more, anywhere in what the feature is made from.
+ */
+void
+leave_out_lit(const cv::Mat &img, std::vector<cv::KeyPoint> &kps)
+{
+	constexpr float kLit = 3.0f, kLitMore = 12.0f;
+	constexpr float kLeastReach = 12.0f; // px
+	std::vector<uint8_t> px(img.datastart, img.dataend);
+	std::nth_element(px.begin(), px.begin() + (long)px.size() / 2, px.end());
+	const double limit = kLit * px[px.size() / 2] + kLitMore;
+	cv::Mat soft;
+	cv::blur(img, soft, cv::Size(3, 3)); // one bright pixel is noise
+	const cv::Rect all(0, 0, img.cols, img.rows);
+	kps.erase(std::remove_if(kps.begin(), kps.end(),
+	                         [&](const cv::KeyPoint &kp) {
+		                         const int r = (int)std::max(kLeastReach, kp.size);
+		                         const cv::Rect at((int)kp.pt.x - r, (int)kp.pt.y - r, 2 * r + 1, 2 * r + 1);
+		                         double most = 0;
+		                         cv::minMaxLoc(soft(at & all), nullptr, &most);
+		                         return most > limit;
+	                         }),
+	          kps.end());
 }
 
 M4
@@ -321,7 +360,7 @@ public:
 		 * the same and used 3.72 instead of 3.79 cores (its work is in its own inference threads, not OpenCV's loops).
 		 */
 		cv::setNumThreads(1);
-		m_sift = cv::SIFT::create(OVRN_RELOC_FEATURES);
+		m_sift = cv::SIFT::create(OVRN_RELOC_FEATURES, 3, kContrast);
 #ifndef OVRN_RELOC_LOG_STDERR
 		// ovrd_log's handle is per file (static in ovrn_room_log.hpp): this file's own, or its lines go nowhere.
 		ovrd_log_init(vr::VRDriverLog());
@@ -586,7 +625,11 @@ private:
 		const cv::Mat img(kSide, kSide, CV_8UC1, (void *)p.img.data());
 		std::vector<cv::KeyPoint> kps;
 		Key k;
-		m_sift->detectAndCompute(img, cv::noArray(), kps, k.desc);
+		m_sift->detect(img, kps);
+		leave_out_lit(img, kps);
+		if (!kps.empty()) {
+			m_sift->compute(img, kps, k.desc);
+		}
 		if (!k.desc.empty()) {
 			root_sift(k.desc);
 		}
@@ -662,6 +705,31 @@ private:
 		std::vector<cv::DMatch> out;
 		for (const auto &v : knn) {
 			if (v.size() == 2 && v[0].distance < r * v[1].distance) {
+				out.push_back(v[0]);
+			}
+		}
+		return out;
+	}
+
+	/*!
+	 * A picture's features in the saved map. The map has one spot of the room many times over (from each pair of pictures that
+	 * saw it, and from each session): the second best match has to be another spot to put the best one in doubt. With the plain
+	 * test the same spot stood against itself, and half of the good matches went (the user's map of 2026-12-24: 38% kept
+	 * instead of 69%; the recording of 2026-12-25 14:17 against a map of its own: 49 instead of 213 in a picture).
+	 */
+	std::vector<cv::DMatch>
+	map_matches(const cv::Mat &desc)
+	{
+		std::vector<std::vector<cv::DMatch>> knn;
+		m_map_matcher->knnMatch(desc, knn, kSpotLooks);
+		std::vector<cv::DMatch> out;
+		for (const auto &v : knn) {
+			size_t other = 1;
+			while (other < v.size() && cv::norm(m_map[v[other].trainIdx] - m_map[v[0].trainIdx]) < kSpotM) {
+				other++;
+			}
+			// All of them one spot: nothing else in the map looks like it.
+			if (v.size() >= 2 && (other == v.size() || v[0].distance < OVRN_RELOC_QUERY_RATIO * v[other].distance)) {
 				out.push_back(v[0]);
 			}
 		}
@@ -832,7 +900,7 @@ private:
 			     "pose link %s (%zu packets, needs %zu)\n",
 			     m_tried, m_located.size(), kNeedLocated, m_S_ok ? "good" : "not yet", m_S_pairs, kNeedPairs);
 		}
-		const std::vector<cv::DMatch> ms = ratio_matches(*m_map_matcher, k.desc, cv::Mat(), OVRN_RELOC_QUERY_RATIO);
+		const std::vector<cv::DMatch> ms = map_matches(k.desc);
 		if (ms.size() < 12) {
 			return;
 		}

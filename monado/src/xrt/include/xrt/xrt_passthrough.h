@@ -71,6 +71,12 @@ struct xrt_passthrough_source
 	//! Where the floor is asked for, NULL: not known. Set when the system is put together.
 	struct xrt_space_overseer *xso;
 
+	/*!
+	 * Without WayVR too: the sky whenever no app is shown (frames are then drawn with no client at all), and the button
+	 * as with WayVR. Set before the compositor is made; only monado-service on Windows does, where there's no WayVR.
+	 */
+	bool without_wayvr;
+
 	//! Exposure of the newest picture that can be shown, 0: none yet. Atomic, set by who shows them.
 	int64_t shown_exposure_ns;
 

@@ -46,6 +46,9 @@ at 15. During SteamVR's room setup it is always 15.
 
 While it's off, none of it is loaded and OpenXR apps are only offered the opaque background.
 
+**On Windows** it's on by default and needs no WayVR: monado-service shows the sky by itself whenever no game runs, and the
+button works as below. Steps 3 and 4 fall away. **Camera passthrough** off (`PSVR2_PASSTHROUGH=0`) turns all of it off.
+
 ### The headset's function button (under the visor), while WayVR is running
 
 | | Press | Press again |
@@ -56,7 +59,7 @@ While it's off, none of it is loaded and OpenXR apps are only offered the opaque
 - WayVR starts with the sky, and the cameras stay off until you press the button. A game always starts uncovered.
 - The game stays visible until the cameras' first picture is there, and comes back if the cameras stop.
 - **The game keeps running while your room covers it, and still gets your controllers' input.**
-- With WayVR's **Enable passthrough** off, or without WayVR, the button does none of this.
+- With WayVR's **Enable passthrough** off, or without WayVR, the button does none of this (on Windows it always does).
 
 Other OpenXR apps that ask for an alpha-blended background get the camera picture behind what they draw.
 `XR_FB_passthrough` isn't supported.
