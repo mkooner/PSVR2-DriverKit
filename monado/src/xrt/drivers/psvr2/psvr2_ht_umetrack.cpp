@@ -92,8 +92,11 @@ constexpr int64_t k_distance_every_ns = 100 * 1000 * 1000, k_scale_settles_ns = 
 constexpr int k_max_view = 2;
 //! Crop edge in pixels (the network's input).
 constexpr int k_crop = 96;
-//! Focal multiplier for the crop camera (the tracker's default).
-constexpr float k_focal_mult = 0.95f;
+/*!
+ * Focal multiplier for the crop camera. The tracker's default is 0.95, with cut-outs from where the hand is; ours are from where it was
+ * one picture ago. 8 % more room keeps the fingers of a hand that comes nearer in it.
+ */
+constexpr float k_focal_mult = 0.88f;
 
 //! One model input: a name, a persistent float buffer, and its shape.
 struct TensorIn

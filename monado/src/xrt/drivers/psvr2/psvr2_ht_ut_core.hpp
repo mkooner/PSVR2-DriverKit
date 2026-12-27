@@ -145,15 +145,16 @@ void warp_view_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int
                        const Camera &dst, float *dst_img, int dst_w, int dst_h);
 
 /*!
- * Brightens a cut-out of @p n pixels (0 .. 1, 0 outside the picture) that is darker than the pictures UmeTrack knows hands from: by
- * one factor, so its middle brightness comes up to 60 of 255, at most 8 times. A brighter one stays as it is. Returns the factor.
+ * Spreads the brightnesses of a cut-out of @p n pixels (0 .. 1, 0 outside the picture) evenly from dark to light, at most 3 times as
+ * steep as they were (a histogram equalisation with a limit).
  *
- * In an ordinary room a hand low in front has 15 to 30 of 255 in the headset's pictures. UmeTrack got them so until 2026-12-25: it made
- * the hand out too small, so further away, and with each picture went further off along the line of sight, sure of it all the way.
+ * A hand low in front of an ordinary room has 15 to 30 of 255 in the headset's pictures, and UmeTrack makes a dark hand out too small and
+ * too far away. Until 2026-12-26 one factor brightened the whole cut-out by its middle brightness. With a bright screen behind the hand
+ * that did nothing for it: the hand stayed a dark shape, and coming nearer it was lost in a quarter of the pictures.
  */
-float light_crop(float *img, int n);
+void even_contrast(float *img, int n);
 
-//! What UmeTrack gets of a hand: camera @p dst's cut-out of @p src 's picture, bright enough.
+//! What UmeTrack gets of a hand: camera @p dst's cut-out of @p src 's picture, its contrast evened out.
 void cut_out_hand(const Camera &src, const uint8_t *src_img, int src_stride, const Camera &dst, float *dst_img);
 
 // ------------------------------------------------------------------ Procrustes / Kabsch
