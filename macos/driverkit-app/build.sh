@@ -23,5 +23,10 @@ command -v cargo >/dev/null || { echo "Rust is missing. Install it with: brew in
 cd "$here"
 if [ "${1:-}" = --test ]; then exec cargo test --locked; fi
 cargo build --release --locked
+# The tool that lists the screens, for the real headset. The window works without it.
+tool="$here/../tools/displays"
+if [ ! -x "$tool/build/displays" ] || [ -n "$(find "$tool/Sources" -newer "$tool/build/displays")" ]; then
+	"$tool/build.sh" >/dev/null || echo "The tool that lists the screens couldn't be built: the PS VR2 can't be chosen in the window." >&2
+fi
 echo "Built: $here/target/release/PSVR2-DriverKit"
 if [ "${1:-}" = --open ]; then "$here/target/release/PSVR2-DriverKit" </dev/null >/dev/null 2>&1 & fi

@@ -174,3 +174,23 @@ head_text() { # after read_head
 	*) printf '%s, as the log says' "$head" ;;
 	esac
 }
+
+# What without_personal_data takes out. Very common words are left, they'd only spoil the report.
+personal_words() {
+	id -un
+	id -F
+	id -F | tr -s ' ' '\n' | awk 'length > 2'
+	scutil --get ComputerName
+	scutil --get LocalHostName
+	hostname
+	hostname -s
+	quiet_git config user.name
+	{
+		ioreg -rd1 -c IOPlatformExpertDevice
+		ioreg -p IOUSB -l -w0
+	} | sed -nE 's/.*"[^"]*Serial ?Number[^"]*" = "([^"]+)".*/\1/p'
+}
+without_personal_data() {
+	PERSONAL_HOME=$HOME PERSONAL_WORDS=$(personal_words 2>/dev/null | grep -vixE 'root|admin|user|mac|localhost|.' | sort -u) \
+		/usr/bin/perl "$app_dir/remove-personal-data.pl"
+}

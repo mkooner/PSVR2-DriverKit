@@ -58,6 +58,15 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // A picture can't be made while the screen sleeps.
+    if let Some((file, _)) = shot.clone() {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            eprintln!("{}: no picture after 20 seconds. Is the screen asleep?", file.display());
+            process::exit(1);
+        });
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 760.0])

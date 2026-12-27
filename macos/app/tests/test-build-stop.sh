@@ -66,6 +66,18 @@ for a in "" --clean; do
 	check "there is a folder without a cache" [ -d "$build/CMakeFiles" -a ! -e "$build/CMakeCache.txt" ]
 	run build.sh $a; is_code 0 "stopped while configuring, then build.sh $a"
 done
-mkdir "$T/mine"; : >"$T/mine/a file"
-run build.sh --clean --build-dir "$T/mine"; is_code 5 "a folder that is no build"; check "it wasn't deleted" [ -e "$T/mine/a file" ]
+# Never into, or away with, a folder that has somebody's own files or another source's build in it
+mkdir -p "$T/mine/CMakeFiles" "$T/other/monado"; : >"$T/mine/a file"
+for cache in "" "CMAKE_HOME_DIRECTORY:INTERNAL=$T/other/monado"; do
+	[ -z "$cache" ] || echo "$cache" >"$T/mine/CMakeCache.txt"
+	before=$(ls -A "$T/mine")
+	for a in "" --clean; do
+		run build.sh $a --build-dir "$T/mine"; is_code 5 "somebody's folder $a"; says "other files" "somebody's folder $a"
+		check "nothing changed in it" [ "$(ls -A "$T/mine")" = "$before" ]
+	done
+done
+# One from before the marker, known by its cache; and an empty one
+rm -rf "$build"; mkdir -p "$build"; echo "CMAKE_HOME_DIRECTORY:INTERNAL=$repo/monado" >"$build/CMakeCache.txt"; : >"$build/old.o"
+run build.sh --clean; is_code 0 "a build from before"; check "it was cleaned" [ ! -e "$build/old.o" ]
+mkdir "$T/empty"; : >"$T/empty/.DS_Store"; run build.sh --build-dir "$T/empty"; is_code 0 "an empty folder"
 done_testing

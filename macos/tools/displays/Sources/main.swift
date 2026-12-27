@@ -122,6 +122,8 @@ func describeDisplay(_ id: CGDirectDisplayID) -> String {
     if size.width > 0 && size.height > 0 {
         s += String(format: ", %.1f cm x %.1f cm", size.width / 10, size.height / 10)
     }
+    // macos/app/launch.sh doesn't put the headset's picture there.
+    if CGMainDisplayID() == id { s += ", main screen" }
     return s
 }
 

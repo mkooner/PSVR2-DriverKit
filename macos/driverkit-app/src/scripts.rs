@@ -36,6 +36,8 @@ pub struct Call {
     /// Empty: the scripts' own.
     pub build_dir: String,
     pub folder: Option<PathBuf>,
+    /// Render size of this program only.
+    pub size: Option<u32>,
 }
 
 impl Call {
@@ -46,6 +48,9 @@ impl Call {
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
         if !self.build_dir.trim().is_empty() {
             c.env("DRIVERKIT_BUILD_DIR", crate::store::path_of(&self.build_dir));
+        }
+        if let Some(n) = self.size {
+            c.env(crate::store::RENDER_SCALE, n.to_string());
         }
         if let Some(f) = self.folder.as_ref().filter(|f| f.is_dir()) {
             c.current_dir(f);
@@ -135,14 +140,39 @@ pub fn read_screens(text: &str) -> Vec<(u32, String)> {
     text.lines()
         .filter_map(|l| {
             let (number, rest) = l.strip_prefix("Display ")?.split_once(" (external)")?;
+            (!rest.ends_with(", main screen")).then_some(())?;
             Some((number.parse().ok()?, rest.trim_start_matches(", ").to_string()))
         })
         .collect()
 }
 
-pub fn screens(root: &Path) -> Vec<(u32, String)> {
+/// How the window calls a screen, from the rest of its line. Sony's number is on the headset, and also on Sony's monitors and TVs.
+pub fn screen_name(number: u32, about: &str) -> String {
+    let size = about.split(", ").find(|p| p.contains(" cm x ")).map(|p| format!(", {p}")).unwrap_or_default();
+    format!("Screen {number}: {}{size}", if is_sony(about) { "looks like the PS VR2" } else { "another monitor" })
+}
+
+pub fn is_sony(about: &str) -> bool {
+    about.starts_with("vendor 0x4DD9,")
+}
+
+/// The external screens that aren't the Mac's main one. None: the tool that lists them isn't built.
+pub fn screens(root: &Path) -> Option<Vec<(u32, String)>> {
     let tool = env::var_os("DRIVERKIT_DISPLAYS_TOOL").map_or_else(|| root.join("macos/tools/displays/build/displays"), PathBuf::from);
-    Command::new(tool).arg("list").output().map(|o| read_screens(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+    Command::new(tool).arg("list").output().ok().map(|o| read_screens(&String::from_utf8_lossy(&o.stdout)))
+}
+
+/// What a script said, without its hints for a terminal: here there are buttons. A sentence with one goes, the rest stays.
+pub fn for_window(text: &str) -> String {
+    let mut out: Vec<&str> = vec![];
+    for line in text.lines().filter(|l| !l.starts_with("Stopping ")) {
+        let hint = ["macos/app/", "macos/tools/", "--build-dir", "DRIVERKIT_"].iter().filter_map(|h| line.find(h)).min();
+        match hint {
+            None => out.push(line),
+            Some(at) => out.extend(line[..at].rfind(". ").map(|end| &line[..=end])),
+        }
+    }
+    out.join("\n").trim().into()
 }
 
 /// How far ninja is, from a line like "[12/345] Building C object ...".
@@ -162,7 +192,7 @@ mod tests {
     fn script(root: &Path, name: &'static str, text: &str) -> Call {
         fs::create_dir_all(root.join("macos/app")).unwrap();
         fs::write(root.join("macos/app").join(name), text).unwrap();
-        Call { root: root.into(), script: name, args: vec![], build_dir: String::new(), folder: None }
+        Call { root: root.into(), script: name, args: vec![], build_dir: String::new(), folder: None, size: None }
     }
 
     #[test]
@@ -224,6 +254,19 @@ mod tests {
         assert!(read_status(127, "bash: no such file").program.contains("no such file"));
     }
 
+    #[test]
+    fn hints_for_a_terminal_go_and_the_rest_stays() {
+        for (said, shown) in [
+            ("/a b/x is already running. Stop it first: macos/app/stop.sh", "/a b/x is already running."),
+            ("Started /x (process 5).\nLog: /l\nStop it with: macos/app/stop.sh", "Started /x (process 5).\nLog: /l"),
+            ("The driver isn't built yet in /b.\nThere is no source to build here. Give the folder with --build-dir or DRIVERKIT_BUILD_DIR.", "The driver isn't built yet in /b.\nThere is no source to build here."),
+            ("Stopping /x...\nStopped.", "Stopped."),
+            ("macos/app/x", ""),
+        ] {
+            assert_eq!(for_window(said), shown);
+        }
+    }
+
     /// The words above are the scripts' own.
     #[test]
     fn the_scripts_say_these_words() {
@@ -237,8 +280,10 @@ mod tests {
 
     #[test]
     fn screens_and_progress() {
-        let text = "Display 1 (built-in), vendor 0x0610\n  current: 1x1\nDisplay 3 (external), vendor 0x4DD9, model 1\n";
+        let text = "Display 1 (built-in), vendor 0x0610\n  current: 1x1\nDisplay 3 (external), vendor 0x4DD9, model 1\nDisplay 4 (external), vendor 0x10AC, model 1, main screen\n";
         assert_eq!(read_screens(text), [(3, "vendor 0x4DD9, model 1".to_string())]);
+        assert_eq!(screen_name(3, "vendor 0x4DD9, model 1, 10.0 cm x 9.0 cm"), "Screen 3: looks like the PS VR2, 10.0 cm x 9.0 cm");
+        assert_eq!(screen_name(4, "vendor 0x10AC, model 1"), "Screen 4: another monitor");
         assert_eq!(progress("[12/345] Building"), Some((12, 345)));
         for l in ["12/345", "[a/b] x", "[5/0] x", "[9/3] x", "-- [x"] {
             assert_eq!(progress(l), None, "{l}");

@@ -54,7 +54,8 @@ impl Job {
 
 enum News {
     Status(Status),
-    Screens(Vec<(u32, String)>),
+    /// None: the tool that lists them isn't built.
+    Screens(Option<Vec<(u32, String)>>),
     Show,
     Done(Job, i32, String),
     Line(String),
@@ -68,7 +69,7 @@ struct Ask {
 }
 
 pub fn status_call(root: &Path, typed: &Typed) -> Call {
-    Call { root: root.into(), script: "status.sh", args: vec![], build_dir: typed.build_dir.clone(), folder: None }
+    Call { root: root.into(), script: "status.sh", args: vec![], build_dir: typed.build_dir.clone(), folder: None, size: None }
 }
 
 pub struct Window {
@@ -86,6 +87,7 @@ pub struct Window {
     real: bool,
     screen: Option<u32>,
     screens: Vec<(u32, String)>,
+    screens_known: bool,
     ask_real: bool,
     job: Option<Job>,
     /// The compile script's process group, and what it said.
@@ -127,6 +129,20 @@ fn fonts(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
+/// Quit in the menu (Cmd+Q) closes the window, which can ask first and keeps what was typed. By itself it ends the program at once.
+fn quit_closes_the_window() {
+    let Some(main) = objc2::MainThreadMarker::new() else { return };
+    let Some(menu) = objc2_app_kit::NSApplication::sharedApplication(main).mainMenu() else { return };
+    for top in menu.itemArray().iter() {
+        for item in top.submenu().iter().flat_map(|m| m.itemArray().to_vec()) {
+            if item.action() == Some(objc2::sel!(terminate:)) {
+                // SAFETY: a method that every window has, with the one argument that menu items send.
+                unsafe { item.setAction(Some(objc2::sel!(performClose:))) };
+            }
+        }
+    }
+}
+
 impl Window {
     pub fn new(cc: &eframe::CreationContext<'_>, shot: Option<(PathBuf, Tab)>) -> Self {
         let mut w = Self::with(&cc.egui_ctx, scripts::find_root(), store::typed_file(), store::conf_file());
@@ -135,6 +151,7 @@ impl Window {
             w.shot = Some((file, Instant::now(), false));
         }
         w.watch(cc.egui_ctx.clone());
+        quit_closes_the_window();
         w
     }
 
@@ -156,6 +173,7 @@ impl Window {
             real: false,
             screen: None,
             screens: vec![],
+            screens_known: true,
             ask_real: false,
             job: None,
             compile: None,
@@ -218,7 +236,7 @@ impl Window {
     }
 
     fn call(&self, script: &'static str, args: &[&str]) -> Option<Call> {
-        Some(Call { root: self.root.clone()?, script, args: args.iter().map(|a| a.to_string()).collect(), build_dir: self.typed.build_dir.clone(), folder: None })
+        Some(Call { root: self.root.clone()?, script, args: args.iter().map(|a| a.to_string()).collect(), build_dir: self.typed.build_dir.clone(), folder: None, size: None })
     }
 
     /// Runs a script to its end, beside the window.
@@ -243,14 +261,22 @@ impl Window {
         if !program.is_absolute() {
             return self.complain("Choose the program with its full path: Browse, or drop it on the window.");
         }
+        if self.real && self.screen.is_none() {
+            return self.complain("The headset's screen isn't there any more.");
+        }
         let screen = self.screen.unwrap_or_default().to_string();
         let Some(mut call) = (if self.real { self.call("launch.sh", &["--headset", "--display-id", &screen]) } else { self.call("launch.sh", &["--simulated"]) }) else { return };
         call.args.push(program.display().to_string());
         call.args.extend(args);
         // As DriverKit does on Linux: a program finds what lies beside it.
         call.folder = program.parent().map(Path::to_path_buf);
+        call.size = self.typed.sizes.get(&self.typed.program).copied();
         self.stubborn = false;
         self.start(ctx, Job::Launch, Some(call));
+    }
+
+    fn has_source(&self) -> bool {
+        self.root.as_ref().is_some_and(|r| r.join("macos/build-macos.sh").is_file() && r.join("monado/CMakeLists.txt").is_file())
     }
 
     fn compile(&mut self, ctx: &egui::Context) {
@@ -281,10 +307,14 @@ impl Window {
                 News::Status(s) => {
                     self.stubborn &= s.running;
                     self.status = Some(s);
+                    self.conf = store::read_conf(&self.conf_file); // it can be changed in an editor too
                 }
                 News::Screens(s) => {
+                    self.screens_known = s.is_some();
+                    let s = s.unwrap_or_default();
                     if !s.iter().any(|(n, _)| Some(*n) == self.screen) {
                         self.screen = None;
+                        self.ask_real = false;
                     }
                     self.screens = s;
                 }
@@ -305,7 +335,11 @@ impl Window {
                     match code {
                         0 => self.say("The driver is compiled. The next program you launch uses it."),
                         -1 => self.say("Compiling was stopped. The next time it goes on from there."),
-                        _ => self.complain(self.lines.back().cloned().unwrap_or_else(|| "The driver couldn't be compiled.".into())),
+                        6 => self.complain("There is no source code here to compile."),
+                        _ => {
+                            let last = self.lines.back().map(|l| scripts::for_window(l)).unwrap_or_default();
+                            self.complain(if last.is_empty() { format!("The driver couldn't be compiled (code {code}).") } else { last });
+                        }
                     }
                 }
                 News::Done(job, code, text) => {
@@ -315,15 +349,15 @@ impl Window {
                         self.packages = Some((code == 0, text.clone()));
                     }
                     self.stubborn = job == Job::Stop && code == 1 && text.contains("--force");
-                    // What the scripts say about themselves is for a terminal; here there are buttons.
-                    let text: Vec<&str> = text.lines().filter(|l| !l.contains("macos/app/") && !l.starts_with("Stopping ")).collect();
-                    let text = text.join("\n");
+                    let text = scripts::for_window(&text);
+                    let compile = if self.has_source() { "Compile it in the Compile Driver tab." } else { "Choose the folder of a finished build in the Compile Driver tab." };
                     match (job, code) {
                         (Job::Stop, 1) if self.stubborn => self.complain("It is still running. Wait, or end it by force: what it hasn't saved is lost then."),
                         (Job::Packages, 3 | 1) => self.complain("Something is missing: see the Compile Driver tab."),
-                        (Job::Launch, 3) => self.complain(format!("{text}\nCompile it in the Compile Driver tab.")),
-                        (Job::Launch, 4) => self.complain(format!("Another program is running already. Stop it first.\n{text}")),
+                        (Job::Launch, 3) => self.complain(format!("{text}\n{compile}")),
+                        (Job::Launch, 4) if !text.contains("certain") => self.complain(format!("{text} Stop it first.")),
                         (_, 0) => self.say(text),
+                        _ if text.is_empty() => self.complain(format!("It ended without saying why (code {code}).")),
                         _ => self.complain(text),
                     }
                 }
@@ -383,6 +417,7 @@ impl Window {
         self.take_picture(&ctx);
         self.closing(&ctx);
         if let Some(file) = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone())) {
+            self.keep(); // the arguments of the one before
             self.typed.program = file.display().to_string();
             self.tab = Tab::Launcher;
             self.keep();
@@ -453,6 +488,7 @@ impl Window {
                 }
                 if ui.button("Browse...").clicked() {
                     if let Some(f) = rfd::FileDialog::new().set_title("Choose an OpenXR program").pick_file() {
+                        self.keep();
                         self.typed.program = f.display().to_string();
                         self.keep();
                     }
@@ -462,7 +498,30 @@ impl Window {
                 ui.label("Arguments");
                 let w = ui.available_width().max(200.0);
                 let field = ui.add(egui::TextEdit::singleline(&mut self.arguments).hint_text("Kept for each program").desired_width(w));
-                if field.lost_focus() {
+                if field.lost_focus() || field.changed() && self.typed.program == self.saved.program {
+                    self.keep();
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Render size");
+                let program = self.typed.program.clone();
+                let now = self.typed.sizes.get(&program).copied();
+                let mut new = now;
+                let shared = format!("As below ({} %)", self.scale());
+                ui.add_enabled_ui(!program.trim().is_empty(), |ui| {
+                    egui::ComboBox::from_id_salt("own size").selected_text(now.map_or(shared.clone(), |n| format!("{n} %"))).width(170.0).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut new, None, shared);
+                        for n in store::RENDER_SCALES.step_by(10) {
+                            ui.selectable_value(&mut new, Some(n), format!("{n} %"));
+                        }
+                    });
+                });
+                theme::note(ui, "Of this program only.");
+                if new != now {
+                    match new {
+                        Some(n) => self.typed.sizes.insert(program, n),
+                        None => self.typed.sizes.remove(&program),
+                    };
                     self.keep();
                 }
             });
@@ -477,18 +536,19 @@ impl Window {
             if self.real {
                 ui.horizontal(|ui| {
                     ui.label("Its screen");
-                    let name = |n: &u32, about: &str| format!("Screen {n}: {about}");
-                    let now = self.screens.iter().find(|s| Some(s.0) == self.screen).map_or("Choose...".into(), |(n, a)| name(n, a));
+                    let now = self.screens.iter().find(|s| Some(s.0) == self.screen).map_or("Choose...".into(), |(n, a)| scripts::screen_name(*n, a));
                     egui::ComboBox::from_id_salt("screen").selected_text(now).width(360.0).show_ui(ui, |ui| {
                         for (n, about) in &self.screens {
-                            ui.selectable_value(&mut self.screen, Some(*n), name(n, about));
+                            ui.selectable_value(&mut self.screen, Some(*n), scripts::screen_name(*n, about));
                         }
                     });
                 });
                 if !connected {
                     theme::note(ui, "The headset isn't connected and on, so nothing can be launched on it.");
+                } else if !self.screens_known {
+                    theme::note(ui, "The tool that lists the screens isn't built. macos/driverkit-app/build.sh builds it.");
                 } else if self.screens.is_empty() {
-                    theme::note(ui, "macOS shows no external screen. The headset's picture needs one.");
+                    theme::note(ui, "macOS shows no external screen besides its main one. The headset's picture needs one.");
                 }
             }
             ui.add_space(4.0);
@@ -574,10 +634,11 @@ impl Window {
                 let mut n = ui.data(|d| d.get_temp(id)).unwrap_or(self.scale());
                 let r = ui.add(egui::Slider::new(&mut n, store::RENDER_SCALES).suffix(" %"));
                 // Saved when let go of, not at every step.
+                let by_key = ui.input(|i| [egui::Key::ArrowLeft, egui::Key::ArrowRight].iter().any(|k| i.key_pressed(*k)));
                 if r.changed() {
                     ui.data_mut(|d| d.insert_temp(id, n));
                 }
-                if ui.data(|d| d.get_temp::<u32>(id)).is_some() && !r.dragged() && !ui.memory(|m| m.has_focus(r.id)) {
+                if ui.data(|d| d.get_temp::<u32>(id)).is_some() && !r.dragged() && (!ui.memory(|m| m.has_focus(r.id)) || by_key) {
                     ui.data_mut(|d| d.remove_temp::<u32>(id));
                     if n != self.scale() {
                         self.set(s.key, (n != store::NORMAL_SCALE).then_some(n.to_string()).as_deref());
@@ -651,7 +712,7 @@ impl Window {
     fn driver_tab(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let free = self.job.is_none();
-        let has_source = self.root.as_ref().is_some_and(|r| r.join("macos/build-macos.sh").is_file() && r.join("monado").is_dir());
+        let has_source = self.has_source();
         theme::section(ui, "Driver", |ui| {
             if let Some(s) = &self.status {
                 theme::note(ui, &format!("Driver: {}", s.driver));
@@ -738,7 +799,11 @@ impl Window {
         egui::Window::new("Launch on the PS VR2?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_max_width(440.0);
             ui.label("This hasn't been tried with a headset on a Mac yet. The driver opens the headset and sends it the commands that it sends on Linux.");
-            ui.label(format!("The picture covers all of screen {}. Make sure that it is the headset, not a monitor you work on.", self.screen.unwrap_or_default()));
+            let about = self.screens.iter().find(|s| Some(s.0) == self.screen).cloned().unwrap_or_default();
+            ui.label(format!("The picture covers all of this screen. {}.", scripts::screen_name(about.0, &about.1)));
+            if !scripts::is_sony(&about.1) {
+                ui.label(RichText::new("This doesn't look like the headset. If it is a monitor that you work on, cancel.").color(theme::FAULT));
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.add(theme::primary("Launch")).clicked() {
@@ -879,6 +944,7 @@ mod tests {
         let app = root.join("macos/app");
         fs::create_dir_all(&app).unwrap();
         fs::create_dir_all(root.join("monado")).unwrap();
+        fs::write(root.join("monado/CMakeLists.txt"), "").unwrap();
         fs::write(root.join("macos/build-macos.sh"), "").unwrap();
         let note = "cd \"$(dirname \"$0\")\"; [ \"${0##*/}\" = status.sh ] || { printf '%s' \"${0##*/}\"; printf ' [%s]' \"$@\"; echo \" ${DRIVERKIT_BUILD_DIR:-}\"; } >>calls\n";
         for (name, text) in [
@@ -959,12 +1025,12 @@ mod tests {
         t.click("Launch");
         assert!(!t.w.ask_real);
         fs::write(d.join("macos/app/headset"), "connected and on (macOS sees it as a USB device).").unwrap();
-        t.w.to.send(News::Screens(vec![(3, "vendor 1".into())])).unwrap();
+        t.w.to.send(News::Screens(Some(vec![(3, "vendor 0x4DD9, model 1".into()), (4, "vendor 0x10AC, model 1".into())]))).unwrap();
         t.status();
         t.click("Launch"); // no screen chosen
         assert!(!t.w.ask_real);
         t.click("Choose...");
-        t.click("Screen 3: vendor 1");
+        t.click("Screen 3: looks like the PS VR2");
         t.click("Launch");
         assert!(t.w.ask_real);
         t.click("Cancel");
@@ -973,10 +1039,86 @@ mod tests {
         t.click("Launch"); // the question's own, drawn last
         t.finish();
         assert_eq!(calls(), "launch.sh [--headset] [--display-id] [3] [/x] \n");
-        // The screen went away
-        t.w.to.send(News::Screens(vec![])).unwrap();
+        // Another monitor: said in the question
+        fs::remove_file(d.join("macos/app/run")).unwrap();
+        t.status();
+        t.w.screen = Some(4);
+        t.click("Launch");
+        assert!(t.sees("This doesn't look like the headset."));
+        // The screen went away: so does the question, and nothing starts
+        t.w.to.send(News::Screens(Some(vec![]))).unwrap();
         t.frames(vec![]);
-        assert_eq!(t.w.screen, None);
+        assert!(t.w.screen.is_none() && !t.w.ask_real && t.sees("no external screen"));
+        t.w.launch(&t.ctx.clone());
+        assert_eq!(calls().lines().count(), 1);
+        t.w.to.send(News::Screens(None)).unwrap();
+        t.frames(vec![]);
+        assert!(t.sees("The tool that lists the screens isn't built."));
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn answers_make_sense_in_a_window() {
+        let d = folder("answers");
+        let _ = stand_ins(&d);
+        let mut t = Try::new(&d, &d);
+        for (job, code, text, seen) in [
+            (Job::Launch, 4, "/a b/x is already running. Stop it first: macos/app/stop.sh", "/a b/x is already running. Stop it first."),
+            (Job::Launch, 4, "Not started. Something may be left, but this script can't be certain.", "Not started. Something may be left, but this script can't be certain."),
+            (Job::Launch, 3, "The driver isn't built yet in /b.\nBuild it with: macos/app/build.sh", "The driver isn't built yet in /b.\nCompile it in the Compile Driver tab."),
+            (Job::Stop, -1, "", "It ended without saying why (code -1)."),
+        ] {
+            t.w.to.send(News::Done(job, code, text.into())).unwrap();
+            t.frames(vec![]);
+            assert!(t.w.message == seen && t.w.bad, "{}", t.w.message);
+        }
+        fs::remove_file(d.join("monado/CMakeLists.txt")).unwrap();
+        t.w.to.send(News::Done(Job::Launch, 3, "Not built.\nThere is no source to build here. Give it with --build-dir.".into())).unwrap();
+        t.frames(vec![]);
+        assert!(!t.w.message.contains("Compile it") && t.w.message.contains("finished build"));
+        t.w.to.send(News::Line("Not built: /x is running with the driver. Stop it first: macos/app/stop.sh".into())).unwrap();
+        t.w.to.send(News::Compiled(4)).unwrap();
+        t.frames(vec![]);
+        assert_eq!(t.w.message, "Not built: /x is running with the driver.");
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn nothing_typed_is_lost_and_a_program_can_have_its_own_size() {
+        let d = folder("kept");
+        let calls = stand_ins(&d);
+        let mut t = Try::new(&d, &d);
+        t.status();
+        t.w.typed.program = "/a".into();
+        t.w.keep();
+        t.frames(vec![]);
+        // Typed and not left, then another program is dropped
+        t.write("Kept for each program", "one two");
+        let drop = egui::DroppedFile { path: Some("/b".into()), ..Default::default() };
+        let input = egui::RawInput { dropped_files: vec![drop], ..Default::default() };
+        let w = &mut t.w;
+        let _ = t.ctx.run_ui(input, |ui| w.draw(ui));
+        t.frames(vec![]);
+        assert_eq!((t.w.typed.program.as_str(), t.w.arguments.as_str()), ("/b", ""));
+        assert_eq!(store::read_typed(&d.join("typed.json")).arguments["/a"], "one two");
+        // Its own size, only for this one
+        t.click("As below (140 %)");
+        t.click("70 %");
+        assert_eq!(store::read_typed(&d.join("typed.json")).sizes, BTreeMap::from([("/b".into(), 70)]));
+        fs::write(d.join("macos/app/launch.sh"), "echo \"size ${XRT_COMPOSITOR_SCALE_PERCENTAGE:-none}\"").unwrap();
+        t.click("Launch");
+        t.finish();
+        assert_eq!(t.w.message, "size 70");
+        t.w.typed.program = "/a".into();
+        t.w.keep();
+        t.click("Launch");
+        t.finish();
+        assert_eq!(t.w.message, "size none");
+        // The file changed in an editor
+        fs::write(d.join("macos.conf"), "XRT_COMPOSITOR_SCALE_PERCENTAGE=90\n").unwrap();
+        t.status();
+        assert!(t.sees("As below (90 %)"));
+        assert_eq!(calls(), "");
         fs::remove_dir_all(d).unwrap();
     }
 

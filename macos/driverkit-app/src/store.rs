@@ -97,7 +97,9 @@ pub fn conf_file() -> PathBuf {
 /// The first line of a key counts, as for launch.sh.
 pub fn read_conf(file: &Path) -> BTreeMap<String, String> {
     let mut all = BTreeMap::new();
-    for (key, value) in fs::read_to_string(file).unwrap_or_default().lines().filter_map(setting_in) {
+    // Bytes that aren't text can be in a line that doesn't count: launch.sh reads the others too.
+    let text = fs::read(file).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    for (key, value) in text.lines().filter_map(setting_in) {
         all.entry(key.into()).or_insert_with(|| value.into());
     }
     all
@@ -127,6 +129,8 @@ pub struct Typed {
     pub build_dir: String,
     /// Arguments, for each program they were typed for.
     pub arguments: BTreeMap<String, String>,
+    /// Render size, for the programs that have one of their own.
+    pub sizes: BTreeMap<String, u32>,
 }
 
 pub fn typed_file() -> PathBuf {
@@ -235,6 +239,9 @@ pub mod tests {
         fs::write(&f, [0xff, 0xfe]).unwrap();
         assert!(write_conf(&f, "XRT_LOG", None).is_err());
         assert_eq!(fs::read(&f).unwrap(), [0xff, 0xfe]);
+        // but the lines that count are shown, as launch.sh uses them
+        fs::write(&f, b"# caf\xe9\nXRT_LOG=warn\n").unwrap();
+        assert_eq!(read_conf(&f)["XRT_LOG"], "warn");
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -249,7 +256,7 @@ pub mod tests {
     fn typed_comes_back() {
         let d = folder("typed");
         let f = d.join("a.json");
-        let t = Typed { program: "/a b".into(), build_dir: String::new(), arguments: BTreeMap::from([("/a b".into(), "-g \"x y\"".into())]) };
+        let t = Typed { program: "/a b".into(), build_dir: String::new(), arguments: BTreeMap::from([("/a b".into(), "-g \"x y\"".into())]), sizes: BTreeMap::from([("/a b".into(), 70)]) };
         write_typed(&f, &t).unwrap();
         assert_eq!(read_typed(&f), t);
         fs::write(&f, "{broken").unwrap();

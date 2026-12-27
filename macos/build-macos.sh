@@ -50,14 +50,25 @@ for tool in cmake ninja glslangValidator pkg-config; do
 	command -v "$tool" >/dev/null || { echo "$tool not found; see docs/macos-port/WORK_PACKAGES.md, WP-00" >&2; exit 1; }
 done
 
+# Whether the build folder is one of ours: it has the file that this script puts there, or CMake's cache for this source.
+ours() {
+	local source
+	[ ! -f "$build/.driverkit-build" ] || return 0
+	source=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$build/CMakeCache.txt" 2>/dev/null) || return 1
+	[ -n "$source" ] && [ "$source" -ef "$root/monado" ]
+}
+# Never build into, or delete, a folder with somebody's own files in it.
+if [ -e "$build" ] && ! ours && [ -n "$(ls -A "$build" | grep -vxF .DS_Store)" ]; then
+	echo "$build has other files in it, or a build of another source. Nothing was changed there. Choose an empty or a new folder." >&2
+	exit 1
+fi
 if [ "$clean" = 1 ] && [ -e "$build" ]; then
-	# Only ever delete something that is a CMake build folder. One that was stopped early has no cache yet, but has CMakeFiles
-	# or the wrapper below.
-	[ -f "$build/CMakeCache.txt" ] || [ -d "$build/CMakeFiles" ] || [ -f "$build/python3-macos" ] || [ "$build" = "$root/build-macos" ] || { echo "$build is not a CMake build folder, not deleting it" >&2; exit 1; }
-	# The cache goes last: a deletion that was stopped halfway must be recognised next time.
-	find "$build" -mindepth 1 -maxdepth 1 ! -name CMakeCache.txt -exec rm -rf {} +
+	# What tells that it is ours goes last: a deletion that was stopped halfway must be recognised next time.
+	find "$build" -mindepth 1 -maxdepth 1 ! -name CMakeCache.txt ! -name .driverkit-build -exec rm -rf {} +
 	rm -rf "$build"
 fi
+mkdir -p "$build"
+: >"$build/.driverkit-build"
 
 options=(
 	-DCMAKE_BUILD_TYPE=RelWithDebInfo
@@ -87,7 +98,6 @@ options=(
 # one, run Python scripts with their annotations left unevaluated, which is the only part 3.9 can't do.
 python=$(command -v python3)
 if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
-	mkdir -p "$build"
 	cat >"$build/python3-macos" <<EOF
 #!/bin/sh
 case "\${1:-}" in

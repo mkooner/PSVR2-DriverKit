@@ -25,7 +25,7 @@
 #
 # Exit codes: 0 started, 3 the driver isn't built, 4 another program already runs, 5 the program ended at once with an
 # error, 6 PROGRAM can't be started, 7 the headset or its screen isn't there, 8 --headset, but the driver used the made-up
-# headset (the program is stopped then), 64 wrong option.
+# headset (the program is stopped then), 64 wrong option. 129, 130 or 143: interrupted; if the program was started, it goes on.
 
 . "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 . "$app_dir/settings-list.sh"
@@ -82,8 +82,11 @@ if [ "$mode" = headset ]; then
 	[ -x "$displays" ] || die 7 "The tool that lists the screens isn't built yet. Build it with: macos/tools/displays/build.sh$(
 		have_source || printf '\n%s' "There is no source to build here: set DRIVERKIT_DISPLAYS_TOOL to a finished one.")"
 	# The picture covers the whole screen, so it must not be the one the user works on.
-	"$displays" list 2>/dev/null | grep -q "^Display $display (external)" ||
+	screen=$("$displays" list 2>/dev/null | grep "^Display $display (external)") ||
 		die 7 "Screen $display isn't an external screen that is connected now. The list: $displays list"
+	case $screen in *", main screen"*)
+		die 7 "Screen $display is this Mac's main screen, with the menu bar. The picture would cover it. Make another one the main screen in System Settings > Displays." ;;
+	esac
 fi
 
 # From here one start at a time. lockf runs this script again, holding the lock until it ends.
@@ -104,6 +107,7 @@ fi
 read_settings
 [ -z "$settings_wrong" ] || printf 'These lines of %s are not used:\n%s' "$settings_file" "$settings_wrong"
 export XRT_LOG="${XRT_LOG:-info}" PSVR2_LOG="${PSVR2_LOG:-info}"
+export XRT_COMPOSITOR_LOG="${XRT_COMPOSITOR_LOG:-$XRT_LOG}" # the part that makes the picture has a level of its own
 export XR_RUNTIME_JSON="$build/openxr_monado-dev.json"
 if [ "$mode" = headset ]; then
 	unset OXR_NO_PRINTING OXR_NO_PRINTING_STDERR # the log has to say which headset is used
@@ -159,8 +163,11 @@ echo "$watcher" >"$run/parent"
 echo "${run##*/}" >"$state_dir/last"
 # Twice, as Ctrl+C can end the "ps" in it.
 look_at "$watcher" || look_at "$watcher" && printf '%s\n' "$ps_start" >"$run/parent-start"
-trap - INT TERM HUP
 [ -z "$interrupted" ] || exit "$interrupted"
+# From here it ends at once. Without these, bash overlooks a Ctrl+C that comes just as a program it waits for ends well.
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 # Which process it is, once it has turned from a copy of this script into the program.
 own=$(ps -ww -o command= -p "$watcher")
@@ -189,15 +196,17 @@ while [ "$n" -lt 100 ] && [ "$SECONDS" -lt 15 ] && [ ! -e "$run/exit" ]; do
 done
 read_head
 if [ "$mode" = headset ] && [ "$head" = simulated ]; then
-	echo "The driver didn't open the PS VR2 and used the made-up headset instead." >&2
-	[ -e "$run/exit" ] || /bin/bash "$app_dir/stop.sh" --wait 3 >&2
+	# First the stop: if nobody reads what this script says any more, saying it would end the script.
+	stopped=$([ -e "$run/exit" ] || /bin/bash "$app_dir/stop.sh" --wait 3 2>&1)
+	echo "The driver didn't open the PS VR2 and used the made-up headset instead.${stopped:+
+$stopped}" >&2
 	die 8 "Log: $log"
 fi
 if [ -e "$run/exit" ]; then
 	code=$(value exit)
 	[ "$code" != 0 ] || { echo "$program has already ended, without an error. Log: $log"; exit 0; }
 	echo "$program ended at once with code $code. The end of its log:" >&2
-	tail -n 15 "$log" | sed 's/^/  /' >&2
+	tail -n 15 "$log" | without_personal_data | sed 's/^/  /' >&2 # the headset's serial number can be in it
 	die 5 "All of it: $log"
 fi
 look_up

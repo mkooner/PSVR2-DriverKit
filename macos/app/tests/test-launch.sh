@@ -71,6 +71,8 @@ check "stubborn is gone" gone "$p"
 # Ends by itself
 run launch.sh "$fake" exit 0; is_code 0 "ends at once, well"; says "already ended" "ends at once, well"
 run launch.sh "$fake" exit 9; is_code 5 "ends at once, badly"; says "code 9" "ends at once, badly"; says "fake app: exit" "shows the log"
+printf '#!/bin/bash\necho "  head: PS VR2 HMD (AB12CD34EF), view count: 2"\nexit 9\n' >"$T/tells a number"; chmod +x "$T/tells a number"
+run launch.sh "$T/tells a number"; is_code 5 "a serial number in the log"; says "PS VR2 HMD" "a serial number in the log"; says_not "AB12CD34EF" "a serial number in the log"
 run status.sh; is_code 1 "after it ended"; says "code 9" "after it ended"
 
 # A process number that another program has now
@@ -198,6 +200,7 @@ cat >"$T/displays" <<'EOF'
 #!/bin/bash
 echo "Display 1 (built-in), vendor 0x0610, model 0xA066, 27.9 cm x 17.5 cm"
 echo "Display 5 (external), vendor 0x4DD9, model 0x1234, 10 cm x 10 cm"
+echo "Display 6 (external), vendor 0x10AC, model 0x1234, 60 cm x 34 cm, main screen"
 EOF
 chmod +x "$T/displays"; rm "$T/fake-out"
 extra_env+=("DRIVERKIT_DISPLAYS_TOOL=$T/displays")
@@ -207,6 +210,7 @@ IOREG_STATE=usb
 run launch.sh --headset "$fake" exit 0; is_code 64 "headset without a screen"
 run launch.sh --headset --display-id 1 "$fake" exit 0; is_code 7 "the Mac's own screen"
 run launch.sh --headset --display-id 9 "$fake" exit 0; is_code 7 "a screen that isn't there"
+run launch.sh --headset --display-id 6 "$fake" exit 0; is_code 7 "the screen with the menu bar"; says "main screen" "the screen with the menu bar"
 check "none of these started it" [ ! -e "$T/fake-out" ]
 run launch.sh --headset --display-id 5 "$fake" exit 0; is_code 0 "headset"
 file_has "$T/fake-out" "SIMULATED_ENABLE=0" "headset"; file_has "$T/fake-out" "XRT_MACOS_WINDOWED=0" "headset"

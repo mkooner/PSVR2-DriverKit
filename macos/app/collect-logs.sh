@@ -33,25 +33,6 @@ done
 mkdir -p "$log_dir" 2>/dev/null
 [ ! -e "$output" ] || die 1 "$output is there already. Nothing was changed."
 
-# What to take out. Very common words are left, they'd only spoil the report.
-personal_words() {
-	id -un
-	id -F
-	id -F | tr -s ' ' '\n' | awk 'length > 2'
-	scutil --get ComputerName
-	scutil --get LocalHostName
-	hostname
-	hostname -s
-	quiet_git config user.name
-	{
-		ioreg -rd1 -c IOPlatformExpertDevice
-		ioreg -p IOUSB -l -w0
-	} | sed -nE 's/.*"[^"]*Serial ?Number[^"]*" = "([^"]+)".*/\1/p'
-}
-PERSONAL_HOME=$HOME
-PERSONAL_WORDS=$(personal_words 2>/dev/null | grep -vixE 'root|admin|user|mac|localhost|.' | sort -u)
-export PERSONAL_HOME PERSONAL_WORDS
-
 section() { printf '\n===== %s\n' "$1"; }
 newest() { # <how many> <name>: the newest logs of a kind, the newest first
 	ls -t "$log_dir" 2>/dev/null | grep "^$2-.*\.log$" | head -n "$1"
@@ -81,7 +62,7 @@ report() {
 
 # Only cleaned text gets into the file, and only its owner can read it.
 set -o pipefail
-(umask 077 && set -C && report 2>&1 </dev/null | /usr/bin/perl "$app_dir/remove-personal-data.pl" >"$output") ||
+(umask 077 && set -C && report 2>&1 </dev/null | without_personal_data >"$output") ||
 	die 1 "The report couldn't be written to $output"
 echo "Made $output"
 echo "Read it before you give it to anyone: a program can write private things into its log that aren't recognised."
