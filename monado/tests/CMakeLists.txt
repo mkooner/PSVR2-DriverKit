@@ -6,6 +6,7 @@
 set(tests
     tests_cxx_wrappers
     tests_deque
+    tests_device_id
     tests_generic_callbacks
     tests_glue_device
     tests_glue_data_source
@@ -180,6 +181,7 @@ endforeach()
 # For tests that require more than just aux_util, link those other libs down here.
 
 target_link_libraries(tests_cxx_wrappers PRIVATE xrt-interfaces)
+target_link_libraries(tests_device_id PRIVATE xrt-interfaces)
 
 if(TARGET tests_proton_vr_setup)
 	# The Proton VR setup library as Proton loads it, built again with a socket name of its own: the test listens on

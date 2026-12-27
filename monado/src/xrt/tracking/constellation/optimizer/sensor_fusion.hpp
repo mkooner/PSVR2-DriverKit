@@ -51,6 +51,9 @@ using namespace xrt::tracking::constellation::optimizer;
 //! How many keyframes to keep in our sliding window.
 static constexpr uint32_t kSlidingWindowSize = 3;
 
+//! Keyframes solved since a reset before the solved IMU bias is kept across resets.
+static constexpr uint32_t kMinKeyframesForStoredImuBias = 100;
+
 //! The number of IMU samples to keep in our ring buffer
 static constexpr uint32_t kImuBufferSize = 5000;
 
@@ -291,8 +294,11 @@ public: // Fields
 	 */
 	RelationHistory keyframe_relation_history;
 
-	//! Pre-calibrated accelerometer bias, in meters per second squared.
+	//! Pre-calibrated accelerometer bias, in meters per second squared, kept up to date by a long running fusion.
 	DeviceImuCalibration stored_imu_calibration;
+
+	//! Keyframes solved for this device since the last reset.
+	uint32_t num_solved_keyframes{0};
 
 	/*!
 	 * The preintegrated IMU samples between keyframes, as a ring running parallel to @ref
@@ -529,6 +535,9 @@ public: // Fields
 	//! How many camera samples have been dropped for turning up after their keyframe was already sealed.
 	uint64_t num_late_samples_dropped{0};
 
+	//! Grows as solves disagree with their observations, see @ref updateDisagreementLocked.
+	float disagreement_score{0.0f};
+
 	//! The active Ceres problem.
 	struct SensorFusionProblem *problem{nullptr};
 
@@ -591,6 +600,18 @@ private: // Methods
 	 */
 	bool
 	preintegrateDeviceLocked(bool &work_remaining);
+
+	/*!
+	 * Scores the newest solve against what the cameras observed.
+	 *
+	 * @return `true` when solves have disagreed for long enough that the fusion is stuck and should be reset.
+	 */
+	bool
+	updateDisagreementLocked();
+
+	//! Keeps the latest solved IMU bias across resets, once the fusion has run long enough.
+	void
+	updateStoredImuBiasLocked();
 
 	//! Triggers the sensor fusion to reset it's state
 	void

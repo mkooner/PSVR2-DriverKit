@@ -19,6 +19,9 @@ public: // Methods
 	IoCache(xrt_system_devices *xsysd, xrt_space_overseer *xso);
 
 	xrt_result_t
+	getGenerationId(uint64_t *out_generation_id);
+
+	xrt_result_t
 	getInfo(xrt_io_cache_info *out_info);
 
 	xrt_result_t

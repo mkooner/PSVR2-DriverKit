@@ -1,5 +1,5 @@
 // Copyright 2019-2021, Collabora, Ltd.
-// Copyright 2024-2025, NVIDIA CORPORATION.
+// Copyright 2024-2026, NVIDIA CORPORATION.
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
@@ -16,6 +16,9 @@
 
 #ifndef XRT_OS_LINUX
 
+#include "util/u_catch_guard.hpp"
+#include "util/u_free_deleter.hpp"
+
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -23,6 +26,7 @@
 #include <string.h>
 
 #include <filesystem>
+#include <memory>
 namespace fs = std::filesystem;
 
 
@@ -57,14 +61,15 @@ static inline fs::path
 get_config_path()
 {
 #ifdef XRT_OS_WINDOWS
-	char *buffer = nullptr;
-	errno_t ret = _dupenv_s(&buffer, nullptr, "LOCALAPPDATA");
-	if (ret != 0 || buffer == nullptr) {
+	char *raw_buffer = nullptr;
+	errno_t ret = _dupenv_s(&raw_buffer, nullptr, "LOCALAPPDATA");
+	if (ret != 0 || raw_buffer == nullptr) {
 		return {};
 	}
 
-	auto local_app_data = fs::path{buffer};
-	free(buffer);
+	std::unique_ptr<char, xrt::auxiliary::util::FreeDeleter> buffer(raw_buffer);
+
+	auto local_app_data = fs::path{buffer.get()};
 
 	return local_app_data / "monado";
 #else
@@ -89,7 +94,7 @@ get_config_path()
 
 int
 u_file_get_config_dir(char *out_path, size_t out_path_size)
-{
+try {
 	auto config_path = get_config_path();
 	if (config_path.empty()) {
 		return -1;
@@ -97,10 +102,11 @@ u_file_get_config_dir(char *out_path, size_t out_path_size)
 	auto config_path_string = config_path.string();
 	return snprintf(out_path, out_path_size, "%s", config_path_string.c_str());
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int
 u_file_get_path_in_config_dir(const char *filename, char *out_path, size_t out_path_size)
-{
+try {
 	auto config_path = get_config_path();
 	if (config_path.empty()) {
 		return -1;
@@ -108,10 +114,11 @@ u_file_get_path_in_config_dir(const char *filename, char *out_path, size_t out_p
 	auto path_string = (config_path / filename).string();
 	return snprintf(out_path, out_path_size, "%s", path_string.c_str());
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 FILE *
 u_file_open_file_in_config_dir(const char *filename, const char *mode)
-{
+try {
 	auto config_path = get_config_path();
 	if (config_path.empty()) {
 		return NULL;
@@ -140,12 +147,14 @@ u_file_open_file_in_config_dir(const char *filename, const char *mode)
 
 	return nullptr;
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 FILE *
 u_file_open_file_in_config_dir_subpath(const char *subpath, const char *filename, const char *mode)
-{
+try {
 	auto path_string = (fs::path(subpath) / filename).string();
 	return u_file_open_file_in_config_dir(path_string.c_str(), mode);
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 #endif // !XRT_OS_LINUX

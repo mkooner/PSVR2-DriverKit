@@ -123,13 +123,13 @@ ipc_server_objects_get_xspc_and_validate(volatile struct ipc_client_state *ics,
                                          struct xrt_space **out_xspc);
 
 /*!
- * Track a space and return its ID. Grabs and stores a reference if newly
- * tracked.
+ * Give each client handle its own ID and reference, even when two handles
+ * refer to the same space. The client destroys them independently.
  *
  * @ingroup ipc_server
  */
 xrt_result_t
-ipc_server_objects_get_xspc_id_or_add(volatile struct ipc_client_state *ics, struct xrt_space *xspc, uint32_t *out_id);
+ipc_server_objects_add_xspc(volatile struct ipc_client_state *ics, struct xrt_space *xspc, uint32_t *out_id);
 
 /*!
  * Destroy a tracked space.

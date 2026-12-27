@@ -1,5 +1,5 @@
 // Copyright 2023-2024, Collabora, Ltd.
-// Copyright 2025, NVIDIA CORPORATION.
+// Copyright 2025-2026, NVIDIA CORPORATION.
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
@@ -11,6 +11,8 @@
 #pragma once
 
 #include "xrt/xrt_compositor.h"
+
+#include "math/m_api.h"
 
 #include "render/render_interface.h"
 
@@ -108,6 +110,30 @@ static inline bool
 is_layer_view_space(const struct xrt_layer_data *data)
 {
 	return (data->flags & XRT_LAYER_COMPOSITION_VIEW_SPACE_BIT) != 0;
+}
+
+/*!
+ * Pick the pose to render or timewarp @p data against. View space layer poses
+ * are relative to the head and move with it, so only where the eye sits in the
+ * head (@p eye_pose) matters. All other layers live in world space and use the
+ * eye's world pose (@p world_pose).
+ */
+static inline const struct xrt_pose *
+get_layer_new_pose(const struct xrt_layer_data *data,
+                   const struct xrt_pose *eye_pose,
+                   const struct xrt_pose *world_pose)
+{
+	return is_layer_view_space(data) ? eye_pose : world_pose;
+}
+
+/*! View matrix of the pose @ref get_layer_new_pose picks for @p data. */
+static inline void
+get_layer_new_view_matrix(const struct xrt_layer_data *data,
+                          const struct xrt_pose *eye_pose,
+                          const struct xrt_pose *world_pose,
+                          struct xrt_matrix_4x4 *out_view)
+{
+	math_matrix_4x4_view_from_pose(get_layer_new_pose(data, eye_pose, world_pose), out_view);
 }
 
 static inline bool

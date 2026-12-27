@@ -45,6 +45,12 @@
 		IPC_CHK_AND_RET((ICS)->server, xret, "ipc_server_objects_get_xic_and_validate");                       \
 	} while (0)
 
+#define VALIDATE_DEVICE_ID_OR_RETURN(ICS, DEVICE_ID)                                                                   \
+	do {                                                                                                           \
+		xrt_result_t xret = ipc_server_validate_device_id((ICS), (DEVICE_ID));                                 \
+		IPC_CHK_AND_RET((ICS)->server, xret, "ipc_server_validate_device_id");                                 \
+	} while (0)
+
 
 /*
  *
@@ -71,6 +77,15 @@ ipc_handle_io_cache_create(volatile struct ipc_client_state *ics, uint32_t *out_
 	}
 
 	return XRT_SUCCESS;
+}
+
+xrt_result_t
+ipc_handle_io_cache_get_generation_id(volatile struct ipc_client_state *ics, uint32_t id, uint64_t *out_generation_id)
+{
+	struct xrt_io_cache *xic = NULL;
+	GET_XIC_OR_RETURN(ics, id, xic);
+
+	return xrt_io_cache_get_generation_id(xic, out_generation_id);
 }
 
 xrt_result_t
@@ -198,6 +213,7 @@ ipc_handle_io_cache_create_space(volatile struct ipc_client_state *ics,
 {
 	struct xrt_io_cache *xic = NULL;
 	GET_XIC_OR_RETURN(ics, id, xic);
+	VALIDATE_DEVICE_ID_OR_RETURN(ics, device_id);
 
 	struct xrt_space *xs = NULL;
 	xrt_result_t xret = xrt_io_cache_create_space(xic, *device_id, name, &xs);
@@ -205,7 +221,10 @@ ipc_handle_io_cache_create_space(volatile struct ipc_client_state *ics,
 		return xret;
 	}
 
-	return ipc_server_objects_get_xspc_id_or_add(ics, xs, out_space_id);
+	xret = ipc_server_objects_add_xspc(ics, xs, out_space_id);
+	xrt_space_reference(&xs, NULL);
+
+	return xret;
 }
 
 xrt_result_t
@@ -217,6 +236,7 @@ ipc_handle_io_cache_set_output(volatile struct ipc_client_state *ics,
 {
 	struct xrt_io_cache *xic = NULL;
 	GET_XIC_OR_RETURN(ics, id, xic);
+	VALIDATE_DEVICE_ID_OR_RETURN(ics, device_id);
 
 	xrt_result_t xret = ipc_server_validate_output_value(ics, value);
 	IPC_CHK_AND_RET(ics->server, xret, "ipc_server_validate_output_value");
@@ -248,6 +268,7 @@ ipc_handle_io_cache_set_haptic_output(volatile struct ipc_client_state *ics,
 	// Basic validation, failure will disconnect the client.
 	struct xrt_io_cache *xic = NULL;
 	GET_XIC_OR_RETURN(ics, id, xic);
+	VALIDATE_DEVICE_ID_OR_RETURN(ics, device_id);
 
 	xret = ipc_server_validate_pcm_haptic_buffer(ics, buffer);
 	IPC_CHK_AND_RET(ics->server, xret, "ipc_server_validate_pcm_haptic_buffer");
@@ -310,6 +331,7 @@ ipc_handle_io_cache_get_output_limits(volatile struct ipc_client_state *ics,
 {
 	struct xrt_io_cache *xic = NULL;
 	GET_XIC_OR_RETURN(ics, id, xic);
+	VALIDATE_DEVICE_ID_OR_RETURN(ics, device_id);
 
 	return xrt_io_cache_get_output_limits(xic, *device_id, out_limits);
 }
@@ -320,4 +342,5 @@ ipc_handle_io_cache_destroy(volatile struct ipc_client_state *ics, uint32_t id)
 	return ipc_server_objects_destroy_xic(ics, id);
 }
 
+#undef VALIDATE_DEVICE_ID_OR_RETURN
 #undef GET_XIC_OR_RETURN
