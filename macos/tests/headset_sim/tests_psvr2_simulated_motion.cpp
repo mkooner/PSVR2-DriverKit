@@ -1129,3 +1129,61 @@ TEST_CASE("psvr2 simulated headset: clock wrap — the u16 IMU timestamp and sha
 	CHECK(turned < expected * 1.2);
 	CHECK(turned > 0.2);            // and clearly not the dropped-samples outcome (~0 deg)
 }
+
+TEST_CASE("psvr2 motion samples' clock check: the wrap, pauses, wrong time stamps")
+{
+	// From 1 s before the 32-bit wrap: every sample at the time it is made, two on each millisecond.
+	struct psvr2_imu_clock_check c = {};
+	const uint32_t start = 0u - 1000000u;
+	auto push = [&](int64_t sample, uint32_t wrong_us = 0, int64_t late_ns = 0) {
+		return psvr2_imu_clock_push(&c, start + (uint32_t)(sample / 2 * 1000) + wrong_us, 7000000000 + sample * 500000 + late_ns);
+	};
+	const int64_t minute = 60 * 2000;
+	int64_t k = 0;
+	auto good = [&](int64_t count) {
+		int64_t bad = 0;
+		for (const int64_t end = k + count; k < end; k++) {
+			bad += push(k) != PSVR2_IMU_CLOCK_OK ? 1 : 0;
+		}
+		return bad == 0;
+	};
+
+	REQUIRE(good(4000)); // across the wrap
+	for (int64_t pause : {minute / 60, 10 * minute, 40 * minute, 100 * minute}) {
+		k += pause;
+		REQUIRE(good(100));
+	}
+
+	// One wrong time stamp, and a short run that agrees with itself: left out, and the next good one is taken.
+	for (uint32_t wrong : {0u - 600000000u, 600000000u, 3000000000u, 0u - 5000u}) {
+		REQUIRE(push(k++, wrong) == PSVR2_IMU_CLOCK_WRONG);
+		REQUIRE(good(1));
+		for (int i = 0; i < PSVR2_IMU_CLOCK_NEW_COUNT - 1; i++, k++) {
+			if (wrong != 0u - 5000u) {
+				REQUIRE(push(k, wrong) == PSVR2_IMU_CLOCK_WRONG);
+			}
+		}
+		REQUIRE(good(100));
+	}
+
+	// A little ahead is taken, and what is behind it left out until the time has caught up.
+	REQUIRE(push(k++, 15000) == PSVR2_IMU_CLOCK_OK);
+	for (int i = 0; i < 40; i++, k++) {
+		REQUIRE(push(k) != PSVR2_IMU_CLOCK_NEW);
+	}
+	REQUIRE(good(100));
+
+	// The Mac was busy for 2 s: the samples that waited come late, one after the other, and then on time again.
+	for (int i = 0; i < 100; i++, k++) {
+		REQUIRE(push(k, 0, 2000000000) == PSVR2_IMU_CLOCK_OK);
+	}
+	REQUIRE(good(100));
+
+	// The headset's clock starts again: taken as the new one after 50 ms.
+	const uint32_t other = 0u - 123456789u;
+	for (int i = 1; i < PSVR2_IMU_CLOCK_NEW_COUNT; i++, k++) {
+		REQUIRE(push(k, other) == PSVR2_IMU_CLOCK_WRONG);
+	}
+	REQUIRE(push(k++, other) == PSVR2_IMU_CLOCK_NEW);
+	REQUIRE(push(k++, other) == PSVR2_IMU_CLOCK_OK);
+}

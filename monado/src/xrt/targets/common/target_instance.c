@@ -112,6 +112,14 @@ t_instance_create_system(struct xrt_instance *xinst,
 		goto out;
 	}
 
+#ifdef XRT_OS_OSX
+	if (head == NULL) {
+		U_LOG_E("No headset: the devices that were found have no head among them");
+		xret = XRT_ERROR_DEVICE_CREATION_FAILED;
+		goto err_destroy;
+	}
+#endif
+
 	b_system_fill_properties(bsys, head->str);
 
 	// For the floor of the passthrough's sky.
