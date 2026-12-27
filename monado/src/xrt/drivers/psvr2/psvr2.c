@@ -79,6 +79,9 @@
 #include "psvr2_passthrough.h"
 #include "psvr2_room_record.h"
 #include "psvr2_start_watch.h"
+#ifdef XRT_OS_OSX
+#include "psvr2_calibration_path_macos.h"
+#endif
 #include "xrt/xrt_config_drivers.h"
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
 #include "psvr2_hand_tracking.h"
@@ -2081,6 +2084,10 @@ dump_xfer_cb(struct libusb_transfer *xfer)
 static bool
 calibration_cache_path(struct psvr2_hmd *hmd, char *out, size_t len)
 {
+#ifdef XRT_OS_OSX
+	// macOS: the name holds a one-way value of the serial number, not the number.
+	return psvr2_calibration_path_macos(hmd->base.serial, out, len);
+#endif
 #ifdef XRT_OS_WINDOWS
 	// Windows: the same file-naming scheme under %LOCALAPPDATA%, the XDG config dir's counterpart.
 	char dir[512];

@@ -72,6 +72,17 @@ get_config_path()
 	auto local_app_data = fs::path{buffer.get()};
 
 	return local_app_data / "monado";
+#elif defined(XRT_OS_OSX)
+	// The same folder as on Linux.
+	const char *xdg_config = getenv("XDG_CONFIG_HOME");
+	if (xdg_config != nullptr && xdg_config[0] != '\0') {
+		return fs::path(xdg_config) / "monado";
+	}
+	const char *home_dir = getenv("HOME");
+	if (home_dir != nullptr && home_dir[0] != '\0') {
+		return fs::path(home_dir) / ".config" / "monado";
+	}
+	return {};
 #else
 	const char *xdg_home = getenv("XDG_CONFIG_HOME");
 	const char *home = getenv("HOME");
