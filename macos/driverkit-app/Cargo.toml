@@ -1,0 +1,29 @@
+[package]
+name = "psvr2-driverkit-macos"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+description = "PSVR2-DriverKit's window on macOS: starts OpenXR programs on our driver, its settings, and compiling it"
+license = "BSL-1.0"
+publish = false
+
+# A package of its own, so that nothing Linux or Windows compiles changes. It shares launcher-gui's look (theme.rs) and pictures.
+[workspace]
+
+[[bin]]
+name = "PSVR2-DriverKit"
+path = "src/main.rs"
+
+[features]
+# Never on here; theme.rs asks for it.
+old-egui = []
+
+[dependencies]
+eframe = "0.34"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+png = "0.18"
+
+[profile.release]
+opt-level = 2
