@@ -55,7 +55,7 @@ jobs:
           [ "$(ls | wc -l)" = 4 ]
           [ "$(printf '%s\n' "$portable" "$image" "$zip" "$setup" | sort -u | grep -c .)" = 4 ]
           cat > ../notes.md <<NOTES
-          The newest state of PSVR2-DriverKit, built by GitHub on $(date -u +%Y-%m-%d) from commit $GITHUB_SHA. It has changes that aren't in a numbered release yet, and **nobody has tried this build with a headset before it was put here**. For the tried one, take the [latest release](https://github.com/$GH_REPO/releases/latest).
+          The newest state of PSVR2-DriverKit, built by GitHub on $(date -u +%Y-%m-%d) from commit $GITHUB_SHA. For the stable one, take the [latest release](https://github.com/$GH_REPO/releases/latest).
 
           | Your PC | File |
           |---|---|
