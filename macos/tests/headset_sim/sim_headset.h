@@ -326,6 +326,8 @@ struct Headset
 		hmd->ipd_mm = 65;                 // psvr2.c:3527
 		hmd->log_level = U_LOGGING_WARN;  // keep the output to the warnings that are evidence themselves
 		snprintf(hmd->base.str, sizeof(hmd->base.str), "SIMULATED PSVR2 (WP-10 headset_sim)");
+		// A headset that has been streaming for a moment: before that the driver leaves out every head position.
+		hmd->timestamp_samples = TIMESTAMP_SAMPLES;
 	}
 
 	~Headset()
@@ -441,12 +443,26 @@ inline void feed_status(struct psvr2_hmd *hmd, const uint8_t *buf, int len, time
 	os_mutex_unlock(&hmd->data_lock);
 }
 
+//! As after a motion sample at sample 0, for the cases that send a head position first: it needs a clock to be compared with.
+inline void set_clock(struct psvr2_hmd *hmd, const Clock &clk)
+{
+	hmd->checks.imu.have = true;
+	hmd->checks.imu.last = {clk.vts_field(0), clk.host_ns(0), 0};
+	hmd->last_imu_vts_us = clk.vts_field(0);
+	hmd->last_imu_vts_ns = clk.vts_ns(0);
+}
+
 //! One 512 byte SLAM transfer, the way slam_xfer_cb does it: process_slam_record takes data_lock itself
 //! (psvr2.c:1617-1618, 1177), and the callback only processes a transfer whose actual_length is exactly one
 //! record (psvr2.c:1638).
 inline void feed_slam(struct psvr2_hmd *hmd, const uint8_t *buf)
 {
+	// The driver compares a record with the PC's clock at this moment. The simulated time runs by itself, so for this call the last
+	// motion sample is one made just now (as it is on the real headset, give or take a report).
+	const int64_t host_ns = hmd->checks.imu.last.host_ns;
+	hmd->checks.imu.last.host_ns = (int64_t)os_monotonic_get_ns() + hmd->checks.imu.last.late_ns;
 	psvr2_sim_process_slam_record(hmd, (uint8_t *)buf, (int)sizeof(struct slam_usb_record));
+	hmd->checks.imu.last.host_ns = host_ns;
 }
 
 } // namespace sim

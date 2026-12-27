@@ -617,7 +617,7 @@ def ctrl_c_app():
     return "dies at once; the headset is NOT told to stop (the system closes the device); the scripts below do better"
 
 
-# What the headset should never send. The faults these cases showed are fixed on macOS only (psvr2_checks_macos.h).
+# What the headset should never send. The faults these cases showed are fixed on every system (psvr2_checks.h).
 
 
 def recovers(r, begin):
@@ -643,7 +643,7 @@ def rubbish_motion():
 
 @case()
 def motion_other_clock():
-    """A second of motion samples whose time stamps agree with each other but are 10 minutes back: taken, and undone after."""
+    """A second of motion samples and head positions whose time stamps agree with each other but are 10 minutes back: taken, and undone after."""
     r = Run("motion_other_clock", "damage=5").app(11.5).wait(25)
     need(r.log.count("clock is another one") == 2, "the clock didn't change twice")
     return recovers(r, 3.0)
@@ -653,7 +653,7 @@ def motion_other_clock():
 def rubbish_slam():
     """A second of SLAM records of the right size, full of rubbish."""
     r = Run("rubbish_slam", "damage=3").app(11.5).wait(25)
-    r.has("SLAM record without a usable pose or time left out")
+    r.has("Head position that isn't one left out")
     return recovers(r, 2.6)
 
 
@@ -661,7 +661,7 @@ def rubbish_slam():
 def slam_not_a_number():
     """SLAM records marked good, with a pose that isn't a number."""
     r = Run("slam_not_a_number", "damage=4").app(11.5).wait(25)
-    r.has("SLAM record without a usable pose or time left out")
+    r.has("Head position that isn't one left out")
     return recovers(r, 2.6)
 
 
@@ -670,7 +670,7 @@ def calibration_length_0():
     """A block on the start-up data stream (VD) that says its length is 0."""
     r = Run("calibration_length_0", "calib=2").app(2).wait(15)
     r.used_driver()
-    r.has("Start-up data block with a wrong length 0")
+    r.has("Gendata block with a wrong length 0")
     need(r.views.valid(), "no views")
     r.ended_clean()
     return "the block is left out; everything else goes on"
@@ -681,7 +681,7 @@ def calibration_too_long():
     """An entry there that says it is longer than what was sent."""
     r = Run("calibration_too_long", "calib=3").app(2).wait(15)
     r.used_driver()
-    r.has("Start-up data entry left out")
+    r.has("Invalid entry left out")
     need(r.views.valid(), "no views")
     r.ended_clean()
     return "the entry is left out; everything else goes on"
