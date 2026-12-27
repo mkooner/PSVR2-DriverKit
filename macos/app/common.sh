@@ -27,6 +27,11 @@ settings_file="${XDG_CONFIG_HOME:-$HOME/.config}/PSVR2-DriverKit/macos.conf"
 usage() { awk 'NR < 5 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 bad_usage() { die 64 "$1 (--help explains the options)"; }
 
+# False where only the scripts are, as in an app (Something.app/Contents/Resources/macos).
+have_source() { [ -f "$root/monado/CMakeLists.txt" ] && [ -f "$root/macos/build-macos.sh" ]; }
+# git, but only where it is really there: without Apple's command line tools, /usr/bin/git opens a window that offers them.
+quiet_git() { xcode-select -p >/dev/null 2>&1 && git -C "$root" "$@" 2>/dev/null; }
+
 default_build_dir() { printf '%s' "${DRIVERKIT_BUILD_DIR:-$root/build-macos-metal}"; }
 absolute() { case $1 in /*) printf '%s' "$1" ;; *) printf '%s' "${PWD%/}/$1" ;; esac; }
 
@@ -36,7 +41,8 @@ build_ready() {
 	problem=""
 	if [ ! -f "$manifest" ]; then
 		problem="The driver isn't built yet in $1."
-	elif ! library=$(plutil -extract runtime.library_path raw -o - "$manifest" 2>/dev/null) || [ ! -f "$library" ]; then
+	elif ! library=$(plutil -extract runtime.library_path raw -o - "$manifest" 2>/dev/null) ||
+		{ case $library in /*) ;; *) library="$1/$library" ;; esac; [ ! -f "$library" ]; }; then # OpenXR: relative to the file
 		problem="The build in $1 isn't complete: the runtime library is missing."
 	elif [ -f "$1/CMakeCache.txt" ] && ! grep -q '^XRT_MACOS_METAL_HANDLES:BOOL=ON' "$1/CMakeCache.txt"; then
 		problem="The build in $1 can't show a picture: it was made without XRT_MACOS_METAL_HANDLES=ON."
@@ -48,6 +54,7 @@ build_ready() {
 # The program that launch.sh started last. Each start has a folder of its own, $state_dir/run-<time>-<number>:
 #   pid, start, path       which process it is. It leads a process group with the same number, which has what it started
 #   pid2                   the process number once more: if the two differ, the record was edited and proves nothing
+#   boot                   the identifier macOS gave to the time since it was started (a new one at every start of the Mac)
 #   parent, parent-start   the watcher: a process that stays until the whole group is gone and then writes "exit"
 #   exit                   the program's exit code. Once it is there, nothing of this start is left
 #   program, mode, log     what status.sh shows
@@ -67,6 +74,13 @@ look_at() {
 # The processes in group $1, on one line.
 group_of() { ps -ax -o pgid=,pid=,stat= | awk -v g="$1" '$1 == g && $3 !~ /^Z/ { printf "%s%s", n++ ? " " : "", $2 }'; }
 
+# Whether process $1 or anything of group $1 is there.
+something_at() {
+	case $1 in '' | *[!0-9]* | 0* | 1) return 1 ;; esac
+	look_at "$1" || [ -n "$(group_of "$1")" ]
+}
+
+run="" # the environment can have a variable of that name
 value() { cat "$run/$1" 2>/dev/null; }
 
 # Finds the last start: its folder in $run. False if there is none.
@@ -75,13 +89,21 @@ find_run() {
 	id=$(cat "$state_dir/last" 2>/dev/null) || return 1
 	case $id in run-*[!0-9-]* | '') return 1 ;; run-*) ;; *) return 1 ;; esac
 	run="$state_dir/$id"
-	[ -d "$run" ]
+	[ -d "$run" ] || { run=""; return 1; }
 }
 
-# Whether the program in $run was started before the Mac was: then nothing of it can be left. A minute's difference doesn't
-# count, the clock may have been set since.
+boot_id() { sysctl -n kern.bootsessionuuid 2>/dev/null; }
+
+# Whether the program in $run was started before the Mac was: then nothing of it can be left. macOS moves the time of its
+# start when the clock is set, so the identifier decides. Only a record without one goes by the time, give or take a minute.
 from_before_the_boot() {
-	local started boot
+	local started boot now
+	boot=$(value boot)
+	now=$(boot_id)
+	if [ -n "$boot" ] && [ -n "$now" ]; then
+		[ "$boot" != "$now" ]
+		return
+	fi
 	started=$(stat -f %m "$run/parent" 2>/dev/null) || return 1 # written once, at the start
 	boot=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+),.*/\1/')
 	case $boot in '' | *[!0-9]*) return 1 ;; esac
@@ -101,13 +123,16 @@ look_up() {
 	local pid second parent watched=0
 	state=ended left="" apart=""
 	pid=$(value pid)
-	case $pid in '' | *[!0-9]* | 0* | 1) return 0 ;; esac
 	[ ! -e "$run/exit" ] || return 0
 	second=$(value pid2)
 	if [ -n "$second" ] && [ "$second" != "$pid" ]; then
-		if { look_at "$pid" || look_at "$second"; } && ! from_before_the_boot; then state=unsure left="$pid or $second"; fi
+		# Either can be the right one, and what the program started can be there without it.
+		if { something_at "$pid" || something_at "$second"; } && ! from_before_the_boot; then
+			state=unsure left="${pid:-no number} or $second"
+		fi
 		return 0
 	fi
+	case $pid in '' | *[!0-9]* | 0* | 1) return 0 ;; esac
 	parent=$(value parent)
 	if look_at "$parent" && [ -s "$run/parent-start" ] && [ "$ps_start" = "$(value parent-start)" ]; then watched=1; fi
 	left=$(group_of "$pid")

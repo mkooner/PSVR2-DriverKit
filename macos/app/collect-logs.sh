@@ -42,7 +42,7 @@ personal_words() {
 	scutil --get LocalHostName
 	hostname
 	hostname -s
-	git -C "$root" config user.name
+	quiet_git config user.name
 	{
 		ioreg -rd1 -c IOPlatformExpertDevice
 		ioreg -p IOUSB -l -w0
@@ -63,7 +63,7 @@ report() {
 	echo "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)), $(sysctl -n hw.model), $(sysctl -n machdep.cpu.brand_string)"
 	echo "Memory: $(($(sysctl -n hw.memsize) / 1073741824)) GB"
 	section "Source and build"
-	echo "Source: $(git -C "$root" describe --always --dirty 2>/dev/null || echo unknown)"
+	echo "Source: $({ have_source && quiet_git describe --always --dirty; } || echo unknown)"
 	/bin/bash "$app_dir/check-packages.sh"
 	grep -hE '^(CMAKE_BUILD_TYPE|XRT_MACOS_METAL_HANDLES|XRT_MODULE_IPC|XRT_BUILD_DRIVER_PSVR2):' "$build/CMakeCache.txt" 2>/dev/null
 	section "Program, driver and headset"

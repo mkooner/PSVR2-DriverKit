@@ -12,7 +12,7 @@ failed=0 passed=0
 
 repo="$T/the repo" home="$T/home folder" bin="$T/bin" brew="$T/brew" build="$T/the repo/build-macos-metal"
 app="$repo/macos/app"
-mkdir -p "$app" "$repo/macos/tools" "$home" "$bin" "$brew/opt"
+mkdir -p "$app" "$repo/macos/tools" "$repo/monado" "$home" "$bin" "$brew/opt"
 cp "$tests"/../*.sh "$app/" 2>/dev/null
 cp "$tests"/../*.pl "$app/" 2>/dev/null
 cp "$real_root/macos/tools/port-state.sh" "$repo/macos/tools/"
@@ -40,6 +40,7 @@ case " $* " in
 *AppleHPMInterfaceType18*) cat "$SAMPLES/$IOREG_STATE/ports.txt" ;;
 esac
 EOF
+: >"$repo/monado/CMakeLists.txt"
 chmod +x "$repo/macos/tools/with-build-lock.sh" "$repo/macos/build-macos.sh" "$bin/ioreg"
 
 packages="ceres-solver cmake eigen glslang hidapi jpeg-turbo libusb molten-vk ninja pkgconf sdl2-compat vulkan-headers vulkan-loader vulkan-tools"

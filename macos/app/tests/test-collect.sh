@@ -49,6 +49,9 @@ becomes '"/Users/other name"' '"/Users/[name]"'
 becomes '/Users/one and /Users/two/x' '/Users/[name] and /Users/[name]/x'
 becomes '/home/name2/x, /home/name3' '/home/[name]/x, /home/[name]'
 becomes 'head: PS VR2 HMD (PS VR2 HMD S/N), view count: 2' 'head: PS VR2 HMD (PS VR2 HMD S/N), view count: 2'
+becomes '		head: PS VR2 HMD (QX71234), view count: 2' "		head: PS VR2 HMD ($S), view count: 2"
+becomes '		eyes: PS VR2 HMD (qx 71)' "		eyes: PS VR2 HMD ($S)"
+becomes 'head: Simulated HMD (Simulated HMD), view count: 2' 'head: Simulated HMD (Simulated HMD), view count: 2'
 clean $'bad \xff byte jdoe'; case $out in *jdoe*) bad "a line that isn't text" "$out" ;; *) ok ;; esac
 
 # The whole report
@@ -75,6 +78,10 @@ run collect-logs.sh --output "$T/my report.txt"; is_code 0 "to another file"; ch
 run collect-logs.sh --output "$T/my report.txt"; is_code 1 "never over a file"
 run collect-logs.sh --output "$T/no folder/x"; is_code 1 "a folder that isn't there"
 run collect-logs.sh --nonsense; is_code 64 "unknown option"
+# Without Apple's command line tools, git opens a window that offers them: it isn't asked then
+printf '#!/bin/bash\nexit 2\n' >"$bin/xcode-select"; printf '#!/bin/bash\n: >"%s"\n' "$T/git-was-run" >"$bin/git"; chmod +x "$bin/xcode-select" "$bin/git"
+run collect-logs.sh --output "$T/no tools.txt"; is_code 0 "without the command line tools"; check "git isn't asked" [ ! -e "$T/git-was-run" ]
+rm "$bin/xcode-select" "$bin/git"
 rm -rf "$home/Library" "$build" "$brew/opt/ninja"; IOREG_STATE=absent
 run collect-logs.sh; is_code 0 "with nothing there"; says "report-" "with nothing there"
 done_testing

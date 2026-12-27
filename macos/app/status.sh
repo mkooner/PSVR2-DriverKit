@@ -34,7 +34,7 @@ elif [ "$state" = reused ]; then
 else
 	echo "Program: nothing is running. The last one, $(value program), ended without leaving a code."
 fi
-[ -z "${run:-}" ] || echo "Log: $(value log)"
+[ -z "$run" ] || echo "Log: $(value log)"
 build=$(default_build_dir)
 if build_ready "$build"; then echo "Driver: built, in $build"; else echo "Driver: $problem"; fi
 /bin/bash "$app_dir/headset.sh"

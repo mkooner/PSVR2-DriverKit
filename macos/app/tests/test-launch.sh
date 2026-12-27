@@ -92,6 +92,10 @@ run stop.sh --force --wait 1
 check "same path, other start time: it lives" alive "$other"
 echo "../../x" >"$state/last"; run status.sh; is_code 1 "a damaged note"
 printf 'run-1-1' >"$state/last"; run stop.sh; is_code 0 "a note of a folder that's gone"
+extra_env=(run=/something/else state=running)
+run status.sh; is_code 1 "a note of a folder that's gone"; says_not "Log:" "no log of a folder that's gone"
+rm "$state/last"; run status.sh; is_code 1 "no note"; says_not "Log:" "no log without a note"
+extra_env=()
 
 # A record that was edited wrongly: the process number is kept twice, and the two copies must agree
 run launch.sh "$fake" term
@@ -100,6 +104,14 @@ echo "$$" >"$r/pid" # one copy is changed; the record no longer agrees with itse
 run status.sh; is_code 1 "an edited record"; says "can't be certain" "an edited record"
 run stop.sh --wait 1; is_code 1 "an edited record: nothing is ended"; says "can't be certain" "an edited record: nothing is ended"
 check "an edited record: the program was left alone" alive "$p"
+for n in "" 0 nonsense; do # a copy that can't be a process number
+	echo "$n" >"$r/pid"
+	run status.sh; is_code 1 "number \"$n\""; says "can't be certain" "number \"$n\""
+	run launch.sh "$fake" key; is_code 4 "number \"$n\": no second one"
+done
+check "still left alone" alive "$p"
+echo "$p" >"$r/pid"; rm "$r/pid2"
+run status.sh; is_code 0 "no second copy: that isn't a wrong one"
 echo "$p" >"$r/pid"; echo "$p" >"$r/pid2" # put the two copies back together
 run stop.sh --wait 1; is_code 0 "the record put back: it is stopped"
 
@@ -136,11 +148,23 @@ kill -9 "$(cat "$r/parent")"; sleep 0.2
 run status.sh; is_code 1 "not certain"; says "can't be certain" "not certain"; says "$child" "not certain"
 run stop.sh --wait 1 --force; is_code 1 "not certain"; says "can't be certain" "not certain"; check "not certain: left alone" alive "$child"
 run launch.sh "$fake" key; is_code 4 "not certain: no second one"; check "not certain: record kept" [ "$(run_dir)" = "$r" ]
-# Started before the Mac was: it can't be the same one, so nothing is in the way of a new start
+# The script is gone, its program isn't, and one copy of the number is wrong
+p=$(cat "$r/pid"); echo 99999999 >"$r/pid"
+run status.sh; is_code 1 "wrong number, only a group left"; says "can't be certain" "wrong number, only a group left"
+echo "$p" >"$r/pid"
+# The clock was set forward by years: the Mac's start seems to be later than the program's
 touch -t 200001010000 "$r/parent"
+run status.sh; says "can't be certain" "the clock was set"
+# Started before the Mac was: it can't be the same one, so nothing is in the way of a new start
+b=$(cat "$r/boot"); touch "$r/parent"; echo "00000000-0000-0000-0000-000000000000" >"$r/boot"
+run status.sh; is_code 1 "before this start of the Mac"; says "nothing is running" "before this start of the Mac"
+run stop.sh --wait 1 --force; is_code 0 "before this start of the Mac"; check "before this start of the Mac: left alone" alive "$child"
+echo 99999999 >"$r/pid2"; run status.sh; says "nothing is running" "before this start of the Mac, wrong number"; echo "$p" >"$r/pid2"
+# The same for a record without the identifier: by the time
+rm "$r/boot"; touch -t 200001010000 "$r/parent"
 run status.sh; is_code 1 "before the last boot"; says "nothing is running" "before the last boot"; says_not "certain" "before the last boot"
 run stop.sh --wait 1 --force; is_code 0 "before the last boot"; check "before the last boot: left alone" alive "$child"
-touch "$r/parent"
+touch "$r/parent"; echo "$b" >"$r/boot"
 kill -9 "$child"; sleep 0.2
 run status.sh; is_code 1 "ended after all"; says "nothing is running" "ended after all"
 
@@ -164,6 +188,10 @@ run launch.sh --build-dir "$T/other build" "$fake" exit 0; is_code 0 "another bu
 file_has "$T/fake-out" "XR_RUNTIME_JSON=$T/other build/openxr_monado-dev.json" "another build folder"
 extra_env=("DRIVERKIT_BUILD_DIR=$T/other build")
 run launch.sh "$fake" exit 0; is_code 0 "another build folder, by variable"
+extra_env=()
+sed -i '' "s|\"$T/other build/|\"|" "$T/other build/openxr_monado-dev.json" # OpenXR allows a path relative to the file
+run launch.sh --build-dir "$T/other build" "$fake" exit 0; is_code 0 "the library beside the manifest"
+extra_env=("DRIVERKIT_BUILD_DIR=$T/other build")
 
 # The real headset: only when it's there, on a screen that isn't the Mac's own
 cat >"$T/displays" <<'EOF'
