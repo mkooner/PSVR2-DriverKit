@@ -431,6 +431,15 @@ psvr2_hmd_get_tracked_pose(struct xrt_device *xdev,
 	// Resolve the final relation
 	m_relation_chain_resolve(&chain, out_relation);
 
+#ifdef XRT_OS_OSX
+	// The headset has left USB: the view stays where it was, and the app can tell.
+	if (__atomic_load_n(&hmd->checks.status_stopped, __ATOMIC_ACQUIRE)) {
+		out_relation->relation_flags = (enum xrt_space_relation_flags)(
+		    out_relation->relation_flags &
+		    ~(XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT));
+	}
+#endif
+
 	return XRT_SUCCESS;
 }
 
@@ -485,6 +494,18 @@ psvr2_hmd_get_view_poses(struct xrt_device *xdev,
 void
 process_imu_record(struct psvr2_hmd *hmd, size_t index, struct imu_usb_record *in, timepoint_ns estimated_sample_time)
 {
+#ifdef XRT_OS_OSX
+	// First: a sample with a wrong time stamp is left out, or it would shift the clock for good.
+	const enum psvr2_imu_clock_result clock_result =
+	    psvr2_imu_clock_push(&hmd->checks.imu_clock, __le32_to_cpu(in->vts_us), estimated_sample_time);
+	if (clock_result == PSVR2_IMU_CLOCK_WRONG) {
+		if (hmd->checks.wrong_samples++ % 2000 == 0) {
+			PSVR2_WARN(hmd, "Motion sample with a wrong time stamp left out (%u so far)", hmd->checks.wrong_samples);
+		}
+		return;
+	}
+#endif
+
 	struct imu_record imu_data;
 
 	if (!hmd->startup_imu) {
@@ -546,6 +567,13 @@ process_imu_record(struct psvr2_hmd *hmd, size_t index, struct imu_usb_record *i
 
 	const timepoint_ns now_vts = hmd->last_imu_vts_ns;
 	const timepoint_ns now_imu = hmd->last_imu_ns;
+
+#ifdef XRT_OS_OSX
+	if (clock_result == PSVR2_IMU_CLOCK_NEW) {
+		PSVR2_WARN(hmd, "The motion samples' clock is another one now");
+		hmd->hw2mono_vts = 0; // set again just below
+	}
+#endif
 
 	m_clock_offset_a2b(IMU_FREQ, now_vts, estimated_sample_time, &hmd->hw2mono_vts);
 	/*
@@ -614,6 +642,10 @@ static void
 process_status_report(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read, timepoint_ns received_ns)
 {
 	struct status_record_hdr *hdr = (struct status_record_hdr *)buf;
+
+#ifdef XRT_OS_OSX
+	__atomic_store_n(&hmd->checks.status_stopped, false, __ATOMIC_RELEASE);
+#endif
 
 	hmd->dprx_status = hdr->dprx_status;
 	hmd->proximity_sensor = hdr->prox_sensor_flag;
@@ -705,6 +737,11 @@ psvr2_usb_xfer_continue(struct libusb_transfer *xfer, const char *type)
 		 * and why (a stream that stopped without a word left head tracking, the calibration block or LED data
 		 * missing).
 		 */
+#ifdef XRT_OS_OSX
+		if (xfer == hmd->status_xfer) {
+			__atomic_store_n(&hmd->checks.status_stopped, true, __ATOMIC_RELEASE);
+		}
+#endif
 		PSVR2_ERROR(hmd, "USB stream stopped: %s transfer ended with %s (status %d); no more %s data",
 		            type, psvr2_xfer_status_name(xfer->status), (int)xfer->status, type);
 		return false;
@@ -1177,6 +1214,15 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	assert(bytes_read >= (int)sizeof(struct slam_usb_record));
 	memcpy(&slam, buf, sizeof(struct slam_usb_record));
 
+#ifdef XRT_OS_OSX
+	if (!psvr2_slam_pose_usable(&slam)) {
+		if (hmd->checks.wrong_poses++ % 600 == 0) {
+			PSVR2_WARN(hmd, "SLAM record without a usable pose left out (%u so far)", hmd->checks.wrong_poses);
+		}
+		return;
+	}
+#endif
+
 	os_mutex_lock(&hmd->data_lock);
 
 	const struct xrt_quat old_pose_orientation = hmd->last_slam_pose.orientation;
@@ -1186,6 +1232,12 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	hmd->last_slam_vts_us = __le32_to_cpu(slam.vts_ts_us);
 	timepoint_ns vts_ns = hmd->last_slam_vts_ns +=
 	    (timepoint_ns)(hmd->last_slam_vts_us - last_slam_vts_us) * U_TIME_1US_IN_NS;
+#ifdef XRT_OS_OSX
+	if (hmd->startup_imu) {
+		vts_ns = hmd->last_slam_vts_ns =
+		    psvr2_slam_time_on_imu_clock(hmd->last_slam_vts_us, hmd->last_imu_vts_us, hmd->last_imu_vts_ns);
+	}
+#endif
 
 	slam_watch_locked(hmd, vts_ns, buf);
 	slam_sight_locked(hmd, vts_ns, buf);
@@ -1942,8 +1994,24 @@ vd_xfer_cb(struct libusb_transfer *xfer)
 			break;
 		}
 
+#ifdef XRT_OS_OSX
+		if (!psvr2_vd_block_fits(data_hdr->len, data_hdr->entries_unk, to_go)) {
+			PSVR2_ERROR(hmd, "Start-up data block with a wrong length %u (%u entries)", data_hdr->len,
+			            data_hdr->entries_unk);
+			break;
+		}
+#endif
+
 		struct gen_data_entry *entry = (struct gen_data_entry *)(buf + 0x20);
 		for (int i = 0; i < data_hdr->entries_unk; i++) {
+#ifdef XRT_OS_OSX
+			if (!psvr2_vd_entry_fits(entry->offset, entry->size, to_go)) {
+				PSVR2_ERROR(hmd, "Start-up data entry left out: offset %u, size %u, only %u bytes sent",
+				            entry->offset, entry->size, to_go);
+				entry++;
+				continue;
+			}
+#endif
 			if (data_len < (entry->size + entry->offset)) {
 				PSVR2_ERROR(hmd, "Invalid entry %d, %d", entry->offset, entry->size);
 			}
@@ -2489,11 +2557,23 @@ psvr2_usb_open(struct psvr2_hmd *hmd, struct xrt_prober_device *xpdev)
 		res = libusb_claim_interface(hmd->dev, intf_no);
 		if (res < 0) {
 			PSVR2_ERROR(hmd, "Failed to claim USB %s interface: %s", name, libusb_error_name(res));
+#ifdef XRT_OS_OSX
+			// Let go of those claimed so far; nothing is being read yet.
+			for (size_t k = 0; k < i; k++) {
+				(void)libusb_release_interface(hmd->dev, interface_list[k].interface_no);
+			}
+#endif
 			return false;
 		}
 		res = libusb_set_interface_alt_setting(hmd->dev, intf_no, altmode);
 		if (res < 0) {
 			PSVR2_ERROR(hmd, "Failed to set USB %s interface alt %d: %s", name, altmode, libusb_error_name(res));
+#ifdef XRT_OS_OSX
+			// Let go of those claimed so far, this one too; nothing is being read yet.
+			for (size_t k = 0; k < i + 1; k++) {
+				(void)libusb_release_interface(hmd->dev, interface_list[k].interface_no);
+			}
+#endif
 			return false;
 		}
 	}

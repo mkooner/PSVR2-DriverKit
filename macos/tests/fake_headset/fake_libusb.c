@@ -26,8 +26,9 @@
  *   unplug_at=MS         it is unplugged
  *   slam_from=MS slam_until=MS   SLAM records only in between
  *   silent_until=1|2     nothing at all is sent until the streams were set up again (1), or USB was reset (2)
- *   damage=1|2|3         from 1000 to 2000 ms: 1 short packets, 2 motion samples (status reports) full of rubbish, 3 SLAM
- *                        records full of rubbish, 4 SLAM records marked good with a pose that isn't a number
+ *   damage=1..5         from 1000 to 2000 ms: 1 short packets, 2 motion samples (status reports) full of rubbish, 3 SLAM
+ *                        records full of rubbish, 4 SLAM records marked good with a pose that isn't a number,
+ *                        5 motion samples with time stamps 10 minutes back
  *   calib=0..3           calibration block on the VD stream: 0 none, 1 good (default), 2 header with length 0,
  *                        3 an entry that says it is longer than the transfer
  *   loop=0               the motion only once (default: it starts over every 11 s)
@@ -375,6 +376,13 @@ make_status(uint8_t *out, int64_t report, int64_t since)
 	for (int i = 0; i < SAMPLES_PER_STATUS; i++) {
 		const struct imu_usb_record r = imu_record(report * SAMPLES_PER_STATUS + i);
 		memcpy(out + sizeof(h) + (size_t)i * sizeof(r), &r, sizeof(r));
+	}
+	if (damaged(since, 5)) {
+		for (int i = 0; i < SAMPLES_PER_STATUS; i++) {
+			struct imu_usb_record r = imu_record(report * SAMPLES_PER_STATUS + i);
+			r.vts_us = __cpu_to_le32(__le32_to_cpu(r.vts_us) - 600u * 1000 * 1000);
+			memcpy(out + sizeof(h) + (size_t)i * sizeof(r), &r, sizeof(r));
+		}
 	}
 	if (damaged(since, 2)) {
 		rubbish(out, 224, report);

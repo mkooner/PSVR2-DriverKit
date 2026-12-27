@@ -328,7 +328,7 @@ class Run:
 # The cases. Each returns what it showed.
 
 CASES = collections.OrderedDict()
-WINDOW, FAULT = set(), set()
+WINDOW, FAULT = set(), set()  # FAULT: shows a fault the driver has; none at the moment
 NORMAL_DONE = threading.Event()
 
 
@@ -465,14 +465,15 @@ def claim_refused():
     return "the app gets no system; nothing sent"
 
 
-@case(FAULT)
+@case()
 def claim_refused_later():
-    """Interface 8, after 7, 3, 5 and 6. The driver keeps those four until the process ends, on every system."""
+    """Interface 8, after 7, 3, 5 and 6: those four are given back."""
     r = Run("claim_refused_later", "claim_error=-6,claim_no=8").app(2).wait(15)
     need(r.code == 3, "exit code %s" % r.code)
-    r.gave_all_back(claimed=4)
+    r.has("Failed to claim USB")
+    r.gave_all_back()
     need(not r.usb.of("control"), "something was sent")
-    return "DRIVER FAULT: the app gets no system, but 4 interfaces stay claimed until the process ends"
+    return "the app gets no system; the 4 interfaces claimed before are released; nothing sent"
 
 
 @case()
@@ -495,9 +496,11 @@ def unplugged():
     need(len(gone) > 50, "the app stopped with the headset")
     moved = max(angle_between(v[4], gone[0][4]) for v in gone)
     flags = sorted({v[2] for v in gone})
+    before = {v[2] for v in r.views.valid() if 0.5e9 < v[0] - t < 3.2e9}
     r.ended_clean()
     need(moved < 5, "the view turned %.1f degrees by itself" % moved)
-    return "the app isn't told: it goes on with a still view (flags %s, 15 is valid and tracked) and stops as usual" % flags
+    need(before == {15} and flags == [3], "flags %s before and %s after" % (before, flags))
+    return "the view stays still, and from then on valid but NOT tracked; the app goes on and stops as usual"
 
 
 @case()
@@ -612,66 +615,74 @@ def ctrl_c_app():
     return "dies at once; the headset is NOT told to stop (the system closes the device); the scripts below do better"
 
 
-# The faults below are in code Linux and Windows share, so they are recorded and not fixed here (platform-gating.md rule 6).
-# A case fails when its fault is gone: then make it an ordinary one.
+# What the headset should never send. The faults these cases showed are fixed on macOS only (psvr2_checks_macos.h).
 
 
-def broken_for_good(name, fake):
-    r = Run(name, fake).app(5)
-    r.process.wait(20)
-    try:
-        r.read()
-    except Failed as e:
-        need("broken numbers" in str(e), str(e))
-        need(math.isnan(r.views.valid()[-1][4][0]), "the view got better again")
-        return "DRIVER FAULT: from then on the view isn't a number, still so 3 s after the last bad record, and marked valid"
-    raise Failed("the fault is gone")
-
-
-@case(FAULT)
-def rubbish_motion():
-    """A second of status reports of the right size, full of rubbish: their time stamps are taken as they come."""
-    r = Run("rubbish_motion", "damage=2").app(11.5).wait(25)
-    r.ended_clean()
+def recovers(r, begin):
+    """From begin (s) on the view follows the head as if nothing had been."""
+    r.used_driver()
+    delay, deg, metres, n = r.views.compare(r.usb.truth, begin=begin)
+    need(deg < 1.5 and metres < 0.01, "after the damage: %.2f deg and %.1f mm off" % (deg, metres * 1000))
     t = r.usb.truth[0][0]
-    after = {v[2] for v in r.views.valid() if v[0] - t > 5e9}
-    need(after == {7}, "the fault is gone")
-    return "DRIVER FAULT: the motion samples' clock stays wrong: 9 s later the position is still 'lost' and turns come late"
+    after = {v[2] for v in r.views.valid() if v[0] - t > begin * 1e9}
+    need(after == {15}, "flags after the damage: %s" % after)
+    r.ended_clean()
+    return "from %.1f s on at most %.2f deg and %.1f mm off, tracked" % (begin, deg, metres * 1000)
 
 
-@case(FAULT)
+@case()
+def rubbish_motion():
+    """A second of status reports of the right size, full of rubbish."""
+    r = Run("rubbish_motion", "damage=2").app(11.5).wait(25)
+    r.has("Motion sample with a wrong time stamp left out")
+    need("clock is another one" not in r.log, "the clock was changed")
+    return recovers(r, 2.6)
+
+
+@case()
+def motion_other_clock():
+    """A second of motion samples whose time stamps agree with each other but are 10 minutes back: taken, and undone after."""
+    r = Run("motion_other_clock", "damage=5").app(11.5).wait(25)
+    need(r.log.count("clock is another one") == 2, "the clock didn't change twice")
+    return recovers(r, 3.0)
+
+
+@case()
 def rubbish_slam():
     """A second of SLAM records of the right size, full of rubbish."""
-    return broken_for_good("rubbish_slam", "damage=3")
+    r = Run("rubbish_slam", "damage=3").app(11.5).wait(25)
+    r.has("SLAM record without a usable pose left out")
+    return recovers(r, 2.6)
 
 
-@case(FAULT)
+@case()
 def slam_not_a_number():
     """SLAM records marked good, with a pose that isn't a number."""
-    return broken_for_good("slam_not_a_number", "damage=4")
+    r = Run("slam_not_a_number", "damage=4").app(11.5).wait(25)
+    r.has("SLAM record without a usable pose left out")
+    return recovers(r, 2.6)
 
 
-@case(FAULT)
+@case()
 def calibration_length_0():
     """A block on the start-up data stream (VD) that says its length is 0."""
-    r = Run("calibration_length_0", "calib=2").app(2)
-    try:
-        r.wait(7)
-    except Failed as e:
-        need("HANG" in str(e), str(e))
-        with open(os.path.join(r.dir, "hang.txt")) as f:
-            need("vd_xfer_cb" in f.read(), "it hangs somewhere else")
-        return "DRIVER FAULT: vd_xfer_cb never ends, and the app can't stop"
-    raise Failed("the fault is gone")
+    r = Run("calibration_length_0", "calib=2").app(2).wait(15)
+    r.used_driver()
+    r.has("Start-up data block with a wrong length 0")
+    need(r.views.valid(), "no views")
+    r.ended_clean()
+    return "the block is left out; everything else goes on"
 
 
-@case(FAULT)
+@case()
 def calibration_too_long():
     """An entry there that says it is longer than what was sent."""
     r = Run("calibration_too_long", "calib=3").app(2).wait(15)
-    need(r.code > 128, "the fault is gone")
-    r.has("vd_xfer_cb")
-    return "DRIVER FAULT: reads past the end of what was sent; the app crashes in vd_xfer_cb (signal %d)" % (r.code - 128)
+    r.used_driver()
+    r.has("Start-up data entry left out")
+    need(r.views.valid(), "no views")
+    r.ended_clean()
+    return "the entry is left out; everything else goes on"
 
 
 # ---- with a window
