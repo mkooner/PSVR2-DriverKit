@@ -653,7 +653,7 @@ def motion_other_clock():
 def rubbish_slam():
     """A second of SLAM records of the right size, full of rubbish."""
     r = Run("rubbish_slam", "damage=3").app(11.5).wait(25)
-    r.has("SLAM record without a usable pose left out")
+    r.has("SLAM record without a usable pose or time left out")
     return recovers(r, 2.6)
 
 
@@ -661,7 +661,7 @@ def rubbish_slam():
 def slam_not_a_number():
     """SLAM records marked good, with a pose that isn't a number."""
     r = Run("slam_not_a_number", "damage=4").app(11.5).wait(25)
-    r.has("SLAM record without a usable pose left out")
+    r.has("SLAM record without a usable pose or time left out")
     return recovers(r, 2.6)
 
 

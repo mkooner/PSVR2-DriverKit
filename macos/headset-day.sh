@@ -69,7 +69,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # This script lives in macos/, one level below the repository root.
 root=$(cd "$here/.." && pwd)
 # The main checkout, not this worktree: from a worktree, "$root/.." would be .claude/worktrees/.
-common=$(cd "$(git -C "$root" rev-parse --git-common-dir)" && pwd)
+common=$(cd "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)" && pwd)
 main_root=$(dirname "$common")
 sdk_root=$(cd "$main_root/.." && pwd)
 
@@ -218,7 +218,7 @@ step1_port_state() {
 		# GAV pre-claim check 1 (rec 9): the Link Speed, before anything claims the device.
 		# Serial lines are filtered out (rule 7); only the headset's block is kept.
 		local sp="$run_dir/01-link-speed.log" speed=""
-		system_profiler SPUSBDataType 2>/dev/null | grep -vi serial | grep -B2 -A14 -i "0x054c" >"$sp" 2>/dev/null || true
+		{ system_profiler SPUSBHostDataType; system_profiler SPUSBDataType; } 2>/dev/null | grep -vi serial | grep -B2 -A14 -i "0x054c" >"$sp" 2>/dev/null || true
 		speed=$(grep -oE "(Up to )?[0-9.]+ (Mb|Gb)/s" "$sp" | head -1 || true)
 		if [ -n "$speed" ]; then
 			echo "Link Speed (system_profiler, headset block): $speed — log: $sp"
@@ -375,7 +375,12 @@ step3_set_mode() {
 	fi
 
 	local log="$run_dir/03-set-mode.log" rc=0
-	"$displays_tool" set "$headset_display_id" 1920x1080@60 >"$log" 2>&1 || rc=$?
+	if grep -qx "  current: 1920x1080 @ 60 Hz" "$section"; then
+		# Setting it again would save this mode as the one to go back to.
+		echo "display $headset_display_id is at 1920x1080 @ 60 Hz already; nothing changed." >"$log"
+	else
+		"$displays_tool" set "$headset_display_id" 1920x1080@60 >"$log" 2>&1 || rc=$?
+	fi
 	cat "$log"
 	case "$rc" in
 	0)
@@ -728,7 +733,7 @@ echo "==========================================================================
 if [ "$diagnose" = 1 ]; then
 	echo "== diagnose summary =="
 	cat "$status_file"
-	if [ "$(grep -c ': OK ' "$status_file" || true)" = 7 ]; then
+	if [ "$(grep -c ': OK ' "$status_file" || true)" = $((6 + real_driver)) ]; then
 		echo "every step was OK."
 		echo "logs: $run_dir"
 		exit 0
@@ -737,6 +742,6 @@ if [ "$diagnose" = 1 ]; then
 	echo "logs: $run_dir"
 	exit 1
 fi
-echo "DONE: all seven steps ran. Logs: $run_dir"
+echo "DONE: all $((6 + real_driver)) steps ran. Logs: $run_dir"
 echo "When you are done with the headset: $displays_tool restore"
 exit 0

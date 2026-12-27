@@ -766,6 +766,11 @@ psvr2_usb_submit_again(struct psvr2_hmd *hmd, struct libusb_transfer *xfer, cons
 	os_mutex_lock(&hmd->xfer_lock);
 	hmd->usb_active_xfers--;
 	os_mutex_unlock(&hmd->xfer_lock);
+#ifdef XRT_OS_OSX
+	if (xfer == hmd->status_xfer) {
+		__atomic_store_n(&hmd->checks.status_stopped, true, __ATOMIC_RELEASE);
+	}
+#endif
 	PSVR2_ERROR(hmd, "USB stream stopped: %s transfer couldn't be asked for again: %s", type, libusb_error_name(res));
 }
 
@@ -1215,9 +1220,11 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	memcpy(&slam, buf, sizeof(struct slam_usb_record));
 
 #ifdef XRT_OS_OSX
-	if (!psvr2_slam_pose_usable(&slam)) {
+	if (!psvr2_slam_pose_usable(&slam) ||
+	    (hmd->startup_imu &&
+	     !psvr2_slam_time_usable(&hmd->checks.slam_time, __le32_to_cpu(slam.vts_ts_us), hmd->last_imu_vts_us))) {
 		if (hmd->checks.wrong_poses++ % 600 == 0) {
-			PSVR2_WARN(hmd, "SLAM record without a usable pose left out (%u so far)", hmd->checks.wrong_poses);
+			PSVR2_WARN(hmd, "SLAM record without a usable pose or time left out (%u so far)", hmd->checks.wrong_poses);
 		}
 		return;
 	}
