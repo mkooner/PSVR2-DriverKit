@@ -667,6 +667,7 @@ TEST_CASE("psvr2 simulated headset: the IMU axes and signs decode as the driver 
 	encode_slam_pos(identity.position, f.pos);
 	encode_slam_orient(identity.orientation, f.orient);
 	make_slam(slam_buf, f);
+	set_clock(hmd, clk);
 	feed_slam(hmd, slam_buf);
 
 	struct burst
@@ -1090,6 +1091,7 @@ TEST_CASE("psvr2 simulated headset: clock wrap — the u16 IMU timestamp and sha
 	encode_slam_pos(identity.position, f.pos);
 	encode_slam_orient(identity.orientation, f.orient);
 	make_slam(slam_buf, f);
+	set_clock(hmd, clk);
 	feed_slam(hmd, slam_buf);
 
 	// Four samples, one shared VTS field, u16 timestamps crossing the wrap between samples 1 and 2.
@@ -1130,64 +1132,6 @@ TEST_CASE("psvr2 simulated headset: clock wrap — the u16 IMU timestamp and sha
 	CHECK(turned > 0.2);            // and clearly not the dropped-samples outcome (~0 deg)
 }
 
-TEST_CASE("psvr2 motion samples' clock check: the wrap, pauses, wrong time stamps")
-{
-	// From 1 s before the 32-bit wrap: every sample at the time it is made, two on each millisecond.
-	struct psvr2_imu_clock_check c = {};
-	const uint32_t start = 0u - 1000000u;
-	auto push = [&](int64_t sample, uint32_t wrong_us = 0, int64_t late_ns = 0) {
-		return psvr2_imu_clock_push(&c, start + (uint32_t)(sample / 2 * 1000) + wrong_us, 7000000000 + sample * 500000 + late_ns);
-	};
-	const int64_t minute = 60 * 2000;
-	int64_t k = 0;
-	auto good = [&](int64_t count) {
-		int64_t bad = 0;
-		for (const int64_t end = k + count; k < end; k++) {
-			bad += push(k) != PSVR2_IMU_CLOCK_OK ? 1 : 0;
-		}
-		return bad == 0;
-	};
-
-	REQUIRE(good(4000)); // across the wrap
-	for (int64_t pause : {minute / 60, 10 * minute, 40 * minute, 100 * minute}) {
-		k += pause;
-		REQUIRE(good(100));
-	}
-
-	// One wrong time stamp, and a short run that agrees with itself: left out, and the next good one is taken.
-	for (uint32_t wrong : {0u - 600000000u, 600000000u, 3000000000u, 0u - 5000u}) {
-		REQUIRE(push(k++, wrong) == PSVR2_IMU_CLOCK_WRONG);
-		REQUIRE(good(1));
-		for (int i = 0; i < PSVR2_IMU_CLOCK_NEW_COUNT - 1; i++, k++) {
-			if (wrong != 0u - 5000u) {
-				REQUIRE(push(k, wrong) == PSVR2_IMU_CLOCK_WRONG);
-			}
-		}
-		REQUIRE(good(100));
-	}
-
-	// A little ahead is taken, and what is behind it left out until the time has caught up.
-	REQUIRE(push(k++, 15000) == PSVR2_IMU_CLOCK_OK);
-	for (int i = 0; i < 40; i++, k++) {
-		REQUIRE(push(k) != PSVR2_IMU_CLOCK_NEW);
-	}
-	REQUIRE(good(100));
-
-	// The Mac was busy for 2 s: the samples that waited come late, one after the other, and then on time again.
-	for (int i = 0; i < 100; i++, k++) {
-		REQUIRE(push(k, 0, 2000000000) == PSVR2_IMU_CLOCK_OK);
-	}
-	REQUIRE(good(100));
-
-	// The headset's clock starts again: taken as the new one after 50 ms.
-	const uint32_t other = 0u - 123456789u;
-	for (int i = 1; i < PSVR2_IMU_CLOCK_NEW_COUNT; i++, k++) {
-		REQUIRE(push(k, other) == PSVR2_IMU_CLOCK_WRONG);
-	}
-	REQUIRE(push(k++, other) == PSVR2_IMU_CLOCK_NEW);
-	REQUIRE(push(k++, other) == PSVR2_IMU_CLOCK_OK);
-}
-
 TEST_CASE("psvr2 simulated headset: a SLAM record with a wrong time stamp doesn't hold back the turning")
 {
 	for (const int64_t wrong_us : {(int64_t)600000000, (int64_t)-600000000}) {
@@ -1226,16 +1170,34 @@ TEST_CASE("psvr2 simulated headset: a SLAM record with a wrong time stamp doesn'
 	}
 }
 
-TEST_CASE("psvr2 SLAM records' time check: one ahead is left out, a stream that goes on alone isn't")
+TEST_CASE("psvr2 simulated headset: positions left over from before the start don't become the middle of the room")
 {
-	struct psvr2_slam_time_check c = {};
-	CHECK(psvr2_slam_time_usable(&c, 5000, 13000));
-	CHECK(psvr2_slam_time_usable(&c, 4000, UINT32_MAX - 4000)); // across the wrap
-	CHECK_FALSE(psvr2_slam_time_usable(&c, 600000000, 13000));
-	CHECK(psvr2_slam_time_usable(&c, 21000, 29000));
-	int left_out = 0;
-	for (uint32_t i = 0; i < 60; i++) {
-		left_out += psvr2_slam_time_usable(&c, 2000000 + i * 16667, 29000) ? 0 : 1;
+	Headset hs(true); // re-centering: the first position used is the middle
+	struct psvr2_hmd *hmd = hs.hmd;
+	hmd->timestamp_samples = 0;
+	Clock clk{.vts_us0 = 2000000000, .imu_ts0 = 60000, .host_off_ns = 1234567890123};
+	const xrt_vec3 p0 = {0.03f, 1.60f, -0.10f}, none = {0, 0, 0}, g = gravity();
+	const xrt_quat still = {0, 0, 0, 1};
+	auto leftover = [&](int64_t k) {
+		SlamFields f = {};
+		f.vts_us = clk.vts_field(k) - 1028000000u; // 17 minutes old, as the real headset sent on Linux
+		memcpy(f.state, kStateTracked, sizeof(f.state));
+		f.six_dof = 1;
+		encode_slam_pos({3.0f, 0.2f, 5.0f}, f.pos);
+		encode_slam_orient(still, f.orient);
+		uint8_t b[USB_SLAM_XFER_SIZE];
+		make_slam(b, f);
+		feed_slam(hmd, b);
+	};
+	Pump pump;
+	pump.next_grid = 4000; // the first true position comes 2 s after the first motion sample
+	for (int64_t k = 0; k < 8000; k++) {
+		if (k < 6 || (k >= 1000 && k < 1006)) { // with the first motion samples, and later
+			leftover(k);
+		}
+		const xrt_pose truth = {.orientation = still, .position = still_position(p0, k)};
+		pump.feed(hmd, clk, k, truth, none, g, kStateTracked, 0, 1, false, false, k == 7999);
 	}
-	CHECK(left_out == PSVR2_SLAM_AHEAD_COUNT - 1);
+	CHECK(hmd->checks.old_poses == 12);
+	CHECK(pos_distance(hmd->pose.position, none) < 0.005);
 }

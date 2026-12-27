@@ -28,7 +28,7 @@
  *   silent_until=1|2     nothing at all is sent until the streams were set up again (1), or USB was reset (2)
  *   damage=1..5         from 1000 to 2000 ms: 1 short packets, 2 motion samples (status reports) full of rubbish, 3 SLAM
  *                        records full of rubbish, 4 SLAM records marked good with a pose that isn't a number,
- *                        5 motion samples with time stamps 10 minutes back
+ *                        5 motion samples and SLAM records with time stamps 10 minutes back
  *   calib=0..3           calibration block on the VD stream: 0 none, 1 good (default), 2 header with length 0,
  *                        3 an entry that says it is longer than the transfer
  *   loop=0               the motion only once (default: it starts over every 11 s)
@@ -411,6 +411,9 @@ make_slam(uint8_t *out, int64_t record, int64_t since)
 	    .vts_ts_us = __cpu_to_le32(VTS_START_US + (uint32_t)(at / 1000)),
 	    .state = {3},
 	};
+	if (damaged(since, 5)) {
+		r.vts_ts_us = __cpu_to_le32(__le32_to_cpu(r.vts_ts_us) - 600u * 1000 * 1000); // one clock for both streams
+	}
 	// A few micrometres of noise: six times the very same position is "stuck" to the driver (psvr2_slam_watch.h).
 	const double noise = (double)(record * 7919 % 100) * 1e-7;
 	const double pos[3] = {-p.p[2] + noise, p.p[1] + noise, p.p[0] + noise};
