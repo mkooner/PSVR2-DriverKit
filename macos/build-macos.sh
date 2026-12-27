@@ -5,13 +5,14 @@
 # Configure, build and optionally test the Monado tree in this checkout for Apple Silicon.
 #
 #   macos/build-macos.sh [--clean] [--test] [--configure-only] [--jobs N] [--build-dir DIR] [-- CMake options]
+#   --clean deletes the whole build folder first, also a file of yours that was put there later.
 #
 # Works from any directory. Homebrew does not have to be on PATH. Options after "--" come last, so they win over
 # the ones below. On a Mac with little memory, run it alone:
 #   macos/tools/with-build-lock.sh macos/build-macos.sh --test
 set -euo pipefail
 
-usage() { sed -n '5,11s/^# \{0,1\}//p' "$here/build-macos.sh"; }
+usage() { sed -n '5,12s/^# \{0,1\}//p' "$here/build-macos.sh"; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/.." && pwd)
@@ -57,6 +58,21 @@ ours() {
 	source=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$build/CMakeCache.txt" 2>/dev/null) || return 1
 	[ -n "$source" ] && [ "$source" -ef "$root/monado" ]
 }
+# Never the source itself, whatever is in it: not monado/, not a folder in it, not one that holds it. By "-ef", so that links
+# and another spelling of the name don't matter.
+holds() { # holds <folder> <path>: whether the path is the folder or in it
+	local at=$2
+	while :; do
+		[ ! "$at" -ef "$1" ] || return 0
+		case $at in / | .) return 1 ;; esac
+		at=$(dirname "$at")
+	done
+}
+case $build in /*) ;; *) build=$PWD/$build ;; esac
+if holds "$root/monado" "$build" || holds "$build" "$root/monado"; then
+	echo "$build is the source, or has it in it. Nothing was changed there. Choose an empty or a new folder." >&2
+	exit 1
+fi
 # Never build into, or delete, a folder with somebody's own files in it.
 if [ -e "$build" ] && ! ours && [ -n "$(ls -A "$build" | grep -vxF .DS_Store)" ]; then
 	echo "$build has other files in it, or a build of another source. Nothing was changed there. Choose an empty or a new folder." >&2

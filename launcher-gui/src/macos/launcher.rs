@@ -158,7 +158,11 @@ impl Launcher {
 
     /// At the start of every frame: what the threads have to say.
     pub fn look_after(&mut self) {
-        self.mac.ask.lock().unwrap().focused = self.mac.ctx.input(|i| i.focused);
+        let focused = self.mac.ctx.input(|i| i.focused);
+        let left = std::mem::replace(&mut self.mac.ask.lock().unwrap().focused, focused) && !focused;
+        if left {
+            self.settle(); // Quit in the Dock and logging out end DriverKit without asking the window
+        }
         while let Ok(n) = self.mac.from.try_recv() {
             match n {
                 News::Status(s) => {
@@ -198,7 +202,7 @@ impl Launcher {
         self.mac.job = None;
         self.mac.ask_now.store(true, Ordering::Relaxed);
         self.mac.stubborn = job == Job::Stop && code == 1 && said.contains("--force");
-        let text = scripts::for_window(said);
+        let text = store::short(&scripts::for_window(said));
         self.message = match (job, code) {
             (Job::Stop, 1) if self.mac.stubborn => "It is still running. Wait, or end it by force: what it hasn't saved is lost then.".into(),
             (Job::Launch, 3) => format!("{text} {NO_DRIVER}").trim().into(),
@@ -266,7 +270,7 @@ impl Launcher {
         call.args.extend(args);
         // As on Linux: an app finds what lies beside it.
         call.folder = app.parent().map(Path::to_path_buf);
-        call.size = app_settings::find(&self.cfg.apps, self.app_path.trim()).map(|a| a.percent);
+        call.size = app_settings::find(&self.cfg.apps, &store::full(&self.app_path)).map(|a| a.percent);
         self.mac.stubborn = false;
         self.run_script(Job::Launch, Some(call));
     }
@@ -288,7 +292,7 @@ impl Launcher {
     /// The arguments in the tab belong to `args_of`: into App Settings if it is there, else beside it. Before anything else can
     /// change the app.
     pub fn remember_arguments(&mut self) {
-        let app = self.args_of.trim().to_string();
+        let app = store::full(&self.args_of);
         if app.is_empty() {
             return;
         }
@@ -308,7 +312,7 @@ impl Launcher {
         if self.app_path == self.args_of {
             return;
         }
-        let app = self.app_path.trim().to_string();
+        let app = store::full(&self.app_path);
         let own = app_settings::find(&self.cfg.apps, &app).map(|a| a.args.clone()).or_else(|| self.cfg.mac.args.get(&app).cloned());
         if own.is_some() || !self.args_of.is_empty() {
             self.app_args = own.unwrap_or_default();
@@ -366,7 +370,7 @@ impl Launcher {
         let file = store::conf_file();
         self.mac.conf = None; // what is in the file then is shown
         self.mac.shown = store::shown(&self.cfg); // tried once, not at every frame
-        values.iter().try_for_each(|(k, v)| store::write_conf(&file, k, v)).map_err(|e| format!("{}: {e}", file.display()))
+        values.iter().try_for_each(|(k, v)| store::write_conf(&file, k, v)).map_err(|e| store::short(&format!("{}: {e}", file.display())))
     }
 
     /// Settings have no Save button here: a change counts from the next launch.

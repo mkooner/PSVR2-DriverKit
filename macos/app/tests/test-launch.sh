@@ -72,6 +72,8 @@ check "stubborn is gone" gone "$p"
 run launch.sh "$fake" exit 0; is_code 0 "ends at once, well"; says "already ended" "ends at once, well"
 run launch.sh "$fake" exit 9; is_code 5 "ends at once, badly"; says "code 9" "ends at once, badly"; says "fake app: exit" "shows the log"
 printf '#!/bin/bash\necho "  head: PS VR2 HMD (AB12CD34EF), view count: 2"\nexit 9\n' >"$T/tells a number"; chmod +x "$T/tells a number"
+mkdir -p "$home/in home"; cp "$T/tells a number" "$home/in home/app"; run launch.sh "$home/in home/app"
+check "no name of the home folder in the log's first lines" grep -qxF "== program: ~/in home/app" "$(ls -t "$home/Library/Logs/PSVR2-DriverKit"/launch-*.log | head -1)"
 run launch.sh "$T/tells a number"; is_code 5 "a serial number in the log"; says "PS VR2 HMD" "a serial number in the log"; says_not "AB12CD34EF" "a serial number in the log"
 run status.sh; is_code 1 "after it ended"; says "code 9" "after it ended"
 

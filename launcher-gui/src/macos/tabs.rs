@@ -32,6 +32,10 @@ impl Launcher {
         let (running, free) = (self.running(), self.free());
         theme::section(ui, "OpenXR with Monado", |ui| {
             theme::note(ui, "Starts an OpenXR app with the PS VR2 driver in it. It goes on when this window is closed.");
+            for p in [Place::Service, Place::Xrizer] {
+                grey::controls(ui, p);
+                ui.add_space(6.0);
+            }
             ui.horizontal(|ui| {
                 ui.label("App");
                 let w = (ui.available_width() - 110.0).max(200.0);
@@ -78,7 +82,7 @@ impl Launcher {
                     self.app_settings = Some(d);
                 }
                 match &self.mac.status {
-                    None => ui.label(strong("Looking...", theme::SLATE)),
+                    None => ui.label(strong(if self.mac.root.is_some() { "Looking..." } else { "Can't start anything" }, theme::SLATE)),
                     Some(_) if running => ui.label(strong("Running", theme::LIT)),
                     Some(_) => ui.label(strong("Stopped", theme::SLATE)),
                 };
@@ -93,10 +97,8 @@ impl Launcher {
                 format!("XR_RUNTIME_JSON={} SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1", store::quoted(&format!("{}/{}", s.build, scripts::MANIFEST)))
             });
             copy_row(ui, &line.unwrap_or_default());
-            for p in [Place::Service, Place::Xrizer, Place::SteamGames] {
-                ui.add_space(6.0);
-                grey::controls(ui, p);
-            }
+            ui.add_space(6.0);
+            grey::controls(ui, Place::SteamGames);
         });
     }
 
@@ -138,16 +140,16 @@ impl Launcher {
         if let Some(first) = text.get_mut(..1) {
             first.make_ascii_uppercase();
         }
-        theme::note(ui, &text);
+        theme::note(ui, &store::short(&text));
         if running {
             theme::note(ui, &format!("Headset in use: {}", s.in_use));
         }
-        if !s.log.is_empty() && ui.link("Open its log").on_hover_text(&s.log).clicked() {
+        if !s.log.is_empty() && ui.link("Open its log").on_hover_text(store::short(&s.log)).clicked() {
             self.open(Path::new(&s.log));
         }
         if !s.built {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&s.driver).color(theme::FAULT).size(13.0));
+                ui.label(egui::RichText::new(store::short(&s.driver)).color(theme::FAULT).size(13.0));
                 if ui.link("Choose a driver").clicked() {
                     self.tab = Tab::Compile;
                 }
@@ -169,7 +171,7 @@ impl Launcher {
                 }
             });
             theme::note(ui, "The report stays on this Mac. Names, serial numbers and email addresses are taken out where they have a known form: read it before you send it.");
-            theme::note(ui, &format!("The driver's folder is in the Driver tab. Settings: {} and {}", store::conf_file().display(), config_path().display()));
+            theme::note(ui, &store::short(&format!("The driver's folder is in the Driver tab. Settings: {} and {}", store::conf_file().display(), config_path().display())));
         });
         theme::section(ui, "SteamVR driver settings", |ui| {
             settings_rows(ui, "SteamVR driver settings", &mut self.cfg.settings, Target::SteamVR, (true, false));
@@ -198,11 +200,12 @@ impl Launcher {
             theme::note(ui, "Monado's OpenXR runtime with the PS VR2 driver. It is loaded into the app you launch; nothing is set up for the whole Mac.");
             match &status {
                 Some(s) if s.built => ui.label(strong("The driver is complete", theme::LIT)),
-                Some(s) => ui.label(strong(&s.driver, theme::FAULT)),
+                Some(s) => ui.label(strong(&store::short(&s.driver), theme::FAULT)),
+                None if self.mac.root.is_none() => ui.label(strong(super::launcher::NO_SCRIPTS, theme::FAULT)),
                 None => ui.label(strong("Looking...", theme::SLATE)),
             };
             if let Some(s) = status.as_ref().filter(|s| s.built) {
-                theme::note(ui, &format!("In use: {}", s.build));
+                theme::note(ui, &format!("In use: {}", store::short(&s.build)));
             }
             ui.add_space(4.0);
             let mut typing = false;
@@ -228,7 +231,7 @@ impl Launcher {
         });
         theme::section(ui, "What macOS needs", |ui| {
             theme::note(ui, "Looked at without opening the headset.");
-            let Some(s) = &status else { return };
+            let Some(s) = &status else { return grey::controls(ui, Place::Rules) };
             if self.mac.checked.is_none() && !self.mac.checking {
                 self.check_driver();
             }

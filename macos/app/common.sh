@@ -19,6 +19,11 @@ die() { # <exit code> <message>
 [ -n "${HOME:-}" ] || die 1 "HOME is not set."
 
 # Everything these scripts write is in these two folders of the user's.
+# A path for a log: the home folder's name is the user's.
+short_path() {
+	case $1 in "$HOME"/*) printf '~%s\n' "${1#"$HOME"}" ;; *) printf '%s\n' "$1" ;; esac
+}
+
 state_dir="$HOME/Library/Application Support/PSVR2-DriverKit"
 log_dir="$HOME/Library/Logs/PSVR2-DriverKit"
 # The only file that is read as settings (settings.sh). Beside the ones DriverKit has on Linux.

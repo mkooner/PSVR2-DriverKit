@@ -378,6 +378,17 @@ fn nothing_typed_is_lost_and_an_app_can_have_its_own_size() {
     t.click("Launch app");
     t.finish();
     assert_eq!(t.l.message, format!("size 70 --simulated {} three", text(&a)));
+    // The same app with "~" for the home folder: its settings are found
+    t.l.cfg.apps[0].path = store::full("~/an app");
+    t.l.app_path = "~/an app".into();
+    t.frames(vec![]);
+    assert_eq!(t.l.app_args, "three");
+    t.click("Launch app");
+    t.finish();
+    assert!(t.l.message.starts_with("size 70") && t.l.message.ends_with("~/an app three"), "{}", t.l.message);
+    t.l.cfg.apps[0].path = text(&a);
+    t.l.app_path = text(&a);
+    t.frames(vec![]);
     // Cmd+Q in the middle of typing
     t.write("three", " four");
     assert!(t.l.closing(false) && t.l.quit);

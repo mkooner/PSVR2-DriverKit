@@ -127,10 +127,10 @@ printf '%s\n' "$log" >"$run/log"
 boot_id >"$run/boot"
 {
 	echo "== launch.sh, $(date '+%Y-%m-%d %H:%M:%S')"
-	echo "== program: $program"
+	echo "== program: $(short_path "$program")"
 	[ $# = 0 ] || { printf '== arguments:'; printf ' %q' "$@"; echo; }
 	echo "== headset: $mode${display:+, screen $display}"
-	echo "== build: $build"
+	echo "== build: $(short_path "$build")"
 } >"$log" || die 1 "Can't write $log"
 
 # A process of its own watches the program until nothing of it is left, and notes how it ended. "set -m" gives each a

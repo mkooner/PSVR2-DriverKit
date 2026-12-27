@@ -79,5 +79,13 @@ done
 # One from before the marker, known by its cache; and an empty one
 rm -rf "$build"; mkdir -p "$build"; echo "CMAKE_HOME_DIRECTORY:INTERNAL=$repo/monado" >"$build/CMakeCache.txt"; : >"$build/old.o"
 run build.sh --clean; is_code 0 "a build from before"; check "it was cleaned" [ ! -e "$build/old.o" ]
+# The source is never a build folder, also after somebody built in it
+echo "CMAKE_HOME_DIRECTORY:INTERNAL=$repo/monado" >"$repo/monado/CMakeCache.txt"; ln -s "$repo/monado" "$T/link"
+before=$(ls -A "$repo" "$repo/monado")
+for d in "$repo/monado" "$repo/monado/new/build" "$repo" "$T/link"; do
+	run build.sh --clean --build-dir "$d"; is_code 5 "the source as build folder"; says "is the source" "the source as build folder"
+	check "the source is still there" [ "$(ls -A "$repo" "$repo/monado")" = "$before" ]
+done
+rm "$repo/monado/CMakeCache.txt" "$T/link"
 mkdir "$T/empty"; : >"$T/empty/.DS_Store"; run build.sh --build-dir "$T/empty"; is_code 0 "an empty folder"
 done_testing

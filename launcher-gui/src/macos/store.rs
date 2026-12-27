@@ -139,6 +139,17 @@ pub fn path_of(text: &str) -> PathBuf {
     text.strip_prefix("~/").map_or_else(|| PathBuf::from(text), |rest| home().join(rest))
 }
 
+/// The same as text: an app has one name, however it was typed.
+pub fn full(text: &str) -> String {
+    path_of(text).display().to_string()
+}
+
+/// Text to show, with "~" for the home folder: its name is the user's.
+pub fn short(text: &str) -> String {
+    let home = home().display().to_string();
+    if home.len() < 2 { text.into() } else { text.replace(&format!("{home}/"), "~/") }
+}
+
 /// `text` for a line that is pasted into a terminal.
 pub fn quoted(text: &str) -> String {
     if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+=:,".contains(c)) {
@@ -150,6 +161,14 @@ pub fn quoted(text: &str) -> String {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_folder_isnt_shown() {
+        let home = home().display().to_string();
+        assert_eq!(full(" ~/a b "), format!("{home}/a b"));
+        assert_eq!(short(&format!("Running: {home}/a b, log {home}/l")), "Running: ~/a b, log ~/l");
+        assert_eq!(short("/opt/x"), "/opt/x");
+    }
 
     pub fn folder(name: &str) -> PathBuf {
         let d = env::temp_dir().join(format!("driverkit app test {name} {}", std::process::id()));
