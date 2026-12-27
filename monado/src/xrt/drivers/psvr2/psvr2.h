@@ -69,6 +69,7 @@ extern "C" {
 #include <assert.h>
 #include <libusb.h>
 #include "psvr2_slam_watch.h"
+#include "psvr2_checks.h"
 #include "psvr2_interface.h"
 
 
@@ -469,6 +470,8 @@ struct psvr2_hmd
 	timepoint_ns imu_stream_start_ns;
 	//! IMU sample times (two samples per VTS millisecond), see psvr2_imu_time.h.
 	struct psvr2_imu_time imu_time;
+	//! What the headset sends is checked before it's used, see psvr2_checks.h.
+	struct psvr2_checks checks;
 	//! Display frame counter the headset reported in the last IMU sample (recording only: the "D" lines).
 	uint16_t last_dp_frame_cnt;
 	bool have_dp_frame_cnt;

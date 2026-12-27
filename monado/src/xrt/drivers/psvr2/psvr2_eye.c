@@ -58,6 +58,18 @@ process_gaze_packet(struct psvr2_hmd *hmd, uint8_t *buf, size_t bytes_read)
 
 	uint32_t remote_sample_timestamp_us = __le32_to_cpu(gaze_state.packet_data.combined.timestamp);
 
+	const bool have_clock = hmd->checks.imu.have;
+	int64_t step_ns = 0;
+	if (have_clock && !psvr2_stream_time_usable(&hmd->checks.gaze, &hmd->checks.imu, remote_sample_timestamp_us,
+	                                            (int64_t)os_monotonic_get_ns(), &step_ns)) {
+		if (hmd->checks.gaze.left_out % 600 == 1) {
+			PSVR2_WARN(hmd, "Gaze that isn't from now left out (%u so far): %.1f s from the motion samples",
+			           hmd->checks.gaze.left_out,
+			           (double)(int32_t)(remote_sample_timestamp_us - hmd->checks.imu.last.us) / 1e6);
+		}
+		return;
+	}
+
 	// wrap-around intentional and A-OK, given these are unsigned
 	uint32_t remote_sample_timestamp_delta_us =
 	    remote_sample_timestamp_us - hmd->et_data.last_remote_report_sample_time_us;
@@ -67,6 +79,13 @@ process_gaze_packet(struct psvr2_hmd *hmd, uint8_t *buf, size_t bytes_read)
 	timepoint_ns last_timestamp_ns = hmd->et_data.last_remote_report_sample_time_ns;
 	timepoint_ns timestamp_ns = hmd->et_data.last_remote_report_sample_time_ns +
 	                            ((int64_t)remote_sample_timestamp_delta_us * U_TIME_1US_IN_NS);
+	if (have_clock) {
+		// On the motion samples' clock: counted by itself, one wrong time stamp put it 71.6 minutes ahead for good.
+		timestamp_ns = hmd->last_imu_vts_ns + step_ns;
+		if (timestamp_ns < last_timestamp_ns && last_timestamp_ns - timestamp_ns < (timepoint_ns)U_TIME_1S_IN_NS) {
+			return; // before the last one: the filters only go forwards
+		}
+	}
 	hmd->et_data.last_remote_report_sample_time_ns = timestamp_ns;
 
 	os_mutex_lock(&hmd->et_data.data_mutex);

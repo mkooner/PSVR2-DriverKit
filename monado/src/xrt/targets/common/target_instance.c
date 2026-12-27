@@ -112,6 +112,12 @@ t_instance_create_system(struct xrt_instance *xinst,
 		goto out;
 	}
 
+	if (head == NULL) {
+		U_LOG_E("No headset among the devices that were found");
+		xret = XRT_ERROR_DEVICE_CREATION_FAILED;
+		goto err_destroy;
+	}
+
 	b_system_fill_properties(bsys, head->str);
 
 	// For the floor of the passthrough's sky.
