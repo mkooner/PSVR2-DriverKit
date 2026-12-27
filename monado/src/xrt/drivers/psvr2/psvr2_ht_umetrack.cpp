@@ -86,6 +86,8 @@ constexpr int k_scale_samples = 90;
 constexpr int k_distance_samples = 24;
 //! How much a correction of the size counts at least, however many there were: other hands are learned within a minute.
 constexpr float k_scale_least = 0.1f;
+//! After so many corrections the size is worth keeping; one from last time counts as if it had had so many.
+constexpr int k_scale_settled = 12, k_scale_kept = 6;
 //! For the size a hand's distance counts this often at most, and not before the network has settled on a new size.
 constexpr int64_t k_distance_every_ns = 100 * 1000 * 1000, k_scale_settles_ns = 500 * 1000 * 1000;
 //! Cameras a hand is read from: the fusion takes exactly two. Which two of all four, see psvr2_ht_ut_process.
@@ -521,6 +523,24 @@ float
 psvr2_ht_ut_scale(const struct psvr2_ht_ut *ut)
 {
 	return ut != NULL && ut->scale_learned ? ut->scale : 0.0f;
+}
+
+bool
+psvr2_ht_ut_scale_settled(const struct psvr2_ht_ut *ut)
+{
+	return ut != NULL && ut->scale_learned && ut->scale_turns >= k_scale_settled;
+}
+
+void
+psvr2_ht_ut_start_scale(struct psvr2_ht_ut *ut, float scale)
+{
+	if (ut == NULL) {
+		return;
+	}
+	ut->scale = std::max(0.7f, std::min(1.4f, scale));
+	ut->scale_learned = true;
+	ut->scale_turns = k_scale_kept;
+	encode_skeleton(ut);
 }
 
 void

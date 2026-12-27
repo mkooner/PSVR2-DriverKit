@@ -720,6 +720,16 @@ psvr2_ht_ut_scale(const struct psvr2_ht_ut *)
 	return 1.0f;
 }
 
+bool
+psvr2_ht_ut_scale_settled(const struct psvr2_ht_ut *)
+{
+	return false;
+}
+
+void
+psvr2_ht_ut_start_scale(struct psvr2_ht_ut *, float)
+{}
+
 void
 psvr2_ht_ut_reset_hand(struct psvr2_ht_ut *, int)
 {}
@@ -2147,7 +2157,7 @@ TEST_CASE("hand tracking: a hand only one camera has doesn't fly off where Media
 	CHECK(other.part(0.95) < 8.0f);
 }
 
-TEST_CASE("hand tracking: a hand both cameras seem to have doesn't run off where MediaPipe sees none")
+TEST_CASE("hand tracking: a hand both cameras seem to have doesn't run off for long where MediaPipe sees none")
 {
 	// Headset run 2026-12-25 12:43: the left "hand" went 32 cm across and 25 cm away within 0.8 s, both cameras' pictures agreeing
 	// (uncertainty 0.009), with MediaPipe seeing none there. The hand itself was 19 cm from where it had last been seen.
@@ -2171,7 +2181,8 @@ TEST_CASE("hand tracking: a hand both cameras seem to have doesn't run off where
 	    });
 	std::printf("two cameras, no hand there: shown up to %.0f mm off\n", furthest);
 	CHECK(shown == n);
-	CHECK(furthest < 100.0f);
+	// UT_ALONE_SURE_NS of it, and what the hand is carried on by. It was 100 mm with UT_ALONE_NS, which also stopped hands that were there.
+	CHECK(furthest < 400.0f);
 }
 
 TEST_CASE("hand tracking: a hand found by one camera, that MediaPipe sees late, doesn't fly off either")
