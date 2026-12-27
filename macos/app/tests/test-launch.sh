@@ -80,7 +80,7 @@ r=$(run_dir); p=$(cat "$r/pid"); kill -9 "$p"; for _ in 1 2 3 4 5 6 7 8 9 10; do
 rm -f "$r/exit"
 run status.sh; is_code 1 "stale number"; says "ended without" "stale number"
 run stop.sh; is_code 0 "stale number: nothing to stop"
-echo "$other" >"$r/pid"
+echo "$other" >"$r/pid"; echo "$other" >"$r/pid2" # the number is reused, and the record still agrees with itself
 run status.sh; is_code 1 "reused number"; says "another program" "reused number"
 run stop.sh --force --wait 1; is_code 0 "reused number"
 check "reused number: the other program lives" alive "$other"
@@ -92,6 +92,16 @@ run stop.sh --force --wait 1
 check "same path, other start time: it lives" alive "$other"
 echo "../../x" >"$state/last"; run status.sh; is_code 1 "a damaged note"
 printf 'run-1-1' >"$state/last"; run stop.sh; is_code 0 "a note of a folder that's gone"
+
+# A record that was edited wrongly: the process number is kept twice, and the two copies must agree
+run launch.sh "$fake" term
+r=$(run_dir); p=$(cat "$r/pid")
+echo "$$" >"$r/pid" # one copy is changed; the record no longer agrees with itself
+run status.sh; is_code 1 "an edited record"; says "can't be certain" "an edited record"
+run stop.sh --wait 1; is_code 1 "an edited record: nothing is ended"; says "can't be certain" "an edited record: nothing is ended"
+check "an edited record: the program was left alone" alive "$p"
+echo "$p" >"$r/pid"; echo "$p" >"$r/pid2" # put the two copies back together
+run stop.sh --wait 1; is_code 0 "the record put back: it is stopped"
 
 # A start script that turns into the program, one that starts it, an app folder, a relative path
 printf '#!/bin/bash\nsleep 0.6\nexec "%s" "$@"\n' "$fake" >"$T/turns into"; chmod +x "$T/turns into"
@@ -126,6 +136,11 @@ kill -9 "$(cat "$r/parent")"; sleep 0.2
 run status.sh; is_code 1 "not certain"; says "can't be certain" "not certain"; says "$child" "not certain"
 run stop.sh --wait 1 --force; is_code 1 "not certain"; says "can't be certain" "not certain"; check "not certain: left alone" alive "$child"
 run launch.sh "$fake" key; is_code 4 "not certain: no second one"; check "not certain: record kept" [ "$(run_dir)" = "$r" ]
+# Started before the Mac was: it can't be the same one, so nothing is in the way of a new start
+touch -t 200001010000 "$r/parent"
+run status.sh; is_code 1 "before the last boot"; says "nothing is running" "before the last boot"; says_not "certain" "before the last boot"
+run stop.sh --wait 1 --force; is_code 0 "before the last boot"; check "before the last boot: left alone" alive "$child"
+touch "$r/parent"
 kill -9 "$child"; sleep 0.2
 run status.sh; is_code 1 "ended after all"; says "nothing is running" "ended after all"
 
