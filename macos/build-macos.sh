@@ -51,8 +51,11 @@ for tool in cmake ninja glslangValidator pkg-config; do
 done
 
 if [ "$clean" = 1 ] && [ -e "$build" ]; then
-	# Only ever delete something that is a CMake build folder.
-	[ -f "$build/CMakeCache.txt" ] || [ "$build" = "$root/build-macos" ] || { echo "$build is not a CMake build folder, not deleting it" >&2; exit 1; }
+	# Only ever delete something that is a CMake build folder. One that was stopped early has no cache yet, but has CMakeFiles
+	# or the wrapper below.
+	[ -f "$build/CMakeCache.txt" ] || [ -d "$build/CMakeFiles" ] || [ -f "$build/python3-macos" ] || [ "$build" = "$root/build-macos" ] || { echo "$build is not a CMake build folder, not deleting it" >&2; exit 1; }
+	# The cache goes last: a deletion that was stopped halfway must be recognised next time.
+	find "$build" -mindepth 1 -maxdepth 1 ! -name CMakeCache.txt -exec rm -rf {} +
 	rm -rf "$build"
 fi
 

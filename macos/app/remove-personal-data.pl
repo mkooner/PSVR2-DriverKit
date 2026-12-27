@@ -34,6 +34,8 @@ while (<STDIN>) {
 	# Serial numbers, in the forms that are known: the driver's file, names in /dev, lsusb's list, after a word for it with a
 	# sign, and after such a word alone if a digit is in it.
 	s{(psvr2-calibration-).+?(\.bin)}{$1\[serial number]$2}g;
+	# The driver's list of what it uses: "head: PS VR2 HMD (the serial number), view count: 2".
+	s{(\bPS ?VR2\b[^()]*\()(?!PS ?VR2\b)[^()\s][^()]*(?=\))}{$1\[serial number]}g;
 	s{(usb-\S*?VR2_|usb-\S+_)[^\s/]+?(?=-(?:if\d|event|video)|["'\s:]|$)}{$1\[serial number]}g;
 	s{(\biSerial\s+\d+\s+)(\S.*?)\s*$}{$1\[serial number]\n};
 	s{((?:serial[\w .\#/-]{0,20}|(?<![A-Za-z0-9])S/?N|pcb_id)$sign)$serial}{$1\[serial number]}gi;

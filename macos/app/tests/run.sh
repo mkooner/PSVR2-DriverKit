@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSL-1.0
 #
 # All tests of the Mac scripts, side by side: macos/app/tests/run.sh
-# About half a minute. No headset, no window, no build, and nothing of the user's is read or changed.
+# About a minute. No headset, no window, no build, and nothing of the user's is read or changed.
 # Exit codes: 0 all passed, 1 something failed.
 cd "$(dirname "${BASH_SOURCE[0]}")" || exit 1
 results=$(mktemp -d "${TMPDIR:-/tmp}/driverkit-results.XXXXXX") || exit 1

@@ -68,14 +68,19 @@ case $program in
 esac
 [ -f "$program" ] || die 6 "Program not found: $program"
 [ -x "$program" ] || die 6 "Not a program that can be started: $program"
-build_ready "$build" || die 3 "$problem
-Build it with: macos/app/build.sh"
+if ! build_ready "$build"; then
+	if have_source; then die 3 "$problem
+Build it with: macos/app/build.sh"; fi
+	die 3 "$problem
+There is no source to build here. Give the folder of a finished build with --build-dir or DRIVERKIT_BUILD_DIR."
+fi
 
 if [ "$mode" = headset ]; then
 	[ -n "$display" ] || bad_usage "--headset also needs --display-id"
 	headset=$(/bin/bash "$app_dir/headset.sh") || die 7 "$headset"
 	displays=${DRIVERKIT_DISPLAYS_TOOL:-$root/macos/tools/displays/build/displays}
-	[ -x "$displays" ] || die 7 "The tool that lists the screens isn't built yet. Build it with: macos/tools/displays/build.sh"
+	[ -x "$displays" ] || die 7 "The tool that lists the screens isn't built yet. Build it with: macos/tools/displays/build.sh$(
+		have_source || printf '\n%s' "There is no source to build here: set DRIVERKIT_DISPLAYS_TOOL to a finished one.")"
 	# The picture covers the whole screen, so it must not be the one the user works on.
 	"$displays" list 2>/dev/null | grep -q "^Display $display (external)" ||
 		die 7 "Screen $display isn't an external screen that is connected now. The list: $displays list"
@@ -115,6 +120,7 @@ mkdir -m 700 "$run" && mkfifo -m 600 "$run/stdin" || die 1 "Can't write into $st
 printf '%s\n' "$program" >"$run/program"
 printf '%s\n' "$mode" >"$run/mode"
 printf '%s\n' "$log" >"$run/log"
+boot_id >"$run/boot"
 {
 	echo "== launch.sh, $(date '+%Y-%m-%d %H:%M:%S')"
 	echo "== program: $program"
@@ -126,6 +132,12 @@ printf '%s\n' "$log" >"$run/log"
 # A process of its own watches the program until nothing of it is left, and notes how it ended. "set -m" gives each a
 # process group of its own: closing the terminal or Ctrl+C there doesn't reach them, and stop.sh reaches what the program
 # itself started.
+# Ctrl+C, or the app that called this script ending it, waits until the start is written down: nobody could stop the program
+# otherwise.
+interrupted=""
+trap 'interrupted=130' INT
+trap 'interrupted=143' TERM
+trap 'interrupted=129' HUP
 set -m
 (
 	set -m # a subshell starts without it
@@ -133,8 +145,8 @@ set -m
 	# Opened for reading and writing, the pipe never ends: programs like hello_xr quit when their input does.
 	"$program" "$@" <>"$run/stdin" >>"$log" 2>&1 &
 	pid=$!
-	echo "$pid" >"$run/pid2"
 	echo "$pid" >"$run/pid.new" && mv "$run/pid.new" "$run/pid"
+	echo "$pid" >"$run/pid2" # second: a missing copy doesn't count as a wrong one
 	wait "$pid"
 	code=$?
 	while [ -n "$(group_of "$pid")" ]; do sleep 0.5; done
@@ -143,9 +155,12 @@ set -m
 watcher=$!
 disown
 set +m
-! look_at "$watcher" || printf '%s\n' "$ps_start" >"$run/parent-start"
 echo "$watcher" >"$run/parent"
 echo "${run##*/}" >"$state_dir/last"
+# Twice, as Ctrl+C can end the "ps" in it.
+look_at "$watcher" || look_at "$watcher" && printf '%s\n' "$ps_start" >"$run/parent-start"
+trap - INT TERM HUP
+[ -z "$interrupted" ] || exit "$interrupted"
 
 # Which process it is, once it has turned from a copy of this script into the program.
 own=$(ps -ww -o command= -p "$watcher")
@@ -161,9 +176,11 @@ if look_at "$pid"; then
 	printf '%s\n' "$ps_start" >"$run/start"
 fi
 
-# Most mistakes show at once. The driver takes the made-up headset by itself if it can't open the real one.
+# Most mistakes show at once. With SIMULATED_ENABLE=0 the driver never takes the made-up headset by itself, but builds from
+# before WP-15 do. Each round takes longer than its 0.1 seconds, on a busy Mac much longer, so the clock counts too.
 n=0
-while [ "$n" -lt 100 ] && [ ! -e "$run/exit" ]; do
+SECONDS=0
+while [ "$n" -lt 100 ] && [ "$SECONDS" -lt 15 ] && [ ! -e "$run/exit" ]; do
 	read_head
 	if [ "$mode" = headset ]; then [ "$head" != simulated ] || break; fi
 	if [ "$n" -ge 15 ]; then [ "$mode" = headset ] && [ "$head" = unknown ] || break; fi

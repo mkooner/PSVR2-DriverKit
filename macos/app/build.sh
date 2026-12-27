@@ -14,8 +14,11 @@
 #
 # What it prints is also kept in ~/Library/Logs/PSVR2-DriverKit/build-<time>.log.
 #
+# To stop a build, press Ctrl+C, or send SIGTERM to its process group. The next one goes on where it was. SIGKILL would leave
+# compilers running for a while.
+#
 # Exit codes: 0 built, 3 packages are missing, 4 a program that uses the driver still runs, 5 the build failed,
-# 64 wrong option.
+# 6 there is no source to build here (the scripts were copied without it), 64 wrong option.
 
 . "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 
@@ -37,6 +40,8 @@ while [ $# -gt 0 ]; do
 	shift
 done
 build=$(absolute "$build")
+have_source || die 6 "There is no source to build here: $root has only the scripts. Use macos/app/build.sh in a copy of the
+whole PSVR2-DriverKit project, then set DRIVERKIT_BUILD_DIR to the folder it built into."
 
 command=("$root/macos/tools/with-build-lock.sh" "$root/macos/build-macos.sh" --build-dir "$build" ${options[@]+"${options[@]}"}
 	-- -DBUILD_TESTING=OFF -DXRT_MACOS_METAL_HANDLES=ON)
