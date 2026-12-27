@@ -158,11 +158,11 @@
     }
   },
   "controller_type": "playstation_vr2_sense",
-  "description": "Legacy (pre-SteamVR Input) apps on the PS VR2 Sense, shown as Vive controllers (as Valve's Vive legacy binding): the stick as the trackpad, trigger L2/R2, grip L1/R1, triangle/circle as the menu button, the PS button as the system button; square/cross have no Vive counterpart. The headset stays the PS VR2 (simulate_hmd off). Chosen with OVRN_LEGACY_CONTROLLER=vive / DriverKit's legacy controller setting.",
+  "description": "Legacy (pre-SteamVR Input) apps on the PS VR2 Sense, shown as Vive controllers (as Valve's Vive legacy binding): the stick as the trackpad, trigger L2/R2, grip L1/R1, triangle/circle as the menu button, the PS button as the system button; square/cross have no Vive counterpart. The headset is shown as the matching Vive one (simulate_hmd on): legacy apps can go by the headset's tracking system name too, and know none for monado_psvr2. Chosen with OVRN_LEGACY_CONTROLLER=vive / DriverKit's legacy controller setting. The controller's 3D model is the shown controller's own (simulate_rendermodel full): with its name only, Fallout 4 VR asks for a file that the PS VR2 model doesn't have.",
   "name": "PS VR2 Sense legacy bindings, Vive controller mode (Monado)",
   "options": {
     "simulated_controller_type": "vive_controller",
-    "simulate_rendermodel": true,
-    "simulate_hmd": false
+    "simulate_rendermodel": "full",
+    "simulate_hmd": true
   }
 }

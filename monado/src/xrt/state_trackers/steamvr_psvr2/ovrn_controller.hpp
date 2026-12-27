@@ -252,10 +252,11 @@ protected:
 		const bool has_haptic = m_haptic != vr::k_ulInvalidInputComponentHandle;
 		const bool has_skeleton = m_skeletonHandle != vr::k_ulInvalidInputComponentHandle;
 		log("ovrn: %s controller compatibility: type %s, input profile %s, legacy games see %s (%s), headset "
-		    "not simulated; %zu of %zu inputs created%s%s\n",
+		    "shown to them as %s; %zu of %zu inputs created%s%s\n",
 		    m_hand == Hand::Left ? "left" : "right", m_info.controller_type.c_str(),
 		    m_info.input_profile.c_str(), legacyDescription(m_info.legacy_mode),
-		    m_info.legacy_mode_source.c_str(), descs.size() - failed, descs.size(),
+		    m_info.legacy_mode_source.c_str(), legacyHeadsetDescription(m_info.legacy_mode),
+		    descs.size() - failed, descs.size(),
 		    has_haptic ? ", haptics" : ", NO haptics", has_skeleton ? ", skeleton" : ", no skeleton");
 		return vr::VRInitError_None;
 	}
@@ -284,6 +285,22 @@ private:
 	float m_hapticLongest = 0, m_hapticStrongest = 0;
 	float m_hapticLast[3] = {}; //!< strength, duration, frequency of the last request
 	int64_t m_hapticWindowNs = 0;
+
+	//! The headset the mode's legacy binding shows legacy games with the controllers (its simulate_hmd option).
+	static const char *
+	legacyHeadsetDescription(const std::string &mode)
+	{
+		if (mode == "touch") {
+			return "the matching Oculus headset";
+		}
+		if (mode == "vive") {
+			return "the matching Vive headset";
+		}
+		if (mode == "knuckles") {
+			return "the matching Index headset";
+		}
+		return "the PS VR2";
+	}
 
 	static const char *
 	legacyDescription(const std::string &mode)
