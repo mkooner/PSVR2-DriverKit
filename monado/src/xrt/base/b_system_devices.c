@@ -14,6 +14,7 @@
 #include "b_io_cache.h"
 
 #include "util/u_device.h"
+#include "util/u_device_id.h"
 #include "util/u_logging.h"
 #include "util/u_misc.h"
 #include "util/u_system_devices.h"
@@ -359,6 +360,8 @@ b_system_devices_static_finalize(struct b_system_devices_static *bsysds,
 	bsysds->cached.left = left_index;
 	bsysds->cached.right = right_index;
 	bsysds->cached.gamepad = gamepad_index;
+
+	u_device_id_check_xdevs(xsysd->static_xdevs, xsysd->static_xdev_count);
 
 	return notify_chirality(bsysds);
 }

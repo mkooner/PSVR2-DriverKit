@@ -35,6 +35,7 @@ public: // Methods
 
 		auto &xic = *getXIC();
 
+		xic.get_generation_id = getGenerationIdWrap;
 		xic.get_info = getInfoWrap;
 		xic.read = readWrap;
 		xic.create_space = createSpaceWrap;
@@ -94,6 +95,13 @@ private: // Members
 
 private: // Functions
 #define GET(xic) (fromXIC(xic)->derived())
+
+	static xrt_result_t
+	getGenerationIdWrap(struct xrt_io_cache *xic, uint64_t *out_generation_id) noexcept
+	try {
+		return GET(xic).getGenerationId(out_generation_id);
+	}
+	G_CATCH_GUARDS
 
 	static xrt_result_t
 	getInfoWrap(struct xrt_io_cache *xic, struct xrt_io_cache_info *out_info) noexcept

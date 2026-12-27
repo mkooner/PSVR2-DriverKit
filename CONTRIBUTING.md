@@ -42,6 +42,13 @@ library only). Check your changes with:
 python3 site/build.py && python3 site/check.py --markdown
 ```
 
+A new file has to be added to git first (`git add`), or its links count as broken. To have this run by itself before each push
+to `main`, turn it on once in your clone:
+
+```
+git config core.hooksPath .githooks
+```
+
 Only describe features that work. Mark experimental ones as experimental.
 
 ## License

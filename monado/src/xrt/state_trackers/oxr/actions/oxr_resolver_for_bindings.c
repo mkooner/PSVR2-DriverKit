@@ -84,12 +84,8 @@ binding_point_matches_action_type(const struct oxr_binding_point *point, XrActio
 	return false;
 }
 
-static bool
-resolve_upgrade_binding_point(struct oxr_sink_logger *slog,
-                              const struct oxr_binding_profile *profile,
-                              const struct oxr_binding_point *upgrade_point,
-                              XrActionType action_type,
-                              const struct oxr_binding_point **out_point)
+static XrPath
+get_upgrade_target_path(const struct oxr_binding_point *upgrade_point, XrActionType action_type)
 {
 	XrPath target_path = XR_NULL_PATH;
 	switch (action_type) {
@@ -101,6 +97,17 @@ resolve_upgrade_binding_point(struct oxr_sink_logger *slog,
 	case XR_ACTION_TYPE_MAX_ENUM: assert(!"Unreachable"); break;
 	}
 
+	return target_path;
+}
+
+static bool
+resolve_upgrade_binding_point(struct oxr_sink_logger *slog,
+                              const struct oxr_binding_profile *profile,
+                              const struct oxr_binding_point *upgrade_point,
+                              XrActionType action_type,
+                              const struct oxr_binding_point **out_point)
+{
+	XrPath target_path = get_upgrade_target_path(upgrade_point, action_type);
 	if (target_path == XR_NULL_PATH) {
 		oxr_slog(slog, "\t\t\tRejected! (NO UPGRADE TARGET PATH FOR %s)\n",
 		         xr_action_type_to_short_str(action_type));
@@ -123,16 +130,69 @@ resolve_upgrade_binding_point(struct oxr_sink_logger *slog,
 	return true;
 }
 
+/*!
+ * Resolve @p path in @p profile through upgrades for @p action_type, the
+ * point it would have bound to without rebinding. NULL if none.
+ */
+static const struct oxr_binding_point *
+resolve_source_binding_point(const struct oxr_binding_profile *profile, XrPath path, XrActionType action_type)
+{
+	const struct oxr_binding_point *point = NULL;
+	if (!oxr_binding_profile_find_binding_point(profile, path, &point)) {
+		return NULL;
+	}
+
+	while (point->kind == OXR_BINDING_POINT_KIND_UPGRADE) {
+		XrPath target_path = get_upgrade_target_path(point, action_type);
+		if (target_path == XR_NULL_PATH ||
+		    !oxr_binding_profile_find_binding_point(profile, target_path, &point)) {
+			return NULL;
+		}
+	}
+
+	return point;
+}
+
+/*!
+ * Input type of the path the app bound: the source point's type when rebound,
+ * otherwise the device input's own type.
+ */
+static enum xrt_input_type
+get_source_input_type(const struct oxr_binding_point *source_point, enum xrt_input_type input_type)
+{
+	if (source_point == NULL) {
+		return input_type;
+	}
+
+	switch (source_point->kind) {
+	case OXR_BINDING_POINT_KIND_INPUT:
+		switch (source_point->value_transform) {
+		case OXR_BINDING_VALUE_TRANSFORM_VEC2_GET_X:
+		case OXR_BINDING_VALUE_TRANSFORM_VEC2_GET_Y: return XRT_INPUT_TYPE_VEC1_MINUS_ONE_TO_ONE;
+		case OXR_BINDING_VALUE_TRANSFORM_NONE: break;
+		}
+		if (source_point->input.name == XRT_INPUT_NAME_INVALID) {
+			return input_type;
+		}
+		return XRT_GET_INPUT_TYPE(source_point->input.name);
+	case OXR_BINDING_POINT_KIND_DPAD: return XRT_INPUT_TYPE_BOOLEAN;
+	default: return input_type;
+	}
+}
+
 static bool
 resolve_binding_point(struct oxr_sink_logger *slog,
                       const struct oxr_profile_resolver_info *info,
                       const struct oxr_suggested_binding *suggested_binding,
                       XrActionType action_type,
-                      const struct oxr_binding_point **out_point)
+                      const struct oxr_binding_point **out_point,
+                      const struct oxr_binding_point **out_source_point)
 {
 	*out_point = NULL;
+	*out_source_point = NULL;
 
 	const struct oxr_binding_profile *binding_profile = info->binding_profile;
+	const struct oxr_binding_point *source_point = NULL;
 
 	assert(info->profile != NULL); // Not used but must hold true.
 	assert(binding_profile != NULL);
@@ -150,6 +210,12 @@ resolve_binding_point(struct oxr_sink_logger *slog,
 		}
 		assert(target_path != XR_NULL_PATH);
 		oxr_slog(slog, "\t\t\tRebinding target path\n");
+
+		// The app still sees the source path's type, so remember what it resolves to.
+		source_point = resolve_source_binding_point( //
+		    binding_profile,                         //
+		    suggested_binding->path,                 //
+		    action_type);                            //
 
 		// Rebind the binding profile to the rebinding target profile.
 		binding_profile = info->rebinding_target_profile;
@@ -182,6 +248,7 @@ resolve_binding_point(struct oxr_sink_logger *slog,
 	}
 
 	*out_point = binding_point;
+	*out_source_point = source_point;
 	oxr_slog(slog, "\t\t\tBound binding point: %s\n", binding_point->templ->path);
 	return true;
 }
@@ -236,6 +303,7 @@ append_resolved_input(struct oxr_logger *log,
                       const char *action_name,
                       const struct xrt_io_cache_device *dev,
                       const struct oxr_binding_point *binding_point,
+                      const struct oxr_binding_point *source_point,
                       struct oxr_action_attachment *act_attached,
                       struct input_storage *input_storage)
 {
@@ -310,6 +378,8 @@ append_resolved_input(struct oxr_logger *log,
 			return;
 		}
 	} else {
+		enum xrt_input_type source_type = get_source_input_type(source_point, input_type);
+
 		bool bret = oxr_input_transform_create_chain( //
 		    log,                                      //
 		    slog,                                     //
@@ -317,6 +387,7 @@ append_resolved_input(struct oxr_logger *log,
 		    action_type,                              //
 		    action_name,                              //
 		    binding_point,                            //
+		    source_type,                              //
 		    &transforms,                              //
 		    &transform_count);                        //
 		if (!bret) {
@@ -436,7 +507,16 @@ oxr_resolver_populate_input(struct oxr_logger *log,
 		oxr_slog(slog, "\t\tSuggested: %s\n", suggested_binding->binding_point->templ->path);
 
 		const struct oxr_binding_point *binding_point = NULL;
-		if (!resolve_binding_point(slog, info, suggested_binding, action_type, &binding_point)) {
+		const struct oxr_binding_point *source_point = NULL;
+
+		bool bret = resolve_binding_point( //
+		    slog,                          //
+		    info,                          //
+		    suggested_binding,             //
+		    action_type,                   //
+		    &binding_point,                //
+		    &source_point);                //
+		if (!bret) {
 			// Has handled the rejection logging in resolve_binding_point.
 			continue;
 		}
@@ -455,6 +535,7 @@ oxr_resolver_populate_input(struct oxr_logger *log,
 		    act_attached->act_ref->name, //
 		    dev,                         //
 		    binding_point,               //
+		    source_point,                //
 		    act_attached,                //
 		    &storage);                   //
 	}
@@ -524,7 +605,16 @@ oxr_resolver_populate_output(struct oxr_logger *log,
 		oxr_slog(slog, "\t\tSuggested: %s\n", suggested_binding->binding_point->templ->path);
 
 		const struct oxr_binding_point *binding_point = NULL;
-		if (!resolve_binding_point(slog, info, suggested_binding, action_type, &binding_point)) {
+		const struct oxr_binding_point *source_point = NULL; // Unused for outputs.
+
+		bool bret = resolve_binding_point( //
+		    slog,                          //
+		    info,                          //
+		    suggested_binding,             //
+		    action_type,                   //
+		    &binding_point,                //
+		    &source_point);                //
+		if (!bret) {
 			continue;
 		}
 

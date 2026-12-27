@@ -1,4 +1,5 @@
 // Copyright 2019-2022, Collabora, Ltd.
+// Copyright 2026, NVIDIA CORPORATION.
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
@@ -9,9 +10,11 @@
 
 #include "util/u_var.h"
 #include "util/u_debug.h"
+#include "util/u_catch_guard.hpp"
 
 #include <string>
 #include <sstream>
+#include <utility>
 #include <vector>
 #include <unordered_map>
 #include <mutex>
@@ -120,14 +123,15 @@ add_var(void *root, void *ptr, u_var_kind kind, const char *c_name)
 
 extern "C" void
 u_var_force_on(void)
-{
+try {
 	gTracker.on = true;
 	gTracker.tested = true;
 }
+U_CATCH_GUARDS_VOID
 
 extern "C" void
 u_var_add_root(void *root, const char *c_name, bool suffix_with_number)
-{
+try {
 	if (!get_on()) {
 		return;
 	}
@@ -147,16 +151,17 @@ u_var_add_root(void *root, const char *c_name, bool suffix_with_number)
 	}
 
 	auto &obj = gTracker.map[(ptrdiff_t)root] = Obj();
-	obj.name = name;
-	obj.raw_name = raw_name;
+	obj.name = std::move(name);
+	obj.raw_name = std::move(raw_name);
 	obj.info.name = obj.name.c_str();
 	obj.info.raw_name = obj.raw_name.c_str();
 	obj.info.number = count;
 }
+U_CATCH_GUARDS_VOID
 
 extern "C" void
 u_var_remove_root(void *root)
-{
+try {
 	if (!get_on()) {
 		return;
 	}
@@ -170,10 +175,11 @@ u_var_remove_root(void *root)
 
 	gTracker.map.erase(s);
 }
+U_CATCH_GUARDS_VOID
 
 extern "C" void
 u_var_visit(u_var_root_cb enter_cb, u_var_root_cb exit_cb, u_var_elm_cb elem_cb, void *priv)
-{
+try {
 	if (!get_on()) {
 		return;
 	}
@@ -197,15 +203,17 @@ u_var_visit(u_var_root_cb enter_cb, u_var_root_cb exit_cb, u_var_elm_cb elem_cb,
 		exit_cb(&obj->info, priv);
 	}
 }
+U_CATCH_GUARDS_VOID
 
 #define ADD_FUNC(SUFFIX, TYPE, ENUM)                                                                                   \
 	extern "C" void u_var_add_##SUFFIX(void *obj, TYPE *ptr, const char *c_name)                                   \
-	{                                                                                                              \
+	try {                                                                                                          \
 		if (!get_on()) {                                                                                       \
 			return;                                                                                        \
 		}                                                                                                      \
 		add_var(obj, (void *)ptr, U_VAR_KIND_##ENUM, c_name);                                                  \
-	}
+	}                                                                                                              \
+	U_CATCH_GUARDS_VOID
 
 U_VAR_ADD_FUNCS()
 

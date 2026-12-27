@@ -260,6 +260,22 @@ oxr_type_matches_xrt(enum xrt_input_type input_type, XrActionType result_type)
 	}
 }
 
+/*!
+ * Action type whose values match @p input_type, or XR_ACTION_TYPE_MAX_ENUM if
+ * the chain cannot convert to it.
+ */
+static inline XrActionType
+action_type_for_input_type(enum xrt_input_type input_type)
+{
+	switch (input_type) {
+	case XRT_INPUT_TYPE_BOOLEAN: return XR_ACTION_TYPE_BOOLEAN_INPUT;
+	case XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE:
+	case XRT_INPUT_TYPE_VEC1_MINUS_ONE_TO_ONE: return XR_ACTION_TYPE_FLOAT_INPUT;
+	case XRT_INPUT_TYPE_VEC2_MINUS_ONE_TO_ONE: return XR_ACTION_TYPE_VECTOR2F_INPUT;
+	default: return XR_ACTION_TYPE_MAX_ENUM;
+	}
+}
+
 static inline bool
 extend_transform_array(struct oxr_logger *log,
                        struct oxr_sink_logger *slog,
@@ -315,6 +331,79 @@ oxr_input_transform_clone_chain(struct oxr_input_transform *transforms, size_t t
 	return ret;
 }
 
+/*!
+ * Action type to convert to before @p result_type when a binding is rebound
+ * from a source path of @p source_type, or XR_ACTION_TYPE_MAX_ENUM if no
+ * intermediate conversion is needed.
+ */
+static inline XrActionType
+get_source_step(enum xrt_input_type input_type, enum xrt_input_type source_type, XrActionType result_type)
+{
+	if (source_type == input_type) {
+		return XR_ACTION_TYPE_MAX_ENUM;
+	}
+
+	XrActionType source_step = action_type_for_input_type(source_type);
+	if (source_step == XR_ACTION_TYPE_MAX_ENUM) {
+		return XR_ACTION_TYPE_MAX_ENUM;
+	}
+
+	if (oxr_type_matches_xrt(input_type, source_step)) {
+		return XR_ACTION_TYPE_MAX_ENUM;
+	}
+
+	// BOOL -> FLOAT -> BOOL is a no-op round-trip; treat as identity.
+	if (input_type == XRT_INPUT_TYPE_BOOLEAN &&      //
+	    source_step == XR_ACTION_TYPE_FLOAT_INPUT && //
+	    result_type == XR_ACTION_TYPE_BOOLEAN_INPUT) {
+		return XR_ACTION_TYPE_MAX_ENUM;
+	}
+
+	return source_step;
+}
+
+/*!
+ * Whether @p input_type already satisfies @p result_type with no intermediate
+ * @p source_step needed.
+ */
+static inline bool
+is_identity_transform(enum xrt_input_type input_type, XrActionType source_step, XrActionType result_type)
+{
+	if (source_step != XR_ACTION_TYPE_MAX_ENUM) {
+		return false;
+	}
+
+	if (result_type == XR_ACTION_TYPE_POSE_INPUT && input_type == XRT_INPUT_TYPE_POSE) {
+		return true;
+	}
+
+	return oxr_type_matches_xrt(input_type, result_type);
+}
+
+/*!
+ * Decide whether the chain needs another transform step and which target
+ * action type that step should aim for.
+ */
+static inline bool
+should_build_next_step(const struct oxr_input_transform *current_xform,
+                       XrActionType source_step,
+                       XrActionType result_type,
+                       XrActionType *out_step_type)
+{
+	if (source_step != XR_ACTION_TYPE_MAX_ENUM) {
+		*out_step_type = source_step;
+		return true;
+	}
+
+	if (oxr_type_matches_xrt(current_xform->result_type, result_type)) {
+		*out_step_type = XR_ACTION_TYPE_MAX_ENUM;
+		return false;
+	}
+
+	*out_step_type = result_type;
+	return true;
+}
+
 bool
 oxr_input_transform_create_chain(struct oxr_logger *log,
                                  struct oxr_sink_logger *slog,
@@ -322,6 +411,7 @@ oxr_input_transform_create_chain(struct oxr_logger *log,
                                  XrActionType result_type,
                                  const char *action_name,
                                  const struct oxr_binding_point *binding_point,
+                                 enum xrt_input_type source_type,
                                  struct oxr_input_transform **out_transforms,
                                  size_t *out_transform_count)
 {
@@ -337,8 +427,13 @@ oxr_input_transform_create_chain(struct oxr_logger *log,
 		return false;
 	}
 
-	bool identity = (result_type == XR_ACTION_TYPE_POSE_INPUT && input_type == XRT_INPUT_TYPE_POSE) ||
-	                oxr_type_matches_xrt(current_xform->result_type, result_type);
+	// A rebound path keeps the type of the path the app bound, convert to it first.
+	XrActionType source_step = get_source_step(input_type, source_type, result_type);
+	if (source_step != XR_ACTION_TYPE_MAX_ENUM) {
+		oxr_slog(slog, "\t\t\tConverting to source type '%s' first\n", xrt_input_type_to_str(source_type));
+	}
+
+	bool identity = is_identity_transform(input_type, source_step, result_type);
 
 	// Avoid binding vector2 actions through scalar components.
 	if (identity && result_type == XR_ACTION_TYPE_VECTOR2F_INPUT &&
@@ -361,7 +456,8 @@ oxr_input_transform_create_chain(struct oxr_logger *log,
 
 	// We start over here.
 	size_t transform_count = 0;
-	while (!oxr_type_matches_xrt(current_xform->result_type, result_type)) {
+	XrActionType step_type = XR_ACTION_TYPE_MAX_ENUM;
+	while (should_build_next_step(current_xform, source_step, result_type, &step_type)) {
 		if (transform_count >= OXR_MAX_INPUT_TRANSFORMS) {
 			// Couldn't finish the transform to the desired type.
 			oxr_slog(
@@ -374,7 +470,7 @@ oxr_input_transform_create_chain(struct oxr_logger *log,
 		}
 
 		struct oxr_input_transform *new_xform = &(chain[transform_count]);
-		if (!extend_transform_array(log, slog, new_xform, current_xform, result_type, binding_point)) {
+		if (!extend_transform_array(log, slog, new_xform, current_xform, step_type, binding_point)) {
 			// Error has already been logged.
 
 			*out_transform_count = 0;
@@ -384,6 +480,11 @@ oxr_input_transform_create_chain(struct oxr_logger *log,
 
 		transform_count++;
 		current_xform = new_xform;
+
+		if (source_step != XR_ACTION_TYPE_MAX_ENUM &&
+		    oxr_type_matches_xrt(current_xform->result_type, source_step)) {
+			source_step = XR_ACTION_TYPE_MAX_ENUM;
+		}
 	}
 
 	*out_transform_count = transform_count;

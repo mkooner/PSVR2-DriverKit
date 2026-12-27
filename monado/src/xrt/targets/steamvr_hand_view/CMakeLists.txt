@@ -24,8 +24,8 @@ if(NOT XRT_HAVE_SYSTEM_CJSON)
 	target_sources(psvr2-hand-view PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
 endif()
 
-# The same hands and the controllers over WayVR, on monado-service. WayVR is a Linux program: not on Windows.
-if(NOT WIN32)
+# The same hands and the controllers on monado-service: over WayVR, on Windows (which has none) over the sky.
+if(NOT WIN32 OR XRT_BUILD_DRIVER_PSVR2)
 add_executable(
 	psvr2-xr-models xr_main.cpp xr_side.hpp hv_gpu.cpp hv_gpu.hpp hv_model_file.hpp ${HV_SHADERS}
 	)
@@ -34,10 +34,15 @@ target_link_libraries(
 	psvr2-xr-models PRIVATE xrt-external-openxr xrt-external-stb xrt-external-cjson Vulkan::Vulkan Threads::Threads
 				${CMAKE_DL_LIBS}
 	)
+if(WIN32)
+	# The service's pipe is found as the runtime finds it (u_file.h).
+	target_link_libraries(psvr2-xr-models PRIVATE aux_util winmm)
+	target_compile_definitions(psvr2-xr-models PRIVATE XR_MODELS_SERVICE="${XRT_IPC_MSG_SOCK_FILENAME}")
+endif()
 if(NOT XRT_HAVE_SYSTEM_CJSON)
 	target_sources(psvr2-xr-models PRIVATE ${PROJECT_SOURCE_DIR}/src/external/cjson/cjson/cJSON.c)
 endif()
-endif() # NOT WIN32
+endif()
 
 # The optional eye tracking calibration (DriverKit: Settings, "Calibrate eyes"), on SteamVR or monado-service.
 if(XRT_BUILD_DRIVER_PSVR2)
@@ -60,6 +65,9 @@ endif()
 if(WIN32)
 	# launch-steamvr.ps1 and the DriverKit app look for them in bin, as in the build folder.
 	install(TARGETS psvr2-hand-view RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+	if(TARGET psvr2-xr-models)
+		install(TARGETS psvr2-xr-models RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}) # monado-service starts it from there
+	endif()
 	if(TARGET psvr2-eye-calibration)
 		install(TARGETS psvr2-eye-calibration RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 	endif()

@@ -12,7 +12,7 @@ Corrections are welcome: [open an issue](https://github.com/mkooner/PSVR2-Driver
 ## The projects
 
 - **PSVR2-DriverKit** (this project, BSL-1.0): native SteamVR driver plus a Monado fork with PS VR2 and Sense
-  drivers, and a GUI app to install and run them. <https://github.com/mkooner/PSVR2-DriverKit>
+  drivers, and a GUI app to install and run them. Since v0.6 also for Windows 11; this page is about Linux. <https://github.com/mkooner/PSVR2-DriverKit>
 - **psvr2-linux-adapter** (GPL-2.0): "An open project to bring the Sony PlayStation VR2 to Linux". A kernel module,
   a userspace library and a SteamVR driver. Describes itself as "early-stage". <https://github.com/unterschall/psvr2-linux-adapter>
 - **Monado** (upstream): the open-source OpenXR runtime for Linux and Android. Its own supported-hardware list doesn't
@@ -36,7 +36,7 @@ Corrections are welcome: [open an issue](https://github.com/mkooner/PSVR2-Driver
 | Wayland | Works with DRM leasing (tested GNOME); WayVR integration | "Wayland display acquisition" is a help-wanted item | Wayland options documented | Not documented |
 | Installation | GUI app (AppImage or source): installs packages, compiles, registers | Scripts (DKMS), Arch PKGBUILD | Distribution packages or source | Manual steps (install script, DLL swap) |
 | GUI management | Yes (PSVR2-DriverKit) | No | No | Not documented for Linux |
-| Status | Releases v0.1, v0.2 (Nov 2026) | Early-stage, no releases shown | Mature runtime | Active; "some issues and missing features" on Linux |
+| Status | Releases since November 2026, v0.6 in December | Early-stage, no releases shown | Mature runtime | Active; "some issues and missing features" on Linux |
 
 ## What PSVR2-DriverKit adds
 

@@ -1,5 +1,5 @@
 <!--
-{"path": "passthrough/", "title": "PSVR2 Passthrough on Linux: SteamVR and Monado", "description": "See your room through the PlayStation VR2 on Linux: SteamVR Room View and the wall camera, or camera passthrough on Monado with WayVR.", "breadcrumb": "Passthrough", "related": ["steamvr/", "wayland/", "hand-tracking/", "troubleshooting/"]}
+{"path": "passthrough/", "title": "PSVR2 Passthrough on Linux: SteamVR and Monado", "description": "See your room through the PlayStation VR2 on Linux: SteamVR Room View and the wall camera, or camera passthrough on Monado with WayVR.", "breadcrumb": "Passthrough", "related": ["steamvr/", "windows/", "wayland/", "hand-tracking/", "troubleshooting/"]}
 -->
 <h1>PSVR2 passthrough on Linux</h1>
 <p class="lead">Passthrough shows your room through the headset's cameras, so you can find your controllers, a drink or the door
@@ -25,10 +25,13 @@
 <ol class="steps">
   <li>In Settings, under OpenXR service settings, turn on <strong>Camera passthrough</strong>.</li>
   <li>Pick the sky WayVR starts with: Still lake, Ridgeline, Above the weather, Ringed giant, or None for black.</li>
-  <li>Start monado-service, then WayVR.</li>
+  <li>Press Start Monado OpenXR, then start WayVR.</li>
 </ol>
 <p>With no game running, the button under the visor switches between the sky and your room. In a game it shows your room over
   the game. The game keeps running and still gets your controllers' input, so pause it first.</p>
+
+<p>On <a href="{{root}}windows/">Windows 11</a> it's on by default and doesn't need WayVR. Monado shows the sky by itself while no
+  game runs, and the button works the same way. This is new and little tested so far.</p>
 
 <h2>Colour passthrough for mixed reality games <span class="status exp">Experimental</span></h2>
 <p>The headset's cameras see in black and white. Recolor camera adds colour with an AI model (DDColor-Tiny) that runs on your

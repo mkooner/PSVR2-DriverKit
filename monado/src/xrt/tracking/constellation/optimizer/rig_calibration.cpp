@@ -37,6 +37,7 @@
 #include <mutex>
 #include <string>
 #include <algorithm>
+#include <thread>
 
 
 namespace {
@@ -1255,6 +1256,13 @@ RigCalibration::pushCameraSample(ConstellationTracker *tracker, const CameraSamp
 					continue;
 				}
 
+				if (num_points >= points2d.size()) {
+					RS_WARN(this,
+					        "Got too many blobs in observation! This is probably a matching bug.");
+					assert(!"unreachable");
+					break;
+				}
+
 				if constexpr (kOptimizeUndistortedPoints) {
 					points2d[num_points] = blob.center_undistorted;
 				} else {
@@ -1262,8 +1270,6 @@ RigCalibration::pushCameraSample(ConstellationTracker *tracker, const CameraSamp
 				}
 				points3d[num_points] = device->search_model->led_model->leds[index].position;
 				num_points++;
-
-				assert(num_points <= XRT_CONSTELLATION_MAX_LEDS_PER_DEVICE);
 			}
 		}
 
@@ -1804,7 +1810,7 @@ RigCalibration::solveWithCameraTimeOffset(t_constellation_device_id_t device_id,
 	options.sparse_linear_algebra_library_type = ceres::SparseLinearAlgebraLibraryType::EIGEN_SPARSE;
 	options.minimizer_progress_to_stdout = false;
 	options.logging_type = ceres::LoggingType::PER_MINIMIZER_ITERATION;
-	options.num_threads = 16;
+	options.num_threads = std::thread::hardware_concurrency(); // use all available power for a full reset
 	// @todo Tune the tolerances to actual numbers.
 
 	if (debug_get_bool_option_rig_calibration_check_jacobian()) {

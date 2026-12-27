@@ -407,6 +407,8 @@ struct multi_system_compositor
 
 	//! The headset's cameras, NULL: none.
 	struct xrt_passthrough_source *passthrough_source;
+	//! Only the drawing thread's.
+	struct comp_multi_recenter recenter;
 	//! Protected by list_and_timing_lock.
 	struct comp_multi_passthrough passthrough;
 };

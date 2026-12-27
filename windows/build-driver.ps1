@@ -450,7 +450,7 @@ if ($Install) {
         foreach ($t in $vrTools) { Copy-Item -Force -LiteralPath "$vrToolsDir\$t.exe" -Destination $kitTools }
 
         # What launch-steamvr.ps1, the app and package.ps1 look for. The build puts ONNX Runtime beside the plugin itself.
-        $need = 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe', 'steamvr-monado-psvr2\driver.vrdrivermanifest',
+        $need = 'bin\psvr2-hand-view.exe', 'bin\psvr2-xr-models.exe', 'bin\psvr2-eye-calibration.exe', 'steamvr-monado-psvr2\driver.vrdrivermanifest',
             'steamvr-monado-psvr2\resources\driver.vrresources', 'steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll'
         $need += $vrTools | ForEach-Object { "kit\tools\$_.exe" }
         if ($null -ne $ortRoot) { $need += 'steamvr-monado-psvr2\bin\win64\onnxruntime.dll' }

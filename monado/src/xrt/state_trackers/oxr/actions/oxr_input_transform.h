@@ -313,6 +313,9 @@ oxr_input_transform_init_bool_to_vec1(struct oxr_input_transform *transform,
  * @param[in] result_type The type of input the application requested
  * @param[in] action_name The action name - used for error prints only
  * @param[in] binding_point The binding point that has been bound.
+ * @param[in] source_type The type of the path the application bound, which
+ * differs from @p input_type when rebound to another profile. The input is
+ * converted to it before the action type, pass @p input_type if not rebound.
  * @param[out] out_transforms A pointer that will be populated with the output
  * array's address, or NULL.
  * @param[out] out_transform_count Where to populate the array size
@@ -327,6 +330,7 @@ oxr_input_transform_create_chain(struct oxr_logger *log,
                                  XrActionType result_type,
                                  const char *action_name,
                                  const struct oxr_binding_point *binding_point,
+                                 enum xrt_input_type source_type,
                                  struct oxr_input_transform **out_transforms,
                                  size_t *out_transform_count);
 

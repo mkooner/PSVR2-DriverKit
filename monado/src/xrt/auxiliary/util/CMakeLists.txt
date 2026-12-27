@@ -29,6 +29,7 @@ add_library(
 	u_builder_helpers.h
 	u_builder_search.c
 	u_builder_search.h
+	u_catch_guard.hpp
 	u_cobs.c
 	u_cobs.h
 	u_data_source.c
@@ -58,6 +59,7 @@ add_library(
 	u_format.h
 	u_frame.c
 	u_frame.h
+	u_free_deleter.hpp
 	u_future.h
 	u_future.cpp
 	u_generic_callbacks.hpp
@@ -103,6 +105,7 @@ add_library(
 	u_resampler.h
 	u_str_to_enum.c
 	u_str_to_enum.h
+	u_string_view_hash.hpp
 	u_extension_list.cpp
 	u_extension_list.h
 	u_extension_list.hpp

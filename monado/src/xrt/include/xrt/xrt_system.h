@@ -219,6 +219,9 @@ struct xrt_system_devices
 	/*!
 	 * All devices known in the system.
 	 *
+	 * Every device in this array must have a non-zero @ref xrt_device::id
+	 * (see @ref u_device_id_assign).
+	 *
 	 * This is conventionally considered the "owning" reference to the devices.
 	 * Valid entries are contiguous.
 	 */

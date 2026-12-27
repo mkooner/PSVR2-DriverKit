@@ -1,9 +1,9 @@
 <!--
-{"path": "installation/", "title": "Install the PSVR2 Driver on Linux: Step-by-Step Guide", "description": "Install PSVR2-DriverKit on Linux: download the AppImage or build from source, install packages, compile the driver, register it with SteamVR and start playing.", "breadcrumb": "Installation", "related": ["steamvr/", "controllers/", "troubleshooting/", "compatibility/"]}
+{"path": "installation/", "title": "Install the PSVR2 Driver on Linux: Step-by-Step Guide", "description": "Install PSVR2-DriverKit on Linux: download the AppImage or build from source, install packages, compile the driver, register it with SteamVR and start playing.", "breadcrumb": "Installation", "related": ["windows/", "steamvr/", "controllers/", "troubleshooting/", "compatibility/"]}
 -->
 <h1>Install the PSVR2 driver on Linux</h1>
 <p class="lead">The PSVR2-DriverKit app installs everything the PlayStation VR2 needs on Linux. Allow about 15 minutes,
-  most of it compiling.</p>
+  most of it compiling. On Windows 11, <a href="{{root}}windows/">follow the Windows guide</a> instead.</p>
 
 <h2>Before you start</h2>
 <ul>
@@ -12,8 +12,8 @@
     it creates its settings.</li>
   <li><strong>The headset on Sony's PS VR2 PC adapter.</strong> Connect the adapter to its power supply, to a DisplayPort
     output on your graphics card and to a USB port.</li>
-  <li><strong>The Sense controllers, paired over Bluetooth.</strong> Hold Create and PS together until the light flashes,
-    then pair the controller in your Bluetooth settings. Do the same with the other one.</li>
+  <li><strong>The Sense controllers, paired over Bluetooth.</strong> On the left one, hold PS and Create together until
+    the light flashes, then pair it in your Bluetooth settings. Do the same with the right one, holding PS and Options.</li>
   <li><strong>Recommended: Sony's PlayStation VR2 App</strong>, free on Steam. Install it before you compile, and SteamVR
     shows the real Sense controllers. Without it everything still works, with generic controller models.</li>
 </ul>
@@ -85,6 +85,8 @@ cargo build --release
 <h2>Update the driver</h2>
 <p>Press Compile Driver again. It downloads the latest version and rebuilds everything in the same folder. The Check for Updates button
   tells you whether a newer version is available.</p>
+<p>Coming from version 0.5 or older, draw your play area once more. The driver recognises your room by a saved map, and one from
+  an older version has to be made again.</p>
 
 <h2>Uninstall it</h2>
 <ol>

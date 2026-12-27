@@ -12,6 +12,7 @@
 
 #include "u_extension_list.h"
 #include "u_extension_list.hpp"
+#include "util/u_catch_guard.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -176,74 +177,72 @@ get_extension_sort_key(const std::string_view name)
 
 struct u_extension_list *
 u_extension_list_create()
-{
-	try {
-		auto ret = std::make_unique<u_extension_list>();
-		return ret.release();
-	} catch (std::exception const &) {
-		return nullptr;
-	}
+try {
+	auto ret = std::make_unique<u_extension_list>();
+	return ret.release();
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 struct u_extension_list *
 u_extension_list_create_from_array(const char *const *arr, uint32_t size)
-{
+try {
 	if (arr == nullptr || size == 0) {
 		return u_extension_list_create();
 	}
-	try {
-		ExtensionListBuilder builder(size);
-		for (uint32_t i = 0; i < size; ++i) {
-			if (arr[i] != nullptr) {
-				builder.append(arr[i]);
-			}
+	ExtensionListBuilder builder(size);
+	for (uint32_t i = 0; i < size; ++i) {
+		if (arr[i] != nullptr) {
+			builder.append(arr[i]);
 		}
-		auto ret = std::make_unique<u_extension_list>(std::move(builder).build());
-		return ret.release();
-	} catch (std::exception const &) {
-		return nullptr;
 	}
+	auto ret = std::make_unique<u_extension_list>(std::move(builder).build());
+	return ret.release();
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 uint32_t
 u_extension_list_get_size(const struct u_extension_list *uel)
-{
+try {
 	if (uel == nullptr) {
 		return 0;
 	}
 	return uel->list.size();
 }
+U_CATCH_GUARDS_WITH_RETURN(0)
 
 const char *const *
 u_extension_list_get_data(const struct u_extension_list *uel)
-{
+try {
 	if (uel == nullptr) {
 		return nullptr;
 	}
 	return uel->list.data();
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 bool
 u_extension_list_contains(const struct u_extension_list *uel, const char *str)
-{
+try {
 	if (uel == nullptr || str == nullptr) {
 		return false;
 	}
 	return uel->list.contains(str);
 }
+U_CATCH_GUARDS_WITH_RETURN(false)
 
 bool
 u_extension_list_contains_len(const struct u_extension_list *uel, const char *str, size_t len)
-{
+try {
 	if (uel == nullptr || str == nullptr) {
 		return false;
 	}
 	return uel->list.contains(std::string_view(str, len));
 }
+U_CATCH_GUARDS_WITH_RETURN(false)
 
 void
 u_extension_list_destroy(struct u_extension_list **list_ptr)
-{
+try {
 	if (list_ptr == nullptr) {
 		return;
 	}
@@ -254,6 +253,7 @@ u_extension_list_destroy(struct u_extension_list **list_ptr)
 	delete list;
 	*list_ptr = nullptr;
 }
+U_CATCH_GUARDS_VOID
 
 
 /*
@@ -285,162 +285,130 @@ ExtensionListBuilder::sortForExtensions()
 
 struct u_extension_list_builder *
 u_extension_list_builder_create()
-{
-	try {
-		auto ret = std::make_unique<u_extension_list_builder>();
-		return ret.release();
-	} catch (std::exception const &) {
-		return nullptr;
-	}
+try {
+	auto ret = std::make_unique<u_extension_list_builder>();
+	return ret.release();
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 struct u_extension_list_builder *
 u_extension_list_builder_create_with_capacity(uint32_t capacity)
-{
-	try {
-		auto ret = std::make_unique<u_extension_list_builder>(capacity);
-		return ret.release();
-	} catch (std::exception const &) {
-		return nullptr;
-	}
+try {
+	auto ret = std::make_unique<u_extension_list_builder>(capacity);
+	return ret.release();
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 struct u_extension_list_builder *
 u_extension_list_builder_create_from_array(const char *const *arr, uint32_t size)
-{
+try {
 	if (arr == nullptr || size == 0) {
 		return u_extension_list_builder_create();
 	}
-	try {
-		auto ret = std::make_unique<u_extension_list_builder>();
-		for (uint32_t i = 0; i < size; ++i) {
-			if (arr[i] != nullptr) {
-				ret->builder.append(arr[i]);
-			}
+	auto ret = std::make_unique<u_extension_list_builder>();
+	for (uint32_t i = 0; i < size; ++i) {
+		if (arr[i] != nullptr) {
+			ret->builder.append(arr[i]);
 		}
-		return ret.release();
-	} catch (std::exception const &) {
-		return nullptr;
 	}
+	return ret.release();
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 int
 u_extension_list_builder_append(struct u_extension_list_builder *uelb, const char *str)
-{
+try {
 	if (uelb == nullptr || str == nullptr) {
 		return -1;
 	}
-	try {
-		uelb->builder.append(str);
-		return 1;
-	} catch (std::exception const &) {
-		return -1;
-	}
+	uelb->builder.append(str);
+	return 1;
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int
 u_extension_list_builder_append_len(struct u_extension_list_builder *uelb, const char *str, size_t len)
-{
+try {
 	if (uelb == nullptr || str == nullptr) {
 		return -1;
 	}
-	try {
-		uelb->builder.append(std::string_view(str, len));
-		return 1;
-	} catch (std::exception const &) {
-		return -1;
-	}
+	uelb->builder.append(std::string_view(str, len));
+	return 1;
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int
 u_extension_list_builder_append_array(struct u_extension_list_builder *uelb, const char *const *arr, uint32_t size)
-{
+try {
 	if (uelb == nullptr || arr == nullptr) {
 		return -1;
 	}
-	try {
-		for (uint32_t i = 0; i < size; ++i) {
-			if (arr[i] != nullptr) {
-				uelb->builder.append(arr[i]);
-			}
+	for (uint32_t i = 0; i < size; ++i) {
+		if (arr[i] != nullptr) {
+			uelb->builder.append(arr[i]);
 		}
-		return 1;
-	} catch (std::exception const &) {
-		return -1;
 	}
+	return 1;
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int
 u_extension_list_builder_append_unique(struct u_extension_list_builder *uelb, const char *str)
-{
+try {
 	if (uelb == nullptr || str == nullptr) {
 		return -1;
 	}
-	try {
-		auto added = uelb->builder.appendUnique(str);
-		return added ? 1 : 0;
-	} catch (std::exception const &) {
-		return -1;
-	}
+	auto added = uelb->builder.appendUnique(str);
+	return added ? 1 : 0;
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int
 u_extension_list_builder_append_unique_len(struct u_extension_list_builder *uelb, const char *str, size_t len)
-{
+try {
 	if (uelb == nullptr || str == nullptr) {
 		return -1;
 	}
-	try {
-		auto added = uelb->builder.appendUnique(std::string_view(str, len));
-		return added ? 1 : 0;
-	} catch (std::exception const &) {
-		return -1;
-	}
+	auto added = uelb->builder.appendUnique(std::string_view(str, len));
+	return added ? 1 : 0;
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 struct u_extension_list *
 u_extension_list_builder_build(struct u_extension_list_builder **builder_ptr)
-{
-	u_extension_list_builder *builder = *builder_ptr;
-	if (builder == nullptr) {
+try {
+	std::unique_ptr<u_extension_list_builder> builder(*builder_ptr);
+	*builder_ptr = nullptr;
+	if (!builder) {
 		return nullptr;
 	}
 
-	try {
-		auto ret = std::make_unique<u_extension_list>(std::move(builder->builder).build());
-		delete builder;
-		*builder_ptr = nullptr;
-		return ret.release();
-	} catch (std::exception const &) {
-		return nullptr;
-	}
+	auto ret = std::make_unique<u_extension_list>(std::move(builder->builder).build());
+	return ret.release();
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 struct u_extension_list *
 u_extension_list_builder_build_sorted_for_extensions(struct u_extension_list_builder **builder_ptr)
-{
-	u_extension_list_builder *builder = *builder_ptr;
-	if (builder == nullptr) {
+try {
+	std::unique_ptr<u_extension_list_builder> builder(*builder_ptr);
+	*builder_ptr = nullptr;
+	if (!builder) {
 		return nullptr;
 	}
 
-	try {
-		// Sort the builder in-place before building
-		builder->builder.sortForExtensions();
+	// Sort the builder in-place before building
+	builder->builder.sortForExtensions();
 
-		// Now build the sorted list
-		auto ret = std::make_unique<u_extension_list>(std::move(builder->builder).build());
-		delete builder;
-		*builder_ptr = nullptr;
-		return ret.release();
-	} catch (std::exception const &) {
-		return nullptr;
-	}
+	// Now build the sorted list
+	auto ret = std::make_unique<u_extension_list>(std::move(builder->builder).build());
+	return ret.release();
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 void
 u_extension_list_builder_destroy(struct u_extension_list_builder **builder_ptr)
-{
+try {
 	u_extension_list_builder *builder = *builder_ptr;
 	if (builder == nullptr) {
 		return;
@@ -448,3 +416,4 @@ u_extension_list_builder_destroy(struct u_extension_list_builder **builder_ptr)
 	delete builder;
 	*builder_ptr = nullptr;
 }
+U_CATCH_GUARDS_VOID

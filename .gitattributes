@@ -1,0 +1,2 @@
+# Runs in a shell, on Windows too, where git would give it Windows line ends.
+/.githooks/* text eol=lf

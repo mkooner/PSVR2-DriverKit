@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include "xrt/xrt_device.h"
+
 #include "util/u_misc.h"
 
 #include "server/ipc_server.h"
@@ -105,6 +107,22 @@ ipc_server_client_filter_blocked_outputs(volatile struct ipc_client_state *ics,
  * Validation.
  *
  */
+
+/*!
+ * Reject device ID zero, which is never valid on @ref xrt_system_devices.
+ *
+ * @ingroup ipc_server
+ */
+static inline xrt_result_t
+ipc_server_validate_device_id(volatile struct ipc_client_state *ics, const struct xrt_device_id *device_id)
+{
+	if (device_id->val == 0) {
+		IPC_ERROR(ics->server, "Device ID can't be zero");
+		return XRT_ERROR_IPC_FAILURE;
+	}
+
+	return XRT_SUCCESS;
+}
 
 /*!
  * Plain output calls copy the value as is, so reject PCM values: they hold

@@ -2199,10 +2199,21 @@ Camera::processSampleFast(CameraSample &sample)
 		{
 			std::unique_lock<os::Mutex> lock(device->data_lock);
 
+			const auto &last_known_pose = device->locked_data.last_known_pose;
+
 			// If we know where the camera is, we found any pose, and that pose had a valid world-space
 			// pose.
-			if (device->locked_data.last_known_pose.has_value()) {
-				Tcv_cam_device_last_known = device->locked_data.last_known_pose->Tcv_cam_device;
+			if (last_known_pose.has_value() && Tcv_cam_world.has_value()) {
+				xrt_pose Tcv_world_device;
+				math_pose_convert_from_opencv(          //
+				    &last_known_pose->Txr_world_device, //
+				    &Tcv_world_device);                 //
+
+				Tcv_cam_device_last_known = xrt_pose{};
+				math_pose_transform(                     //
+				    &Tcv_cam_world.value(),              //
+				    &Tcv_world_device,                   //
+				    &Tcv_cam_device_last_known.value()); //
 			}
 		}
 
@@ -2216,6 +2227,7 @@ Camera::processSampleFast(CameraSample &sample)
 		                        CONSTELLATION_SOLVE_TYPE_LAST_KNOWN_POSE)) {
 			diag_dev_inc(tracker, device->id, &TrackerDiag::Dev::fast_found);
 			CT_DEBUG(tracker, "Fast processing for device %d succeeded with last known pose", device->id);
+
 			continue; // try the next device, we found a pose!
 		}
 
@@ -2532,10 +2544,10 @@ Camera::pushPose(CameraSample &camera_sample,
 			// since the RANSAC process will unlabel any outliers.
 			auto tbo = camera_sample.toBlobObservation();
 			t_blobwatch_mark_blob_device(camera_sample.source, &tbo, device->id);
-		}
 
-		device->locked_data.last_known_pose =
-		    DeviceLastPose(Txr_world_device.value(), Tcv_cam_device, camera_sample.timestamp_ns);
+			device->locked_data.last_known_pose =
+			    DeviceLastPose(Txr_world_device.value(), Tcv_cam_device, camera_sample.timestamp_ns);
+		}
 		if (device->joint && score.matched_blobs >= 5) {
 			joint_start(tracker, *device, camera_sample.timestamp_ns, Txr_world_device.value());
 		}

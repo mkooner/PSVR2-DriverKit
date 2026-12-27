@@ -175,20 +175,11 @@ ipc_server_objects_get_xspc_and_validate(volatile struct ipc_client_state *ics,
 }
 
 xrt_result_t
-ipc_server_objects_get_xspc_id_or_add(volatile struct ipc_client_state *ics, struct xrt_space *xspc, uint32_t *out_id)
+ipc_server_objects_add_xspc(volatile struct ipc_client_state *ics, struct xrt_space *xspc, uint32_t *out_id)
 {
 	assert(out_id != NULL);
 	assert(xspc != NULL);
 
-	// Check if space is already tracked and return its ID.
-	for (uint32_t index = 0; index < IPC_MAX_CLIENT_SPACES; index++) {
-		if (ics->xspcs[index] == xspc) {
-			*out_id = index;
-			return XRT_SUCCESS;
-		}
-	}
-
-	// If not, find a free slot for it, filled below.
 	for (uint32_t index = 0; index < IPC_MAX_CLIENT_SPACES; index++) {
 		if (ics->xspcs[index] == NULL) {
 			struct xrt_space **xspc_ptr = (struct xrt_space **)&ics->xspcs[index];

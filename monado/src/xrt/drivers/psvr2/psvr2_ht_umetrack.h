@@ -140,6 +140,14 @@ psvr2_ht_ut_hand_at(bool is_right, const float mid[3], const float ahead[3], con
 float
 psvr2_ht_ut_scale(const struct psvr2_ht_ut *ut);
 
+//! Corrected often enough by the pictures' distances to be kept for the next start.
+bool
+psvr2_ht_ut_scale_settled(const struct psvr2_ht_ut *ut);
+
+//! The size from last time, before the first pictures. It's corrected from there on, so another person's hands are learned too.
+void
+psvr2_ht_ut_start_scale(struct psvr2_ht_ut *ut, float scale);
+
 struct t_hand_gestures;
 
 //! The gestures' measurements on a hand's 21 landmarks (tip_fit, fit_palm_m, fit_features and their flags). False: not measurable.

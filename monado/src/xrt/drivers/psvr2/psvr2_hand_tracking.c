@@ -47,6 +47,7 @@
 #include "psvr2_small_pair.h"
 #include "psvr2_top_turn.h"
 #include "psvr2_camera_views.h"
+#include "psvr2_hand_size.h"
 
 #ifdef _WIN32
 	// This MinGW toolchain has no POSIX <endian.h>, and Windows provides no *toh byte-order
@@ -665,6 +666,12 @@ struct ut_wrong
  * the hand but doesn't end that (UT_SEEN_NEEDED), or it would be pulled to and fro. Time without pictures doesn't count.
  */
 #define UT_ALONE_NS (150 * (int64_t)U_TIME_1MS_IN_NS)
+/*!
+ * And for so long with two cameras on it and UmeTrack certain (UT_OWN_UNCERTAINTY): MediaPipe misses a hand that's there for half a
+ * second too. Headset run 2026-12-26: a hand reaching out to 56 cm and back stood still on the way, followed all the time. One that
+ * runs off all the same is shown for that much longer; most did when a dark or too narrow cut-out misled UmeTrack.
+ */
+#define UT_ALONE_SURE_NS (600 * (int64_t)U_TIME_1MS_IN_NS)
 //! In a doubt its own word keeps the hand, but only this much longer once that no longer counts.
 #define UT_OWN_LEFT_NS (300 * (int64_t)U_TIME_1MS_IN_NS)
 #define UT_WRONGS T_HAND_FOLLOW_NOT_HERE
@@ -1012,6 +1019,7 @@ struct psvr2_hand_tracking
 	struct ut_tried ut_tried[2][UT_TRIED]; //!< UmeTrack's thread, per hand
 	struct ut_wrong ut_wrong[UT_WRONGS]; //!< written by UmeTrack's thread, under ut_lock
 	int64_t ut_finger_ns[2];          //!< UmeTrack's thread: the last line of the finger log, per hand
+	float ut_size_kept;               //!< the hands' size in the file, 0: none (UmeTrack's thread)
 	bool ut_doubt[2];                 //!< MediaPipe doesn't see the followed hand there: the detector looks for it as well, under ut_lock
 	//! Under ut_lock: since when a camera has the whole hand in its picture, so that MediaPipe should see it; -1: none has yet, 0: not known.
 	int64_t ut_chance_ns[2];
@@ -2096,6 +2104,13 @@ ut_report(struct psvr2_hand_tracking *h, int64_t now)
 	if (now - s->since_ns < 5 * U_TIME_1S_IN_NS) {
 		return;
 	}
+	const float size = psvr2_ht_ut_scale(h->ut);
+	if (psvr2_ht_ut_scale_settled(h->ut) && fabsf(size - h->ut_size_kept) > 0.003f) {
+		if (!psvr2_hand_size_save(size) && h->ut_size_kept == 0.0f) {
+			HT_WARN(h, "The hands' size couldn't be saved: it's learned anew at the next start");
+		}
+		h->ut_size_kept = size;
+	}
 	os_thread_helper_lock(&h->ut_thread);
 	const uint32_t bottom = h->ut_got[0], top = h->ut_got[1];
 	h->ut_got[0] = h->ut_got[1] = 0;
@@ -2653,17 +2668,19 @@ ut_follow(struct psvr2_hand_tracking *h, struct ut_moment *m, const bool now[2])
 		if (m->out[hd].tracked && !h->ut_shadow) {
 			const bool two = m->out[hd].views[1] >= 0 && u->partly, says = confirmed >= u->start_ns && confirmed > u->sure_mp_ns;
 			const int64_t more = ts - u->ns < 50 * U_TIME_1MS_IN_NS ? ts - u->ns : 50 * U_TIME_1MS_IN_NS;
+			const bool certain = m->out[hd].views[1] >= 0 && m->unc[hd] <= UT_OWN_UNCERTAINTY;
+			const int64_t alone = certain ? UT_ALONE_SURE_NS : UT_ALONE_NS;
 			u->sure_mp_ns = says ? confirmed : u->sure_mp_ns;
 			u->unseen_ns = two || says ? 0 : u->unseen_ns + more;
 			u->sure_n += says;
-			if (two || (says && (u->sure_at_ns == 0 || u->alone_ns <= UT_ALONE_NS || u->sure_n >= UT_SEEN_NEEDED))) {
+			if (two || (says && (u->sure_at_ns == 0 || u->alone_ns <= alone || u->sure_n >= UT_SEEN_NEEDED))) {
 				memcpy(u->sure_lm, m->out[hd].landmarks, sizeof(u->sure_lm));
 				u->sure_at_ns = ts;
 				u->alone_ns = 0;
 			} else {
 				u->alone_ns += more;
 			}
-			held = u->sure_at_ns != 0 && u->alone_ns > UT_ALONE_NS;
+			held = u->sure_at_ns != 0 && u->alone_ns > alone;
 			u->sure_n = held ? u->sure_n : 0;
 		}
 		if (held && u->unseen_ns > UT_NOBODY_NS) {
@@ -3644,6 +3661,11 @@ four_start(struct psvr2_hand_tracking *h)
 		char models_dir[1024] = {0};
 		if (u_file_get_hand_tracking_models_dir(models_dir, sizeof(models_dir)) >= 0) {
 			h->ut = psvr2_ht_ut_create(models_dir, h->ut_intra_op, h->log_level);
+		}
+		h->ut_size_kept = h->ut != NULL ? psvr2_hand_size_load() : 0.0f;
+		if (h->ut_size_kept > 0.0f) {
+			psvr2_ht_ut_start_scale(h->ut, h->ut_size_kept);
+			HT_INFO(h, "UmeTrack: the hands' size from last time: %.3f", h->ut_size_kept);
 		}
 		if (h->ut == NULL) {
 			HT_ERROR(h, "UmeTrack didn't start (models in '%s'): Mercury follows the hands", models_dir);
