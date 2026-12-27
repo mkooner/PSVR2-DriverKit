@@ -95,8 +95,8 @@ pub fn not_switched(said: &str) -> String {
 }
 
 /// Settings that only mean something on Linux, left out here (the user's decision, 2026-12-24): a layer and a switch of
-/// SteamVR for Linux, and WayVR, a program for Linux, with the models it shows.
-const LINUX_ONLY: [&str; 4] = ["LINUX_FIXES", "ASYNC", "WAYVR", "PSVR2_CONTROLLER_MODELS"];
+/// SteamVR for Linux, and WayVR, a program for Linux.
+const LINUX_ONLY: [&str; 3] = ["LINUX_FIXES", "ASYNC", "WAYVR"];
 
 /// The settings on Windows, with help that fits it: how to get the feature, or what it is here.
 pub fn settings(mut all: Vec<Setting>) -> Vec<Setting> {
@@ -120,6 +120,11 @@ pub fn settings(mut all: Vec<Setting>) -> Vec<Setting> {
                 "On by default. Shows a sky in the headset while no game runs. The headset's function button switches between the sky and your room, and in a game between the game and your room. Off: the headset stays black until a game starts.".into()
             }
             ("PSVR2_SKYBOX", _) => "The sky shown while no game runs, until you switch to your room with the headset's function button.".into(),
+            ("PSVR2_CONTROLLER_MODELS", _) => {
+                // Over the sky, which is on here too.
+                s.enabled = true;
+                "On by default. Shows your controllers in 3D while no game runs, or your hands while a controller is off and hand tracking is on. Needs Camera passthrough on, as they're shown in front of its sky. Used from the next Start Monado OpenXR.".into()
+            }
             ("OVRN_THEATER_GAMEPAD", _) => "On: play flat games on the theater screen with the Sense controllers as a gamepad. Options is the menu button. D-pad: hold both grips and move the right stick.".into(),
             _ => continue,
         };
@@ -165,7 +170,7 @@ mod tests {
     #[test]
     fn the_settings_windows_has() {
         let of = |t: Target, works: bool| -> Vec<String> { crate::default_settings().into_iter().filter(|s| s.target == t && without_effect(s).is_none() == works).map(|s| s.key).collect() };
-        assert_eq!(of(Target::Monado, true), ["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE"]);
+        assert_eq!(of(Target::Monado, true), ["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_CONTROLLER_MODELS", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", "XRT_COMPOSITOR_FORCE_MSWIN_DIRECT_CORE"]);
         assert_eq!(of(Target::Monado, false), ["RECOLOR_CAMERA"]);
         assert_eq!(
             of(Target::SteamVR, true),

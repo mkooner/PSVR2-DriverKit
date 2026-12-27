@@ -63,7 +63,8 @@ TEST_CASE("input_transform")
 			input.type = XRT_INPUT_TYPE_VEC1_MINUS_ONE_TO_ONE;
 
 			CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type, "float_action",
-			                                       &mock_float.point, &transforms, &transform_count));
+			                                       &mock_float.point, input.type, &transforms,
+			                                       &transform_count));
 
 			// Just identity
 			CHECK(transform_count == 1);
@@ -84,7 +85,8 @@ TEST_CASE("input_transform")
 			input.type = XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE;
 
 			CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type, "float_action",
-			                                       &mock_float.point, &transforms, &transform_count));
+			                                       &mock_float.point, input.type, &transforms,
+			                                       &transform_count));
 
 			// Just identity
 			CHECK(transform_count == 1);
@@ -109,8 +111,8 @@ TEST_CASE("input_transform")
 			SECTION("path component x")
 			{
 				CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-				                                       "float_action", &mock_vec2_x.point, &transforms,
-				                                       &transform_count));
+				                                       "float_action", &mock_vec2_x.point, input.type,
+				                                       &transforms, &transform_count));
 
 				// A get-x
 				CHECK(transform_count == 1);
@@ -123,8 +125,8 @@ TEST_CASE("input_transform")
 			SECTION("path component y")
 			{
 				CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-				                                       "float_action", &mock_vec2_y.point, &transforms,
-				                                       &transform_count));
+				                                       "float_action", &mock_vec2_y.point, input.type,
+				                                       &transforms, &transform_count));
 
 				// A get-y
 				CHECK(transform_count == 1);
@@ -136,9 +138,9 @@ TEST_CASE("input_transform")
 
 			SECTION("no component")
 			{
-				CHECK_FALSE(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-				                                             "float_action", &mock_vec2.point,
-				                                             &transforms, &transform_count));
+				CHECK_FALSE(oxr_input_transform_create_chain(
+				    &log, &slog, input.type, action_type, "float_action", &mock_vec2.point, input.type,
+				    &transforms, &transform_count));
 
 				// Shouldn't make a transform, not possible
 				CHECK(transform_count == 0);
@@ -153,7 +155,8 @@ TEST_CASE("input_transform")
 		{
 			input.type = XRT_INPUT_TYPE_BOOLEAN;
 			CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type, "float_action",
-			                                       &mock_bool.point, &transforms, &transform_count));
+			                                       &mock_bool.point, input.type, &transforms,
+			                                       &transform_count));
 
 			// A bool-to-float
 			CHECK(transform_count == 1);
@@ -185,7 +188,8 @@ TEST_CASE("input_transform")
 			input.type = XRT_INPUT_TYPE_BOOLEAN;
 
 			CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type, "bool_action",
-			                                       &mock_bool.point, &transforms, &transform_count));
+			                                       &mock_bool.point, input.type, &transforms,
+			                                       &transform_count));
 			CHECK(transform_count == 1);
 			CHECK(transforms != nullptr);
 
@@ -203,7 +207,8 @@ TEST_CASE("input_transform")
 			input.type = XRT_INPUT_TYPE_VEC1_MINUS_ONE_TO_ONE;
 
 			CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type, "bool_action",
-			                                       &mock_float.point, &transforms, &transform_count));
+			                                       &mock_float.point, input.type, &transforms,
+			                                       &transform_count));
 			CHECK(transform_count == 1);
 			CHECK(transforms != nullptr);
 
@@ -231,7 +236,8 @@ TEST_CASE("input_transform")
 			input.type = XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE;
 
 			CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type, "bool_action",
-			                                       &mock_float.point, &transforms, &transform_count));
+			                                       &mock_float.point, input.type, &transforms,
+			                                       &transform_count));
 			// A bool to float
 			CHECK(transform_count == 1);
 			CHECK(transforms != nullptr);
@@ -264,8 +270,8 @@ TEST_CASE("input_transform")
 			SECTION("x")
 			{
 				CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-				                                       "float_action", &mock_vec2_x.point, &transforms,
-				                                       &transform_count));
+				                                       "float_action", &mock_vec2_x.point, input.type,
+				                                       &transforms, &transform_count));
 				CHECK(transform_count == 2);
 				CHECK(transforms != nullptr);
 
@@ -276,8 +282,8 @@ TEST_CASE("input_transform")
 			SECTION("y")
 			{
 				CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-				                                       "float_action", &mock_vec2_y.point, &transforms,
-				                                       &transform_count));
+				                                       "float_action", &mock_vec2_y.point, input.type,
+				                                       &transforms, &transform_count));
 				CHECK(transform_count == 2);
 				CHECK(transforms != nullptr);
 
@@ -288,8 +294,8 @@ TEST_CASE("input_transform")
 			SECTION("no component")
 			{
 				CHECK_FALSE(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-				                                             "float_action", &mock.point, &transforms,
-				                                             &transform_count));
+				                                             "float_action", &mock.point, input.type,
+				                                             &transforms, &transform_count));
 
 				// Shouldn't make a transform, not possible
 				CHECK(transform_count == 0);
@@ -309,7 +315,8 @@ TEST_CASE("input_transform")
 		SECTION("From Vec2 identity")
 		{
 			CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type, "vec2_action",
-			                                       &mock_vec2.point, &transforms, &transform_count));
+			                                       &mock_vec2.point, input.type, &transforms,
+			                                       &transform_count));
 			CHECK(transform_count == 1);
 			CHECK(transforms != nullptr);
 		}
@@ -317,8 +324,8 @@ TEST_CASE("input_transform")
 		SECTION("Reject Vec2 bound through X component")
 		{
 			CHECK_FALSE(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-			                                             "vec2_action", &mock_vec2_x.point, &transforms,
-			                                             &transform_count));
+			                                             "vec2_action", &mock_vec2_x.point, input.type,
+			                                             &transforms, &transform_count));
 			CHECK(transform_count == 0);
 			CHECK(transforms == nullptr);
 		}
@@ -326,8 +333,8 @@ TEST_CASE("input_transform")
 		SECTION("Reject Vec2 bound through Y component")
 		{
 			CHECK_FALSE(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-			                                             "vec2_action", &mock_vec2_y.point, &transforms,
-			                                             &transform_count));
+			                                             "vec2_action", &mock_vec2_y.point, input.type,
+			                                             &transforms, &transform_count));
 			CHECK(transform_count == 0);
 			CHECK(transforms == nullptr);
 		}
@@ -341,7 +348,8 @@ TEST_CASE("input_transform")
 		{
 			input.type = XRT_INPUT_TYPE_POSE;
 			CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, action_type, "pose_action",
-			                                       &mock_pose.point, &transforms, &transform_count));
+			                                       &mock_pose.point, input.type, &transforms,
+			                                       &transform_count));
 			// Identity, just so this binding doesn't get culled.
 			CHECK(transform_count == 1);
 		}
@@ -360,8 +368,8 @@ TEST_CASE("input_transform")
 			input.type = input_type;
 
 			CHECK_FALSE(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-			                                             "pose_action", &mock.point, &transforms,
-			                                             &transform_count));
+			                                             "pose_action", &mock.point, input.type,
+			                                             &transforms, &transform_count));
 
 			// not possible
 			CHECK(transform_count == 0);
@@ -373,20 +381,20 @@ TEST_CASE("input_transform")
 			input.type = XRT_INPUT_TYPE_VEC2_MINUS_ONE_TO_ONE;
 
 			CHECK_FALSE(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-			                                             "pose_action", &mock_vec2.point, &transforms,
-			                                             &transform_count));
+			                                             "pose_action", &mock_vec2.point, input.type,
+			                                             &transforms, &transform_count));
 			CHECK(transform_count == 0);
 			CHECK(transforms == nullptr);
 
 			CHECK_FALSE(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-			                                             "pose_action", &mock_vec2_x.point, &transforms,
-			                                             &transform_count));
+			                                             "pose_action", &mock_vec2_x.point, input.type,
+			                                             &transforms, &transform_count));
 			CHECK(transform_count == 0);
 			CHECK(transforms == nullptr);
 
 			CHECK_FALSE(oxr_input_transform_create_chain(&log, &slog, input.type, action_type,
-			                                             "pose_action", &mock_vec2_y.point, &transforms,
-			                                             &transform_count));
+			                                             "pose_action", &mock_vec2_y.point, input.type,
+			                                             &transforms, &transform_count));
 			CHECK(transform_count == 0);
 			CHECK(transforms == nullptr);
 		}
@@ -628,4 +636,121 @@ TEST_CASE("input_transform_dpad")
 	oxr_log_slog(&log, &slog);
 	oxr_input_transform_destroy(&transforms);
 	CHECK(nullptr == transforms);
+}
+
+TEST_CASE("input_transform_rebound_source_type")
+{
+	struct oxr_logger log;
+	oxr_log_init(&log, "test");
+	struct oxr_sink_logger slog = {};
+
+	struct oxr_input_transform *transforms = NULL;
+	size_t transform_count = 0;
+
+	oxr_input_value_tagged input = {};
+	oxr_input_value_tagged output = {};
+	mock_binding_point mock_float{"/mock_float"};
+	mock_binding_point mock_bool{"/mock_bool"};
+
+	SECTION("Boolean source on analog input, float action")
+	{
+		// Like simple select/click rebound to trigger/value.
+		input.type = XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE;
+
+		CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, XR_ACTION_TYPE_FLOAT_INPUT,
+		                                       "float_action", &mock_float.point, XRT_INPUT_TYPE_BOOLEAN,
+		                                       &transforms, &transform_count));
+		// Threshold then bool to float.
+		CHECK(transform_count == 2);
+		CHECK(transforms != nullptr);
+
+		SECTION("Released")
+		{
+			auto value = GENERATE(values({0.f, 0.4f, 0.6f}));
+			input.value.vec1.x = value;
+
+			CHECK(oxr_input_transform_process(transforms, transform_count, &input, &output));
+			CHECK(output.value.vec1.x == 0.f);
+		}
+
+		SECTION("Pressed")
+		{
+			auto value = GENERATE(values({0.8f, 1.f}));
+			input.value.vec1.x = value;
+
+			CHECK(oxr_input_transform_process(transforms, transform_count, &input, &output));
+			CHECK(output.value.vec1.x == 1.f);
+		}
+	}
+
+	SECTION("Boolean source on analog input, bool action")
+	{
+		input.type = XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE;
+
+		CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, XR_ACTION_TYPE_BOOLEAN_INPUT,
+		                                       "bool_action", &mock_float.point, XRT_INPUT_TYPE_BOOLEAN,
+		                                       &transforms, &transform_count));
+		// Same as the normal threshold, nothing extra.
+		CHECK(transform_count == 1);
+
+		input.value.vec1.x = 0.9f;
+		CHECK(oxr_input_transform_process(transforms, transform_count, &input, &output));
+		CHECK(output.value.boolean == true);
+	}
+
+	SECTION("Float source on analog input, float action")
+	{
+		// Matching scalar types need no source step, even across ranges.
+		input.type = XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE;
+
+		CHECK(oxr_input_transform_create_chain(
+		    &log, &slog, input.type, XR_ACTION_TYPE_FLOAT_INPUT, "float_action", &mock_float.point,
+		    XRT_INPUT_TYPE_VEC1_MINUS_ONE_TO_ONE, &transforms, &transform_count));
+		// Just identity
+		CHECK(transform_count == 1);
+
+		input.value.vec1.x = 0.4f;
+		CHECK(oxr_input_transform_process(transforms, transform_count, &input, &output));
+		CHECK(output.value.vec1.x == 0.4f);
+	}
+
+	SECTION("Float source on boolean input, float action")
+	{
+		// Like a value path rebound to a click.
+		input.type = XRT_INPUT_TYPE_BOOLEAN;
+
+		CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, XR_ACTION_TYPE_FLOAT_INPUT,
+		                                       "float_action", &mock_bool.point,
+		                                       XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE, &transforms, &transform_count));
+		CHECK(transform_count == 1);
+
+		input.value.boolean = true;
+		CHECK(oxr_input_transform_process(transforms, transform_count, &input, &output));
+		CHECK(output.value.vec1.x == 1.f);
+	}
+
+	SECTION("Float source on boolean input, bool action")
+	{
+		// BOOL -> FLOAT -> BOOL round-trip collapses to identity.
+		input.type = XRT_INPUT_TYPE_BOOLEAN;
+
+		CHECK(oxr_input_transform_create_chain(&log, &slog, input.type, XR_ACTION_TYPE_BOOLEAN_INPUT,
+		                                       "bool_action", &mock_bool.point, XRT_INPUT_TYPE_VEC1_ZERO_TO_ONE,
+		                                       &transforms, &transform_count));
+		CHECK(transform_count == 1);
+		REQUIRE(transforms != nullptr);
+		CHECK(transforms[0].type == INPUT_TRANSFORM_IDENTITY);
+
+		input.value.boolean = false;
+		CHECK(oxr_input_transform_process(transforms, transform_count, &input, &output));
+		CHECK(output.value.boolean == false);
+
+		input.value.boolean = true;
+		CHECK(oxr_input_transform_process(transforms, transform_count, &input, &output));
+		CHECK(output.value.boolean == true);
+	}
+
+	oxr_log_slog(&log, &slog);
+	oxr_input_transform_destroy(&transforms);
+	CHECK(NULL == transforms);
 }

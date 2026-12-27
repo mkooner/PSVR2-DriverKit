@@ -1,4 +1,5 @@
 // Copyright 2025, Collabora, Ltd.
+// Copyright 2026, NVIDIA CORPORATION.
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
@@ -13,6 +14,7 @@
 #include "util/u_logging.h"
 
 #include "os/os_threading.h"
+#include "util/u_catch_guard.hpp"
 
 #include <errno.h>
 #include <atomic>
@@ -83,7 +85,7 @@ u_future_set_state_and_xrt_result(struct u_future *uft, const xrt_future_state_t
 
 static inline xrt_result_t
 u_future_get_state(const struct xrt_future *xft, enum xrt_future_state *out_state)
-{
+try {
 	const struct u_future *uft = (const struct u_future *)xft;
 	if (uft == NULL || out_state == NULL) {
 		return XRT_ERROR_INVALID_ARGUMENT;
@@ -91,10 +93,11 @@ u_future_get_state(const struct xrt_future *xft, enum xrt_future_state *out_stat
 	*out_state = u_future_get_state_priv(uft);
 	return XRT_SUCCESS;
 }
+U_CATCH_GUARDS
 
 static xrt_result_t
 u_future_get_result(const struct xrt_future *xft, struct xrt_future_result *out_result)
-{
+try {
 	const struct u_future *uft = (const struct u_future *)xft;
 	if (uft == NULL || out_result == NULL) {
 		return XRT_ERROR_INVALID_ARGUMENT;
@@ -118,10 +121,11 @@ u_future_get_result(const struct xrt_future *xft, struct xrt_future_result *out_
 	os_mutex_unlock(mtx);
 	return XRT_SUCCESS;
 }
+U_CATCH_GUARDS
 
 static xrt_result_t
 u_future_cancel(struct xrt_future *xft)
-{
+try {
 	struct u_future *uft = (struct u_future *)xft;
 	if (uft == NULL) {
 		return XRT_ERROR_INVALID_ARGUMENT;
@@ -135,10 +139,11 @@ u_future_cancel(struct xrt_future *xft)
 	os_mutex_unlock(&uft->mtx);
 	return XRT_SUCCESS;
 }
+U_CATCH_GUARDS
 
 static xrt_result_t
 u_future_wait(struct xrt_future *xft, int64_t timeout_ns)
-{
+try {
 	struct u_future *uft = (struct u_future *)xft;
 	if (uft == NULL) {
 		return XRT_ERROR_INVALID_ARGUMENT;
@@ -181,10 +186,11 @@ u_future_wait(struct xrt_future *xft, int64_t timeout_ns)
 	}
 	return u_future_get_xrt_result(uft);
 }
+U_CATCH_GUARDS
 
 static inline xrt_result_t
 u_future_is_cancel_requested(const struct xrt_future *xft, bool *out_request_cancel)
-{
+try {
 	const struct u_future *uft = (const struct u_future *)xft;
 	if (uft == NULL || out_request_cancel == NULL) {
 		return XRT_ERROR_INVALID_ARGUMENT;
@@ -193,10 +199,11 @@ u_future_is_cancel_requested(const struct xrt_future *xft, bool *out_request_can
 	*out_request_cancel = curr_state == XRT_FUTURE_STATE_CANCELLED;
 	return XRT_SUCCESS;
 }
+U_CATCH_GUARDS
 
 static xrt_result_t
 u_future_complete(struct xrt_future *xft, const struct xrt_future_result *ft_result)
-{
+try {
 	struct u_future *uft = (struct u_future *)xft;
 	if (uft == NULL || ft_result == NULL) {
 		return XRT_ERROR_INVALID_ARGUMENT;
@@ -222,10 +229,11 @@ u_future_complete(struct xrt_future *xft, const struct xrt_future_result *ft_res
 	os_mutex_unlock(&uft->mtx);
 	return XRT_SUCCESS;
 }
+U_CATCH_GUARDS
 
 static void
 u_future_destroy(struct xrt_future *xft)
-{
+try {
 	struct u_future *uft = (struct u_future *)xft;
 	if (uft == NULL) {
 		return;
@@ -242,10 +250,11 @@ u_future_destroy(struct xrt_future *xft)
 
 	delete uft;
 }
+U_CATCH_GUARDS_VOID
 
 struct xrt_future *
 u_future_create(void)
-{
+try {
 	std::unique_ptr<struct u_future> uft{new struct u_future()};
 	os_mutex_init(&uft->mtx);
 	os_cond_init(&uft->cv);
@@ -263,3 +272,4 @@ u_future_create(void)
 	UFT_LOG_T("created u_future:%p", (void *)xft);
 	return &uft.release()->base;
 }
+U_CATCH_GUARDS_WITH_RETURN(nullptr)

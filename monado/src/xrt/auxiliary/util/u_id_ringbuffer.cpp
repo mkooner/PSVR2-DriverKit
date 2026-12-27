@@ -1,4 +1,5 @@
 // Copyright 2022, Collabora, Ltd.
+// Copyright 2026, NVIDIA CORPORATION.
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
@@ -10,7 +11,7 @@
 #include "u_id_ringbuffer.h"
 #include "u_iterator_base.hpp"
 #include "u_template_historybuf_impl_helpers.hpp"
-#include "u_logging.h"
+#include "util/u_catch_guard.hpp"
 
 #include <vector>
 #include <memory>
@@ -110,117 +111,74 @@ static_assert(std::is_same<typename std::iterator_traits<IdRingbufferIterator>::
               "Iterator should be random access");
 } // namespace
 
-#define DEFAULT_CATCH(...)                                                                                             \
-	catch (std::exception const &e)                                                                                \
-	{                                                                                                              \
-		U_LOG_E("Caught exception: %s", e.what());                                                             \
-		return __VA_ARGS__;                                                                                    \
-	}                                                                                                              \
-	catch (...)                                                                                                    \
-	{                                                                                                              \
-		U_LOG_E("Caught exception");                                                                           \
-		return __VA_ARGS__;                                                                                    \
-	}
-
 struct u_id_ringbuffer *
 u_id_ringbuffer_create(uint32_t capacity)
-{
-	try {
-		auto ret = std::make_unique<u_id_ringbuffer>(capacity);
-		return ret.release();
-	}
-	DEFAULT_CATCH(nullptr)
+try {
+	auto ret = std::make_unique<u_id_ringbuffer>(capacity);
+	return ret.release();
 }
-
-// Common wrapping to catch exceptions in functions that return an index or negative for error.
-template <typename F>
-static inline int64_t
-exceptionCatchingWrapper(F &&func)
-{
-	try {
-		return func();
-	} catch (std::exception const &e) {
-		return -1;
-	}
-}
-
+U_CATCH_GUARDS_WITH_RETURN(nullptr)
 
 int64_t
 u_id_ringbuffer_push_back(struct u_id_ringbuffer *uirb, uint64_t id)
-{
-	try {
-		auto inner_index = uirb->helper.push_back_location();
-		uirb->ids[inner_index] = id;
-		return static_cast<int32_t>(inner_index);
-	}
-	DEFAULT_CATCH(-1)
+try {
+	auto inner_index = uirb->helper.push_back_location();
+	uirb->ids[inner_index] = id;
+	return static_cast<int32_t>(inner_index);
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 void
 u_id_ringbuffer_pop_front(struct u_id_ringbuffer *uirb)
-{
-	try {
-		uirb->helper.pop_front();
-	}
-	DEFAULT_CATCH()
+try {
+	uirb->helper.pop_front();
 }
+U_CATCH_GUARDS_VOID
 
 void
 u_id_ringbuffer_pop_back(struct u_id_ringbuffer *uirb)
-{
-	try {
-		uirb->helper.pop_back();
-	}
-	DEFAULT_CATCH()
+try {
+	uirb->helper.pop_back();
 }
-
+U_CATCH_GUARDS_VOID
 
 int32_t
 u_id_ringbuffer_get_back(struct u_id_ringbuffer *uirb, uint64_t *out_id)
-{
-	try {
-		auto inner_index = uirb->helper.back_inner_index();
-		if (inner_index == uirb->capacity) {
-			return -1;
-		}
-		*out_id = uirb->ids[inner_index];
-		return static_cast<int32_t>(inner_index);
+try {
+	auto inner_index = uirb->helper.back_inner_index();
+	if (inner_index == uirb->capacity) {
+		return -1;
 	}
-	DEFAULT_CATCH(-1)
+	*out_id = uirb->ids[inner_index];
+	return static_cast<int32_t>(inner_index);
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int32_t
 u_id_ringbuffer_get_front(struct u_id_ringbuffer *uirb, uint64_t *out_id)
-{
-
-	try {
-		auto inner_index = uirb->helper.front_inner_index();
-		if (inner_index == uirb->capacity) {
-			return -1;
-		}
-		*out_id = uirb->ids[inner_index];
-		return static_cast<int32_t>(inner_index);
+try {
+	auto inner_index = uirb->helper.front_inner_index();
+	if (inner_index == uirb->capacity) {
+		return -1;
 	}
-	DEFAULT_CATCH(-1)
+	*out_id = uirb->ids[inner_index];
+	return static_cast<int32_t>(inner_index);
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 uint32_t
 u_id_ringbuffer_get_size(struct u_id_ringbuffer const *uirb)
-{
-	try {
-		return static_cast<int32_t>(uirb->helper.size());
-	}
-	DEFAULT_CATCH(0)
+try {
+	return static_cast<int32_t>(uirb->helper.size());
 }
+U_CATCH_GUARDS_WITH_RETURN(0)
 
 bool
 u_id_ringbuffer_is_empty(struct u_id_ringbuffer const *uirb)
-{
-	try {
-		return uirb->helper.empty();
-	}
-	DEFAULT_CATCH(true)
+try {
+	return uirb->helper.empty();
 }
+U_CATCH_GUARDS_WITH_RETURN(true)
 
 // Handle conditional setting of value pointed to by out_id, and casting of inner_index
 static inline int32_t
@@ -234,45 +192,39 @@ handleGetterResult(struct u_id_ringbuffer const *uirb, size_t inner_index, uint6
 
 int32_t
 u_id_ringbuffer_get_at_age(struct u_id_ringbuffer *uirb, uint32_t age, uint64_t *out_id)
-{
-	try {
-		size_t inner_index = 0;
-		if (!uirb->helper.age_to_inner_index(age, inner_index)) {
-			// out of range
-			return -1;
-		}
-		return handleGetterResult(uirb, inner_index, out_id);
+try {
+	size_t inner_index = 0;
+	if (!uirb->helper.age_to_inner_index(age, inner_index)) {
+		// out of range
+		return -1;
 	}
-	DEFAULT_CATCH(-1)
+	return handleGetterResult(uirb, inner_index, out_id);
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int32_t
 u_id_ringbuffer_get_at_clamped_age(struct u_id_ringbuffer *uirb, uint32_t age, uint64_t *out_id)
-{
-	try {
-		size_t inner_index = 0;
-		if (!uirb->helper.clamped_age_to_inner_index(age, inner_index)) {
-			// out of range
-			return -1;
-		}
-		return handleGetterResult(uirb, inner_index, out_id);
+try {
+	size_t inner_index = 0;
+	if (!uirb->helper.clamped_age_to_inner_index(age, inner_index)) {
+		// out of range
+		return -1;
 	}
-	DEFAULT_CATCH(-1)
+	return handleGetterResult(uirb, inner_index, out_id);
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int32_t
 u_id_ringbuffer_get_at_index(struct u_id_ringbuffer *uirb, uint32_t index, uint64_t *out_id)
-{
-	try {
-		size_t inner_index = 0;
-		if (!uirb->helper.index_to_inner_index(index, inner_index)) {
-			// out of range
-			return -1;
-		}
-		return handleGetterResult(uirb, inner_index, out_id);
+try {
+	size_t inner_index = 0;
+	if (!uirb->helper.index_to_inner_index(index, inner_index)) {
+		// out of range
+		return -1;
 	}
-	DEFAULT_CATCH(-1)
+	return handleGetterResult(uirb, inner_index, out_id);
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 // Handle validity of iterators, conditional setting of values pointed to by out_id and out_index, and return value
 static inline int32_t
@@ -292,50 +244,42 @@ handleAlgorithmResult(IdRingbufferIterator it, uint64_t *out_id, uint32_t *out_i
 
 int32_t
 u_id_ringbuffer_lower_bound_id(struct u_id_ringbuffer *uirb, uint64_t search_id, uint64_t *out_id, uint32_t *out_index)
-{
-	try {
+try {
+	const auto b = IdRingbufferIterator::begin(*uirb);
+	const auto e = IdRingbufferIterator::end(*uirb);
 
-		const auto b = IdRingbufferIterator::begin(*uirb);
-		const auto e = IdRingbufferIterator::end(*uirb);
-
-		// find the first element *not less than* our ID: binary search
-		const auto it = std::lower_bound(b, e, search_id);
-		return handleAlgorithmResult(it, out_id, out_index);
-	}
-	DEFAULT_CATCH(-1)
+	// find the first element *not less than* our ID: binary search
+	const auto it = std::lower_bound(b, e, search_id);
+	return handleAlgorithmResult(it, out_id, out_index);
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 int32_t
 u_id_ringbuffer_find_id_unordered(struct u_id_ringbuffer *uirb,
                                   uint64_t search_id,
                                   uint64_t *out_id,
                                   uint32_t *out_index)
-{
-	try {
+try {
+	const auto b = IdRingbufferIterator::begin(*uirb);
+	const auto e = IdRingbufferIterator::end(*uirb);
 
-		const auto b = IdRingbufferIterator::begin(*uirb);
-		const auto e = IdRingbufferIterator::end(*uirb);
-
-		// find the matching ID with simple linear search
-		const auto it = std::find(b, e, search_id);
-		return handleAlgorithmResult(it, out_id, out_index);
-	}
-	DEFAULT_CATCH(-1)
+	// find the matching ID with simple linear search
+	const auto it = std::find(b, e, search_id);
+	return handleAlgorithmResult(it, out_id, out_index);
 }
+U_CATCH_GUARDS_WITH_RETURN(-1)
 
 void
 u_id_ringbuffer_destroy(struct u_id_ringbuffer **ptr_to_uirb)
-{
-	try {
-		if (ptr_to_uirb == nullptr) {
-			return;
-		}
-		struct u_id_ringbuffer *uirb = *ptr_to_uirb;
-		if (uirb == nullptr) {
-			return;
-		}
-		delete uirb;
-		*ptr_to_uirb = nullptr;
+try {
+	if (ptr_to_uirb == nullptr) {
+		return;
 	}
-	DEFAULT_CATCH()
+	struct u_id_ringbuffer *uirb = *ptr_to_uirb;
+	if (uirb == nullptr) {
+		return;
+	}
+	delete uirb;
+	*ptr_to_uirb = nullptr;
 }
+U_CATCH_GUARDS_VOID

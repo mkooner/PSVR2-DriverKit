@@ -9,12 +9,17 @@
  */
 
 #include "util/u_worker.hpp"
+#include "util/u_catch_guard.hpp"
+
+#include <utility>
 
 
 void
 xrt::auxiliary::util::TaskCollection::cCallback(void *data_ptr)
-{
-	auto &f = *static_cast<Functor *>(data_ptr);
+try {
+	auto &slot = *static_cast<Functor *>(data_ptr);
+	Functor f = std::move(slot);
+	slot = nullptr;
 	f();
-	f = nullptr;
 }
+U_CATCH_GUARDS_VOID

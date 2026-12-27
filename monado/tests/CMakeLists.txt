@@ -6,6 +6,7 @@
 set(tests
     tests_cxx_wrappers
     tests_deque
+    tests_device_id
     tests_generic_callbacks
     tests_glue_device
     tests_glue_data_source
@@ -185,6 +186,7 @@ endforeach()
 # For tests that require more than just aux_util, link those other libs down here.
 
 target_link_libraries(tests_cxx_wrappers PRIVATE xrt-interfaces)
+target_link_libraries(tests_device_id PRIVATE xrt-interfaces)
 
 if(TARGET tests_proton_vr_setup)
 	# The Proton VR setup library as Proton loads it, built again with a socket name of its own: the test listens on
@@ -241,7 +243,9 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_passthrough.c
 			${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_decode_share.c
 		)
-	target_include_directories(tests_psvr2_passthrough_source PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers)
+	target_include_directories(
+		tests_psvr2_passthrough_source PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers ${LIBUSB1_INCLUDE_DIRS}
+		)
 	target_link_libraries(
 		tests_psvr2_passthrough_source PRIVATE xrt-interfaces aux_tracking aux_math aux_util aux_os
 							tracking-includes Threads::Threads

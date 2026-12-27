@@ -175,6 +175,12 @@ constructObservation(SensorFusion *fusion,
 				continue;
 			}
 
+			if (out_observation.num_points >= out_observation.points2d.size()) {
+				SF_WARN(fusion, "Got too many blobs in observation! This is probably a matching bug.");
+				assert(!"unreachable");
+				break;
+			}
+
 			if (kOptimizeUndistortedPoints) {
 				out_observation.points2d[out_observation.num_points] = blob.center_undistorted;
 			} else {
@@ -207,6 +213,19 @@ constexpr double kMaxSeedVelocityMetersPerSecond = 10.0;
 
 //! The maximum gap between keyframes in seconds
 constexpr double kMaxTimeBetweenKeyframesSeconds = 5.0;
+
+//! The fewest points an observation needs before we trust its pose enough to check a solve against it.
+constexpr uint32_t kMinDisagreementPoints = 6;
+
+//! The furthest a solve can be from the observed pose before it counts as disagreeing.
+constexpr double kMaxDisagreementMeters = 0.10;
+constexpr double kMaxDisagreementRadians = DEG_TO_RAD(15);
+
+//! A disagreeing solve adds 1 to the score, an agreeing one takes this away.
+constexpr float kAgreementScoreDecay = 0.5f;
+
+//! The disagreement score at which the fusion is considered stuck, and gets reset.
+constexpr float kMaxDisagreementScore = 5.0f;
 
 constexpr bool kOptimizeWorldGravity = false;
 
@@ -2409,6 +2428,9 @@ Device::resetLocked()
 	this->latest_solve = std::nullopt;
 	this->latest_imu_reckon = std::nullopt;
 
+	// The stored bias is kept, but has to be earned again before it updates.
+	this->num_solved_keyframes = 0;
+
 	for (auto &preintegration : this->preintegrations) {
 		preintegration = DevicePreintegration::Identity(DevicePreintegrationState::Dirty);
 	}
@@ -2686,6 +2708,7 @@ SensorFusion::setDeviceImuCalibration(const DeviceImuCalibration &calibration)
 	std::lock_guard<os::Mutex> lock{this->lock};
 
 	this->device.stored_imu_calibration = calibration;
+	this->device.num_solved_keyframes = 0;
 
 	if (this->device.latest_solve) {
 		this->device.latest_solve->imu_calibration = calibration;
@@ -3164,7 +3187,61 @@ SensorFusion::resetLocked()
 
 	this->num_late_samples_dropped = 0;
 
+	this->disagreement_score = 0.0f;
+
 	this->device.resetLocked();
+
+	const DeviceImuCalibration &stored = this->device.stored_imu_calibration;
+	SF_DEBUG(this, "Device %d restarting from stored IMU bias. Accel [%f, %f, %f] m/s^2, gyro [%f, %f, %f] rad/s.",
+	         this->device.id, stored.accel_bias.x, stored.accel_bias.y, stored.accel_bias.z, stored.gyro_bias.x,
+	         stored.gyro_bias.y, stored.gyro_bias.z);
+}
+
+bool
+SensorFusion::updateDisagreementLocked()
+{
+	const Keyframe &keyframe = this->keyframeLocked(0);
+
+	// Same pick observedDevicePoseLocked makes: the camera that saw the most of the device.
+	const DeviceObservation *best = nullptr;
+	for (uint32_t i = 0; i < keyframe.num_observations; i++) {
+		const DeviceObservation &observation = keyframe.observations[i];
+		if (best == nullptr || observation.num_points > best->num_points) {
+			best = &observation;
+		}
+	}
+
+	const bool solved = (this->snapshot.device.keyframe_mask & 1u) != 0;
+	if (!solved || best == nullptr || best->num_points < kMinDisagreementPoints) {
+		return false;
+	}
+
+	xrt_pose observed = {};
+	math_pose_transform(&best->Tcv_world_cam, &best->Tcv_cam_device_seed, &observed);
+
+	const xrt_pose &solved_pose = this->snapshot.keyframes[0].device.Tcv_world_device;
+
+	const double position_error =
+	    std::sqrt(std::pow(observed.position.x - solved_pose.position.x, 2) +
+	              std::pow(observed.position.y - solved_pose.position.y, 2) +
+	              std::pow(observed.position.z - solved_pose.position.z, 2));
+
+	// The turn between the solve and the observation, 2 atan2(|v|, |w|) of a^-1 b (acos loses small angles).
+	const xrt_quat &a = solved_pose.orientation;
+	const xrt_quat &b = observed.orientation;
+	const double w = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+	const double vx = a.w * b.x - a.x * b.w - a.y * b.z + a.z * b.y;
+	const double vy = a.w * b.y + a.x * b.z - a.y * b.w - a.z * b.x;
+	const double vz = a.w * b.z - a.x * b.y + a.y * b.x - a.z * b.w;
+	const double rotation_error = 2.0 * std::atan2(std::sqrt(vx * vx + vy * vy + vz * vz), std::fabs(w));
+
+	if (position_error > kMaxDisagreementMeters || rotation_error > kMaxDisagreementRadians) {
+		this->disagreement_score += 1.0f;
+	} else {
+		this->disagreement_score = std::max(0.0f, this->disagreement_score - kAgreementScoreDecay);
+	}
+
+	return this->disagreement_score >= kMaxDisagreementScore;
 }
 
 bool
@@ -3355,6 +3432,24 @@ SensorFusion::updateDeviceRelationHistoryLocked()
 }
 
 void
+SensorFusion::updateStoredImuBiasLocked()
+{
+	auto &device = this->device;
+
+	// Only a fusion that has run a while and still agrees is trusted, a diverging one has a bad bias.
+	if (device.num_solved_keyframes < kMinKeyframesForStoredImuBias || this->disagreement_score > 0.0f) {
+		return;
+	}
+
+	if (device.num_solved_keyframes == kMinKeyframesForStoredImuBias) {
+		SF_DEBUG(this, "Device %d solved %u keyframes without a reset, storing its IMU bias.", device.id,
+		         device.num_solved_keyframes);
+	}
+
+	device.stored_imu_calibration = device.latest_solve->imu_calibration;
+}
+
+void
 SensorFusion::tickLocked(bool have_new_input)
 {
 	if (!this->dirty) {
@@ -3462,6 +3557,13 @@ SensorFusion::tickLocked(bool have_new_input)
 		return;
 	}
 
+	// A stuck fusion can't solve its way back out, so start over from fresh observations.
+	if (this->updateDisagreementLocked()) {
+		SF_WARN(this, "Fusion for %d keeps disagreeing with its observations, resetting.", this->device.id);
+		this->resetLocked();
+		return;
+	}
+
 	SolveSnapshot &snapshot = this->snapshot;
 
 	dumpSolvesForBench(*this);
@@ -3533,6 +3635,10 @@ SensorFusion::tickLocked(bool have_new_input)
 			continue;
 		}
 
+		if (!this->device.latest_solve || keyframe.timestamp_ns > this->device.latest_solve->time_ns) {
+			this->device.num_solved_keyframes += 1;
+		}
+
 		this->device.latest_solve = DeviceSolveState{
 		    .time_ns = keyframe.timestamp_ns,
 		    .Tcv_world_device = keyframe.device.Tcv_world_device,
@@ -3545,6 +3651,8 @@ SensorFusion::tickLocked(bool have_new_input)
 		            .Qcv_model_imu = snapshot.device.Qcv_model_imu,
 		        },
 		};
+
+		this->updateStoredImuBiasLocked();
 
 		/*
 		 * Restart dead reckoning from this solve, carried forward to the newest IMU sample. That integrates the

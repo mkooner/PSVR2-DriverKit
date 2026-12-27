@@ -6,6 +6,10 @@
 			{"name": "id", "type": "uint32_t"}
 		]
 	},
+	"io_cache_get_generation_id": {
+		"in": [ {"name": "id", "type": "uint32_t"} ],
+		"out": [ {"name": "generation_id", "type": "uint64_t"} ]
+	},
 	"io_cache_get_info": {
 		"in": [ {"name": "id", "type": "uint32_t"} ],
 		"out": [ {"name": "info", "type": "struct xrt_io_cache_info"} ]

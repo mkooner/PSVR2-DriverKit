@@ -127,7 +127,7 @@ script must not hand the file to something that reads backslashes as escapes.
 | Settings, their folder | `~/.config/PSVR2-DriverKit` | `%LOCALAPPDATA%\PSVR2-DriverKit` | works |
 | Start, stop monado-service | process, `SIGINT`; ends with DriverKit when its stdin closes | the same way: its stdin is closed, also by Windows when DriverKit crashes, and at log-off. A service from before 2026-12-25 gets a key press | works with the simulated headset |
 | monado-service that can't use the headset | in its log | in its log; the app also says it. Launch app waits for the service's first try, and doesn't start the app if that failed; pressed again it does, as only an app makes the service try again. The warning goes once a try worked. Both are read from the log's INFO lines: with `XRT_LOG` set quieter than `info`, every Launch app waits its full 20 s for nothing (a try that failed is still noticed), and the warning stays | works. With a hidden display it says to press Stop, then Start, which switches the headset over again: the app starts the service only once Windows has the display, so that is a later try after it was hidden again |
-| The headset's display on an NVIDIA card | nothing to do | `bin\headset-visibility.exe` shows it to Windows before monado-service starts, and hides it again when that has ended, also after a crash of any of them (`headset.rs`, `headset_visibility.c`). Its log is `headset-<time>.log` beside the service's. It calls functions NVIDIA doesn't publish: **not for publishing until the licence questions are settled** | After hiding it, the program takes the display as SteamVR does and gives it back, and the app says whether that worked. Showing and hiding worked on a real headset on 2026-12-25, but SteamVR then got no picture until a restart; the output is switched off since, and the check added. Both are tested with stand-ins only |
+| The headset's display on an NVIDIA card | nothing to do | `bin\headset-visibility.exe` shows it to Windows before monado-service starts, and hides it again when that has ended, also after a crash of any of them (`headset.rs`, `headset_visibility.c`). Its log is `headset-<time>.log` beside the service's. It calls functions NVIDIA doesn't document; it's our own clean-room implementation, with values found by testing | After hiding it, the program takes the display as SteamVR does and gives it back, and the app says whether that worked. Showing and hiding worked on a real headset on 2026-12-25, but SteamVR then got no picture until a restart; the output is switched off since, and the check added. Both are tested with stand-ins only |
 | Launch, stop an OpenXR app | `XR_RUNTIME_JSON`, `SIGTERM` | the same variable; its window is closed, or Ctrl+Break if it has none | works |
 | An app's arguments | split as a shell does | handed over as typed | works |
 | Monado as the active OpenXR runtime while it runs | `~/.config/openxr/1/active_runtime.json` | for all users, in the registry, administrators only: shown, not changed | decision A |
@@ -194,7 +194,7 @@ headset is for the hardware session.
 | Start WayVR | `WAYVR` | the app | left out |
 | Camera passthrough | `PSVR2_PASSTHROUGH` | `target_builder_psvr2.c` | reaches it; on by default, and works without WayVR: the sky while no game runs, the headset's function button for the room |
 | Passthrough sky | `PSVR2_SKYBOX` | `comp_passthrough.c` | reaches it |
-| Controller Models | `PSVR2_CONTROLLER_MODELS` | `models_program.c`, Linux only | left out |
+| Controller Models | `PSVR2_CONTROLLER_MODELS` | `models_program_windows.c` | reaches it; on by default: `bin\psvr2-xr-models.exe` shows the controllers, or the hands, over the sky while no game runs. Not without Camera passthrough |
 | Hand tracking | `PSVR2_HAND_TRACKING` | `psvr2.c` | reaches it; Mercury's models are downloaded when it's first used |
 | Hand tracking: rate, cameras (two dropdowns in its row) | `PSVR2_HAND_RATE`, `PSVR2_HAND_CAMERAS` | `psvr2_hand_tracking.c` | reach it; its log says which it uses |
 | Recolor camera | `RECOLOR_CAMERA` | `comp_recolor.c`, only in a recolor build | shown as not available yet; decision C |
@@ -246,7 +246,7 @@ Leftovers of a crash (`*.part` downloads, `unpacked-*` folders) are deleted at t
 
 ### Setup and Uninstall
 
-`windows\installer\make-installer.ps1 -PackageDir <package.ps1's -OutDir>` makes `PSVR2-DriverKit-<version>-setup.exe`: the
+`windows\installer\make-installer.ps1 -PackageDir <package.ps1's -OutDir>` makes `PSVR2-DriverKit-<version>-Windows-Setup.exe`: the
 package's own app with the package's zip after its end. Started like that, the app is the setup (`src/win/setup.rs`), so it looks
 the same, installs with the same code as the Driver tab, and needs neither an administrator nor the Visual C++ libraries. One window:
 the folder, a line that says Sony's driver will be switched off if it's on, Install, and at the end Open DriverKit. It checks the zip

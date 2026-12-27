@@ -1,6 +1,6 @@
 // Copyright 2026, Mehrab Kooner
 // SPDX-License-Identifier: BSL-1.0
-//! The setup program, and the window that uninstalls: one small window each. PSVR2-DriverKit-<version>-setup.exe is this app with
+//! The setup program, and the window that uninstalls: one small window each. PSVR2-DriverKit-<version>-Windows-Setup.exe is this app with
 //! a package's zip after its own end (windows/installer/make-installer.ps1). It unpacks that, installs it as the Driver tab
 //! does, and registers the driver with SteamVR.
 

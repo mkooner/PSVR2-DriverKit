@@ -1,4 +1,5 @@
 // Copyright 2026, Beyley Cardellio
+// Copyright 2026, NVIDIA CORPORATION.
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
@@ -12,6 +13,7 @@
 #include "xrt/xrt_config_have.h"
 
 #include "u_frame_scribble.h"
+#include "util/u_catch_guard.hpp"
 
 #ifdef XRT_HAVE_OPENCV
 #include <opencv2/opencv.hpp>
@@ -69,7 +71,7 @@ u_frame_scribble_rect(struct xrt_frame *frame,
                       const struct xrt_rect *rect,
                       bool fill,
                       const struct xrt_colour_rgba_u8 *color)
-{
+try {
 #ifdef XRT_HAVE_OPENCV
 	cv::Mat frame_mat;
 	if (!mat_from_frame(frame, frame_mat)) {
@@ -89,19 +91,21 @@ u_frame_scribble_rect(struct xrt_frame *frame,
 	(void)color;
 #endif
 }
+U_CATCH_GUARDS_VOID
 
 void
 u_frame_scribble_cross(
     struct xrt_frame *frame, uint32_t x, uint32_t y, uint32_t size, const struct xrt_colour_rgba_u8 *color)
-{
+try {
 	u_frame_scribble_line(frame, x - size, y - size, x + size, y + size, color);
 	u_frame_scribble_line(frame, x - size, y + size, x + size, y - size, color);
 }
+U_CATCH_GUARDS_VOID
 
 void
 u_frame_scribble_line(
     struct xrt_frame *frame, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, const struct xrt_colour_rgba_u8 *color)
-{
+try {
 #ifdef XRT_HAVE_OPENCV
 	cv::Mat frame_mat;
 	if (!mat_from_frame(frame, frame_mat)) {
@@ -119,6 +123,7 @@ u_frame_scribble_line(
 	(void)color;
 #endif
 }
+U_CATCH_GUARDS_VOID
 
 void
 u_frame_scribble_text(struct xrt_frame *frame,
@@ -127,7 +132,7 @@ u_frame_scribble_text(struct xrt_frame *frame,
                       const char *text,
                       float size,
                       const struct xrt_colour_rgba_u8 *color)
-{
+try {
 #ifdef XRT_HAVE_OPENCV
 	cv::Mat frame_mat;
 	if (!mat_from_frame(frame, frame_mat)) {
@@ -151,3 +156,4 @@ u_frame_scribble_text(struct xrt_frame *frame,
 	(void)color;
 #endif
 }
+U_CATCH_GUARDS_VOID

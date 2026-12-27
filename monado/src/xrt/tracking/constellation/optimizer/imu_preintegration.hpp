@@ -51,8 +51,15 @@ using Eigen::Vector4;
 
 using ceres::Jet;
 
-//! Largest accelerometer bias to allow, in m/s^2. The BMI055's zero-g offset is +-70mg, so this is ~1.4x that.
-constexpr double kMaxAccelBias = 1.0;
+/*
+ * Largest accelerometer bias to allow, in m/s^2. A dataset was measured with an
+ * accelerometer bias of 1.7m/s^2 on a single axis with an Oculus Rift CV1 controller.
+ *
+ * This is higher than the IMU's spec, so this unit is likely near-fail,
+ * but the fact that Oculus' tracker (it saves the calibrated IMU biases on disk)
+ * also converges to the same value means this isn't a bug and we need to handle it too.
+ */
+constexpr double kMaxAccelBias = 2.0;
 //! Largest gyroscope bias to allow, in rad/s. The BMI055's zero-rate offset is +-1 deg/s, this is ~3 deg/s.
 constexpr double kMaxGyroBias = 0.05;
 

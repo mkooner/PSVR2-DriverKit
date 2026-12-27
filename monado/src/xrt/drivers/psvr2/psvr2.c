@@ -1259,9 +1259,10 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 	hmd->pose.position = taken ? (struct xrt_vec3){at[0], at[1], at[2]} : here.pose.position;
 	if (hmd->slam_latch.latches != latches) {
 		const float *off = hmd->slam_latch.offset;
-		PSVR2_INFO(hmd, "Headset tracks again after %.2f s (restarts %u -> %u): on from where the head is, its world %.1f %.1f %.1f cm off",
+		PSVR2_INFO(hmd, "Headset tracks again after %.2f s (restarts %u -> %u): on from where the head is, its world %.1f %.1f %.1f cm off; "
+		           "head %.2f m above the floor as it's set",
 		           time_ns_to_s(vts_ns - last_taken), restarts, hmd->slam_latch.restarts, off[0] * 100.0f, off[1] * 100.0f,
-		           off[2] * 100.0f);
+		           off[2] * 100.0f, at[1] + hmd->base.tracking_origin->initial_offset.position.y);
 	}
 	if (taken) {
 		if (hmd->room_hold_since == 0 || vts_ns - hmd->room_hold_last > (timepoint_ns)U_TIME_1S_IN_NS) {

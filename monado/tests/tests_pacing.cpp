@@ -6,6 +6,9 @@
  * @author Rylie Pavlik <rylie.pavlik@collabora.com>
  */
 
+#include <random>
+#include <cmath>
+#include <algorithm>
 #include <util/u_pacing.h>
 
 #include "catch_amalgamated.hpp"
@@ -401,4 +404,52 @@ TEST_CASE("u_pacing_compositor_fake")
 		}
 	}
 	u_pc_destroy(&upc);
+}
+
+/*
+ * A display with its own refresh (FIFO, one picture a refresh), as a PS VR2 at 89.91 Hz, with Monado's fake pacer: how far
+ * the predicted display times are from the real ones, over 60 seconds. @p feed: the pacer is told each real refresh.
+ */
+static double
+displayTimeError(double phase_ms, bool feed)
+{
+	const double period = 1000.0 / 89.91, real = period * 1.00002; // ms; two clocks are never quite the same
+	const double render = 1.5, offset = 4.0;
+	auto ns = [](double ms) { return (int64_t)(ms * 1e6); };
+	u_pacing_compositor *upc = nullptr;
+	REQUIRE(u_pc_fake_create(ns(period), ns(1000.0), &upc) == XRT_SUCCESS);
+	auto refreshFrom = [&](double t) { return std::ceil((t - phase_ms) / real) * real + phase_ms; };
+	std::minstd_rand rng(1);
+	std::uniform_real_distribution<double> late(0.0, 0.3); // a thread's wake up
+	double now = 1000.0, last = 0, lo = 1e9, hi = -1e9;
+	for (int i = 0; i < 5400; i++) {
+		CompositorPredictions p;
+		u_pc_predict(upc, ns(now), &p.frame_id, &p.wake_up_time_ns, &p.desired_present_time_ns, &p.present_slop_ns,
+		             &p.predicted_display_time_ns, &p.predicted_display_period_ns, &p.min_display_period_ns);
+		const double done = std::max(now, p.wake_up_time_ns * 1e-6) + late(rng) + render;
+		const double shown = std::max(refreshFrom(done), last + real); // one a refresh
+		last = shown;
+		const double error = p.predicted_display_time_ns * 1e-6 - (shown + offset);
+		if (i > 10) {
+			lo = std::min(lo, error);
+			hi = std::max(hi, error);
+		}
+		// Told: it waits until the picture is shown. Not told: until there's a free one of three.
+		now = feed ? shown + late(rng) : std::max(done, shown - 2 * real);
+		if (feed) {
+			u_pc_update_vblank_from_display_control(upc, ns(now));
+		}
+	}
+	u_pc_destroy(&upc);
+	std::cout << (feed ? "told the refresh" : "on its own") << ", phase " << phase_ms << " ms: " << lo << " to " << hi
+	          << " ms from the real display time" << std::endl;
+	return std::max(std::abs(lo), std::abs(hi));
+}
+
+TEST_CASE("fake pacer: the predicted display time is the display's")
+{
+	for (double phase : {0.0, 2.0, 4.0, 6.0, 8.0, 9.2, 10.0}) {
+		displayTimeError(phase, false);
+		CHECK(displayTimeError(phase, true) < 0.5);
+	}
 }

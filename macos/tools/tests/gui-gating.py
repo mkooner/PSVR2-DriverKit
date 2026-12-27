@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # Copyright 2026, PSVR2-DriverKit contributors
 # SPDX-License-Identifier: BSL-1.0
-"""Do Linux and Windows still get the same launcher-gui as in upstream-base?
+"""Do Linux and Windows still get the same launcher-gui as in the base?
 
-    macos/tools/tests/gui-gating.py [--test]
+    macos/tools/tests/gui-gating.py [--test] [base]      base: a commit, default the tag upstream-base
 
 It undoes the macOS port as those two see it: what is for macOS only goes out, "all but macOS" becomes "always", "linux" becomes
 "unix" again and "Windows or macOS" becomes "Windows". What is left must be the old text, but for blank lines. Text that is
@@ -17,7 +17,7 @@ import difflib, re, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE = "upstream-base"
+BASE = next((a for a in sys.argv[1:] if a != "--test"), "upstream-base")
 MAC = re.compile(r'#!?\[cfg(?:_attr)?\((?:all\(test, )?target_os = "macos"')
 # A comment, a text, a raw text, a character: brackets in them don't count.
 SKIP = re.compile(r'//[^\n]*|/\*.*?\*/|r(#*)".*?"\1|"(?:\\.|[^"\\])*"|\'(?:\\.[^\']*|[^\'\\])\'', re.S)

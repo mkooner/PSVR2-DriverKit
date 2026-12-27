@@ -35,6 +35,14 @@ ipc_client_io_cache(struct xrt_io_cache *xic)
 }
 
 static xrt_result_t
+io_cache_get_generation_id(struct xrt_io_cache *xic, uint64_t *out_generation_id)
+{
+	struct ipc_client_io_cache *icic = ipc_client_io_cache(xic);
+
+	return ipc_call_io_cache_get_generation_id(icic->ipc_c, icic->id, out_generation_id);
+}
+
+static xrt_result_t
 io_cache_get_info(struct xrt_io_cache *xic, struct xrt_io_cache_info *out_info)
 {
 	struct ipc_client_io_cache *icic = ipc_client_io_cache(xic);
@@ -96,6 +104,8 @@ io_cache_create_space(struct xrt_io_cache *xic,
 {
 	struct ipc_client_io_cache *icic = ipc_client_io_cache(xic);
 
+	assert(id_dev.val != 0);
+
 	uint32_t space_id = 0;
 	xrt_result_t xret = ipc_call_io_cache_create_space(icic->ipc_c, icic->id, &id_dev, name, &space_id);
 	IPC_CHK_AND_RET(icic->ipc_c, xret, "ipc_call_io_cache_create_space");
@@ -152,6 +162,8 @@ io_cache_set_output(struct xrt_io_cache *xic,
 {
 	struct ipc_client_io_cache *icic = ipc_client_io_cache(xic);
 
+	assert(id_dev.val != 0);
+
 	if (value->type == XRT_OUTPUT_VALUE_TYPE_PCM_VIBRATION) {
 		return set_output_pcm_vibration(icic, id_dev, name, &value->pcm_vibration);
 	}
@@ -163,6 +175,8 @@ static xrt_result_t
 io_cache_get_output_limits(struct xrt_io_cache *xic, struct xrt_device_id id_dev, struct xrt_output_limits *out_limits)
 {
 	struct ipc_client_io_cache *icic = ipc_client_io_cache(xic);
+
+	assert(id_dev.val != 0);
 
 	return ipc_call_io_cache_get_output_limits(icic->ipc_c, icic->id, &id_dev, out_limits);
 }
@@ -185,6 +199,7 @@ ipc_client_io_cache_create(struct ipc_connection *ipc_c, uint32_t id, struct xrt
 		return XRT_ERROR_ALLOCATION;
 	}
 
+	icic->base.get_generation_id = io_cache_get_generation_id;
 	icic->base.get_info = io_cache_get_info;
 	icic->base.read = io_cache_read;
 	icic->base.create_space = io_cache_create_space;

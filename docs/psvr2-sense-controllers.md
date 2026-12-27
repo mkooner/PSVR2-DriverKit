@@ -7,16 +7,19 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
 ## Pairing
 
-1. Hold **Create + PS** on a controller until its light flashes.
+1. Hold **PS + Create** on the left controller until its light flashes.
 2. Pair it in your desktop's Bluetooth settings (or with `bluetoothctl`).
-3. Repeat for the other controller. Afterwards a press of the PS button reconnects it.
+3. Repeat for the right controller, with **PS + Options**. Afterwards a press of the PS button reconnects it.
 
 The SteamVR launcher's pre-flight list shows which controllers are paired and connected.
+
+On Windows 11 it's the same, in Windows' Bluetooth settings: [pairing on Windows](../windows/controller-pairing.md).
 
 ## Tracking
 
 - **6DoF:** the headset's cameras see the controllers' LEDs; the driver identifies them by their blink pattern and
   fuses the camera positions with the controllers' motion sensors.
+- The controllers stay in their place when you move your head. Before version 0.6 they could go along with it by up to 3 cm.
 - Tracking starts about 5 seconds after the controllers come into view. Hold them in front of the headset.
 - It drops in bright sunlight, where the cameras can't separate the LEDs from the light around them.
 

@@ -400,10 +400,9 @@ warp_view_to_crop(const Camera &src, const uint8_t *src_img, int src_w, int src_
 	}
 }
 
-float
-light_crop(float *img, int n)
+void
+even_contrast(float *img, int n)
 {
-	constexpr float usual = 60.0f, most = 8.0f;
 	int count[256] = {0}, all = 0;
 	for (int i = 0; i < n; i++) {
 		const int v = (int)(img[i] * 255.0f + 0.5f);
@@ -413,24 +412,31 @@ light_crop(float *img, int n)
 		}
 	}
 	if (all == 0) {
-		return 1.0f;
+		return;
 	}
-	int middle = 0;
-	for (int below = 0; below * 2 <= all && middle < 255;) {
-		below += count[++middle];
+	// How much of the picture is as dark as each brightness or darker; what's above the cap is shared out over all of them.
+	const float cap = 3.0f * all / 256.0f;
+	float over = 0.0f, sum = 0.0f, to[256];
+	for (int v = 1; v < 256; v++) {
+		over += fmaxf(count[v] - cap, 0.0f);
 	}
-	const float by = fminf(fmaxf(usual / (float)middle, 1.0f), most);
-	for (int i = 0; i < n && by > 1.0f; i++) {
-		img[i] = fminf(img[i] * by, 1.0f);
+	for (int v = 0; v < 256; v++) {
+		sum += (v > 0 ? fminf((float)count[v], cap) : 0.0f) + over / 256.0f;
+		to[v] = sum / all;
 	}
-	return by;
+	for (int i = 0; i < n; i++) {
+		if (img[i] > 0.0f) {
+			const int v = (int)(img[i] * 255.0f + 0.5f);
+			img[i] = fminf(to[v < 255 ? v : 255], 1.0f);
+		}
+	}
 }
 
 void
 cut_out_hand(const Camera &src, const uint8_t *src_img, int src_stride, const Camera &dst, float *dst_img)
 {
 	warp_view_to_crop(src, src_img, src.width, src.height, src_stride, dst, dst_img, dst.width, dst.height);
-	(void)light_crop(dst_img, dst.width * dst.height);
+	even_contrast(dst_img, dst.width * dst.height);
 }
 
 // ------------------------------------------------------------------ Procrustes / Kabsch

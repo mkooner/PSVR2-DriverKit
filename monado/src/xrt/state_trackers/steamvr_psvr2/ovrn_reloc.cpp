@@ -361,7 +361,7 @@ public:
 		 */
 		cv::setNumThreads(1);
 		m_sift = cv::SIFT::create(OVRN_RELOC_FEATURES, 3, kContrast);
-#ifndef OVRN_RELOC_LOG_STDERR
+#if !defined(OVRN_RELOC_LOG_STDERR) && !defined(OVRN_LOG_SERVICE)
 		// ovrd_log's handle is per file (static in ovrn_room_log.hpp): this file's own, or its lines go nowhere.
 		ovrd_log_init(vr::VRDriverLog());
 #endif

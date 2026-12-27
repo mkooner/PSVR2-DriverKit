@@ -1,5 +1,5 @@
 <#
-Makes PSVR2-DriverKit-<version>-setup.exe from a finished package (windows\package.ps1). Nothing is built, downloaded or uploaded.
+Makes PSVR2-DriverKit-<version>-Windows-Setup.exe from a finished package (windows\package.ps1). Nothing is built, downloaded or uploaded.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File windows\installer\make-installer.ps1 -PackageDir <package.ps1's -OutDir>
 
@@ -22,7 +22,7 @@ $OutDir = (New-Item -ItemType Directory -Force -Path $OutDir).FullName
 $release = Get-Content -LiteralPath (Join-Path $PackageDir 'windows-release.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $zip = Join-Path $PackageDir $release.file
 $app = Join-Path $PackageDir "$([IO.Path]::GetFileNameWithoutExtension($release.file))\PSVR2-DriverKit.exe"
-$out = Join-Path $OutDir "PSVR2-DriverKit-$($release.version)-setup.exe"
+$out = Join-Path $OutDir "PSVR2-DriverKit-$($release.version)-Windows-Setup.exe"
 if (Test-Path -LiteralPath $out) { throw "$out is there already: remove it yourself, or pick another -OutDir." }
 $sum = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
 if ($sum -ne $release.sha256) { throw "$zip isn't the one that windows-release.json names." }

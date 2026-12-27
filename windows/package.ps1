@@ -6,9 +6,9 @@ every file with its SHA-256. Nothing is uploaded.
       -VcpkgInstalled <build folder>\vcpkg_installed\x64-windows -OrtDir <onnxruntime-win-x64-1.32.0> -OutDir <new folder>
 
 Makes in -OutDir:
-  PSVR2-DriverKit-<version>-windows-x64\       the package (package.json in it: version, commit, files, hashes)
-  PSVR2-DriverKit-<version>-windows-x64.zip    the same
-  windows-release.json                         what the app's Check for Updates reads: version, zip, size, SHA-256
+  PSVR2-DriverKit-<version>-Windows-Portable-x64\       the package (package.json in it: version, commit, files, hashes)
+  PSVR2-DriverKit-<version>-Windows-Portable-x64.zip    the same
+  windows-release.json                                  what the app's Check for Updates reads: version, zip, size, SHA-256
 
 -InstallDir is what build-driver.ps1 -SteamVRPlugin -Install made. Without the SteamVR plugin, the scripts, the app or a model it
 makes no package, and names all that is missing before it begins; -Check only looks at that. It also stops at a DLL without a
@@ -53,7 +53,7 @@ $OrtDir = (Resolve-Path -LiteralPath $OrtDir).ProviderPath
 if ($ScriptsDir -eq '') { $ScriptsDir = $PSScriptRoot }
 $ScriptsDir = (Resolve-Path -LiteralPath $ScriptsDir).ProviderPath
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
-$name = "PSVR2-DriverKit-$Version-windows-x64"
+$name = "PSVR2-DriverKit-$Version-Windows-Portable-x64"
 $pkg = Join-Path $OutDir $name
 $zip = "$pkg.zip"
 foreach ($p in $pkg, $zip) { if (Test-Path -LiteralPath $p) { throw "$p is there already: pick another -OutDir, or remove it yourself." } }
@@ -62,7 +62,7 @@ foreach ($p in $pkg, $zip) { if (Test-Path -LiteralPath $p) { throw "$p is there
 # (What the app looks for: launcher-gui/src/win/package.rs, whose test no_package_without_all_its_parts compares it with this. The
 # kit: windows\app-scripts.md.)
 $needed = [ordered]@{}
-foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\headset-visibility.exe', 'bin\monado-ctl.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-eye-calibration.exe',
+foreach ($f in 'openxr_monado.json', 'bin\monado-service.exe', 'bin\headset-visibility.exe', 'bin\monado-ctl.exe', 'bin\openxr_monado.dll', 'bin\onnxruntime.dll', 'bin\psvr2-hand-view.exe', 'bin\psvr2-xr-models.exe', 'bin\psvr2-eye-calibration.exe',
     'steamvr-monado-psvr2\driver.vrdrivermanifest', 'steamvr-monado-psvr2\resources\driver.vrresources', 'steamvr-monado-psvr2\bin\win64\driver_monado_psvr2.dll', 'steamvr-monado-psvr2\bin\win64\onnxruntime.dll') {
     $needed[$f] = Join-Path $InstallDir $f
 }
@@ -328,7 +328,7 @@ Add-Notice "$($crates.Count) Rust crates in PSVR2-DriverKit.exe" '' ((@($crates 
 $lines = @("PSVR2-DriverKit $Version for Windows: what is in it, and under which licence.", '',
     'libusb is under the LGPL 2.1 or later: it is a DLL of its own (bin\libusb-1.0.dll), which you may replace with your own build.',
     'Its source: https://github.com/libusb/libusb/releases',
-    'bin\headset-visibility.exe calls functions of NVIDIA''s driver that NVIDIA doesn''t publish: this package is for testing, not for publishing, until the licence questions about that are settled.',
+    'bin\headset-visibility.exe is our own clean-room implementation. It calls functions of NVIDIA''s driver that NVIDIA doesn''t document, with values found by testing, and holds no code of NVIDIA''s.',
     'Hand tracking also uses two models by Mercury, which are not in this package: the app downloads them when hand tracking is first used.', '')
 $lines += $notices | ForEach-Object { "$($_.What) $($_.Version)".Trim(); "    Licence: $($_.Licence)"; "    Text:    $($_.Files)" }
 Write-Text 'licenses\NOTICES.txt' (($lines -join "`r`n") + "`r`n")

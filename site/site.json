@@ -17,6 +17,10 @@
       "installation/"
     ],
     [
+      "Windows",
+      "windows/"
+    ],
+    [
       "SteamVR",
       "steamvr/"
     ],
@@ -47,6 +51,7 @@
       [
         "downloads/",
         "installation/",
+        "windows/",
         "compatibility/",
         "troubleshooting/",
         "faq/"
