@@ -132,6 +132,33 @@ psvr2_slam_time_on_imu_clock(uint32_t slam_us, uint32_t imu_us, timepoint_ns imu
 	return imu_ns + (timepoint_ns)(int32_t)(slam_us - imu_us) * U_TIME_1US_IN_NS;
 }
 
+//! A SLAM record's time this far ahead of the motion samples' is wrong: it comes about 8 ms behind them.
+#define PSVR2_SLAM_AHEAD_US (1000 * 1000)
+//! Unless this many in a row (a sixth of a second) go on from each other: then the motion samples have stopped.
+#define PSVR2_SLAM_AHEAD_COUNT 10
+
+struct psvr2_slam_time_check
+{
+	uint32_t ahead; //!< how many in a row were ahead
+	uint32_t last_us;
+};
+
+/*!
+ * Whether a SLAM record's time stamp can be used. One far ahead would put the pose filter there, which then leaves out every
+ * motion sample until their clock has caught up.
+ */
+static inline bool
+psvr2_slam_time_usable(struct psvr2_slam_time_check *c, uint32_t slam_us, uint32_t imu_us)
+{
+	if ((int32_t)(slam_us - imu_us) <= PSVR2_SLAM_AHEAD_US) {
+		c->ahead = 0;
+		return true;
+	}
+	c->ahead = c->ahead > 0 && slam_us - c->last_us < PSVR2_SLAM_AHEAD_US ? c->ahead + 1 : 1;
+	c->last_us = slam_us;
+	return c->ahead >= PSVR2_SLAM_AHEAD_COUNT;
+}
+
 /*
  *
  * The start-up data stream (VD).
@@ -156,6 +183,7 @@ psvr2_vd_entry_fits(uint32_t offset, uint32_t size, uint32_t left)
 struct psvr2_checks_macos
 {
 	struct psvr2_imu_clock_check imu_clock;
+	struct psvr2_slam_time_check slam_time;
 	uint32_t wrong_samples, wrong_poses; //!< left out so far
 	bool status_stopped;                 //!< the status stream has ended and nothing came since (atomic)
 };

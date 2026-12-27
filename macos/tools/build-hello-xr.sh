@@ -28,7 +28,7 @@ usage() { sed -n '5,24s/^# \{0,1\}//p' "$0"; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$here/../.." && pwd)
 # The main checkout, not this worktree: from a worktree, "$root/.." would be .claude/worktrees/.
-common=$(cd "$(git -C "$root" rev-parse --git-common-dir)" && pwd)
+common=$(cd "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)" && pwd)
 main_root=$(dirname "$common")
 
 repo_url="https://github.com/KhronosGroup/OpenXR-SDK-Source"

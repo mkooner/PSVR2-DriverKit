@@ -40,7 +40,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # This script lives in macos/, one level below the repository root (the build script in macos/tools/ uses ../..).
 root=$(cd "$here/.." && pwd)
 # The main checkout, not this worktree: from a worktree, "$root/.." would be .claude/worktrees/.
-common=$(cd "$(git -C "$root" rev-parse --git-common-dir)" && pwd)
+common=$(cd "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)" && pwd)
 main_root=$(dirname "$common")
 
 seconds=600

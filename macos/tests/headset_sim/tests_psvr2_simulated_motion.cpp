@@ -1187,3 +1187,55 @@ TEST_CASE("psvr2 motion samples' clock check: the wrap, pauses, wrong time stamp
 	REQUIRE(push(k++, other) == PSVR2_IMU_CLOCK_NEW);
 	REQUIRE(push(k++, other) == PSVR2_IMU_CLOCK_OK);
 }
+
+TEST_CASE("psvr2 simulated headset: a SLAM record with a wrong time stamp doesn't hold back the turning")
+{
+	for (const int64_t wrong_us : {(int64_t)600000000, (int64_t)-600000000}) {
+		CAPTURE(wrong_us);
+		Headset hs;
+		struct psvr2_hmd *hmd = hs.hmd;
+		Clock clk{.vts_us0 = 1000000000, .imu_ts0 = 60000, .host_off_ns = 1234567890123};
+		const xrt_vec3 p0 = {0.03f, 1.60f, -0.10f};
+		const xrt_quat still = {0, 0, 0, 1};
+		const double omega = quantised_yaw_rate(30.0);
+		const xrt_vec3 turning = quantised_yaw_vec(30.0), none = {0, 0, 0}, g = gravity();
+		Pump pump;
+		const int64_t count = 8000, start = 2000;
+		for (int64_t k = 0; k < count; k++) {
+			const double t = k < start ? 0 : (double)(clk.vts_us(k) - clk.vts_us(start)) * 1e-6;
+			const xrt_pose truth = {.orientation = k < start ? still : yaw_q(omega * t), .position = still_position(p0, k)};
+			if (k == 1500) {
+				SlamFields f = {};
+				f.vts_us = clk.vts_field(k) + (uint32_t)wrong_us;
+				memcpy(f.state, kStateTracked, sizeof(f.state));
+				f.six_dof = 1;
+				encode_slam_pos(p0, f.pos);
+				encode_slam_orient(still, f.orient);
+				uint8_t b[USB_SLAM_XFER_SIZE];
+				make_slam(b, f);
+				feed_slam(hmd, b);
+			}
+			pump.feed(hmd, clk, k, truth, k < start ? none : turning, g, kStateTracked, 0, 1, false, false, k == count - 1);
+			if (k == count - 1) {
+				xrt_space_relation r = {};
+				REQUIRE(psvr2_pose_filter_get(&hmd->pose_filter, clk.vts_ns(k), &r));
+				CHECK(angle_between(r.pose.orientation, truth.orientation) * 180 / M_PI < 0.5);
+				CHECK_FALSE(hmd->position_lost);
+			}
+		}
+	}
+}
+
+TEST_CASE("psvr2 SLAM records' time check: one ahead is left out, a stream that goes on alone isn't")
+{
+	struct psvr2_slam_time_check c = {};
+	CHECK(psvr2_slam_time_usable(&c, 5000, 13000));
+	CHECK(psvr2_slam_time_usable(&c, 4000, UINT32_MAX - 4000)); // across the wrap
+	CHECK_FALSE(psvr2_slam_time_usable(&c, 600000000, 13000));
+	CHECK(psvr2_slam_time_usable(&c, 21000, 29000));
+	int left_out = 0;
+	for (uint32_t i = 0; i < 60; i++) {
+		left_out += psvr2_slam_time_usable(&c, 2000000 + i * 16667, 29000) ? 0 : 1;
+	}
+	CHECK(left_out == PSVR2_SLAM_AHEAD_COUNT - 1);
+}
