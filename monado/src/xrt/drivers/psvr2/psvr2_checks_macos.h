@@ -142,7 +142,7 @@ psvr2_slam_time_on_imu_clock(uint32_t slam_us, uint32_t imu_us, timepoint_ns imu
 static inline bool
 psvr2_vd_block_fits(uint32_t len, uint32_t entries, uint32_t left)
 {
-	return len >= 0x20 && len <= left && entries * 12u <= left - 0x20;
+	return len >= 0x20 && len <= left && entries <= (left - 0x20) / 12u;
 }
 
 //! Whether an entry's data lies within the @p left bytes that begin with its block.
