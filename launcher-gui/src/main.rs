@@ -535,7 +535,7 @@ fn driver_env() -> Vec<(String, String)> {
 }
 
 /// The ready-made Linux download is in use, not a compiled driver (portable/start.sh writes that): its version and folder.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn ready_made() -> Option<(String, String)> {
     let env = driver_env();
     let get = |k: &str| env.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone()).unwrap_or_default();
