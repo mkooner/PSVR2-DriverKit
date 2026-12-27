@@ -16,9 +16,10 @@
 # PROGRAM is a program or an app (Something.app). What comes after it goes to the program as it is.
 # Example: macos/app/launch.sh /path/to/hello_xr -g Vulkan2
 #
-# With --headset it waits up to 10 seconds for the driver to say which headset it uses. A program that opens the driver
-# later isn't stopped: status.sh shows which one it got. What a program starts belongs to it, unless that makes itself
-# independent (a process group of its own): the scripts don't see such a process.
+# With --headset it waits up to about 15 seconds for the driver to say which headset it uses. Ctrl+C during that time ends
+# only the waiting: the program goes on, unchecked. status.sh shows which headset it got, stop.sh ends it. A program that
+# opens the driver later isn't stopped either. What a program starts belongs to it, unless that makes itself independent
+# (a process group of its own): the scripts don't see such a process.
 #
 # What the program says goes to ~/Library/Logs/PSVR2-DriverKit/launch-<time>.log. Settings: settings.sh.
 #
@@ -132,6 +133,7 @@ set -m
 	# Opened for reading and writing, the pipe never ends: programs like hello_xr quit when their input does.
 	"$program" "$@" <>"$run/stdin" >>"$log" 2>&1 &
 	pid=$!
+	echo "$pid" >"$run/pid2"
 	echo "$pid" >"$run/pid.new" && mv "$run/pid.new" "$run/pid"
 	wait "$pid"
 	code=$?

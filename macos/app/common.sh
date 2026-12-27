@@ -47,6 +47,7 @@ build_ready() {
 #
 # The program that launch.sh started last. Each start has a folder of its own, $state_dir/run-<time>-<number>:
 #   pid, start, path       which process it is. It leads a process group with the same number, which has what it started
+#   pid2                   the process number once more: if the two differ, the record was edited and proves nothing
 #   parent, parent-start   the watcher: a process that stays until the whole group is gone and then writes "exit"
 #   exit                   the program's exit code. Once it is there, nothing of this start is left
 #   program, mode, log     what status.sh shows
@@ -77,6 +78,16 @@ find_run() {
 	[ -d "$run" ]
 }
 
+# Whether the program in $run was started before the Mac was: then nothing of it can be left. A minute's difference doesn't
+# count, the clock may have been set since.
+from_before_the_boot() {
+	local started boot
+	started=$(stat -f %m "$run/parent" 2>/dev/null) || return 1 # written once, at the start
+	boot=$(sysctl -n kern.boottime | sed -E 's/^\{ sec = ([0-9]+),.*/\1/')
+	case $boot in '' | *[!0-9]*) return 1 ;; esac
+	[ "$started" -lt $((boot - 60)) ]
+}
+
 # What is left of the start in $run, into $state, with the process numbers in $left ($apart: the program, if it left its group):
 #   running   it runs, and it is certain that these processes belong to it
 #   ended     nothing is left
@@ -87,11 +98,16 @@ find_run() {
 # ended but others of its group haven't, the watcher proves it: it stays only while the group does, and macOS gives nobody
 # a number that a group still has.
 look_up() {
-	local pid parent watched=0
+	local pid second parent watched=0
 	state=ended left="" apart=""
 	pid=$(value pid)
 	case $pid in '' | *[!0-9]* | 0* | 1) return 0 ;; esac
 	[ ! -e "$run/exit" ] || return 0
+	second=$(value pid2)
+	if [ -n "$second" ] && [ "$second" != "$pid" ]; then
+		if { look_at "$pid" || look_at "$second"; } && ! from_before_the_boot; then state=unsure left="$pid or $second"; fi
+		return 0
+	fi
 	parent=$(value parent)
 	if look_at "$parent" && [ -s "$run/parent-start" ] && [ "$ps_start" = "$(value parent-start)" ]; then watched=1; fi
 	left=$(group_of "$pid")
@@ -103,7 +119,7 @@ look_up() {
 			case " $left " in *" $pid "*) ;; *) apart=$pid left="$pid${left:+ $left}" ;; esac
 		fi
 	elif [ -n "$left" ]; then
-		if [ "$watched" = 1 ]; then state=running; else state=unsure; fi
+		if [ "$watched" = 1 ]; then state=running; elif from_before_the_boot; then left=""; else state=unsure; fi
 	fi
 }
 unsure_text() { echo "Something may be left of $(value program) (process $left), but this script can't be certain that it is the same program. Look at it in Activity Monitor and end it there."; }
