@@ -146,8 +146,13 @@ cleanup() {
 	fi
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+# Stopped after step 4 set the headset's mode: nothing else says how to get the old one back.
+interrupted() {
+	if [ "$mode_set_ok" = 1 ]; then echo "Stopped. To put the display's mode back: $displays_tool restore"; fi
+	exit "$1"
+}
+trap 'interrupted 130' INT
+trap 'interrupted 143' TERM
 
 note() { printf 'step %s: %s\n' "$1" "$2" >>"$status_file"; }
 

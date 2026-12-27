@@ -20,12 +20,12 @@
 # Usage:
 #   standalone-dev.sh [REPO] [WORKTREE]
 #     REPO      main checkout with a completed build-macos/
-#               (default: /Users/mehrab/Documents/Code/PSVR2-DriverKit)
+#               (default: the main checkout that this worktree belongs to)
 #     WORKTREE  the checkout holding these tests (default: where this script lives)
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO="${1:-/Users/mehrab/Documents/Code/PSVR2-DriverKit}"
+REPO="${1:-$(cd "$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)}"
 WORKTREE="${2:-$(cd "$HERE/../../.." && pwd)}"
 BUILD="$REPO/build-macos"
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/wp10-standalone.XXXXXX")"

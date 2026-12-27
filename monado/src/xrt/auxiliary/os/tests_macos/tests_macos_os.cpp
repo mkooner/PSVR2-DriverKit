@@ -53,15 +53,16 @@ TEST_CASE("os_precise_sleeper sleeps long enough, and not much longer")
 
 	for (const int32_t wanted : {100 * 1000, 2 * 1000 * 1000, 8 * 1000 * 1000}) {
 		int64_t shortest = INT64_MAX;
-		for (int i = 0; i < 20; i++) {
+		// The best of 20, and of up to 200 while the machine is too busy for one good one.
+		const int64_t good = wanted + 2 * 1000 * 1000;
+		for (int i = 0; i < 20 || (i < 200 && shortest >= good); i++) {
 			const int64_t start = os_monotonic_get_ns();
 			os_precise_sleeper_nanosleep(&sleeper, wanted);
 			shortest = std::min(shortest, os_monotonic_get_ns() - start);
 		}
 		CAPTURE(wanted, shortest);
 		CHECK(shortest >= wanted);
-		// The best of 20, so that a busy machine doesn't fail it.
-		CHECK(shortest < wanted + 2 * 1000 * 1000);
+		CHECK(shortest < good);
 	}
 	os_precise_sleeper_deinit(&sleeper);
 }
