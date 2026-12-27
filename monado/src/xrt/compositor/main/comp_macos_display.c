@@ -192,6 +192,15 @@ comp_macos_display_watch_stop(struct comp_macos_display_watch **watch_ptr)
 		// Removal can fail if the display is already gone; nothing to do then.
 		CGDisplayRemoveReconfigurationCallback(on_display_reconfig, watch);
 	}
-	free(watch);
+	// Review finding C1 (2026-12-27): deliberately NOT freed here. CoreGraphics
+	// does not guarantee that no in-flight callback delivery remains after
+	// CGDisplayRemoveReconfigurationCallback returns, and the callback (main
+	// thread) reads watch->display_id and the atomics - freeing here is a narrow
+	// use-after-free at teardown. The watch is small and stopped once per display
+	// run (usually at process exit), so the bounded leak is the safe trade.
+	// If this code is ever reworked: defer the free to the main queue, or keep a
+	// generation counter the callback checks. (Compile check of this change was
+	// deferred by the owner for speed - see the IMPLEMENTATION_REPORT log,
+	// "checks skipped", 2026-12-27.)
 	*watch_ptr = NULL;
 }
