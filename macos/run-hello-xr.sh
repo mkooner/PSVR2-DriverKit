@@ -166,7 +166,7 @@ stop_hello_xr() {
 # The runtime logs the headset's serial number; it doesn't belong in evidence (CLAUDE.md rule 7).
 hide_serial() {
 	[ "$headset" = real ] && [ -f "$log" ] || return 0
-	serial=$(sed -nE 's/.*head: PS VR2 HMD \(([^)]+)\).*/\1/p; s/.*psvr2-calibration-(.+)\.bin.*/\1/p' "$log" | head -1)
+	serial=$(sed -nE 's/.*head: PS VR2 HMD \(([^)]+)\).*/\1/p' "$log" | head -1)
 	[ -n "$serial" ] || return 0
 	SERIAL=$serial perl -pi -e 's/\Q$ENV{SERIAL}\E/SERIAL-HIDDEN/g' "$log"
 }

@@ -17,7 +17,11 @@ target_link_libraries(
 	tests_macos_handles_metal PRIVATE xrt-external-catch2 aux_util "-framework CoreFoundation"
 	)
 
-foreach(testname tests_macos_os tests_macos_handles tests_macos_handles_metal)
+# Where Monado's files go, its settings file, and the name of the PS VR2 driver's calibration copy.
+add_executable(tests_macos_files tests_macos_files.cpp)
+target_link_libraries(tests_macos_files PRIVATE xrt-external-catch2 aux_util drv_includes)
+
+foreach(testname tests_macos_os tests_macos_handles tests_macos_handles_metal tests_macos_files)
 	add_test(NAME ${testname} COMMAND ${testname} --success)
 	set_target_properties(${testname} PROPERTIES FOLDER monado_tests)
 endforeach()
