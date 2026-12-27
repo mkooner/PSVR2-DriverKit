@@ -37,6 +37,16 @@ if(XRT_HAVE_VULKAN)
 	set(XR_USE_GRAPHICS_API_VULKAN ON)
 endif()
 
+# WP-16 (XR_KHR_metal_enable): the Metal OpenXR types and the extension are only in
+# this build when the macOS Metal-handles option is on. On Linux and Windows the
+# variable is never set, so the generated header undefines it, as if the line did not
+# exist. See docs/macos-port/WORK_PACKAGES.md.
+if(APPLE)
+	if(XRT_MACOS_METAL_HANDLES)
+		set(XR_USE_GRAPHICS_API_METAL ON)
+	endif()
+endif()
+
 if(XRT_HAVE_OPENGL)
 	set(XR_USE_GRAPHICS_API_OPENGL ON)
 endif()

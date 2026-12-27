@@ -102,6 +102,11 @@ enum oxr_session_graphics_ext
 	OXR_SESSION_GRAPHICS_EXT_HEADLESS,
 	// Can't reliable tell the difference between Vulkan 1 & 2.
 	OXR_SESSION_GRAPHICS_EXT_VULKAN,
+#ifdef XRT_OS_OSX
+	// WP-16 (XR_KHR_metal_enable); macOS only, and only used when the build has
+	// XR_USE_GRAPHICS_API_METAL (XRT_MACOS_METAL_HANDLES=ON).
+	OXR_SESSION_GRAPHICS_EXT_METAL,
+#endif
 	OXR_SESSION_GRAPHICS_EXT_D3D11,
 	OXR_SESSION_GRAPHICS_EXT_D3D12,
 	OXR_SESSION_GRAPHICS_EXT_WIN32_GL,

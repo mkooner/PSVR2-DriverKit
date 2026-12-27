@@ -619,6 +619,11 @@ oxr_system_fill_in(
 	sys->suggested_d3d_luid_valid = false;
 #endif
 
+#if defined(XRT_OS_OSX) && defined(XR_USE_GRAPHICS_API_METAL)
+	sys->suggested_metal_device = NULL;
+	sys->suggested_metal_device_valid = false;
+#endif
+
 	os_mutex_lock(&sys->view_config_mutex);
 	XrResult ret = oxr_system_fill_view_configs_locked(log, view_count, sys);
 	os_mutex_unlock(&sys->view_config_mutex);

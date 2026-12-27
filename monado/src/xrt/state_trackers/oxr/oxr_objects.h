@@ -1030,6 +1030,32 @@ oxr_swapchain_d3d12_create(struct oxr_logger *,
 
 #endif
 
+#if defined(XRT_OS_OSX) && defined(XR_USE_GRAPHICS_API_METAL)
+/*
+ *
+ * Metal, located in various files. WP-16 (XR_KHR_metal_enable).
+ *
+ */
+
+XrResult
+oxr_metal_get_requirements(struct oxr_logger *log,
+                           struct oxr_system *sys,
+                           XrGraphicsRequirementsMetalKHR *graphicsRequirements);
+
+XrResult
+oxr_metal_check_command_queue(struct oxr_logger *log, struct oxr_system *sys, void *command_queue);
+
+void
+oxr_metal_cleanup_system(struct oxr_system *sys);
+
+XrResult
+oxr_session_populate_metal(struct oxr_logger *log,
+                           struct oxr_system *sys,
+                           XrGraphicsBindingMetalKHR const *next,
+                           struct oxr_session *sess);
+
+#endif // XRT_OS_OSX && XR_USE_GRAPHICS_API_METAL
+
 /*
  *
  * Structs
@@ -1132,6 +1158,12 @@ struct oxr_system
 #if defined(XR_USE_GRAPHICS_API_D3D11) || defined(XR_USE_GRAPHICS_API_D3D12)
 	LUID suggested_d3d_luid;
 	bool suggested_d3d_luid_valid;
+#endif
+
+#if defined(XRT_OS_OSX) && defined(XR_USE_GRAPHICS_API_METAL)
+	//! The device xrGetMetalGraphicsRequirementsKHR returned (id<MTLDevice>), or NULL.
+	void *suggested_metal_device;
+	bool suggested_metal_device_valid;
 #endif
 };
 
