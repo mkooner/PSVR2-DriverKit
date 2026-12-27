@@ -301,8 +301,10 @@ class Run:
         self.has("Using builder psvr2: PlayStation VR 2", "head: PS VR2 HMD (FAKESERIAL00001)")
         need("Simulated HMD" not in self.log and "Using builder simulated" not in self.log, "the simulated headset was used")
 
-    def ended_clean(self, claimed=0, contexts=0):
+    def ended_clean(self, claimed=0, contexts=0, resets=0):
         need(self.code == 0, "exit code %s" % self.code)
+        done = len([c for c in self.usb.calls if c[2] == "reset"])
+        need(done == resets, "%d USB resets, not %d" % (done, resets))
         self.gave_all_back(claimed, contexts)
 
     def gave_all_back(self, claimed=0, contexts=0):
@@ -522,7 +524,7 @@ def only_status():
     resets = [c for c in r.usb.calls if c[2] == "reset"]
     need(len(resets) == 1 and not r.views.valid(), "%d resets" % len(resets))
     r.has("The headset answers but sends nothing", "The headset still sends nothing")
-    r.ended_clean()
+    r.ended_clean(resets=1)
     return "YES: streams started again after 2 s, one USB reset after 4 s, given up after 7 s; no view"
 
 
@@ -588,7 +590,7 @@ def silent_until_reset():
     r = Run("silent_until_reset", "silent_until=2").app(8).wait(25)
     resets = [c for c in r.usb.calls if c[2] == "reset"]
     need(len(resets) == 1 and r.views.valid(), "%d resets, %d views" % (len(resets), len(r.views.valid())))
-    r.ended_clean()
+    r.ended_clean(resets=1)
     r.has("The headset sends data again")
     return "starts after one USB reset"
 
@@ -599,7 +601,7 @@ def silent_for_good():
     r.used_driver()
     r.has("The headset still sends nothing")
     need(len([c for c in r.usb.calls if c[2] == "reset"]) == 1 and not r.views.valid(), "resets or views")
-    r.ended_clean()
+    r.ended_clean(resets=1)
     return "one restart, one USB reset, then the driver says so and leaves it; the app stops as usual"
 
 
@@ -893,6 +895,16 @@ def main():
     for path in [args.runtime] + ([args.hello_xr] if set(chosen) & WINDOW else []):
         if not os.path.exists(path):
             print("not built: %s (see run-tests.sh)" % path, file=sys.stderr)
+            return 2
+    # Under another name the real library would be loaded, and a headset that is plugged in would be used.
+    linked = subprocess.check_output(["otool", "-L", args.runtime], text=True)
+    for lib in ("libusb-1.0.0.dylib", "libhidapi.0.dylib"):
+        ours = subprocess.check_output(["otool", "-D", os.path.join(BUILD, "lib", lib)], text=True).split()[-1]
+        if ours not in linked and lib.split(".")[0] in linked:
+            print("the driver links %s under another name than %s: not run" % (lib, ours), file=sys.stderr)
+            return 2
+        if ours not in linked and lib.startswith("libusb"):
+            print("the driver doesn't link %s: not run" % ours, file=sys.stderr)
             return 2
     unknown = [n for n in chosen if n not in CASES]
     if unknown:
