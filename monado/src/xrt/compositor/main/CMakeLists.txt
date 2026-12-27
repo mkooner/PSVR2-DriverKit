@@ -200,10 +200,13 @@ if(APPLE)
 		# WP-09: display mode read-back + gone-display watch, and the flat (no lens distortion) setting.
 		comp_macos_display.c
 		comp_macos_flat.c
+		# Test aid: saves the off-screen target's pictures and GPU times.
+		comp_macos_picture.m
 		)
 	target_compile_options(
 		comp_main
 		PRIVATE $<$<COMPILE_LANGUAGE:OBJC>:-fblocks;-Wall;-Wextra;-Wno-unused-parameter>
 		)
-	target_link_libraries(comp_main PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework CoreGraphics")
+	target_link_libraries(comp_main PRIVATE "-framework AppKit" "-framework QuartzCore" "-framework CoreGraphics"
+				       "-framework Metal" "-framework ImageIO")
 endif()

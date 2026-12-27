@@ -14,6 +14,10 @@
 
 #include "main/comp_window.h"
 
+#ifdef XRT_OS_OSX
+#include "main/comp_macos_picture.h"
+#endif
+
 
 /*
  *
@@ -304,6 +308,12 @@ target_info_gpu(struct comp_target *ct, int64_t frame_id, int64_t gpu_start_ns, 
 	struct debug_image_target *dit = (struct debug_image_target *)ct;
 
 	u_pc_info_gpu(dit->upc, frame_id, gpu_start_ns, gpu_end_ns, when_ns);
+
+#if defined(XRT_OS_OSX) && defined(XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE)
+	// The GPU is done with this frame: a test may want to see it.
+	comp_macos_picture_frame(dit->target.native_images[dit->target.indices.last].handle, frame_id, gpu_start_ns,
+	                         gpu_end_ns);
+#endif
 }
 
 static VkResult
