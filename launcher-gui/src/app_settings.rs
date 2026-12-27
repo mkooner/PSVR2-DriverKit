@@ -50,6 +50,9 @@ pub fn find<'a>(apps: &'a [AppSettings], path: &str) -> Option<&'a AppSettings> 
     apps.iter().find(|a| a.path == path || (real.is_some() && fs::canonicalize(&a.path).ok() == real))
 }
 
+#[cfg(target_os = "macos")]
+pub use crate::macos::check_app;
+
 /// Can it be an app: a program or a script?
 #[cfg(windows)]
 pub fn check_app(p: &Path) -> Result<(), String> {
@@ -67,7 +70,7 @@ pub fn check_app(p: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Can it be an app: a program, a script, an AppImage or a Windows program?
 pub fn check_app(p: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
@@ -131,13 +134,19 @@ pub fn split_args(text: &str) -> Vec<String> {
     out
 }
 
+#[cfg(target_os = "macos")]
+/// None: there is no monado-service, and Launch app gives the program its size itself.
+pub fn sizes_file() -> PathBuf {
+    PathBuf::new()
+}
+
 /// monado-service's file of sizes.
 #[cfg(windows)]
 pub fn sizes_file() -> PathBuf {
     crate::win::local_app_data().join("monado").join("app_render_sizes.json")
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// monado-service's file of sizes.
 pub fn sizes_file() -> PathBuf {
     let home = || PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config");
@@ -146,6 +155,10 @@ pub fn sizes_file() -> PathBuf {
 
 /// The apps' sizes into monado-service's file. Entries by a name (not ours: put there by hand) stay.
 pub fn write_sizes(file: &Path, apps: &[AppSettings]) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if file.as_os_str().is_empty() {
+        return Ok(());
+    }
     let old: serde_json::Value = fs::read_to_string(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let by_hand = old["apps"].as_array().into_iter().flatten().filter(|e| e.get("name").is_some() && e.get("path").is_none());
     let ours = apps.iter().map(|a| serde_json::json!({ "path": a.path, "percent": a.percent }));
@@ -177,6 +190,9 @@ pub struct Dialog {
     pub note: Option<(String, bool)>,
     /// An app to bring into view (just added, or added before).
     show: Option<usize>,
+    #[cfg(target_os = "macos")]
+    /// Arguments typed in the Launcher tab for apps that aren't in the list yet.
+    pub typed: std::collections::BTreeMap<String, String>,
     /// Where things are, for the tests.
     #[cfg(test)]
     pub places: Places,
@@ -202,6 +218,8 @@ impl Dialog {
             saved: apps.to_vec(),
             note: None,
             show: None,
+            #[cfg(target_os = "macos")]
+            typed: Default::default(),
             #[cfg(test)]
             places: Places::default(),
         }
@@ -228,7 +246,13 @@ impl Dialog {
             }
             match check_app(Path::new(&path)) {
                 Ok(()) => {
+                    #[cfg(target_os = "macos")]
+                    let typed = self.typed.get(&path).cloned().unwrap_or_default();
                     self.apps.push(AppSettings { path, args: String::new(), percent });
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.apps.last_mut().unwrap().args = typed;
+                    }
                     self.show = Some(self.apps.len() - 1);
                     self.note = None;
                 }
@@ -491,7 +515,7 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_apps_are_added_and_once() {
         let d = folder("add");

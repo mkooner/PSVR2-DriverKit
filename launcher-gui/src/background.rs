@@ -6,7 +6,7 @@
 //! On Wayland a window can't be hidden and shown again, so closing it ends the window and the app goes on; showing makes
 //! a new one. Without a tray, starting DriverKit again shows the window of the one that runs, so it can't be lost.
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use ksni::blocking::TrayMethods;
 #[cfg(unix)]
 use std::io::{Read, Write};
@@ -58,7 +58,7 @@ pub fn summary(steamvr: bool, service: bool, compiling: bool) -> &'static str {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 struct Tray {
     tx: Sender<Msg>,
     wake: Wake,
@@ -67,7 +67,7 @@ struct Tray {
     icons: Vec<ksni::Icon>,
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl Tray {
     fn send(&self, m: Msg) {
         let _ = self.tx.send(m);
@@ -75,7 +75,7 @@ impl Tray {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 impl ksni::Tray for Tray {
     fn id(&self) -> String {
         "psvr2-driverkit".into()
@@ -134,6 +134,7 @@ pub struct Background {
     pub rx: Receiver<Msg>,
     pub wake: Wake,
     shown: Arc<AtomicBool>,
+    #[cfg(not(target_os = "macos"))]
     tray: Option<ksni::blocking::Handle<Tray>>,
     text: String,
     socket: Option<PathBuf>,
@@ -149,6 +150,7 @@ impl Background {
     pub fn set_text(&mut self, text: &str) {
         if self.text != text {
             self.text = text.into();
+            #[cfg(not(target_os = "macos"))]
             if let Some(t) = &self.tray {
                 let s = self.text.clone();
                 t.update(move |t: &mut Tray| t.text = s);
@@ -211,7 +213,7 @@ fn listen(socket: &Path, tx: Sender<Msg>, wake: Wake) -> bool {
 }
 
 /// The app's icon, drawn simpler for small sizes, at the ones trays ask for (ARGB, the highest byte first).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn icons() -> Vec<ksni::Icon> {
     let files: [&[u8]; 4] =
         [include_bytes!("../assets/icon/22.png"), include_bytes!("../assets/icon/32.png"), include_bytes!("../assets/icon/tray-48.png"), include_bytes!("../assets/icon/tray-64.png")];
@@ -224,7 +226,7 @@ fn icons() -> Vec<ksni::Icon> {
 }
 
 /// The tray icon and the door for another DriverKit. Works without either (no session bus, no runtime folder).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub fn start() -> Background {
     let (tx, rx) = channel();
     let wake = Wake::default();
@@ -244,6 +246,16 @@ pub fn start() -> Background {
         }
     };
     Background { rx, wake, shown, tray, text, socket }
+}
+
+#[cfg(target_os = "macos")]
+/// The door for another DriverKit; no icon in the menu bar: nothing stays in the background on a Mac.
+pub fn start() -> Background {
+    let (tx, rx) = channel();
+    let wake = Wake::default();
+    let path = socket_path();
+    let socket = listen(&path, tx, wake.clone()).then_some(path);
+    Background { rx, wake, shown: Arc::default(), text: String::new(), socket }
 }
 
 #[cfg(test)]
@@ -290,7 +302,7 @@ mod tests {
         let _ = std::fs::remove_file(&p);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_icon() {
         let i = icons();

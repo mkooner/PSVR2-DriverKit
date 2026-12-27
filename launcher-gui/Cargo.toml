@@ -25,7 +25,13 @@ png = "0.18"
 log = "0.4"
 winit = { version = "0.30", default-features = false }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already in the window library: macOS's menus, so that Quit keeps what was typed, as closing the window does (src/macos/).
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 # Already in the window library; for files dropped on the window, and pasting, on Wayland (wayland_drop.rs, window.rs).
 libc = "0.2"
 raw-window-handle = "0.6"

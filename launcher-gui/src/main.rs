@@ -7,25 +7,34 @@
 // Windows: no console window beside the app's; and what's Linux's isn't used there.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 #![cfg_attr(windows, allow(dead_code))]
+#![cfg_attr(target_os = "macos", allow(dead_code, float_literal_f32_fallback))]
 
 mod app_settings;
 mod background;
+#[cfg(not(target_os = "macos"))]
 mod battery;
 mod eye_calibration;
+#[cfg(target_os = "macos")]
+mod macos;
 mod theme;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
+mod wayland_drop;
+#[cfg(target_os = "macos")]
+#[path = "win/drops.rs"]
 mod wayland_drop;
 #[cfg(windows)]
 mod win;
 mod window;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod wayvr_bindings;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 mod wayvr_watch;
 
 /// Windows' own, where the ones beside it here are for Linux.
 #[cfg(windows)]
 use win::{bt_controllers, compositor_launcher, container_problems, detect_steam, drops as wayland_drop, high_priority_state, package::check_build, process_running, replace_file, signal, stamp, steamvr_settings_file, usb_present};
+#[cfg(target_os = "macos")]
+use macos::{battery, bt_controllers, check_build, config_path, default_install_dir, detect_steam, process_running, usb_present};
 
 use eframe::egui;
 #[cfg(not(feature = "old-egui"))]
@@ -34,7 +43,7 @@ use eframe::egui::Panel;
 use eframe::egui::TopBottomPanel as Panel;
 use serde::{Deserialize, Serialize};
 use std::fs;
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::cell::RefCell;
@@ -156,6 +165,8 @@ fn choices(key: &str) -> Option<&'static [(&'static str, &'static str)]> {
         ]),
         "PSVR2_HAND_RATE" => Some(&[("60", "60 fps tracking"), ("30", "30 fps tracking")]),
         "PSVR2_HAND_CAMERAS" => Some(&[("4", "4 cameras"), ("2", "2 cameras")]),
+        #[cfg(target_os = "macos")]
+        "XRT_LOG" | "PSVR2_LOG" => Some(macos::store::LEVELS),
         _ => None,
     }
 }
@@ -180,7 +191,15 @@ fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], targe
         let passthrough = settings.iter().any(|s| s.key == "PSVR2_PASSTHROUGH" && s.enabled);
         let (mut modes, rows): (Vec<_>, Vec<_>) =
             settings.iter_mut().filter(|s| s.target == target).partition(|s| HAND_MODES.contains(&s.key.as_str()));
+        #[cfg(target_os = "macos")]
+        // Only the sky waits for it, and that is greyed out.
+        let passthrough = passthrough | true;
         for s in rows {
+            #[cfg(target_os = "macos")]
+            if let Some(why) = macos::grey::setting(&s.key) {
+                macos::grey::row(ui, s, &modes, why);
+                continue;
+            }
             let list = choices(&s.key);
             let hint = format!("{}\n\n{}", s.help, s.key);
             if list.is_some() {
@@ -284,6 +303,8 @@ fn default_settings() -> Vec<Setting> {
     }));
     #[cfg(windows)]
     let v = win::texts::settings(v);
+    #[cfg(target_os = "macos")]
+    let v = macos::store::settings(v);
     v
 }
 
@@ -420,6 +441,9 @@ struct Config {
     #[cfg(windows)]
     #[serde(default)]
     replaced_drivers: Vec<String>,
+    #[cfg(target_os = "macos")]
+    #[serde(default)]
+    mac: macos::store::Typed,
     /// Settings format: 2 = async reprojection off by default (SteamVR's own choice); 3 = SteamVR render scale 170;
 /// 4 = smooth SLAM corrections on.
     #[serde(default)]
@@ -445,7 +469,7 @@ impl Default for Config {
     fn default() -> Self {
         // A fresh install: everything in the Compile Driver tab's default folder (the commands and launches stay empty
         // until a compile puts a build there; driver.env then names the real folders, see load_config).
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         let install = default_install_dir();
         let settings = default_settings();
         Config {
@@ -453,9 +477,13 @@ impl Default for Config {
             test_kit: win::package::own_folder("kit"),
             #[cfg(windows)]
             monado_build: win::package::own_folder(""),
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
+            test_kit: String::new(),
+            #[cfg(target_os = "macos")]
+            monado_build: String::new(),
+            #[cfg(target_os = "linux")]
             test_kit: format!("{install}/kit"),
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             monado_build: format!("{install}/build"),
             refresh_hz: default_refresh(),
             render_scale: DEFAULT_RENDER_SCALE,
@@ -473,6 +501,8 @@ impl Default for Config {
             use_xrizer: false,
             #[cfg(windows)]
             replaced_drivers: Vec::new(),
+            #[cfg(target_os = "macos")]
+            mac: Default::default(),
             version: CONFIG_VERSION,
         }
     }
@@ -484,7 +514,7 @@ fn default_install_dir() -> String {
     win::local_app_data().join("Programs").join("PSVR2-DriverKit").display().to_string()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn default_install_dir() -> String {
     format!("{}/.local/share/PSVR2-DriverKit", std::env::var("HOME").unwrap_or_default())
 }
@@ -510,7 +540,7 @@ fn config_path() -> PathBuf {
     win::local_app_data().join("PSVR2-DriverKit").join("settings.json")
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn config_path() -> PathBuf {
     let base = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -600,7 +630,7 @@ fn load_config() -> Config {
     #[cfg(windows)]
     win::package::use_own_folder(&mut cfg);
     // The Compile Driver tab's build, if there is one: every launch from here uses it.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     if let Some((_, b)) = driver_env().into_iter().find(|(k, _)| k == "MONADO_BUILD") {
         if Path::new(&b).join("steamvr-monado-psvr2").exists() {
             cfg.monado_build = b;
@@ -614,14 +644,15 @@ fn save_config(cfg: &Config) -> Result<(), String> {
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     replace_file(&p, &serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fs::write(&p, serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "macos"))]
     write_driver_settings(cfg)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     return Ok(());
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     if cfg!(test) { Ok(()) } else { set_gamepad_flag(Path::new(GAMEPAD_FLAG), wants_gamepad(cfg)).map_err(|e| format!("{GAMEPAD_FLAG}: {e}")) }
 }
 
@@ -676,7 +707,7 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
  * The active OpenXR runtime while DriverKit's monado-service runs.
  */
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// The system's active OpenXR runtime for this user ($XDG_CONFIG_HOME/openxr/1/active_runtime.json).
 fn openxr_active_file() -> PathBuf {
     let base = std::env::var("XDG_CONFIG_HOME")
@@ -685,14 +716,14 @@ fn openxr_active_file() -> PathBuf {
     base.join("openxr/1/active_runtime.json")
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// What the active runtime was before monado-service took it: "link <target>", "file" (its contents follow on the next
 /// lines) or "none".
 fn openxr_saved_file() -> PathBuf {
     config_dir().join("active_runtime.before-monado")
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Makes @p manifest the active OpenXR runtime, keeping what was there to put back (openxr_give_back): OpenXR games then
 /// find monado-service without XR_RUNTIME_JSON, from Steam too. Kept once: a second start doesn't overwrite it.
 fn openxr_take(active: &Path, saved: &Path, manifest: &Path) -> Result<(), String> {
@@ -721,7 +752,7 @@ fn openxr_take(active: &Path, saved: &Path, manifest: &Path) -> Result<(), Strin
     fs::rename(&tmp, active).map_err(|e| format!("{}: {e}", active.display()))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Puts back the active OpenXR runtime openxr_take kept, if it is still ours (@p manifest): changed since (SteamVR's
 /// own "set as OpenXR runtime"), it is left as it is. True if something was put back.
 fn openxr_give_back(active: &Path, saved: &Path, manifest: &Path) -> Result<bool, String> {
@@ -1054,7 +1085,7 @@ fn steam_libraries(root: &Path) -> Vec<PathBuf> {
     libs
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Find Steam's install folder (native, ~/.steam link, Flatpak) and the SteamVR install in any of its libraries.
 fn detect_steam() -> (Option<PathBuf>, Option<PathBuf>, String) {
     let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
@@ -1103,7 +1134,7 @@ struct Status {
     battery: [Option<u8>; 2],
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn usb_present(vid: &str, pid: &str) -> bool {
     let Ok(dir) = fs::read_dir("/sys/bus/usb/devices") else { return false };
     dir.flatten().any(|e| {
@@ -1156,7 +1187,7 @@ fn sense_controllers(ctl: &dyn Fn(&[&str]) -> Option<String>) -> Option<Vec<(Str
     Some(found)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn bt_controllers() -> (Option<bool>, Option<bool>) {
     if !bt_adapter(Path::new("/sys/class/bluetooth")) {
         return (None, None);
@@ -1228,7 +1259,7 @@ mod compile_tests {
     /// Tests that read or change HOME take turns.
     static HOME_LOCK: Mutex<()> = Mutex::new(());
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// The full development build links GStreamer and others Steam's runtime lacks; the container build bundles what
     /// it needs (only where both builds exist, i.e. on the development machine).
     #[test]
@@ -1248,7 +1279,7 @@ mod compile_tests {
         assert_eq!(container_problems(&via_kit).unwrap(), Vec::<String>::new());
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// The runtime in a second library, in a folder with a space; the newest version wins over the first library's.
     #[test]
     fn sniper_in_another_library() {
@@ -1281,7 +1312,7 @@ mod compile_tests {
         assert!(Config::default().compile_hand_tracking);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Xrizer wherever it was put (a package, Envision's build, a cargo build, Nix, the runtime list), never SteamVR's or
     /// OpenComposite's library of the same name; Steam libraries aren't searched.
     #[test]
@@ -1433,7 +1464,7 @@ mod compile_tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// monado-service's turn as the active OpenXR runtime: SteamVR's link, a file, or none before; put back unless
     /// changed meanwhile; a second start keeps the first state.
     #[test]
@@ -1542,7 +1573,7 @@ mod compile_tests {
         assert_eq!((render_size(100), render_size(140), render_size(50), render_size(200)), ((2000, 2040), (2800, 2856), (1000, 1020), (4000, 4080)));
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// A new render size for the running monado-service: the option monado-ctl gets, and what's said when the driver is
     /// older than it, the service refuses, or isn't reached (asked again while it starts).
     #[test]
@@ -1754,7 +1785,7 @@ mod compile_tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// The settings page's hand tracking row, as it's drawn and clicked: its two dropdowns in place of the switch's text, one
     /// runtime's picks saved for that one alone, and a file from before them opens with 60 fps and 4 cameras.
     #[test]
@@ -1834,7 +1865,7 @@ mod compile_tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Only a compile that worked and left a DriverKit asks to reload, and only once.
     #[test]
     fn reload_after_a_compile() {
@@ -1857,7 +1888,7 @@ mod compile_tests {
         let _ = fs::remove_dir_all(&t);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Reloading: another program in this one's place (same process), run in a copy of this test.
     #[test]
     fn reload_replaces_the_process() {
@@ -1893,7 +1924,7 @@ mod compile_tests {
         assert_eq!(b.fraction(), 1.0);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Turn on writes the four camera settings (booleans as booleans) and keeps the rest; Undo restores the file.
     #[test]
     fn psvr2_settings_apply_and_undo() {
@@ -1918,7 +1949,7 @@ mod compile_tests {
         std::env::set_var("HOME", real_home);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// SteamVR's compositor launcher wherever Steam is, without a folder in Settings; a folder that's gone isn't used.
     #[test]
     fn compositor_launcher_found_wherever_steam_is() {
@@ -2011,7 +2042,7 @@ mod compile_tests {
         assert!(turn_controllers_off(&|_| None, Duration::ZERO).contains("turn Bluetooth off and on"));
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Register replaces Sony's PS VR2 driver with ours and keeps the others; Unregister removes only ours. Run in a
     /// The registration file is found where SteamVR looks for it, replaced in one step and through a symlink, and a
     /// runtime that isn't SteamVR is said.
@@ -2069,7 +2100,7 @@ mod compile_tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// temporary HOME so the real SteamVR config isn't touched.
     #[test]
     fn register_and_unregister() {
@@ -2126,7 +2157,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Saving a setting and compiling must never ask for a password (user, 2026-12-21).
     #[test]
     fn saving_and_compiling_never_run_anything_as_root() {
@@ -2196,7 +2227,7 @@ mod tests {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn process_running(name: &str) -> bool {
     Command::new("pgrep").args(["-x", name]).output().map(|o| o.status.success()).unwrap_or(false)
 }
@@ -2295,6 +2326,8 @@ struct Launcher {
     reg_cache: Option<(Instant, Option<PathBuf>)>,
     #[cfg(windows)]
     win: win::launcher::State,
+    #[cfg(target_os = "macos")]
+    mac: macos::launcher::State,
 }
 
 #[cfg(unix)]
@@ -2311,7 +2344,7 @@ fn signal(child: &Child, sig: &str) {
     let _ = Command::new("kill").args([sig, &child.id().to_string()]).status();
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// The user's WayVR (as launch-steamvr.sh finds it): `wayvr` on PATH, else a WayVR AppImage in ~/Applications,
 /// ~/AppImages or ~/.local/bin.
 fn find_wayvr() -> Option<PathBuf> {
@@ -2335,7 +2368,7 @@ fn find_wayvr() -> Option<PathBuf> {
     None
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// WayVR's PS VR2 bindings for monado-service (wayvr_bindings): show/hide on the right Options button, every other
 /// action as before. Returns the log lines and whether the file changed.
 fn wayvr_psvr2_bindings(bin: &Path) -> (Vec<String>, bool) {
@@ -2372,7 +2405,7 @@ fn wayvr_psvr2_bindings(bin: &Path) -> (Vec<String>, bool) {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Whether a WayVR already runs (its own single-instance pid file, $XDG_RUNTIME_DIR/wayvr.pid).
 fn wayvr_running() -> bool {
     let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into());
@@ -2382,7 +2415,7 @@ fn wayvr_running() -> bool {
         .is_some_and(|pid| Path::new(&format!("/proc/{pid}")).exists())
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// WayVR's wrist display clear of the controller models (`down`), or back in WayVR's own place. Not while WayVR runs.
 fn place_wayvr_watch(down: bool) {
     if wayvr_running() {
@@ -2433,11 +2466,11 @@ impl Launcher {
         // DriverKit ended (or crashed) with its monado-service the active OpenXR runtime (and Xrizer or the Proton VR
         // setup the OpenVR one): put them back.
         if !process_running("monado-service") {
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             let _ = openxr_give_back(&openxr_active_file(), &openxr_saved_file(), &cfg.manifest());
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             let ours = cfg.openvr_ours();
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             let _ = openvr_give_back(&openvr_paths_file(), &openvr_saved_file(), &[&ours[0], &ours[1]]);
         }
         // Xrizer found before but gone since (uninstalled, moved): Detect Xrizer again.
@@ -2447,7 +2480,7 @@ impl Launcher {
         }
         // Gone with the last shutdown: back before a controller connects.
         let gamepad_saved = wants_gamepad(&cfg);
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         let _ = set_gamepad_flag(Path::new(GAMEPAD_FLAG), gamepad_saved);
         Launcher {
             cfg,
@@ -2490,12 +2523,16 @@ impl Launcher {
             reload: None,
             #[cfg(windows)]
             win: Default::default(),
+            #[cfg(target_os = "macos")]
+            mac: Default::default(),
         }
     }
 
     /// A new window (the first, or again after it was closed): the theme and the pictures are its own.
     fn attach(&mut self, cc: &eframe::CreationContext<'_>) {
         theme::install(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        self.watch(&cc.egui_ctx);
         self.close_prompt = false;
         self.pictures = [
             theme::texture(&cc.egui_ctx, "headset", include_bytes!("../assets/headset.png")),
@@ -2504,13 +2541,14 @@ impl Launcher {
         ];
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// The tray's line: what is running.
     fn tray_text(&self) -> &'static str {
         let st = self.status.lock().unwrap();
         background::summary(st.steamvr, st.service, self.build.lock().unwrap().running)
     }
 
+    #[cfg(not(target_os = "macos"))]
     /// The window was asked to close: whether it may (and whether DriverKit ends with it: quit).
     fn closing(&mut self, tray_shown: bool) -> bool {
         match background::on_close(self.cfg.keep_running, tray_shown, self.cfg.told_background) {
@@ -2537,11 +2575,11 @@ impl Launcher {
             .show(ctx, |ui| {
                 #[cfg(windows)]
                 ui.label("The taskbar shows no icon for DriverKit now, so it would run without a window.");
-                #[cfg(unix)]
+                #[cfg(target_os = "linux")]
                 ui.label("Your desktop shows no tray icons, so DriverKit would run without a window.");
                 ui.label("To get the window back, start DriverKit again.");
                 ui.add_space(4.0);
-                #[cfg(unix)]
+                #[cfg(target_os = "linux")]
                 ui.label(egui::RichText::new("On GNOME, the AppIndicator extension adds a tray. This isn't asked again; see Settings.").color(theme::SLATE).size(12.0));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
@@ -2592,7 +2630,7 @@ impl Launcher {
             .show(ctx, |ui| {
                 #[cfg(windows)]
                 ui.label("The new version is installed.");
-                #[cfg(unix)]
+                #[cfg(target_os = "linux")]
                 ui.label("The compile is done.");
                 ui.label("Reload to use the new version now?");
                 if let Some(what) = busy {
@@ -2626,7 +2664,7 @@ impl Launcher {
         self.start_steamvr_with(&[]);
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn start_steamvr_with(&mut self, extra_env: &[(&str, &str)]) {
         let status = self.status.lock().unwrap().clone();
         if status.service {
@@ -2764,7 +2802,7 @@ impl Launcher {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Set Custom Play Area (legacy): SteamVR's desktop Room Setup tool. SteamVR running: asked to open it
     /// (tools/vrlaunch, a background client); not running: started with Room Setup opening (ROOM_SETUP=1).
     fn set_custom_play_area_legacy(&mut self, steamvr_running: bool) {
@@ -2786,7 +2824,7 @@ impl Launcher {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn stop_steamvr(&mut self) {
         if let Some(c) = &self.steamvr {
             // The script traps Ctrl+C: stops SteamVR, restores the OpenVR config, keeps the logs.
@@ -2803,7 +2841,7 @@ impl Launcher {
         self.message = "Stopping SteamVR...".into();
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn start_service(&mut self) -> bool {
         let status = self.status.lock().unwrap().clone();
         if status.steamvr {
@@ -2860,7 +2898,7 @@ impl Launcher {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Settings → Start WayVR with monado-service: once the service's socket is up (up to 20 s, on a thread), WayVR in
     /// OpenXR mode with XR_RUNTIME_JSON pointing at this build's runtime, as the user, outside any Steam runtime;
     /// DriverKit's own AppImage variables taken out (WayVR reads APPIMAGE as its own path). Its output goes to
@@ -2938,7 +2976,7 @@ impl Launcher {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn stop_service(&mut self) {
         self.stop_wayvr();
         self.give_back_openxr();
@@ -2964,7 +3002,7 @@ impl Launcher {
         self.message = "Stopping monado-service...".into();
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn launch_app(&mut self) {
         let path = self.app_path.trim().to_string();
         if path.is_empty() || !Path::new(&path).exists() {
@@ -3009,7 +3047,7 @@ impl Launcher {
 
     /// The active OpenXR runtime back as it was before monado-service (openxr_take), and the OpenVR one (Xrizer).
     fn give_back_openxr(&mut self) {
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         if let Err(e) = openxr_give_back(&openxr_active_file(), &openxr_saved_file(), &self.cfg.manifest()) {
             eprintln!("can't put the active OpenXR runtime back: {e}");
         }
@@ -3051,7 +3089,7 @@ impl Launcher {
     }
 
     fn reap(&mut self) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         self.look_after();
         if let Some(c) = &mut self.steamvr {
             if let Ok(Some(_)) = c.try_wait() {
@@ -3155,7 +3193,7 @@ fn latest_on_github() -> Result<(String, String, String), String> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// "2026-11-19 14:32" in local time from an ISO date (GitHub's are UTC, git's carry their offset).
 fn short_date(iso: &str) -> String {
     if iso.is_empty() {
@@ -3231,7 +3269,7 @@ fn ref_has_recolor(r: &str) -> bool {
     r.is_empty() || version_key(r) >= vec![0, 4]
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn check_build(dest: &Path) -> CheckResult {
     // A release built on purpose (Version list): say so instead of offering nightly as an update.
     let env = driver_env();
@@ -3406,7 +3444,7 @@ fn write_external_drivers(mut v: serde_json::Value, list: &[String]) -> Result<(
     replace_file(&file, &text).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Sony's PS VR2 plugin, or another copy of ours: two PS VR2 headset drivers can't both be registered.
 fn is_psvr2_driver(path: &str) -> bool {
     path.contains("PlayStation VR2 App") || path.ends_with("steamvr-monado-psvr2") || path.ends_with("steamvr-monado-psvr2/")
@@ -3498,7 +3536,7 @@ fn sniper_libs() -> std::collections::HashSet<String> {
     names
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Why SteamVR started by Steam (inside its runtime container) couldn't load this driver: the libraries it needs that
 /// are neither next to it, nor in Steam's runtime, nor ones the container takes from the host. Empty: it can.
 fn container_problems(plugin: &Path) -> Result<Vec<String>, String> {
@@ -3531,7 +3569,7 @@ fn container_problems(plugin: &Path) -> Result<Vec<String>, String> {
     Ok(missing)
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Registered: our plugin in SteamVR's driver list (Steam starts SteamVR with it, as with Sony's). The PS VR2
 /// entries it takes out (two drivers can't both run the headset) are named in the message, not saved.
 fn register_driver(plugin: &Path) -> Result<String, String> {
@@ -3556,7 +3594,7 @@ fn register_driver(plugin: &Path) -> Result<String, String> {
     })
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Unregister: our plugin out of SteamVR's list, the PS VR2 driver it replaced (Sony's) back.
 fn unregister_driver() -> Result<String, String> {
     let (v, list) = external_drivers()?;
@@ -3668,7 +3706,7 @@ fn undo_psvr2_settings(file: &Path) -> Result<String, String> {
     Ok("SteamVR's settings are back as they were before Turn on PS VR2 features.".to_string())
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// The packages build-driver.sh needs (compilers, CMake/Ninja, the Monado build's libraries, Rust for DriverKit).
 const PACKAGES: [(&str, &str); 3] = [
     ("Arch / CachyOS / Manjaro",
@@ -3707,9 +3745,9 @@ fn copy_row(ui: &mut egui::Ui, text: &str) {
                     .add_enabled(!text.is_empty(), egui::Button::new("Copy"))
                     .on_hover_text("Copy to the clipboard")
                     .on_disabled_hover_text(
-                        #[cfg(unix)]
+                        #[cfg(target_os = "linux")]
                         "Compile the driver first (Compile Driver tab): the command appears once it's built.",
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "macos"))]
                         "Install the driver first (Driver tab): the command appears once it's there.",
                     )
                     .clicked()
@@ -3731,12 +3769,12 @@ struct Window {
 }
 
 /// Not needed: the window library hears of them.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn wayland_drops(_: &eframe::Frame, _: &egui::Context) -> Option<wayland_drop::Drops> {
     None
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Listening for dropped files on the window's Wayland connection; None on X11.
 fn wayland_drops(frame: &eframe::Frame, ctx: &egui::Context) -> Option<wayland_drop::Drops> {
     use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
@@ -3822,6 +3860,8 @@ impl Window {
         app.app_settings_ui(&ctx);
         app.close_prompt(&ctx);
         app.reload_prompt(&ctx);
+        #[cfg(target_os = "macos")]
+        app.real_prompt(&ctx);
     }
 }
 
@@ -3885,7 +3925,9 @@ impl Launcher {
                         ui.label(egui::RichText::new("PSVR2-DriverKit").font(theme::bold(24.0)).color(theme::GRAPHITE));
                         #[cfg(windows)]
                         ui.label(egui::RichText::new("PlayStation VR2 on Windows").color(theme::SLATE).size(13.0));
-                        #[cfg(unix)]
+                        #[cfg(target_os = "macos")]
+                        ui.label(egui::RichText::new("PlayStation VR2 on macOS").color(theme::SLATE).size(13.0));
+                        #[cfg(target_os = "linux")]
                         ui.label(egui::RichText::new("PlayStation VR2 on Linux").color(theme::SLATE).size(13.0));
                     });
                     ui.add_space(24.0);
@@ -3898,7 +3940,7 @@ impl Launcher {
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    for (tab, label) in [(Tab::Launcher, "Launcher"), (Tab::Settings, "Settings"), #[cfg(unix)] (Tab::Compile, "Compile Driver"), #[cfg(windows)] (Tab::Compile, "Driver")] {
+                    for (tab, label) in [(Tab::Launcher, "Launcher"), (Tab::Settings, "Settings"), #[cfg(target_os = "linux")] (Tab::Compile, "Compile Driver"), #[cfg(any(windows, target_os = "macos"))] (Tab::Compile, "Driver")] {
                         let on = self.tab == tab;
                         let text = egui::RichText::new(label).font(theme::bold(14.0)).color(if on { theme::NAVY } else { theme::GRAPHITE });
                         let b = egui::Button::new(text)
@@ -4017,7 +4059,7 @@ impl Launcher {
         let picked = theme::section(ui, "Headset Modes", |ui| {
             #[cfg(windows)]
             theme::note(ui, if steamvr || monado { "For both SteamVR and Monado. Restart the one that runs to use a change." } else { "For both SteamVR and Monado, from their next start." });
-            #[cfg(unix)]
+            #[cfg(target_os = "linux")]
             theme::note(ui, if monado {
                 "For both SteamVR and Monado. The next game you start uses a new render size. Restart Monado to use a new refresh rate."
             } else if steamvr {
@@ -4025,10 +4067,18 @@ impl Launcher {
             } else {
                 "For both SteamVR and Monado, from their next start."
             });
+            #[cfg(target_os = "macos")]
+            // There is none.
+            let _ = steamvr;
+            #[cfg(target_os = "macos")]
+            theme::note(ui, macos::MODES);
             mode_controls(ui, &mut self.cfg.refresh_hz, &mut self.cfg.render_scale).picked
         });
         if picked {
             self.modes_to_steamvr = true;
+            #[cfg(target_os = "macos")]
+            let saved = save_config(&self.cfg).and_then(|_| self.write_conf());
+            #[cfg(not(target_os = "macos"))]
             let saved = save_config(&self.cfg).and_then(|_| write_kept_modes(&config_dir().join("driver-settings.env"), &self.cfg));
             if let Err(e) = saved {
                 self.message = format!("Couldn't save the headset modes: {e}");
@@ -4145,6 +4195,9 @@ impl Launcher {
             app_settings::Action::Close => self.app_settings = None,
             app_settings::Action::Save => {
                 self.cfg.apps = dialog.apps.clone();
+                #[cfg(target_os = "macos")]
+                // Its arguments may be others now.
+                self.args_of.clear();
                 match save_config(&self.cfg).and_then(|_| app_settings::write_sizes(&app_settings::sizes_file(), &self.cfg.apps)) {
                     Ok(()) => dialog.now_saved(),
                     Err(e) => dialog.note = Some((format!("Couldn't save: {e}"), true)),
@@ -4181,7 +4234,7 @@ impl Launcher {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn launcher_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         self.apply_picked();
         self.take_dropped_app();
@@ -4353,7 +4406,7 @@ impl Launcher {
         p
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn find_registrable_plugin(&self) -> Option<PathBuf> {
         let mut builds: Vec<PathBuf> = driver_env().into_iter().filter(|(k, _)| k == "MONADO_BUILD").map(|(_, v)| PathBuf::from(v)).collect();
         builds.push(PathBuf::from(&self.cfg.monado_build));
@@ -4365,7 +4418,7 @@ impl Launcher {
             .find(|p| container_problems(p).is_ok_and(|m| m.is_empty()))
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Compile and install on a thread: the compile script built into this app (build-driver.sh, so an AppImage of
     /// DriverKit can install and update everything), source always our GitHub repository. Its output drives the
     /// progress bar. When it's done, this app uses the new build and kit (saved), and driver.env tells the scripts.
@@ -4475,7 +4528,7 @@ impl Launcher {
         });
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Install dependencies: install-deps.sh (built into this app) as root through pkexec, which asks for the password
     /// in a desktop dialog; with --hand-tracking when Compile Hand Tracking is ticked. Its output shows below.
     fn start_install_deps(&mut self) {
@@ -4524,7 +4577,7 @@ impl Launcher {
         });
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     /// Set XR Hardware Rules: our copy of the xr-hardware udev rules (built into this app) as
     /// /etc/udev/rules.d/70-xrhardware.rules, always, then udev reloads its rules and the controllers that are on are turned
     /// off, so they connect with them. Install dependencies skips the rules when the file is already the same, and then didn't reload either:
@@ -4559,7 +4612,7 @@ impl Launcher {
         });
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn compile_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         self.apply_picked();
         let steamvr = st.steamvr || self.steamvr.is_some();
@@ -4913,7 +4966,7 @@ impl Launcher {
         });
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn settings_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
         if self.gamepad_rules_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             let dir = Path::new("/etc/udev/rules.d");
@@ -5076,12 +5129,12 @@ impl Launcher {
     }
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// The compile script (psvr2-test/build-driver.sh), built into the app: DriverKit can compile and update everything
 /// on its own (e.g. as an AppImage), without a copy of the kit.
 const BUILD_SCRIPT: &str = include_str!("../../build-driver.sh");
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Runs @p cmd as root through pkexec (which asks for the password in a desktop dialog) on a thread, its output into
 /// @p state; @p finish turns the exit code into the result line.
 fn run_as_root(
@@ -5162,10 +5215,10 @@ fn run_as_root(
     });
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// The dependency installer (psvr2-test/install-deps.sh), built into the app like the compile script.
 const DEPS_SCRIPT: &str = include_str!("../../install-deps.sh");
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 /// Recolor's runtime, WebGPU plugin and model, installed as you (psvr2-test/install-recolor.sh).
 const RECOLOR_SCRIPT: &str = include_str!("../../install-recolor.sh");
 /// Our copy of Monado's xr-hardware udev rules (udev/70-xrhardware.rules), installed by install-deps.sh.
@@ -5208,6 +5261,10 @@ fn main() -> eframe::Result<()> {
     if let Some(code) = win::start(&args) {
         std::process::exit(code);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(code) = macos::start(&args) {
+        std::process::exit(code);
+    }
     #[cfg(windows)]
     if let Some(r) = win::setup::run(&args) {
         return r;
@@ -5248,7 +5305,7 @@ fn main() -> eframe::Result<()> {
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| {
         let tab = match args.get(i + 2).map(String::as_str) {
             Some("settings") => Tab::Settings,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Some("driver") => Tab::Compile,
             Some("compile") | Some("reload") => Tab::Compile,
             _ => Tab::Launcher,

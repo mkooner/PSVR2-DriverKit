@@ -2,19 +2,13 @@
 // SPDX-License-Identifier: BSL-1.0
 //! The scripts in macos/app/ do the work; this finds them, runs them, and reads what they say.
 
-use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::Sender;
-use std::{env, thread};
+use std::env;
 
 /// The folder that has macos/app/ in it: Contents/Resources of an app bundle, else the project this program was built in.
-/// DRIVERKIT_ROOT goes before both.
 pub fn find_root() -> Option<PathBuf> {
-    if let Some(d) = env::var_os("DRIVERKIT_ROOT") {
-        return Some(PathBuf::from(d));
-    }
     root_from(&env::current_exe().ok()?.canonicalize().ok()?)
 }
 
@@ -25,6 +19,20 @@ fn root_from(program: &Path) -> Option<PathBuf> {
         return Some(resources);
     }
     program.ancestors().skip(1).map(Path::to_path_buf).find(has_scripts)
+}
+
+/// The driver's OpenXR runtime file, in its folder.
+pub const MANIFEST: &str = "openxr_monado-dev.json";
+
+/// The driver this program came with, in Contents/Resources of its bundle. Empty: none; the scripts then take
+/// DRIVERKIT_BUILD_DIR or the project's build folder.
+pub fn own_driver() -> String {
+    env::current_exe().ok().and_then(|p| driver_beside(&p.canonicalize().ok()?)).unwrap_or_default()
+}
+
+fn driver_beside(program: &Path) -> Option<String> {
+    let resources = program.parent()?.parent()?.join("Resources");
+    resources.join(MANIFEST).is_file().then(|| resources.display().to_string())
 }
 
 /// What to run: a script of macos/app/ and what it gets.
@@ -47,10 +55,10 @@ impl Call {
         c.args(["-c", r#"exec /bin/bash "$@" 2>&1"#, "driverkit"]).arg(self.root.join("macos/app").join(self.script)).args(&self.args);
         c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
         if !self.build_dir.trim().is_empty() {
-            c.env("DRIVERKIT_BUILD_DIR", crate::store::path_of(&self.build_dir));
+            c.env("DRIVERKIT_BUILD_DIR", &self.build_dir);
         }
         if let Some(n) = self.size {
-            c.env(crate::store::RENDER_SCALE, n.to_string());
+            c.env("XRT_COMPOSITOR_SCALE_PERCENTAGE", n.to_string());
         }
         if let Some(f) = self.folder.as_ref().filter(|f| f.is_dir()) {
             c.current_dir(f);
@@ -65,28 +73,6 @@ impl Call {
             Err(e) => (-1, format!("{} couldn't be started: {e}", self.script)),
         }
     }
-
-    /// Runs it in the background: `line` gets each line, `end` its code. The number is for end_group().
-    pub fn follow<T: Send + 'static>(&self, to: Sender<T>, line: impl Fn(String) -> T + Send + 'static, end: impl Fn(i32) -> T + Send + 'static) -> Result<u32, String> {
-        let mut child = self.command().spawn().map_err(|e| format!("{} couldn't be started: {e}", self.script))?;
-        let id = child.id();
-        thread::spawn(move || {
-            let mut out = BufReader::new(child.stdout.take().expect("piped"));
-            let mut bytes = Vec::new();
-            while out.read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
-                let _ = to.send(line(String::from_utf8_lossy(&bytes).trim_end().to_string()));
-                bytes.clear();
-            }
-            let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
-            let _ = to.send(end(code));
-        });
-        Ok(id)
-    }
-}
-
-/// Asks a script from follow(), and all it started, to end. Only while it hasn't reported its end: the number is its own then.
-pub fn end_group(id: u32) {
-    let _ = Command::new("/bin/kill").args(["-TERM", "--", &format!("-{id}")]).stderr(Stdio::null()).status();
 }
 
 /// What status.sh says.
@@ -116,9 +102,9 @@ pub fn read_status(code: i32, text: &str) -> Status {
         } else if let Some(t) = line.strip_prefix("Log: ") {
             s.log = t.into();
         } else if let Some(t) = line.strip_prefix("Driver: ") {
-            s.driver = t.into();
+            s.driver = for_users(t);
             if let Some(b) = t.strip_prefix("built, in ") {
-                (s.built, s.build) = (true, b.into());
+                (s.built, s.build, s.driver) = (true, b.into(), format!("complete, in {b}"));
             }
         } else if let Some(t) = line.strip_prefix("Headset: ") {
             s.headset = t.into();
@@ -162,6 +148,13 @@ pub fn screens(root: &Path) -> Option<Vec<(u32, String)>> {
     Command::new(tool).arg("list").output().ok().map(|o| read_screens(&String::from_utf8_lossy(&o.stdout)))
 }
 
+/// The scripts speak of building, as their users do. Here the driver comes ready-made.
+fn for_users(text: &str) -> String {
+    [("The driver isn't built yet in", "There is no driver in"), ("The build in", "The driver in"), ("There is no source to build here.", "")]
+        .iter()
+        .fold(text.into(), |t, (theirs, ours)| t.replace(theirs, ours))
+}
+
 /// What a script said, without its hints for a terminal: here there are buttons. A sentence with one goes, the rest stays.
 pub fn for_window(text: &str) -> String {
     let mut out: Vec<&str> = vec![];
@@ -172,22 +165,14 @@ pub fn for_window(text: &str) -> String {
             Some(at) => out.extend(line[..at].rfind(". ").map(|end| &line[..=end])),
         }
     }
-    out.join("\n").trim().into()
-}
-
-/// How far ninja is, from a line like "[12/345] Building C object ...".
-pub fn progress(line: &str) -> Option<(u32, u32)> {
-    let (done, all) = line.strip_prefix('[')?.split_once(']')?.0.split_once('/')?;
-    let (done, all) = (done.trim().parse().ok()?, all.trim().parse().ok()?);
-    (all > 0 && done <= all).then_some((done, all))
+    for_users(&out.join("\n")).trim().into()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::folder;
+    use crate::macos::store::tests::folder;
     use std::fs;
-    use std::sync::mpsc::channel;
 
     fn script(root: &Path, name: &'static str, text: &str) -> Call {
         fs::create_dir_all(root.join("macos/app")).unwrap();
@@ -204,7 +189,11 @@ mod tests {
         assert_eq!(root_from(&program), Some(d.clone()));
         script(&bundle.join("Resources"), "launch.sh", "");
         assert_eq!(root_from(&program), Some(bundle.join("Resources")));
-        assert_eq!(root_from(&d.join("macos/driverkit-app/target/release/x")), Some(d.clone()));
+        // The driver in it, once it is there
+        assert_eq!(driver_beside(&program), None);
+        fs::write(bundle.join("Resources").join(MANIFEST), "{}").unwrap();
+        assert_eq!(driver_beside(&program), Some(bundle.join("Resources").display().to_string()));
+        assert_eq!(root_from(&d.join("launcher-gui/target/release/x")), Some(d.clone()));
         assert_eq!(root_from(Path::new("/usr/bin/x")), None);
         fs::remove_dir_all(d).unwrap();
     }
@@ -219,27 +208,6 @@ mod tests {
         assert_eq!(c.run(), (7, "out\nerr\n[a b][][$x][/some where]\n/usr/lib".into()));
         c.root = "/nowhere".into();
         assert_eq!(c.run().0, 127);
-        fs::remove_dir_all(d).unwrap();
-    }
-
-    #[test]
-    fn a_long_script_is_followed_and_ended_with_what_it_started() {
-        let d = folder("follow");
-        let (to, from) = channel();
-        let c = script(&d, "build.sh", "echo '[1/2] x'; sleep 61.5 & echo $!; wait");
-        let id = c.follow(to, Ok, Err).unwrap();
-        assert_eq!(progress(&from.recv().unwrap().unwrap()), Some((1, 2)));
-        let child = from.recv().unwrap().unwrap();
-        end_group(id);
-        assert_eq!(from.recv().unwrap(), Err(-1));
-        let alive = || Command::new("/bin/kill").args(["-0", &child]).stderr(Stdio::null()).status().unwrap().success();
-        for _ in 0..50 {
-            if !alive() {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!alive());
         fs::remove_dir_all(d).unwrap();
     }
 
@@ -259,7 +227,7 @@ mod tests {
         for (said, shown) in [
             ("/a b/x is already running. Stop it first: macos/app/stop.sh", "/a b/x is already running."),
             ("Started /x (process 5).\nLog: /l\nStop it with: macos/app/stop.sh", "Started /x (process 5).\nLog: /l"),
-            ("The driver isn't built yet in /b.\nThere is no source to build here. Give the folder with --build-dir or DRIVERKIT_BUILD_DIR.", "The driver isn't built yet in /b.\nThere is no source to build here."),
+            ("The driver isn't built yet in /b.\nThere is no source to build here. Give the folder with --build-dir or DRIVERKIT_BUILD_DIR.", "There is no driver in /b."),
             ("Stopping /x...\nStopped.", "Stopped."),
             ("macos/app/x", ""),
         ] {
@@ -270,23 +238,19 @@ mod tests {
     /// The words above are the scripts' own.
     #[test]
     fn the_scripts_say_these_words() {
-        let status = include_str!("../../app/status.sh");
+        let status = include_str!("../../../macos/app/status.sh");
         for w in ["\"Program: ", "\"Headset in use: ", "\"Log: ", "\"Driver: built, in "] {
             assert!(status.contains(w), "{w}");
         }
-        assert!(include_str!("../../app/headset.sh").contains("\"Headset: connected and on"));
-        assert!(include_str!("../../tools/displays/Sources/main.swift").contains("external"));
+        assert!(include_str!("../../../macos/app/headset.sh").contains("\"Headset: connected and on"));
+        assert!(include_str!("../../../macos/tools/displays/Sources/main.swift").contains("external"));
     }
 
     #[test]
-    fn screens_and_progress() {
+    fn screens_in_the_list() {
         let text = "Display 1 (built-in), vendor 0x0610\n  current: 1x1\nDisplay 3 (external), vendor 0x4DD9, model 1\nDisplay 4 (external), vendor 0x10AC, model 1, main screen\n";
         assert_eq!(read_screens(text), [(3, "vendor 0x4DD9, model 1".to_string())]);
         assert_eq!(screen_name(3, "vendor 0x4DD9, model 1, 10.0 cm x 9.0 cm"), "Screen 3: looks like the PS VR2, 10.0 cm x 9.0 cm");
         assert_eq!(screen_name(4, "vendor 0x10AC, model 1"), "Screen 4: another monitor");
-        assert_eq!(progress("[12/345] Building"), Some((12, 345)));
-        for l in ["12/345", "[a/b] x", "[5/0] x", "[9/3] x", "-- [x"] {
-            assert_eq!(progress(l), None, "{l}");
-        }
     }
 }

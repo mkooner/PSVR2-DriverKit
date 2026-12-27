@@ -58,9 +58,15 @@ fn font_file(families: &[&str]) -> Option<Vec<u8>> {
     })
 }
 
+#[cfg(target_os = "macos")]
+/// None by one name: macos::fonts puts its own in.
+fn font_file(_: &[&str]) -> Option<Vec<u8>> {
+    None
+}
+
 /// The first font file fontconfig resolves for one of these families (it falls back to any font, so the resolved
 /// family has to match).
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn font_file(families: &[&str]) -> Option<Vec<u8>> {
     for fam in families {
         let out = std::process::Command::new("fc-match").args(["-f", "%{family}|%{file}", fam]).output().ok()?;
@@ -96,6 +102,8 @@ fn fonts() -> egui::FontDefinitions {
     } else {
         f.families.insert(bold, regular);
     }
+    #[cfg(target_os = "macos")]
+    crate::macos::fonts(&mut f);
     f
 }
 
@@ -233,6 +241,8 @@ pub fn device(ui: &mut egui::Ui, width: f32, picture: Option<&egui::TextureHandl
         Some(false) => "Not connected",
         None => "Not paired",
     };
+    #[cfg(target_os = "macos")]
+    let state = if controller { crate::macos::grey::CONTROLLERS } else { state };
     egui::Frame::new()
         .fill(if lit { Color32::from_rgba_premultiplied(0x10, 0x3C, 0x80, 0xC0) } else { PANEL })
         .stroke(Stroke::new(1.0, if lit { LIT.gamma_multiply(0.8) } else { VISOR }))
