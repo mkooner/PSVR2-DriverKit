@@ -62,7 +62,7 @@ main(int argc, char **argv)
 		mode = strcmp(argv[2], vr_modes[i].name) == 0 ? &vr_modes[i] : mode;
 	}
 	if (!undo && mode == NULL) {
-		fprintf(stderr, "Usage: headset-mode add 4000|3200|2000 [--apply]   (without --apply nothing is changed)\n"
+		fprintf(stderr, "Usage: headset-mode add 4000half|4000|3200|2000 [--apply]   (without --apply nothing is changed)\n"
 		                "       headset-mode undo\n");
 		return 2;
 	}

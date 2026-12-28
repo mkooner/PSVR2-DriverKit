@@ -11,13 +11,16 @@ struct vr_mode
 {
 	const char *name, *hz;
 	uint32_t clock_10khz, w, h_front, h_sync, h_back, h, v_front, v_sync, v_back;
+	bool v_positive; // vertical sync
 };
 
 // From macos/tools/vr-timing.py (CVT 1.2, reduced blanking version 2), the first is the headset's own size.
 static const struct vr_mode vr_modes[] = {
-    {"4000", "60", 51359, 4000, 8, 32, 40, 2040, 44, 8, 6}, // 12.33 of the 12.96 Gbit/s of two HBR3 lanes
-    {"3200", "89.91", 50222, 3200, 8, 32, 40, 1632, 57, 8, 6},
-    {"2000", "89.91", 19917, 2000, 8, 32, 40, 1020, 31, 8, 6},
+    {"4000", "60", 51359, 4000, 8, 32, 40, 2040, 44, 8, 6, false}, // 12.33 of the 12.96 Gbit/s of two HBR3 lanes
+    {"3200", "89.91", 50222, 3200, 8, 32, 40, 1632, 57, 8, 6, false},
+    {"2000", "89.91", 19917, 2000, 8, 32, 40, 1020, 31, 8, 6, false},
+    // Not from there: the headset's own 89.91 Hz timing (its DisplayID block) with half the pixel clock, all else the same.
+    {"4000half", "44.96", 44506, 4000, 88, 44, 368, 2040, 8, 10, 142, true},
 };
 
 static inline bool
@@ -67,7 +70,7 @@ edid_timing(const struct vr_mode *m, const uint8_t *size_from, uint8_t out[18])
 	memcpy(out, d, 12);
 	memcpy(out + 12, size_from + 12, 3); // the picture's size in mm, as in the headset's own timing
 	out[15] = out[16] = 0;
-	out[17] = 0x1a; // separate sync, across +, down -
+	out[17] = m->v_positive ? 0x1e : 0x1a; // separate sync, across +
 }
 
 // The second descriptor is an empty one in the headset's EDID, or a mode this function put there before.
