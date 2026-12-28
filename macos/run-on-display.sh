@@ -12,7 +12,7 @@
 #                           [--set-mode WxH@Hz] [--test-display-gone] [--test-gone-sec N]
 #                           [--runtime-json PATH] [--hello-xr PATH] [--evidence DIR]
 #                           [--headset simulated|real] [--graphics vulkan|metal]
-#                           [--refresh-hz HZ]
+#                           [--refresh-hz HZ] [--panel-size WxH]
 #
 # --graphics: what hello_xr draws with, "vulkan" (the default) or "metal". With
 # "metal" the script stops before it starts anything if the runtime or hello_xr
@@ -29,6 +29,10 @@
 # --refresh-hz: the display's refresh rate, for the PS VR2 driver (--headset real).
 # The driver doesn't read the rate from the display: it times its frames for
 # 89.91 Hz unless told otherwise. It sends nothing to the headset.
+#
+# --panel-size: the picture's size for both eyes, for the PS VR2 driver: 4000x2040
+# (the default), 3200x1632 or 2000x1020. Use it with the same --set-mode. It sends
+# nothing to the headset (WP-24).
 #
 # Display choice: --display-id takes the CoreGraphics ID (the same XRT_MACOS_
 # DISPLAY_ID the runtime uses). Without it, the WP-05 `displays` tool picks the
@@ -66,7 +70,7 @@
 # only if needed (the WP-08 pattern).
 set -euo pipefail
 
-usage() { sed -n '5,65s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '5,70s/^# \{0,1\}//p' "$0"; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # This script lives in macos/, one level below the repository root.
@@ -88,6 +92,7 @@ evidence=""
 headset=simulated
 graphics=vulkan
 refresh_hz=""
+panel_size=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -126,6 +131,11 @@ while [ $# -gt 0 ]; do
 		refresh_hz=$2
 		shift
 		;;
+	--panel-size)
+		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 64; }
+		panel_size=$2
+		shift
+		;;
 	--no-flat) flat=0 ;;
 	--test-display-gone) test_display_gone=1 ;;
 	-h | --help) usage; exit 0 ;;
@@ -145,6 +155,10 @@ metal) graphics_plugin=Metal ;;
 esac
 case "$refresh_hz" in
 *[!0-9.]* | *.*.* | . | 0*) echo "--refresh-hz wants a number, not '$refresh_hz'" >&2; exit 64 ;;
+esac
+case "$panel_size" in
+'' | 4000x2040 | 3200x1632 | 2000x1020) ;;
+*) echo "--panel-size takes 4000x2040, 3200x1632 or 2000x1020, not '$panel_size'" >&2; exit 64 ;;
 esac
 [ "$(uname -s)" = Darwin ] || { echo "this script is for macOS" >&2; exit 1; }
 [ -x "$hello_xr" ] || { echo "hello_xr not found or not executable: $hello_xr (run macos/tools/build-hello-xr.sh)" >&2; exit 1; }
@@ -243,6 +257,9 @@ if [ "$headset" = real ]; then
 	export PSVR2_LOG=info PROBER_LOG=info
 	if [ -n "$refresh_hz" ]; then
 		export PSVR2_REFRESH_HZ="$refresh_hz"
+	fi
+	if [ -n "$panel_size" ]; then
+		export PSVR2_MACOS_PANEL_SIZE="$panel_size"
 	fi
 fi
 
@@ -402,6 +419,9 @@ fi
 	echo "headset:       $headset (SIMULATED_ENABLE=$simulated)"
 	if [ -n "$refresh_hz" ] && [ "$headset" = real ]; then
 		echo "refresh:       ${refresh_hz} Hz, what the PS VR2 driver times its frames for"
+	fi
+	if [ -n "$panel_size" ] && [ "$headset" = real ]; then
+		echo "picture size:  $panel_size for both eyes, from the PS VR2 driver"
 	fi
 	if [ "$graphics" = metal ]; then
 		echo "graphics:      Metal (XRT_MACOS_METAL_CPU_WAIT=${XRT_MACOS_METAL_CPU_WAIT:-1})"

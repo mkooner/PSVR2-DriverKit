@@ -2,13 +2,14 @@
 # Copyright 2026, PSVR2-DriverKit contributors
 # SPDX-License-Identifier: BSL-1.0
 #
-# The full VR picture, 4000x2040, on this Mac without a headset, in about a minute: hello_xr and the real PS VR2 driver with the
+# The VR picture in 4000x2040, 3200x1632 and 2000x1020, on this Mac without a headset, in about two minutes: hello_xr and the real PS VR2 driver with the
 # fake USB headset, drawn off-screen. SIMULATED: it says nothing about a real headset, its lenses, or the display link.
 #
 #   macos/tests/vr_picture/run-tests.sh [--build-dir DIR] [--hello-xr PATH]
 #
 #   1. A still scene with and without the lens correction; check_picture.c compares every pixel, for each eye and colour.
-#   2. Speed at 60, 89.91 and 119.88 Hz while the head moves; fails if the driver misses more than 1 % of the display's turns.
+#      The two smaller sizes also have to be the 4000x2040 picture scaled down (tolerance: check_picture.c).
+#   2. Speed at 60, 89.91 and 119.88 Hz, the smaller sizes at 89.91 Hz, while the head moves; fails if the driver misses more than 1 % of the display's turns.
 #      How often the app had no new picture ready is printed but doesn't fail: KI-20 in docs/macos-port/KNOWN_ISSUES.md.
 #
 # Needs a build with -DXRT_MACOS_METAL_HANDLES=ON (default: build-macos-metal). Results and picture.png: build/ beside this file.
@@ -55,18 +56,25 @@ run() {
 
 failed=0
 # The fake head moves for 11 s, then stays still. The two pictures don't measure time, so they can run together.
-echo "== lens correction and both eyes"
 still=(PSVR2_FAKE_HEADSET=loop=0 XRT_MACOS_PICTURE_AT=1200)
-run corrected 17 "${still[@]}" & one=$!
-run plain 17 "${still[@]}" XRT_MACOS_FLAT=1 & two=$!
-wait $one || failed=1
-wait $two || failed=1
-"$out/check_picture" "$out/corrected/picture.rgba" "$out/plain/picture.rgba" || failed=1
+for size in 4000x2040 3200x1632 2000x1020; do
+	echo "== $size: lens correction and both eyes"
+	run "corrected-$size" 17 "${still[@]}" PSVR2_MACOS_PANEL_SIZE=$size & one=$!
+	run "plain-$size" 17 "${still[@]}" PSVR2_MACOS_PANEL_SIZE=$size XRT_MACOS_FLAT=1 & two=$!
+	wait $one || failed=1
+	wait $two || failed=1
+	full=("$out/corrected-4000x2040/picture.rgba")
+	[ $size != 4000x2040 ] || full=()
+	"$out/check_picture" $size "$out/corrected-$size/picture.rgba" "$out/plain-$size/picture.rgba" ${full[@]+"${full[@]}"} || failed=1
+done
 
 echo "== speed, one after another so that they don't slow each other"
-for hz in 60 89.91 119.88; do
-	run "speed-$hz" 11 PSVR2_REFRESH_HZ=$hz &&
-		python3 -I "$here/speed.py" $hz "$out/speed-$hz/frames.csv" "$out/speed-$hz/gpu.csv" || failed=1
-done
+speed() {
+	echo "$1:"
+	run "speed-$1-$2" 11 PSVR2_MACOS_PANEL_SIZE=$1 PSVR2_REFRESH_HZ=$2 &&
+		python3 -I "$here/speed.py" $2 "$out/speed-$1-$2/frames.csv" "$out/speed-$1-$2/gpu.csv" || failed=1
+}
+for hz in 60 89.91 119.88; do speed 4000x2040 $hz; done
+for size in 3200x1632 2000x1020; do speed $size 89.91; done
 [ $failed = 0 ] && echo "all passed (simulated)" || echo "FAILED"
 exit $failed
