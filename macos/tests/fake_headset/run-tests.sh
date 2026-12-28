@@ -30,5 +30,7 @@ build -dynamiclib -install_name "$brew/opt/hidapi/lib/libhidapi.0.dylib" \
 	-isystem "$brew/include/hidapi" "$here/fake_hidapi.c" -o "$out/lib/libhidapi.0.dylib"
 build -dynamiclib -fvisibility=hidden -isystem "$xr" "$here/view_layer.c" -o "$out/view_layer.dylib"
 build -isystem "$xr" "$here/fake_app.c" -o "$out/fake_app"
+build -Wno-unused-parameter -isystem "$brew/include/libusb-1.0" -isystem "$root/monado/src/xrt/include" -isystem "$root/monado/src/xrt/auxiliary" \
+	-I "$root/monado/src/xrt/drivers/psvr2" "$here/clock_test.c" -o "$out/clock_test"
 
 exec python3 "$here/run_tests.py" "$@"

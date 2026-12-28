@@ -32,6 +32,14 @@
  *   calib=0..3           calibration block on the VD stream: 0 none, 1 good (default), 2 header with length 0,
  *                        3 an entry that says it is longer than the transfer
  *   loop=0               the motion only once (default: it starts over every 11 s)
+ *   alt_error=N          alternate setting 1 of interface 7 is there, but setting it fails with this libusb error
+ *   usb2=1|2             it is on a USB 2 port, as gav's player (MIT, player/cpsvr2.c) describes it: 12 Mbit/s, interface 7 has
+ *                        no alternate setting 1 and so no status stream; the SLAM records go on. How a record of 8 full packets
+ *                        ends there isn't known: 1 by itself (two become one transfer if there's room), 2 with an empty packet
+ *   slam_delay=MS        a SLAM record comes this long after its moment (default 8; 24 on USB 2, as psvr2_head_at.h measured)
+ *   slam_off=MS slam_on=MS   no SLAM records from slam_off to slam_on
+ *   old_slam=N           the first N SLAM records are leftovers, 17 minutes old and somewhere else
+ *   wrap_at=MS           the headset's 32-bit microsecond counter starts again at 0 then
  * PSVR2_FAKE_HEADSET_LOG names the recording: every call, and the true head pose of every SLAM record ("truth").
  */
 #include <libusb.h>
@@ -74,7 +82,7 @@ struct flying
 static struct
 {
 	int absent, open_error, claim_error, claim_no, submit_error_at, unplug_at, slam_from, slam_until, silent_until, damage,
-	    calib, loop;
+	    calib, loop, alt_error, usb2, slam_delay, slam_off, slam_on, old_slam, wrap_at;
 } set = {.claim_no = 7, .slam_until = 0x7fffffff, .calib = 1, .loop = 1};
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -89,9 +97,9 @@ static int open_handles, contexts, submits, resets, alt_cycles, wrong;
 static bool handling; //!< a thread is handling events
 static _Thread_local bool in_callback;
 static bool gone, reloc_on;
-static int64_t t0; //!< the driver's first status transfer
+static int64_t t0; //!< the driver's first status transfer, on USB 2 its first SLAM transfer
 static int64_t status_sent, slam_sent, reloc_sent;
-static bool calib_sent;
+static bool calib_sent, slam_empty_next;
 
 /*
  *
@@ -172,6 +180,13 @@ setting(const char *name, int value)
 	    {"damage", &set.damage},
 	    {"calib", &set.calib},
 	    {"loop", &set.loop},
+	    {"alt_error", &set.alt_error},
+	    {"usb2", &set.usb2},
+	    {"slam_delay", &set.slam_delay},
+	    {"slam_off", &set.slam_off},
+	    {"slam_on", &set.slam_on},
+	    {"old_slam", &set.old_slam},
+	    {"wrap_at", &set.wrap_at},
 	};
 	for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
 		if (strcmp(all[i].name, name) == 0) {
@@ -210,6 +225,7 @@ guard(void)
 		}
 	}
 	free(text);
+	set.slam_delay = set.slam_delay != 0 ? set.slam_delay : set.usb2 ? 24 : 8;
 	if (getenv("PSVR2_FAKE_HEADSET_LOG") != NULL) {
 		recording = fopen(getenv("PSVR2_FAKE_HEADSET_LOG"), "w");
 	}
@@ -311,9 +327,14 @@ motion_in_world(double t)
 #define SAMPLE_NS 500000LL
 #define STATUS_NS (SAMPLES_PER_STATUS * SAMPLE_NS)
 #define SLAM_NS 16683400LL //!< the 59.94 a second of psvr2.c's recordings
-#define SLAM_DELAY_NS (8 * MS) //!< as in macos/tests/headset_sim: the motion samples of that moment are there first
 #define RELOC_NS (200 * MS)
-#define VTS_START_US 1000000u
+
+//! The headset's counter at the driver's first transfer.
+static uint32_t
+vts_start_us(void)
+{
+	return set.wrap_at != 0 ? 0u - (uint32_t)set.wrap_at * 1000u : 1000000u;
+}
 
 static __le16
 le16(double v)
@@ -345,7 +366,7 @@ imu_record(int64_t sample)
 
 	const double gyro = 2000.0 / 32767.0, accel = 4.0 * 9.80665 / 32767.0;
 	struct imu_usb_record r = {
-	    .vts_us = __cpu_to_le32(VTS_START_US + (uint32_t)(sample / 2 * 1000)), // two samples share each millisecond
+	    .vts_us = __cpu_to_le32(vts_start_us() + (uint32_t)(sample / 2 * 1000)), // two samples share each millisecond
 	    .accel = {le16(-f[2] / accel), le16(-f[0] / accel), le16(f[1] / accel)},
 	    .gyro = {le16(-w[2] / gyro), le16(-w[0] / gyro), le16(w[1] / gyro)},
 	    .dp_frame_cnt = __cpu_to_le16((uint16_t)(sample / 33)),
@@ -408,7 +429,7 @@ make_slam(uint8_t *out, int64_t record, int64_t since)
 	    .SLAhdr = {'S', 'L', 'A'},
 	    .const1 = 1,
 	    .pkt_size = __cpu_to_le32(512),
-	    .vts_ts_us = __cpu_to_le32(VTS_START_US + (uint32_t)(at / 1000)),
+	    .vts_ts_us = __cpu_to_le32(vts_start_us() + (uint32_t)(at / 1000)),
 	    .state = {3},
 	};
 	if (damaged(since, 5)) {
@@ -424,8 +445,16 @@ make_slam(uint8_t *out, int64_t record, int64_t since)
 	for (int i = 0; i < 4; i++) {
 		r.orient[i] = __cpu_to_lef32((float)orient[i]);
 	}
+	const bool old = record < set.old_slam;
+	if (old) {
+		r.vts_ts_us = __cpu_to_le32(__le32_to_cpu(r.vts_ts_us) - 1020u * 1000 * 1000);
+		r.pos[0] = __cpu_to_lef32(3.0f);
+	}
 	memcpy(out, &r, sizeof(r));
 	out[0x1E1] = 1; // 6DoF
+	if (old) {
+		return 512;
+	}
 
 	if (damaged(since, 1)) {
 		static const int lengths[] = {0, 3, 100, 511};
@@ -492,12 +521,24 @@ due_at(const struct flying *f)
 	case 0x80 | PSVR2_STATUS_ENDPOINT:
 		return alt[PSVR2_STATUS_INTERFACE] == 1 ? t0 + (status_sent + 1) * STATUS_NS : never;
 	case 0x80 | PSVR2_SLAM_ENDPOINT: {
+		if (slam_empty_next) {
+			return 0;
+		}
+		if (slam_sent < set.old_slam) {
+			return t0; // all at once
+		}
 		int64_t at = slam_sent * SLAM_NS;
+		if (set.slam_on != 0 && at >= set.slam_off * MS && at < set.slam_on * MS) {
+			slam_sent = set.slam_on * MS / SLAM_NS + 1;
+			at = slam_sent * SLAM_NS;
+		}
 		if (at < set.slam_from * MS) {
 			slam_sent = set.slam_from * MS / SLAM_NS + 1;
 			at = slam_sent * SLAM_NS;
 		}
-		return at / MS >= set.slam_until ? never : t0 + at + SLAM_DELAY_NS;
+		// Without a short packet at the end of a record, a longer transfer goes on into the next one.
+		at += set.usb2 == 1 && f->x->length >= 1024 ? SLAM_NS : 0;
+		return at / MS >= set.slam_until ? never : t0 + at + set.slam_delay * MS;
 	}
 	case 0x80 | PSVR2_VD_ENDPOINT: return calib_sent || set.calib == 0 ? never : t0 + 150 * MS;
 	case 0x80 | PSVR2_RP_ENDPOINT: return reloc_on ? t0 + (reloc_sent + 1) * RELOC_NS : never;
@@ -517,8 +558,17 @@ fill(struct libusb_transfer *x, int64_t now)
 		}
 		return make_status(x->buffer, status_sent++, since);
 	case 0x80 | PSVR2_SLAM_ENDPOINT:
-		if (since / SLAM_NS - slam_sent > 6) {
+		if (slam_sent >= set.old_slam && since / SLAM_NS - slam_sent > 6) {
 			slam_sent = since / SLAM_NS;
+		}
+		if (slam_empty_next) {
+			slam_empty_next = false;
+			return 0;
+		}
+		slam_empty_next = set.usb2 == 2 && x->length == 512;
+		if (set.usb2 == 1 && x->length >= 1024) {
+			make_slam(x->buffer, slam_sent++, since);
+			return 512 + make_slam(x->buffer + 512, slam_sent++, since);
 		}
 		return make_slam(x->buffer, slam_sent++, since);
 	case 0x80 | PSVR2_VD_ENDPOINT: calib_sent = true; return make_calibration(x->buffer);
@@ -526,7 +576,7 @@ fill(struct libusb_transfer *x, int64_t now)
 		// A picture of nothing from a top camera, with a time stamp: the driver has to answer it.
 		reloc_sent = since / RELOC_NS;
 		memset(x->buffer, 0, (size_t)x->length);
-		const uint32_t ts = VTS_START_US + (uint32_t)(since / 1000), camera = 2;
+		const uint32_t ts = vts_start_us() + (uint32_t)(since / 1000), camera = 2;
 		memcpy(x->buffer + 0x2c, &ts, 4);
 		memcpy(x->buffer + 0x2c + 0x9ae68, &camera, 4);
 		return 0x2c + 0x9ae68 + 72 * 4;
@@ -677,6 +727,39 @@ libusb_get_device_descriptor(libusb_device *dev, struct libusb_device_descriptor
 	return 0;
 }
 
+int LIBUSB_CALL
+libusb_get_device_speed(libusb_device *dev)
+{
+	(void)dev;
+	return set.usb2 ? LIBUSB_SPEED_FULL : LIBUSB_SPEED_SUPER;
+}
+
+//! Interfaces 0 to 10 without their endpoints, which the driver doesn't look at; interface 7 has two settings on USB 3.
+int LIBUSB_CALL
+libusb_get_active_config_descriptor(libusb_device *dev, struct libusb_config_descriptor **config)
+{
+	(void)dev;
+	static struct libusb_interface_descriptor settings[11][2];
+	static struct libusb_interface interfaces[11];
+	static struct libusb_config_descriptor c = {.bNumInterfaces = 11, .interface = interfaces};
+	for (int i = 0; i < 11; i++) {
+		for (int k = 0; k < 2; k++) {
+			settings[i][k].bInterfaceNumber = (uint8_t)i;
+			settings[i][k].bAlternateSetting = (uint8_t)k;
+		}
+		interfaces[i].altsetting = settings[i];
+		interfaces[i].num_altsetting = i == PSVR2_STATUS_INTERFACE && !set.usb2 ? 2 : 1;
+	}
+	*config = &c;
+	return 0;
+}
+
+void LIBUSB_CALL
+libusb_free_config_descriptor(struct libusb_config_descriptor *config)
+{
+	(void)config;
+}
+
 uint8_t LIBUSB_CALL
 libusb_get_bus_number(libusb_device *dev)
 {
@@ -786,7 +869,8 @@ libusb_set_interface_alt_setting(libusb_device_handle *h, int no, int to)
 {
 	(void)h;
 	pthread_mutex_lock(&lock);
-	const int res = gone ? LIBUSB_ERROR_NO_DEVICE : 0;
+	const bool status_on = no == PSVR2_STATUS_INTERFACE && to == 1;
+	const int res = gone ? LIBUSB_ERROR_NO_DEVICE : !status_on ? 0 : set.usb2 ? LIBUSB_ERROR_NOT_FOUND : set.alt_error;
 	note("alt setting\tinterface=%d alt=%d res=%d", no, to, res);
 	if (!claimed[no]) {
 		bad("alternate setting of interface %d, which it didn't have", no);
@@ -917,6 +1001,8 @@ libusb_submit_transfer(struct libusb_transfer *x)
 		res = LIBUSB_ERROR_OTHER;
 	} else if (gone) {
 		res = LIBUSB_ERROR_NO_DEVICE;
+	} else if (set.usb2 && x->endpoint == (0x80 | PSVR2_STATUS_ENDPOINT)) {
+		res = LIBUSB_ERROR_NOT_FOUND; // an endpoint the claimed setting doesn't have
 	} else {
 		for (int i = 0; i < MAX_FLYING && res != 0; i++) {
 			if (flying[i].x == NULL) {
@@ -928,7 +1014,7 @@ libusb_submit_transfer(struct libusb_transfer *x)
 	if (!in_callback || res != 0) { // a stream going on isn't worth a line each time
 		note("submit\tep=%02x length=%d type=%d res=%d", x->endpoint, x->length, x->type, res);
 	}
-	if (res == 0 && t0 == 0 && x->endpoint == (0x80 | PSVR2_STATUS_ENDPOINT)) {
+	if (res == 0 && t0 == 0 && x->endpoint == (0x80 | (set.usb2 ? PSVR2_SLAM_ENDPOINT : PSVR2_STATUS_ENDPOINT))) {
 		t0 = now_ns();
 	}
 	pthread_cond_broadcast(&cond);
