@@ -258,7 +258,7 @@ class Run:
         self.env["XRT_COMPOSITOR_NULL"] = "1"
         return self.start([os.path.join(BUILD, "fake_app"), args.runtime, str(seconds)], stdin=subprocess.DEVNULL)
 
-    def hello(self):
+    def hello(self, graphics="Vulkan2"):
         """hello_xr as it is, in a window, with the layer that writes down its views."""
         with open(os.path.join(self.dir, "view_layer.json"), "w") as f:
             json.dump({"file_format_version": "1.0.0", "api_layer": {
@@ -268,7 +268,13 @@ class Run:
             "XR_RUNTIME_JSON": args.manifest, "XR_API_LAYER_PATH": self.dir, "XRT_MACOS_WINDOWED": "1",
             "XR_ENABLE_API_LAYERS": "XR_APILAYER_PSVR2_TEST_view_log",
         })  # fmt: skip
-        return self.start([args.hello_xr, "-g", "Vulkan2", "-v"], stdin=subprocess.PIPE)
+        if graphics == "Metal":
+            self.env["XRT_LOG"] = "info"  # for used_metal
+        return self.start([args.hello_xr, "-g", graphics, "-v"], stdin=subprocess.PIPE)
+
+    def key(self):
+        self.process.stdin.write(b"q")
+        self.process.stdin.flush()
 
     def wait(self, timeout):
         """To the end, which has to come by itself."""
@@ -300,6 +306,10 @@ class Run:
     def used_driver(self):
         self.has("Using builder psvr2: PlayStation VR 2", "head: PS VR2 HMD (FAKESERIAL00001)")
         need("Simulated HMD" not in self.log and "Using builder simulated" not in self.log, "the simulated headset was used")
+
+    def used_metal(self):
+        """The driver's Metal part says this when an app's Metal session begins, and only then."""
+        self.has("Metal: the app's thread waits for the GPU")
 
     def ended_clean(self, claimed=0, contexts=0, resets=0):
         need(self.code == 0, "exit code %s" % self.code)
@@ -490,7 +500,11 @@ def stream_refused():
 
 @case()
 def unplugged():
-    r = Run("unplugged", "unplug_at=3300").app(6).wait(20)
+    return stays_still(Run("unplugged", "unplug_at=3300").app(6).wait(20))
+
+
+def stays_still(r):
+    """After an unplug at 3.3 s."""
     r.used_driver()
     r.has("USB stream stopped")
     t = r.usb.truth[0][0]
@@ -693,10 +707,12 @@ def calibration_too_long():
 @case(WINDOW)
 def hello_xr():
     """The unchanged hello_xr, in a window, through a whole round of head movements."""
-    r = Run("hello_xr").hello()
+    return whole_round(Run("hello_xr").hello())
+
+
+def whole_round(r):
     time.sleep(14)
-    r.process.stdin.write(b"q")
-    r.process.stdin.flush()
+    r.key()
     r.wait(12)
     r.used_driver()
     said = follows(r)
@@ -708,13 +724,15 @@ def hello_xr():
 @case(WINDOW)
 def hello_xr_ctrl_c():
     """Ctrl-C straight to hello_xr in a window. SDL, which Monado starts for its peek window, catches it, and nobody asks SDL."""
-    r = Run("hello_xr_ctrl_c").hello()
+    return only_a_key(Run("hello_xr_ctrl_c").hello())
+
+
+def only_a_key(r):
     time.sleep(4)
     r.process.send_signal(signal.SIGINT)
     time.sleep(1.5)
     need(r.process.poll() is None, "it ended after all")
-    r.process.stdin.write(b"q")
-    r.process.stdin.flush()
+    r.key()
     r.wait(12)
     r.used_driver()
     r.ended_clean()
@@ -722,12 +740,42 @@ def hello_xr_ctrl_c():
     return "Ctrl-C does NOTHING to it (nor does SIGTERM); a key on its input still stops everything in order"
 
 
+@case(WINDOW)
+def hello_xr_metal():
+    """hello_xr with Metal, through a whole round of head movements."""
+    r = Run("hello_xr_metal").hello("Metal")
+    said = whole_round(r)
+    r.used_metal()
+    return "Metal; " + said
+
+
+@case(WINDOW)
+def hello_xr_metal_unplugged():
+    """The headset is unplugged while hello_xr runs with Metal."""
+    r = Run("hello_xr_metal_unplugged", "unplug_at=3300").hello("Metal")
+    time.sleep(8)
+    need(r.process.poll() is None, "it ended with the headset")
+    r.key()
+    r.wait(12)
+    r.used_metal()
+    return "Metal; " + stays_still(r)
+
+
+@case(WINDOW)
+def hello_xr_metal_key():
+    """hello_xr with Metal: Ctrl-C to it does nothing, a key on its input stops it, as with Vulkan."""
+    r = Run("hello_xr_metal_key").hello("Metal")
+    said = only_a_key(r)
+    r.used_metal()
+    return "Metal; " + said
+
+
 # ---- through the scripts: hello_xr is a small wrapper that puts the fake headset in place, as macOS takes DYLD_LIBRARY_PATH
 # away from everything started through /bin/bash. ioreg and screencapture are stand-ins too: no real headset, no pictures.
 
 
 class ScriptRun(Run):
-    def script(self, argv, on_usb=True, wrapper_env=""):
+    def script(self, argv, on_usb=True, wrapper_env="", manifest=None):
         tools = os.path.join(self.dir, "bin")
         os.makedirs(tools)
         ioreg = '"idVendor" = 1356\n"idProduct" = 3294' if on_usb else '"idVendor" = 1356\n"idProduct" = 1'
@@ -742,7 +790,7 @@ class ScriptRun(Run):
             os.chmod(os.path.join(tools, name), 0o755)
         self.env["PATH"] = tools + ":" + self.env["PATH"]
         self.evidence = os.path.join(self.dir, "evidence")
-        argv = argv + ["--sample-secs", "2", "--evidence", self.evidence, "--runtime-json", args.manifest,
+        argv = argv + ["--sample-secs", "2", "--evidence", self.evidence, "--runtime-json", manifest or args.manifest,
                        "--hello-xr", os.path.join(tools, "hello_xr")]  # fmt: skip
         return self.start([os.path.join(ROOT, "macos", argv[0])] + argv[1:], fake=False, stdin=subprocess.DEVNULL)
 
@@ -785,6 +833,26 @@ def scripts_without_headset():
     return "both stop with exit code 3 and say why"
 
 
+@case()
+def scripts_refuse_metal():
+    """--graphics metal with a hello_xr or a runtime without Metal, and an unknown value: refused, nothing started."""
+    for script in ("run-hello-xr.sh", "run-on-display.sh"):
+        r = ScriptRun("scripts_refuse_metal").script([script, "--graphics", "metal"]).wait(10)
+        need(r.code == 1 and not r.log, "%s: exit code %d, or hello_xr was started" % (script, r.code))
+        r.says("NO METAL IN HELLO_XR")
+        r = ScriptRun("scripts_refuse_metal")
+        manifest = os.path.join(r.dir, "no-metal.json")
+        with open(manifest, "w") as f:
+            json.dump({"runtime": {"library_path": "./view-only.dylib"}}, f)
+        shutil.copy(os.path.join(BUILD, "view_layer.dylib"), os.path.join(r.dir, "view-only.dylib"))
+        r.script([script, "--graphics", "metal"], manifest=manifest).wait(10)
+        need(r.code == 1 and not r.log, "%s: exit code %d, or hello_xr was started" % (script, r.code))
+        r.says("NO METAL IN THE RUNTIME")
+        r = ScriptRun("scripts_refuse_metal").script([script, "--graphics", "opengl"]).wait(10)
+        need(r.code == 64 and not r.log, "%s took --graphics opengl" % script)
+    return "both stop with exit code 1 and say what was built without Metal; an unknown value gives 64"
+
+
 @case(WINDOW)
 def script_headset_vanished():
     """The headset leaves between the script's look and the driver's."""
@@ -813,6 +881,18 @@ def script_window():
     r.says("RESULT: PASS (the PS VR2 driver ran")
     r.driver()
     return "PASS with the driver; headset stopped in order; no serial number in the evidence"
+
+
+@case(WINDOW)
+def script_window_metal():
+    r = ScriptRun("script_window_metal", env={"XRT_LOG": "info"}).script(
+        ["run-hello-xr.sh", "--headset", "real", "--graphics", "metal", "--seconds", "6"],
+        wrapper_env="# the hello_xr below has XR_KHR_metal_enable: the script looks for that in this file").wait(40)  # fmt: skip
+    need(r.code == 0, "exit code %d: %s" % (r.code, r.said[-300:]))
+    r.says("RESULT: PASS (the PS VR2 driver ran")
+    r.driver()
+    r.used_metal()
+    return "Metal; PASS with the driver; headset stopped in order; no serial number in the evidence"
 
 
 @case(WINDOW)
@@ -926,7 +1006,7 @@ def main():
         chosen.insert(0, "normal")
     window = [n for n in chosen if n in WINDOW]
     # hello_xr itself alone, so that nothing disturbs its timing; full screen alone too.
-    alone = [n for n in window if n == "hello_xr" or "full_screen" in n]
+    alone = [n for n in window if n in ("hello_xr", "hello_xr_metal") or "full_screen" in n]
     for names, at_once in (([n for n in chosen if n not in WINDOW], 7), ([n for n in window if n not in alone], 3), (alone, 1)):
         with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
             for result in pool.map(run_case, names):
