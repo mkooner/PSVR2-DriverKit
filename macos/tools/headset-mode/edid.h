@@ -21,6 +21,8 @@ static const struct vr_mode vr_modes[] = {
     {"2000", "89.91", 19917, 2000, 8, 32, 40, 1020, 31, 8, 6, false},
     // Not from there: the headset's own 89.91 Hz timing (its DisplayID block) with half the pixel clock, all else the same.
     {"4000half", "44.96", 44506, 4000, 88, 44, 368, 2040, 8, 10, 142, true},
+    // Its 119.88 Hz timing with a third of the pixel clock: slow enough for 10-bit colour on two HBR3 lanes (11.87 Gbit/s).
+    {"4000third", "39.96", 39560, 4000, 88, 44, 368, 2040, 8, 10, 142, true},
 };
 
 static inline bool

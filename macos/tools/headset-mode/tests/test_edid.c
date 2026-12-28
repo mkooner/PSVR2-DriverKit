@@ -32,6 +32,9 @@ int main(void)
 	const struct vr_mode *half = &vr_modes[3];
 	CHECK(strcmp(half->name, "4000half") == 0 && half->v_positive && abs((int)half->clock_10khz * 2 - 89011) <= 1);
 	CHECK(half->w + half->h_front + half->h_sync + half->h_back == 4500 && half->h + half->v_front + half->v_sync + half->v_back == 2200);
+	const struct vr_mode *third = &vr_modes[4]; // the same totals and a third of 1186.81 MHz
+	CHECK(strcmp(third->name, "4000third") == 0 && third->v_positive && abs((int)third->clock_10khz * 3 - 118681) <= 1);
+	CHECK(third->w + third->h_front + third->h_sync + third->h_back == 4500 && third->h + third->v_front + third->v_sync + third->v_back == 2200);
 	memcpy(e, before, 384); e[10] = 8; fix(e); CHECK(!edid_add_mode(e, 384, vr_modes)); // another monitor
 	memcpy(e, before, 384); e[200] ^= 1; CHECK(!edid_add_mode(e, 384, vr_modes)); // damaged
 	memcpy(e, before, 384); CHECK(!edid_add_mode(e, 256, vr_modes)); // cut off
