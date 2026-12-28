@@ -7,7 +7,8 @@ have_build
 state="$home/Library/Application Support/PSVR2-DriverKit"
 run_dir() { echo "$state/$(cat "$state/last")"; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
-printf '#!/bin/bash\necho "Display 5 (external), vendor 0x4DD9, model 0x1234, 10 cm x 10 cm"\n' >"$T/displays"; chmod +x "$T/displays"
+# Screen 5 is at 1080p already, which is what the flat screen asks for. The changes of its mode are tested in test-launch.sh.
+printf '#!/bin/bash\n[ "$1" = list ] || exit 0\nprintf "%%s\\n" "Display 5 (external), vendor 0x4DD9, model 0x1234, 10 cm x 10 cm" "  current: 1920x1080 @ 60 Hz" "   * 1920x1080 @ 60 Hz"\n' >"$T/displays"; chmod +x "$T/displays"
 extra_env=("DRIVERKIT_DISPLAYS_TOOL=$T/displays")
 IOREG_STATE=usb
 

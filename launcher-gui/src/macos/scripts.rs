@@ -49,7 +49,7 @@ pub struct Call {
 }
 
 impl Call {
-    fn command(&self) -> Command {
+    pub fn command(&self) -> Command {
         // Both outputs in one, in the order they were written. A group of its own, so that it can be ended with what it started.
         let mut c = Command::new("/bin/bash");
         c.args(["-c", r#"exec /bin/bash "$@" 2>&1"#, "driverkit"]).arg(self.root.join("macos/app").join(self.script)).args(&self.args);
@@ -87,6 +87,8 @@ pub struct Status {
     pub built: bool,
     pub build: String,
     pub headset: String,
+    /// Only when the headset's screen couldn't be put back to its earlier mode.
+    pub screen: String,
     pub connected: bool,
 }
 
@@ -94,13 +96,15 @@ pub fn read_status(code: i32, text: &str) -> Status {
     let mut s = Status { running: code == 0, ..Default::default() };
     let mut in_headset = false;
     for line in text.lines() {
-        in_headset &= !["Program: ", "Headset in use: ", "Log: ", "Driver: "].iter().any(|k| line.starts_with(k));
+        in_headset &= !["Program: ", "Headset in use: ", "Log: ", "Driver: ", "Screen: "].iter().any(|k| line.starts_with(k));
         if let Some(t) = line.strip_prefix("Program: ") {
             s.program = t.into();
         } else if let Some(t) = line.strip_prefix("Headset in use: ") {
             s.in_use = t.into();
         } else if let Some(t) = line.strip_prefix("Log: ") {
             s.log = t.into();
+        } else if let Some(t) = line.strip_prefix("Screen: ") {
+            s.screen = t.into();
         } else if let Some(t) = line.strip_prefix("Driver: ") {
             s.driver = for_users(t);
             if let Some(b) = t.strip_prefix("built, in ") {
@@ -121,29 +125,87 @@ pub fn read_status(code: i32, text: &str) -> Status {
     s
 }
 
-/// The external screens in what `displays list` says: number, and the rest of the line.
-pub fn read_screens(text: &str) -> Vec<(u32, String)> {
-    text.lines()
-        .filter_map(|l| {
-            let (number, rest) = l.strip_prefix("Display ")?.split_once(" (external)")?;
-            (!rest.ends_with(", main screen")).then_some(())?;
-            Some((number.parse().ok()?, rest.trim_start_matches(", ").to_string()))
-        })
-        .collect()
+/// A mode of a screen.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Mode {
+    /// Such as 4000x2040.
+    pub size: String,
+    pub hz: String,
 }
 
-/// How the window calls a screen, from the rest of its line. Sony's number is on the headset, and also on Sony's monitors and TVs.
-pub fn screen_name(number: u32, about: &str) -> String {
-    let size = about.split(", ").find(|p| p.contains(" cm x ")).map(|p| format!(", {p}")).unwrap_or_default();
-    format!("Screen {number}: {}{size}", if is_sony(about) { "looks like the PS VR2" } else { "another monitor" })
+impl Mode {
+    /// The start of a line that `displays list` has: "4000x2040 @ 89.91 Hz".
+    fn read(text: &str) -> Option<Mode> {
+        let (size, rest) = text.trim_start_matches(['*', ' ']).split_once(" @ ")?;
+        let hz = rest.split_once(" Hz")?.0;
+        (size.starts_with(|c: char| c.is_ascii_digit()) && hz.parse::<f32>().is_ok()).then(|| Mode { size: size.into(), hz: hz.into() })
+    }
+
+    /// As the tool that sets it takes it.
+    pub fn spec(&self) -> String {
+        format!("{}@{}", self.size, self.hz)
+    }
+
+    /// Whether launch.sh takes it for this size and rate: a display can call 89.91 Hz 90.
+    pub fn is(&self, size: &str, hz: &str) -> bool {
+        self.size == size && self.hz.parse::<f32>().ok().zip(hz.parse::<f32>().ok()).is_some_and(|(a, b)| (a - b).abs() <= 0.5)
+    }
 }
 
-pub fn is_sony(about: &str) -> bool {
-    about.starts_with("vendor 0x4DD9,")
+impl std::fmt::Display for Mode {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} at {} Hz", self.size, self.hz)
+    }
+}
+
+/// An external screen: what `displays list` says of it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Screen {
+    pub number: u32,
+    pub about: String,
+    pub now: Option<Mode>,
+    pub modes: Vec<Mode>,
+}
+
+impl Screen {
+    /// How the window calls it. Sony's number is on the headset, and also on Sony's monitors and TVs.
+    pub fn name(&self) -> String {
+        let size = self.about.split(", ").find(|p| p.contains(" cm x ")).map(|p| format!(", {p}")).unwrap_or_default();
+        format!("Screen {}: {}{size}", self.number, if self.is_sony() { "looks like the PS VR2" } else { "another monitor" })
+    }
+
+    pub fn is_sony(&self) -> bool {
+        self.about.starts_with("vendor 0x4DD9,")
+    }
+
+    pub fn offers(&self, size: &str, hz: &str) -> bool {
+        self.modes.iter().any(|m| m.is(size, hz))
+    }
+}
+
+/// The external screens in what `displays list` says, without the Mac's main one.
+pub fn read_screens(text: &str) -> Vec<Screen> {
+    let mut all = vec![];
+    let mut ours = false;
+    for l in text.lines() {
+        if let Some(head) = l.strip_prefix("Display ") {
+            let screen = head.split_once(" (external)").filter(|(_, rest)| !rest.ends_with(", main screen")).and_then(|(number, rest)| {
+                Some(Screen { number: number.parse().ok()?, about: rest.trim_start_matches(", ").into(), now: None, modes: vec![] })
+            });
+            ours = screen.is_some();
+            all.extend(screen);
+        } else if let Some(s) = all.last_mut().filter(|_| ours) {
+            match l.strip_prefix("  current: ") {
+                Some(now) => s.now = Mode::read(now),
+                None => s.modes.extend(Mode::read(l)),
+            }
+        }
+    }
+    all
 }
 
 /// The external screens that aren't the Mac's main one. None: the tool that lists them isn't built.
-pub fn screens(root: &Path) -> Option<Vec<(u32, String)>> {
+pub fn screens(root: &Path) -> Option<Vec<Screen>> {
     let tool = env::var_os("DRIVERKIT_DISPLAYS_TOOL").map_or_else(|| root.join("macos/tools/displays/build/displays"), PathBuf::from);
     Command::new(tool).arg("list").output().ok().map(|o| read_screens(&String::from_utf8_lossy(&o.stdout)))
 }
@@ -239,7 +301,7 @@ mod tests {
     #[test]
     fn the_scripts_say_these_words() {
         let status = include_str!("../../../macos/app/status.sh");
-        for w in ["\"Program: ", "\"Headset in use: ", "\"Log: ", "\"Driver: built, in "] {
+        for w in ["\"Program: ", "\"Headset in use: ", "\"Log: ", "\"Screen: ", "\"Driver: built, in "] {
             assert!(status.contains(w), "{w}");
         }
         assert!(include_str!("../../../macos/app/headset.sh").contains("\"Headset: connected and on"));
@@ -248,9 +310,13 @@ mod tests {
 
     #[test]
     fn screens_in_the_list() {
-        let text = "Display 1 (built-in), vendor 0x0610\n  current: 1x1\nDisplay 3 (external), vendor 0x4DD9, model 1\nDisplay 4 (external), vendor 0x10AC, model 1, main screen\n";
-        assert_eq!(read_screens(text), [(3, "vendor 0x4DD9, model 1".to_string())]);
-        assert_eq!(screen_name(3, "vendor 0x4DD9, model 1, 10.0 cm x 9.0 cm"), "Screen 3: looks like the PS VR2, 10.0 cm x 9.0 cm");
-        assert_eq!(screen_name(4, "vendor 0x10AC, model 1"), "Screen 4: another monitor");
+        let text = "Display 1 (built-in), vendor 0x0610\n  current: 1x1 @ 60 Hz\n   * 1x1 @ 60 Hz\nDisplay 3 (external), vendor 0x4DD9, model 1, 10.0 cm x 9.0 cm\n  current: 4000x2040 @ 90 Hz\n  2 modes offered (pixel sizes):\n   * 4000x2040 @ 90 Hz\n     1920x1080 @ 59.94 Hz (scaled, looks like 9x9)\nDisplay 4 (external), vendor 0x10AC, model 1, main screen\n  current: 2x2 @ 60 Hz\nDisplay 5 (external), vendor 0x10AC, model 1\n  current: unknown\n";
+        let all = read_screens(text);
+        let mode = |size: &str, hz: &str| Mode { size: size.into(), hz: hz.into() };
+        assert_eq!(all.iter().map(|s| s.number).collect::<Vec<_>>(), [3, 5]);
+        assert_eq!((all[0].now.clone(), all[0].modes.clone()), (Some(mode("4000x2040", "90")), vec![mode("4000x2040", "90"), mode("1920x1080", "59.94")]));
+        assert_eq!((all[1].now.clone(), all[1].modes.len()), (None, 0));
+        assert!(all[0].offers("4000x2040", "89.91") && !all[0].offers("4000x2040", "119.88") && !all[0].offers("3200x1632", "89.91"));
+        assert_eq!((all[0].name().as_str(), all[1].name().as_str()), ("Screen 3: looks like the PS VR2, 10.0 cm x 9.0 cm", "Screen 5: another monitor"));
     }
 }

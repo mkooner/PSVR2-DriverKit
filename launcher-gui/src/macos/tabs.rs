@@ -3,6 +3,7 @@
 //! The three tabs on macOS: main.rs's, in its order, with what works on a Mac, and greyed out what doesn't (grey.rs).
 
 use super::grey::{self, Place};
+use super::scripts::Screen;
 use super::{checks, scripts, store};
 use crate::{app_settings, config_path, copy_row, settings_rows, theme, Launcher, PickFor, Status, Tab, Target};
 use eframe::egui;
@@ -65,7 +66,10 @@ impl Launcher {
                 let ready = !self.app_path.trim().is_empty() && (!self.mac.real || connected && self.mac.screen.is_some());
                 if ui.add_enabled(free && !running && ready, theme::primary("Launch app")).clicked() {
                     if self.mac.real {
-                        self.mac.ask_real = true;
+                        match self.chosen_screen().and_then(|s| self.not_offered(s)) {
+                            Some(why) => self.message = why,
+                            None => self.mac.ask_real = true,
+                        }
                     } else {
                         self.launch_app();
                     }
@@ -90,6 +94,10 @@ impl Launcher {
                     ui.spinner();
                 }
             });
+            if self.mac.day.running() {
+                theme::note(ui, "A headset day run is going on. Apps can be launched when it has ended.");
+            }
+            self.metal_note(ui);
             self.state_lines(ui, running);
             ui.add_space(6.0);
             theme::note(ui, "OpenXR apps started elsewhere: put this in front of the app's name in a terminal. It gives that app our driver with the simulated headset.");
@@ -113,15 +121,7 @@ impl Launcher {
         if !self.mac.real {
             return;
         }
-        ui.horizontal(|ui| {
-            ui.label("Its screen");
-            let now = self.mac.screens.iter().find(|s| Some(s.0) == self.mac.screen).map_or("Choose...".into(), |(n, a)| scripts::screen_name(*n, a));
-            egui::ComboBox::from_id_salt("screen").selected_text(now).width(360.0).show_ui(ui, |ui| {
-                for (n, about) in &self.mac.screens {
-                    ui.selectable_value(&mut self.mac.screen, Some(*n), scripts::screen_name(*n, about));
-                }
-            });
-        });
+        self.choose_screen(ui, "Choose...");
         match &self.mac.status {
             Some(s) if s.connected => {
                 if self.mac.screens.is_empty() {
@@ -134,6 +134,101 @@ impl Launcher {
         }
     }
 
+    pub fn choose_screen(&mut self, ui: &mut egui::Ui, none: &str) {
+        ui.horizontal(|ui| {
+            ui.label("Its screen");
+            let now = self.chosen_screen().map_or(none.into(), Screen::name);
+            egui::ComboBox::from_id_salt("screen").selected_text(now).width(360.0).show_ui(ui, |ui| {
+                for s in &self.mac.screens {
+                    ui.selectable_value(&mut self.mac.screen, Some(s.number), s.name());
+                }
+            });
+        });
+    }
+
+    pub fn chosen_screen(&self) -> Option<&Screen> {
+        self.mac.screens.iter().find(|s| Some(s.number) == self.mac.screen)
+    }
+
+    fn is_flat(&self) -> bool {
+        self.cfg.settings.iter().any(|s| s.key == store::FLAT && s.enabled)
+    }
+
+    /// The mode that launch.sh sets the headset's screen to: size and rate.
+    fn wanted(&self) -> (&str, &str) {
+        if self.is_flat() { ("1920x1080", "60") } else { (&self.cfg.mac.panel_size, &self.cfg.refresh_hz) }
+    }
+
+    /// Why nothing can start on this screen. A screen whose modes aren't known is left to launch.sh.
+    pub fn not_offered(&self, s: &Screen) -> Option<String> {
+        let (size, hz) = self.wanted();
+        let other = if self.is_flat() { "Turn Flat screen off (Settings tab) for VR." } else { "Choose another picture size or refresh rate." };
+        (!s.modes.is_empty() && !s.offers(size, hz)).then(|| format!("macOS doesn't offer {size} at {hz} Hz for the headset's screen, so nothing was started. {other}"))
+    }
+
+    /// For the question before a launch with the PS VR2.
+    pub fn what_is_set(&self, s: &Screen) -> String {
+        let (size, hz) = self.wanted();
+        let what = if self.is_flat() { "Flat screen is on, so this isn't VR." } else { "VR, with the lens correction." };
+        match &s.now {
+            Some(m) if m.is(size, hz) => format!("It is at {size}, {hz} Hz already and stays so. {what}"),
+            now => format!("It is set to {size} at {hz} Hz for this app.{} {what}", now.as_ref().map(|m| format!(" Its mode now, {m}, comes back when the app ends.")).unwrap_or_default()),
+        }
+    }
+
+    /// In Headset Modes: the size of the picture that goes to the headset, and which sizes and rates its screen offers.
+    pub fn picture_size(&mut self, ui: &mut egui::Ui) {
+        let before = (self.cfg.mac.panel_size.clone(), self.is_flat());
+        // As wide as the first column under it.
+        let w = ui.painter().layout_no_wrap("Render size per eye".into(), egui::TextStyle::Body.resolve(ui.style()), theme::GRAPHITE).size().x;
+        egui::Grid::new("picture_size").num_columns(2).min_col_width(w).spacing([14.0, 10.0]).show(ui, |ui| {
+            ui.label("Picture size");
+            let size = &mut self.cfg.mac.panel_size;
+            let name = store::PANEL_SIZES.iter().find(|s| s.0 == size).map_or("", |s| s.1);
+            egui::ComboBox::from_id_salt("panel_size").selected_text(name).width(240.0).show_ui(ui, |ui| {
+                for (value, name) in store::PANEL_SIZES {
+                    ui.selectable_value(size, value.into(), name);
+                }
+            }).response.on_hover_text("Both eyes side by side. A smaller one is for a Mac that can't send the full one.");
+            ui.end_row();
+        });
+        let mut notes = vec![];
+        if !self.mac.real {
+            if self.cfg.mac.panel_size != store::PANEL_SIZES[0].0 {
+                notes.push("The picture size does nothing now: the simulated headset is chosen below.".to_string());
+            }
+        } else if self.is_flat() {
+            notes.push("Flat screen is on (Settings tab): the headset's screen is set to 1920 x 1080 at 60 Hz. The picture size and the refresh rate don't count.".into());
+        } else if let Some(s) = self.chosen_screen() {
+            notes.extend(self.not_offered(s).map(|_| format!("The headset's screen doesn't offer {} at {} Hz: nothing can be launched on it like this.", self.wanted().0, self.wanted().1)));
+        }
+        for n in notes {
+            ui.label(egui::RichText::new(n).color(theme::FAULT).size(13.0));
+        }
+        if self.mac.real && self.is_flat() && ui.button("Turn Flat screen off").clicked() {
+            self.cfg.settings.iter_mut().filter(|s| s.key == store::FLAT).for_each(|s| s.enabled = false);
+        }
+        // The chosen screen, or the one that looks like the headset's.
+        if let Some(s) = self.chosen_screen().or_else(|| self.mac.screens.iter().find(|s| s.is_sony())).filter(|s| !s.modes.is_empty()) {
+            let offers = store::PANEL_SIZES.iter().map(|(size, name)| {
+                let rates: Vec<&str> = crate::REFRESH_RATES.iter().filter(|r| s.offers(size, r.0)).map(|r| r.1).collect();
+                format!("{}: {}", name.split(',').next().unwrap_or(name), if rates.is_empty() { "no".into() } else { rates.join(" and ") })
+            });
+            theme::note(ui, &format!("Screen {} offers {}.", s.number, offers.collect::<Vec<_>>().join("; ")));
+        }
+        if (self.cfg.mac.panel_size.clone(), self.is_flat()) != before {
+            self.keep_settings();
+        }
+        ui.add_space(6.0);
+    }
+
+    /// Only when it is so: nothing to say about a driver that has Metal.
+    fn metal_note(&self, ui: &mut egui::Ui) {
+        if self.mac.metal == Some(false) {
+            theme::note(ui, checks::NO_METAL);
+        }
+    }
+
     fn state_lines(&mut self, ui: &mut egui::Ui, running: bool) {
         let Some(s) = self.mac.status.clone() else { return };
         let mut text = s.program;
@@ -143,6 +238,9 @@ impl Launcher {
         theme::note(ui, &store::short(&text));
         if running {
             theme::note(ui, &format!("Headset in use: {}", s.in_use));
+        }
+        if !s.screen.is_empty() {
+            ui.label(egui::RichText::new(&s.screen).color(theme::FAULT).size(13.0));
         }
         if !s.log.is_empty() && ui.link("Open its log").on_hover_text(store::short(&s.log)).clicked() {
             self.open(Path::new(&s.log));
@@ -179,6 +277,7 @@ impl Launcher {
         theme::section(ui, "OpenXR settings", |ui| {
             theme::note(ui, "Used by the apps you launch from here, from their next start. Saved at once.");
             settings_rows(ui, "OpenXR settings", &mut self.cfg.settings, Target::Monado, (true, false));
+            self.metal_note(ui);
             ui.add_space(4.0);
             theme::note(ui, "Environment these settings and the Headset Modes give:");
             let env: Vec<String> = store::shown(&self.cfg).iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -236,7 +335,8 @@ impl Launcher {
                 self.check_driver();
             }
             let rest = [checks::headset(s), checks::screens(self.mac.screens_known, self.mac.screens.len())];
-            for c in self.mac.checked.iter().chain(&rest) {
+            let metal = self.mac.metal.map(checks::metal_check);
+            for c in self.mac.checked.iter().chain(&metal).chain(&rest) {
                 ui.horizontal_wrapped(|ui| {
                     let (mark, color) = if c.ok { ("OK", theme::LIT) } else { ("not ready", theme::FAULT) };
                     ui.label(strong(&format!("{}: {mark}.", c.name), color));

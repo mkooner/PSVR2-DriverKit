@@ -4,6 +4,7 @@
 //! do the work; there is no monado-service: the driver is loaded into the program that is launched.
 
 pub mod checks;
+pub mod day;
 pub mod grey;
 pub mod launcher;
 pub mod scripts;
@@ -27,11 +28,12 @@ const HELP: &str = "PSVR2-DriverKit for macOS
 
   PSVR2-DriverKit                              open the window
   PSVR2-DriverKit --status                     print what the window shows: the program, the driver, the headset
-  PSVR2-DriverKit --screenshot FILE.png [TAB]  open it, save a picture of it, close it
-                                               TAB: launcher (normal), settings or driver";
+  PSVR2-DriverKit --screenshot FILE.png [TAB [WIDTHxHEIGHT]]
+                                               open it, save a picture of it, close it
+                                               TAB: launcher (normal), settings, day or driver";
 
 /// In Headset Modes.
-pub const MODES: &str = "From the next app you launch. The refresh rate only counts with the real headset. The size is for the headset's own screen; the simulated one is smaller.";
+pub const MODES: &str = "From the next app you launch. The refresh rate and the picture size are what the PS VR2 is sent: its screen is set to them while the app runs. The render size is only how sharp apps draw, not the size that is sent.";
 
 /// main's first step. Some: that was all, end with that code.
 pub fn start(args: &[String]) -> Option<i32> {
@@ -39,7 +41,7 @@ pub fn start(args: &[String]) -> Option<i32> {
         [] => None,
         // Finder adds one of its own on some versions
         [a] if a.starts_with("-psn_") => None,
-        ["--screenshot", file] | ["--screenshot", file, "launcher" | "settings" | "driver"] => {
+        ["--screenshot", file] | ["--screenshot", file, "launcher" | "settings" | "driver" | "day"] | ["--screenshot", file, "launcher" | "settings" | "driver" | "day", _] => {
             // A picture can't be made while the screen sleeps.
             let file = file.to_string();
             thread::spawn(move || {
@@ -79,6 +81,12 @@ unsafe extern "C" {
     fn dlopen(path: *const c_char, mode: c_int) -> *mut std::ffi::c_void;
     fn dlerror() -> *const c_char;
     fn _exit(code: c_int) -> !;
+}
+
+/// --screenshot with a size: the window's.
+pub fn window_size(args: &[String]) -> Option<egui::Vec2> {
+    let (w, h) = args.get(4).filter(|_| args[1] == "--screenshot")?.split_once('x')?;
+    Some(egui::vec2(w.parse().ok()?, h.parse().ok()?))
 }
 
 /// checks.rs's helper: whether macOS can load this library, in a process of its own. Nothing in it is called.

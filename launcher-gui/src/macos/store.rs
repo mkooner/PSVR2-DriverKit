@@ -16,6 +16,9 @@ pub struct Typed {
     pub app: String,
     /// Arguments of the apps that aren't in App Settings.
     pub args: BTreeMap<String, String>,
+    /// The picture's size, for both eyes. Kept in macos.conf only.
+    #[serde(skip)]
+    pub panel_size: String,
 }
 
 pub fn home() -> PathBuf {
@@ -47,16 +50,25 @@ pub fn log_dir() -> PathBuf {
 
 pub const LEVELS: &[(&str, &str)] = &[("info", "Normal"), ("error", "Errors only"), ("warn", "Warnings"), ("debug", "More"), ("trace", "Everything")];
 
+const PANEL_SIZE: &str = "PSVR2_MACOS_PANEL_SIZE";
+/// The first is the driver's own.
+pub const PANEL_SIZES: [(&str, &str); 3] = [("4000x2040", "4000 x 2040, the headset's own"), ("3200x1632", "3200 x 1632"), ("2000x1020", "2000 x 1020")];
+
+pub const FLAT: &str = "XRT_MACOS_FLAT";
+pub const METAL_WAIT: &str = "XRT_MACOS_METAL_CPU_WAIT";
+pub const METAL: &[(&str, &str)] = &[("1", "The app waits"), ("0", "The driver waits")];
+
 const RENDER_SCALE: &str = "XRT_COMPOSITOR_SCALE_PERCENTAGE";
 
 /// Each key with the driver's own value, as in macos/app/settings-list.sh (there is a test).
-pub const NORMAL: [(&str, &str); 5] = [(RENDER_SCALE, "140"), ("PSVR2_REFRESH_HZ", "89.91"), ("XRT_MACOS_FLAT", "1"), ("XRT_LOG", "info"), ("PSVR2_LOG", "info")];
+pub const NORMAL: [(&str, &str); 7] = [(RENDER_SCALE, "140"), ("PSVR2_REFRESH_HZ", "89.91"), (PANEL_SIZE, "4000x2040"), (FLAT, "1"), (METAL_WAIT, "1"), ("XRT_LOG", "info"), ("PSVR2_LOG", "info")];
 
 /// The settings on a Mac: those that its driver reads, then Linux's, which are greyed out (grey.rs has each with its reason).
-/// The render size and the refresh rate are in Headset Modes.
+/// The render size, the picture's size and the refresh rate are in Headset Modes.
 pub fn settings(linux: Vec<Setting>) -> Vec<Setting> {
     let mut all = vec![
-        toggle("XRT_MACOS_FLAT", "Flat screen", "Only with the real headset. On (default): the picture is sent without the lens correction, for the headset as a flat 1080p screen, the first thing to try. Off: with it.", true).monado(),
+        toggle(FLAT, "Flat screen", "Only with the real headset. On (default): the headset as a flat screen, in 1920 x 1080 at 60 Hz and without the lens correction, the first thing to try. The refresh rate and the picture size don't count then. Off: VR, in that size and rate.", true).monado(),
+        value(METAL_WAIT, "Metal apps", "Only for apps that draw with Metal. The app waits (default): until its picture is ready; steady. The driver waits: faster for heavy apps, but the picture may skip the correction for head movement.", "1", true).monado(),
         value("XRT_LOG", "Driver's log", "How much the driver writes into the log.", "info", true).monado(),
         value("PSVR2_LOG", "Headset's log", "The same for the headset's part of the driver. Only with the real headset.", "info", true).monado(),
     ];
@@ -78,7 +90,8 @@ fn allowed(key: &str, value: &str) -> bool {
     match key {
         RENDER_SCALE => value.parse().is_ok_and(|n: u32| crate::RENDER_SCALE.contains(&n) && n.to_string() == value),
         "PSVR2_REFRESH_HZ" => crate::REFRESH_RATES.iter().any(|r| r.0 == value),
-        "XRT_MACOS_FLAT" => ["0", "1"].contains(&value),
+        PANEL_SIZE => PANEL_SIZES.iter().any(|s| s.0 == value),
+        FLAT | METAL_WAIT => ["0", "1"].contains(&value),
         "XRT_LOG" | "PSVR2_LOG" => LEVELS.iter().any(|l| l.0 == value),
         _ => false,
     }
@@ -118,6 +131,7 @@ pub fn write_conf(file: &Path, key: &str, value: &str) -> io::Result<()> {
 pub fn show(cfg: &mut Config, conf: &BTreeMap<String, String>) {
     let get = |key: &str| conf.get(key).map(String::as_str).or(NORMAL.iter().find(|n| n.0 == key).map(|n| n.1)).unwrap_or_default().to_string();
     cfg.refresh_hz = get("PSVR2_REFRESH_HZ");
+    cfg.mac.panel_size = get(PANEL_SIZE);
     cfg.render_scale = get(RENDER_SCALE).parse::<u32>().map_or(crate::OLD_RENDER_SCALE, |n| (n + 2) / 5 * 5);
     for s in cfg.settings.iter_mut().filter(|s| works(&s.key)) {
         let now = get(&s.key);
@@ -130,7 +144,8 @@ pub fn show(cfg: &mut Config, conf: &BTreeMap<String, String>) {
 
 /// The settings as the window shows them, as the driver reads them. What is greyed out isn't among them.
 pub fn shown(cfg: &Config) -> Vec<(String, String)> {
-    cfg.env(Target::Monado).into_iter().filter(|(k, _)| works(k)).collect()
+    let size = Some(cfg.mac.panel_size.clone()).filter(|s| !s.is_empty()).map(|s| (PANEL_SIZE.to_string(), s));
+    cfg.env(Target::Monado).into_iter().filter(|(k, _)| works(k)).chain(size).collect()
 }
 
 /// "~/x" as typed, with the home folder in it.
@@ -191,6 +206,7 @@ pub mod tests {
         assert_eq!(a, b);
         // What the window offers, the scripts take
         let offered = LEVELS.iter().map(|l| ("XRT_LOG", l.0)).chain(LEVELS.iter().map(|l| ("PSVR2_LOG", l.0))).chain(crate::REFRESH_RATES.iter().map(|r| ("PSVR2_REFRESH_HZ", r.0)));
+        let offered = offered.chain(PANEL_SIZES.iter().map(|s| (PANEL_SIZE, s.0))).chain(METAL.iter().map(|m| (METAL_WAIT, m.0)));
         for (key, value) in offered.chain([("XRT_MACOS_FLAT", "0"), ("XRT_MACOS_FLAT", "1"), (RENDER_SCALE, "50"), (RENDER_SCALE, "200")]) {
             let check = format!(". '{}/../macos/app/settings-list.sh'; allowed {key} {value}", env!("CARGO_MANIFEST_DIR"));
             assert!(allowed(key, value) && std::process::Command::new("/bin/bash").args(["-c", &check]).status().unwrap().success(), "{key}={value}");
@@ -202,7 +218,7 @@ pub mod tests {
     #[test]
     fn the_settings_a_mac_has() {
         let mut cfg = Config::default();
-        assert_eq!(cfg.settings.iter().filter(|s| works(&s.key)).map(|s| s.key.as_str()).collect::<Vec<_>>(), ["XRT_MACOS_FLAT", "XRT_LOG", "PSVR2_LOG"]);
+        assert_eq!(cfg.settings.iter().filter(|s| works(&s.key)).map(|s| s.key.as_str()).collect::<Vec<_>>(), [FLAT, METAL_WAIT, "XRT_LOG", "PSVR2_LOG"]);
         assert!(cfg.settings.iter().all(|s| works(&s.key) != super::super::grey::setting(&s.key).is_some()));
         assert!(cfg.settings.iter().all(|s| !s.help.is_empty() && !s.help.to_lowercase().contains("compile")));
         cfg.settings.iter_mut().filter(|s| !works(&s.key)).for_each(|s| s.enabled = !s.enabled);

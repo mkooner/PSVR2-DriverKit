@@ -35,6 +35,23 @@ pub fn loading(helper: &Path, driver: &Path) -> Check {
     }
 }
 
+pub const NO_METAL: &str = "This driver was made without Metal: apps that draw with Metal can't start on it. Apps that draw with Vulkan can.";
+
+/// Whether the driver takes apps that draw with Metal: its library then names that part of OpenXR. None: it can't be read.
+pub fn metal(driver: &Path) -> Option<bool> {
+    let name = b"XR_KHR_metal_enable";
+    Some(std::fs::read(library(driver)?).ok()?.windows(name.len()).any(|w| w == name))
+}
+
+/// When the driver's library was last changed.
+pub fn age(driver: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(library(driver)?).ok()?.modified().ok()
+}
+
+pub fn metal_check(has: bool) -> Check {
+    Check { name: "Apps that draw with Metal", ok: has, says: if has { "The driver takes them, as those with Vulkan.".into() } else { NO_METAL.into() } }
+}
+
 pub fn driver(status: &Status) -> Check {
     if !status.built {
         return Check { name: "Driver on this Mac", ok: false, says: "Choose a complete driver first.".into() };

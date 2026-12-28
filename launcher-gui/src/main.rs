@@ -167,6 +167,8 @@ fn choices(key: &str) -> Option<&'static [(&'static str, &'static str)]> {
         "PSVR2_HAND_CAMERAS" => Some(&[("4", "4 cameras"), ("2", "2 cameras")]),
         #[cfg(target_os = "macos")]
         "XRT_LOG" | "PSVR2_LOG" => Some(macos::store::LEVELS),
+        #[cfg(target_os = "macos")]
+        macos::store::METAL_WAIT => Some(macos::store::METAL),
         _ => None,
     }
 }
@@ -2265,6 +2267,8 @@ enum Tab {
     Launcher,
     Settings,
     Compile,
+    #[cfg(target_os = "macos")]
+    Day,
 }
 
 struct Launcher {
@@ -3962,7 +3966,7 @@ impl Launcher {
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    for (tab, label) in [(Tab::Launcher, "Launcher"), (Tab::Settings, "Settings"), #[cfg(target_os = "linux")] (Tab::Compile, "Compile Driver"), #[cfg(any(windows, target_os = "macos"))] (Tab::Compile, "Driver")] {
+                    for (tab, label) in [(Tab::Launcher, "Launcher"), (Tab::Settings, "Settings"), #[cfg(target_os = "linux")] (Tab::Compile, "Compile Driver"), #[cfg(target_os = "macos")] (Tab::Day, "Headset day"),#[cfg(any(windows, target_os = "macos"))] (Tab::Compile, "Driver")] {
                         let on = self.tab == tab;
                         let text = egui::RichText::new(label).font(theme::bold(14.0)).color(if on { theme::NAVY } else { theme::GRAPHITE });
                         let b = egui::Button::new(text)
@@ -3988,6 +3992,8 @@ impl Launcher {
                     Tab::Launcher => self.launcher_tab(ui, &st),
                     Tab::Settings => self.settings_tab(ui, &st),
                     Tab::Compile => self.compile_tab(ui, &st),
+                    #[cfg(target_os = "macos")]
+                    Tab::Day => self.day_tab(ui),
                 });
             });
     }
@@ -4094,6 +4100,8 @@ impl Launcher {
             let _ = steamvr;
             #[cfg(target_os = "macos")]
             theme::note(ui, macos::MODES);
+            #[cfg(target_os = "macos")]
+            self.picture_size(ui);
             mode_controls(ui, &mut self.cfg.refresh_hz, &mut self.cfg.render_scale).picked
         });
         if picked {
@@ -5327,6 +5335,8 @@ fn main() -> eframe::Result<()> {
     let shot = args.iter().position(|a| a == "--screenshot").and_then(|i| {
         let tab = match args.get(i + 2).map(String::as_str) {
             Some("settings") => Tab::Settings,
+            #[cfg(target_os = "macos")]
+            Some("day") => Tab::Day,
             #[cfg(any(windows, target_os = "macos"))]
             Some("driver") => Tab::Compile,
             Some("compile") | Some("reload") => Tab::Compile,

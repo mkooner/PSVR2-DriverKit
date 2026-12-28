@@ -53,7 +53,7 @@ report() {
 	/bin/bash "$app_dir/settings.sh"
 	section "USB-C ports"
 	/bin/bash "$app_dir/headset.sh" --details
-	{ newest 5 launch; newest 1 build; } | while IFS= read -r f; do
+	{ newest 5 launch; newest 1 build; newest 1 headset-day; } | while IFS= read -r f; do
 		section "$f, its last 3000 lines"
 		tail -n 3000 "$log_dir/$f"
 	done

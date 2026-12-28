@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: BSL-1.0
 //! Starting and stopping an app through the scripts, what they say, and keeping what was typed.
 
-use super::checks::Check;
-use super::scripts::{self, Call, Status};
+use super::checks::{self, Check};
+use super::day::{Day, Said};
+use super::scripts::{self, Call, Screen, Status};
 use super::store;
 use crate::{app_settings, save_config, theme, Config, Launcher};
 use eframe::egui;
@@ -23,14 +24,19 @@ pub enum Job {
     Launch,
     Stop,
     Logs,
+    /// The mode a screen had before a headset day run.
+    PutBack,
 }
 
 pub enum News {
     Status(Status),
     /// None: the tool that lists them isn't there.
-    Screens(Option<Vec<(u32, String)>>),
+    Screens(Option<Vec<Screen>>),
     Done(Job, i32, String),
     Checked(Check),
+    /// Whether the driver in use takes Metal apps.
+    Metal(Option<bool>),
+    Day(Said),
 }
 
 /// What the thread that asks for the status needs to know.
@@ -49,7 +55,7 @@ pub struct State {
     /// The real headset, on this screen; else the simulated one. Never kept: every start of DriverKit begins with the simulated one.
     pub real: bool,
     pub screen: Option<u32>,
-    pub screens: Vec<(u32, String)>,
+    pub screens: Vec<Screen>,
     pub screens_known: bool,
     pub ask_real: bool,
     pub job: Option<Job>,
@@ -62,12 +68,14 @@ pub struct State {
     pub folder: String,
     pub checked: Option<Check>,
     pub checking: bool,
+    pub metal: Option<bool>,
+    pub day: Day,
     close_asked: bool,
     pub to: Sender<News>,
     from: Receiver<News>,
     ask: Arc<Mutex<Ask>>,
     ask_now: Arc<AtomicBool>,
-    ctx: egui::Context,
+    pub ctx: egui::Context,
 }
 
 impl Default for State {
@@ -90,6 +98,8 @@ impl Default for State {
             folder: String::new(),
             checked: None,
             checking: false,
+            metal: None,
+            day: Day::default(),
             close_asked: false,
             to,
             from,
@@ -115,8 +125,12 @@ impl Launcher {
     pub fn watch(&mut self, ctx: &egui::Context) {
         super::quit_closes_the_window();
         self.first_look(ctx);
+        if let Some(size) = super::window_size(&std::env::args().collect::<Vec<_>>()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        }
         let Some(root) = self.mac.root.clone() else { return };
         let (ask, now, to, ctx) = (self.mac.ask.clone(), self.mac.ask_now.clone(), self.mac.to.clone(), ctx.clone());
+        let mut looked = None;
         thread::spawn(move || loop {
             let (call, focused) = {
                 let a = ask.lock().unwrap();
@@ -124,7 +138,14 @@ impl Launcher {
             };
             if let Some(call) = call {
                 let (code, text) = call.run();
-                let sent = to.send(News::Status(scripts::read_status(code, &text))).and_then(|_| to.send(News::Screens(scripts::screens(&root))));
+                let status = scripts::read_status(code, &text);
+                // Reading all of the driver takes a moment: only when it is another one.
+                let driver = (status.build.clone(), checks::age(Path::new(&status.build)));
+                if looked.as_ref() != Some(&driver) {
+                    let _ = to.send(News::Metal(checks::metal(Path::new(&status.build))));
+                    looked = Some(driver);
+                }
+                let sent = to.send(News::Status(status)).and_then(|_| to.send(News::Screens(scripts::screens(&root))));
                 if sent.is_err() {
                     return;
                 }
@@ -178,12 +199,14 @@ impl Launcher {
                 News::Screens(s) => {
                     self.mac.screens_known = s.is_some();
                     self.mac.screens = s.unwrap_or_default();
-                    if !self.mac.screens.iter().any(|(n, _)| Some(*n) == self.mac.screen) {
+                    if !self.mac.screens.iter().any(|s| Some(s.number) == self.mac.screen) {
                         self.mac.screen = None;
                         self.mac.ask_real = false;
                     }
                 }
                 News::Checked(c) => (self.mac.checking, self.mac.checked) = (false, Some(c)),
+                News::Metal(m) => self.mac.metal = m,
+                News::Day(said) => self.day_says(said),
                 News::Done(job, code, text) => self.done(job, code, &text),
             }
         }
@@ -203,6 +226,9 @@ impl Launcher {
         self.mac.ask_now.store(true, Ordering::Relaxed);
         self.mac.stubborn = job == Job::Stop && code == 1 && said.contains("--force");
         let text = store::short(&scripts::for_window(said));
+        if (job, code) == (Job::PutBack, 0) {
+            self.mode_is_back();
+        }
         self.message = match (job, code) {
             (Job::Stop, 1) if self.mac.stubborn => "It is still running. Wait, or end it by force: what it hasn't saved is lost then.".into(),
             (Job::Launch, 3) => format!("{text} {NO_DRIVER}").trim().into(),
@@ -218,21 +244,26 @@ impl Launcher {
 
     /// Nothing else is being done, and the scripts are there.
     pub fn free(&self) -> bool {
-        self.mac.job.is_none() && self.mac.root.is_some()
+        self.mac.job.is_none() && self.mac.root.is_some() && !self.mac.day.running()
     }
 
-    fn call(&self, script: &'static str, args: &[&str]) -> Option<Call> {
+    pub fn call(&self, script: &'static str, args: &[&str]) -> Option<Call> {
         Some(Call { script, args: args.iter().map(|a| a.to_string()).collect(), ..status_call(self.mac.root.clone()?, &self.cfg) })
     }
 
     /// Runs a script to its end, beside the window.
-    fn run_script(&mut self, job: Job, call: Option<Call>) {
+    pub fn run_script(&mut self, job: Job, call: Option<Call>) {
+        if self.mac.day.running() {
+            self.message = "Not while the headset day run is going on.".into();
+            return;
+        }
         let (Some(call), None) = (call, self.mac.job) else { return };
         self.mac.job = Some(job);
         self.message = match job {
             Job::Launch => "Starting the app...",
             Job::Stop => "Stopping the app...",
             Job::Logs => "Collecting the logs...",
+            Job::PutBack => "Putting the screen's earlier mode back...",
         }
         .into();
         let (to, ctx) = (self.mac.to.clone(), self.mac.ctx.clone());
@@ -396,6 +427,9 @@ impl Launcher {
     /// The window was asked to close, also by Quit in the menu: DriverKit ends with it, an app that was launched goes on.
     pub fn closing(&mut self, _tray_shown: bool) -> bool {
         self.settle();
+        if self.day_ends_first() {
+            return false;
+        }
         if let Some(d) = self.app_settings.as_mut().filter(|d| d.changed() && !self.mac.close_asked) {
             d.note = Some(("Not saved yet: Save, or close the window again to leave it.".into(), true));
             self.mac.close_asked = true;
@@ -407,15 +441,17 @@ impl Launcher {
 
     /// The real headset hasn't been tried with this driver on a Mac: it is asked for every time.
     pub fn real_prompt(&mut self, ctx: &egui::Context) {
+        self.day_prompt(ctx);
         if !self.mac.ask_real {
             return;
         }
         egui::Window::new("Launch on the PS VR2?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_max_width(440.0);
             ui.label("This hasn't been tried with a headset on a Mac yet. The driver opens the headset and sends it the commands that it sends on Linux.");
-            let about = self.mac.screens.iter().find(|s| Some(s.0) == self.mac.screen).cloned().unwrap_or_default();
-            ui.label(format!("The picture covers all of this screen. {}.", scripts::screen_name(about.0, &about.1)));
-            if !scripts::is_sony(&about.1) {
+            let Some(screen) = self.chosen_screen().cloned() else { return };
+            ui.label(format!("The picture covers all of this screen. {}.", screen.name()));
+            ui.label(self.what_is_set(&screen));
+            if !screen.is_sony() {
                 ui.label(egui::RichText::new("This doesn't look like the headset. If it is a monitor that you work on, cancel.").color(theme::FAULT));
             }
             ui.add_space(8.0);

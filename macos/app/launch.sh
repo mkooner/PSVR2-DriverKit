@@ -9,7 +9,8 @@
 #   macos/app/launch.sh --headset --display-id N [--build-dir FOLDER] PROGRAM [its arguments...]
 #
 #   --simulated    a made-up headset, with the picture in a window on this Mac's screen (this is the default)
-#   --headset      the real headset. Not tried with one yet
+#   --headset      the real headset. Not tried with one yet. Its screen is set to the picture's size and rate (settings.sh)
+#                  while the program runs; the mode it had before comes back when the program ends
 #   --display-id   the headset's screen, by the number that "macos/tools/displays/build/displays list" shows
 #   --build-dir    the driver's build folder (default: build-macos-metal in this project, or $DRIVERKIT_BUILD_DIR)
 #
@@ -25,7 +26,7 @@
 #
 # Exit codes: 0 started, 3 the driver isn't built, 4 another program already runs, 5 the program ended at once with an
 # error, 6 PROGRAM can't be started, 7 the headset or its screen isn't there, 8 --headset, but the driver used the made-up
-# headset (the program is stopped then), 64 wrong option. 129, 130 or 143: interrupted; if the program was started, it goes on.
+# headset (the program is stopped then), 9 the screen doesn't offer the mode, or doesn't take it, 64 wrong option. 129, 130 or 143: interrupted; if the program was started, it goes on.
 
 . "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")/common.sh" || exit 1
 . "$app_dir/settings-list.sh"
@@ -78,7 +79,7 @@ fi
 if [ "$mode" = headset ]; then
 	[ -n "$display" ] || bad_usage "--headset also needs --display-id"
 	headset=$(/bin/bash "$app_dir/headset.sh") || die 7 "$headset"
-	displays=${DRIVERKIT_DISPLAYS_TOOL:-$root/macos/tools/displays/build/displays}
+	displays=$(displays_path)
 	[ -x "$displays" ] || die 7 "The tool that lists the screens isn't built yet. Build it with: macos/tools/displays/build.sh$(
 		have_source || printf '\n%s' "There is no source to build here: set DRIVERKIT_DISPLAYS_TOOL to a finished one.")"
 	# The picture covers the whole screen, so it must not be the one the user works on.
@@ -101,6 +102,7 @@ if find_run; then
 	look_up
 	[ "$state" != running ] || die 4 "$(value program) is already running. Stop it first: macos/app/stop.sh"
 	[ "$state" != unsure ] || die 4 "Not started. $(unsure_text)"
+	from_before_the_boot || settle_screen # an app that just ended: its screen first
 	rm -rf "$run"
 fi
 
@@ -112,8 +114,28 @@ export XR_RUNTIME_JSON="$build/openxr_monado-dev.json"
 if [ "$mode" = headset ]; then
 	unset OXR_NO_PRINTING OXR_NO_PRINTING_STDERR # the log has to say which headset is used
 	export SIMULATED_ENABLE=0 XRT_MACOS_WINDOWED=0 XRT_MACOS_DISPLAY_ID="$display" XRT_MACOS_FLAT="${XRT_MACOS_FLAT:-1}"
+	# The screen's own mode decides what the headset shows, so it has to be the one the driver draws for.
+	size=${PSVR2_MACOS_PANEL_SIZE:-4000x2040} rate=${PSVR2_REFRESH_HZ:-89.91}
+	if [ "$XRT_MACOS_FLAT" != 0 ]; then
+		if [ "$size" != 4000x2040 ] || [ -n "${PSVR2_REFRESH_HZ:-}" ]; then
+			echo "Note: Flat screen is on (XRT_MACOS_FLAT=1), so the picture size and the refresh rate you chose don't count."
+		fi
+		size=1920x1080 rate=60
+		unset PSVR2_MACOS_PANEL_SIZE
+	fi
+	offered=$(screen_list "$displays" "$display" | sed -nE 's/^ +\*? *([0-9]+x[0-9]+) @ ([0-9.]+) Hz.*/\1 \2/p')
+	exact=$(printf '%s\n' "$offered" | awk -v size="$size" -v want="$rate" '$1 == size && $2 - want <= 0.5 && want - $2 <= 0.5 { print $2; exit }')
+	[ -n "$exact" ] || die 9 "Not started, and nothing was changed: macOS doesn't offer $size at $rate Hz for the headset's screen. It offers: $(
+		printf '%s\n' "$offered" | awk 'NF { if (!($1 in r)) { o[++n] = $1; r[$1] = $2 } else r[$1] = r[$1] ", " $2 }
+			END { for (i = 1; i <= n; i++) printf "%s%s at %s Hz", (i > 1 ? "; " : ""), o[i], r[o[i]]; if (!n) printf "nothing that can be read" }')."
+	mode_wanted="$size@$exact"
+	mode_before=$(screen_now "$displays" "$display")
+	[ -n "$mode_before" ] || die 9 "Not started, and nothing was changed: the mode of the headset's screen can't be read, so it couldn't be put back."
+	export PSVR2_REFRESH_HZ="$exact"
+	[ "$XRT_MACOS_FLAT" != 0 ] || export PSVR2_MACOS_PANEL_SIZE="$size"
 else
 	export SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1
+	[ "${PSVR2_MACOS_PANEL_SIZE:-4000x2040}" = 4000x2040 ] || echo "Note: the picture size does nothing with the simulated headset."
 	unset XRT_MACOS_DISPLAY_ID
 fi
 
@@ -131,6 +153,7 @@ boot_id >"$run/boot"
 	[ $# = 0 ] || { printf '== arguments:'; printf ' %q' "$@"; echo; }
 	echo "== headset: $mode${display:+, screen $display}"
 	echo "== build: $(short_path "$build")"
+	[ "$mode" != headset ] || echo "== the screen: $mode_wanted, before: $mode_before"
 } >"$log" || die 1 "Can't write $log"
 
 # A process of its own watches the program until nothing of it is left, and notes how it ended. "set -m" gives each a
@@ -142,6 +165,19 @@ interrupted=""
 trap 'interrupted=130' INT
 trap 'interrupted=143' TERM
 trap 'interrupted=129' HUP
+if [ "$mode" = headset ] && [ "$mode_wanted" != "$mode_before" ]; then
+	echo "${run##*/}" >"$state_dir/last" # should this script be ended by force here, the next one puts the screen back
+	printf '%s\n' "$displays" "$display" "$mode_before" >"$run/screen"
+	"$displays" set "$display" "$mode_wanted" >>"$log" 2>&1
+	set_code=$?
+	if [ "$set_code" != 0 ] || [ -n "$interrupted" ]; then
+		put_screen_back
+		back=$(value screen-back)
+		rm -rf "$run"
+		[ -z "$interrupted" ] || exit "$interrupted"
+		die 9 "Not started: the headset's screen didn't take $mode_wanted (code $set_code). $back Log: $log"
+	fi
+fi
 set -m
 (
 	set -m # a subshell starts without it
@@ -154,6 +190,7 @@ set -m
 	wait "$pid"
 	code=$?
 	while [ -n "$(group_of "$pid")" ]; do sleep 0.5; done
+	put_screen_back
 	echo "$code" >"$run/exit.new" && mv "$run/exit.new" "$run/exit"
 ) </dev/null >/dev/null 2>&1 &
 watcher=$!
@@ -204,6 +241,7 @@ $stopped}" >&2
 fi
 if [ -e "$run/exit" ]; then
 	code=$(value exit)
+	value screen-back >&2
 	[ "$code" != 0 ] || { echo "$program has already ended, without an error. Log: $log"; exit 0; }
 	echo "$program ended at once with code $code. The end of its log:" >&2
 	tail -n 15 "$log" | without_personal_data | sed 's/^/  /' >&2 # the headset's serial number can be in it
@@ -212,5 +250,8 @@ fi
 look_up
 echo "Started $program (process $left)."
 echo "Headset in use: $(head_text)"
+if [ "$mode" = headset ]; then
+	echo "The headset's screen: $mode_wanted.$([ "$mode_wanted" = "$mode_before" ] || echo " Its earlier mode, $mode_before, comes back when the program ends.")"
+fi
 echo "Log: $log"
 echo "Stop it with: macos/app/stop.sh"
