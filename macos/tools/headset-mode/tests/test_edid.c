@@ -1,0 +1,34 @@
+// Copyright 2026, PSVR2-DriverKit contributors
+// SPDX-License-Identifier: BSL-1.0
+#include "../edid.h"
+#include <stdio.h>
+#define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); bad = 1; } } while (0)
+static int bad;
+static void fix(uint8_t *b) { uint8_t s = 0; for (int i = 0; i < 127; i++) s += b[i]; b[127] = (uint8_t)-s; }
+int main(void)
+{
+	// The headset's identity and own 1080p timing; no serial number.
+	uint8_t e[384] = {0, 255, 255, 255, 255, 255, 255, 0, 0x4d, 0xd9, 0x07, 0xc2}, before[384];
+	const uint8_t own[18] = {0x02, 0x3a, 0x80, 0x18, 0x71, 0x38, 0x2d, 0x40, 0x58, 0x2c, 0x45, 0, 0x20, 0xc2, 0x31, 0, 0, 0x1e};
+	memcpy(e + 54, own, 18); e[75] = 0x10; e[126] = 2; fix(e); e[128] = 2; fix(e + 128); e[256] = 0x70; fix(e + 256);
+	memcpy(before, e, 384);
+	CHECK(edid_is_psvr2(e, 384));
+	for (int i = 0; i < 2; i++) { // the second one replaces the first
+		const struct vr_mode *m = &vr_modes[i];
+		CHECK(edid_add_mode(e, 384, m));
+		CHECK(edid_is_psvr2(e, 384));
+		const uint8_t *d = e + 72; // read back as a screen would
+		uint32_t w = d[2] | (d[4] >> 4) << 8, hb = d[3] | (d[4] & 15) << 8, h = d[5] | (d[7] >> 4) << 8, vb = d[6] | (d[7] & 15) << 8;
+		double hz = (d[0] | d[1] << 8) * 10000.0 / ((w + hb) * (h + vb));
+		CHECK(w == m->w && h == m->h && hb == 80 && hz > 89.90 && hz < 89.92);
+		CHECK((d[8] | (d[11] >> 6) << 8) == 8 && (d[9] | (d[11] >> 4 & 3) << 8) == 32);
+		CHECK((uint32_t)(d[10] >> 4 | (d[11] >> 2 & 3) << 4) == m->v_front && (d[10] & 15) == 8);
+		CHECK(memcmp(e, before, 72) == 0 && memcmp(e + 90, before + 90, 37) == 0 && memcmp(e + 128, before + 128, 256) == 0);
+	}
+	memcpy(e, before, 384); e[10] = 8; fix(e); CHECK(!edid_add_mode(e, 384, vr_modes)); // another monitor
+	memcpy(e, before, 384); e[200] ^= 1; CHECK(!edid_add_mode(e, 384, vr_modes)); // damaged
+	memcpy(e, before, 384); CHECK(!edid_add_mode(e, 256, vr_modes)); // cut off
+	memcpy(e, before, 384); e[72] = 1; fix(e); CHECK(!edid_add_mode(e, 384, vr_modes)); // the place is taken
+	puts(bad ? "FAILED" : "PASS");
+	return bad;
+}
