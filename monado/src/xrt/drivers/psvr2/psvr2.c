@@ -2335,6 +2335,9 @@ send_psvr2_control_value(
 static void
 psvr2_send_camera_mode(struct psvr2_hmd *hmd);
 
+static void
+psvr2_start_tracking(struct psvr2_hmd *hmd);
+
 static void *
 psvr2_usb_thread(void *ptr)
 {
@@ -2356,6 +2359,7 @@ psvr2_usb_thread(void *ptr)
 		libusb_handle_events_timeout_completed(hmd->ctx, &wait, &hmd->usb_complete);
 
 		psvr2_watch_start(hmd, &start_watch);
+		psvr2_start_tracking(hmd);
 
 		// Every 200 ms at first, less and less often down to every 5 s (a headset that has left USB).
 		if (!__atomic_load_n(&hmd->camera_mode_unsent, __ATOMIC_ACQUIRE)) {
@@ -2370,7 +2374,8 @@ psvr2_usb_thread(void *ptr)
 			camera_tried_ns = os_monotonic_get_ns();
 		}
 
-		if (hmd->reloc_enable_due && !hmd->reloc_on) {
+		// After the camera mode, as always: not before the headset is worn.
+		if (hmd->reloc_enable_due && !hmd->reloc_on && !__atomic_load_n(&hmd->tracking_held, __ATOMIC_ACQUIRE)) {
 			hmd->reloc_enable_due = false;
 			uint8_t on[PSVR2_RELOC_PAYLOAD_SIZE] = {0};
 			on[0] = 1; // u32 1, little endian
@@ -2635,6 +2640,9 @@ psvr2_set_camera_mode(struct psvr2_hmd *hmd, enum psvr2_camera_mode mode)
 static void
 psvr2_send_camera_mode(struct psvr2_hmd *hmd)
 {
+	if (__atomic_load_n(&hmd->tracking_held, __ATOMIC_ACQUIRE)) {
+		return; // psvr2_start_tracking sends the one decided on by then
+	}
 	const bool sent = psvr2_set_camera_mode(hmd, hmd->camera_enable ? hmd->camera_mode : PSVR2_CAMERA_MODE_OFF);
 	const bool was = __atomic_exchange_n(&hmd->camera_mode_unsent, !sent, __ATOMIC_ACQ_REL);
 	if (!sent && !was) {
@@ -2816,8 +2824,9 @@ psvr2_usb_start(struct psvr2_hmd *hmd)
 		PSVR2_INFO(hmd, "Sent Sony's LED detector settings (0x14 %s, 0x09 %s)", ok14 ? "ok" : "failed",
 		           ok09 ? "ok" : "failed");
 	}
+	// The camera mode, the cameras' transfers and the head tracking's: once the headset is worn, see psvr2_start_tracking.
 	os_mutex_lock(&hmd->camera_mode_lock);
-	psvr2_send_camera_mode(hmd);
+	__atomic_store_n(&hmd->tracking_held, true, __ATOMIC_RELEASE);
 	os_mutex_unlock(&hmd->camera_mode_lock);
 
 	for (int i = 0; i < NUM_CAM_XFERS; i++) {
@@ -2832,13 +2841,6 @@ psvr2_usb_start(struct psvr2_hmd *hmd)
 		libusb_fill_bulk_transfer(hmd->camera_xfers[i], hmd->dev, LIBUSB_ENDPOINT_IN | PSVR2_CAMERA_ENDPOINT,
 		                          recv_buf, USB_CAM_MODE10_XFER_SIZE, img_xfer_cb, hmd, 0);
 		hmd->camera_xfers[i]->flags |= LIBUSB_TRANSFER_FREE_BUFFER;
-
-		res = libusb_submit_transfer(hmd->camera_xfers[i]);
-		if (res < 0) {
-			PSVR2_ERROR(hmd, "Could not submit USB transfer %d for camera data", i);
-			goto out;
-		}
-		psvr2_usb_count_xfer(hmd);
 	}
 
 	/* SLAM endpoint */
@@ -2851,13 +2853,6 @@ psvr2_usb_start(struct psvr2_hmd *hmd)
 	libusb_fill_bulk_transfer(hmd->slam_xfer, hmd->dev, LIBUSB_ENDPOINT_IN | PSVR2_SLAM_ENDPOINT, slam_buf,
 	                          USB_SLAM_XFER_SIZE, slam_xfer_cb, hmd, 0);
 	hmd->slam_xfer->flags |= LIBUSB_TRANSFER_FREE_BUFFER;
-
-	res = libusb_submit_transfer(hmd->slam_xfer);
-	if (res < 0) {
-		PSVR2_ERROR(hmd, "Could not submit USB transfer for SLAM data");
-		goto out;
-	}
-	psvr2_usb_count_xfer(hmd);
 
 	/* LD endpoint */
 	hmd->led_detector_xfer = libusb_alloc_transfer(0);
@@ -2974,11 +2969,65 @@ update_brightness(struct psvr2_hmd *hmd)
 	_(hmd->vd_xfer)                                                                                                \
 	_(hmd->gaze_xfer)
 
+//! Whether @p xfer is one that psvr2_start_tracking hasn't submitted yet.
+static bool
+psvr2_xfer_held(struct psvr2_hmd *hmd, const struct libusb_transfer *xfer)
+{
+	bool tracking = xfer == hmd->slam_xfer;
+	for (int i = 0; i < NUM_CAM_XFERS; i++) {
+		tracking = tracking || xfer == hmd->camera_xfers[i];
+	}
+	return tracking && __atomic_load_n(&hmd->tracking_held, __ATOMIC_ACQUIRE);
+}
+
+/*!
+ * Starts the cameras and the head tracking once the headset is worn. USB thread, between its event handling.
+ *
+ * The headset begins its tracking when they're started. Lying on a table or on its way to the head it began anew up to every 0.3 s,
+ * and what came of that went on badly: in the first 15 s worn 2 to 39 % of the positions weren't tracked (10 runs, 12-26 and
+ * 12-27; median 15) and slid away, against 1 to 6 % where it was worn from the start (6 runs, 12-25 to 12-26).
+ */
+static void
+psvr2_start_tracking(struct psvr2_hmd *hmd)
+{
+	if (!__atomic_load_n(&hmd->tracking_held, __ATOMIC_ACQUIRE) || hmd->proximity_sensor == 0) {
+		return;
+	}
+	os_mutex_lock(&hmd->xfer_lock);
+	const bool ready = hmd->usb_started && !hmd->streams_off;
+	os_mutex_unlock(&hmd->xfer_lock);
+	if (!ready) {
+		return;
+	}
+	os_mutex_lock(&hmd->camera_mode_lock);
+	__atomic_store_n(&hmd->tracking_held, false, __ATOMIC_RELEASE);
+	psvr2_send_camera_mode(hmd);
+	os_mutex_unlock(&hmd->camera_mode_lock);
+
+	int failed = 0;
+	os_mutex_lock(&hmd->data_lock);
+	for (int i = 0; i <= NUM_CAM_XFERS; i++) {
+		struct libusb_transfer *xfer = i < NUM_CAM_XFERS ? hmd->camera_xfers[i] : hmd->slam_xfer;
+		const int res = libusb_submit_transfer(xfer);
+		if (res == 0) {
+			psvr2_usb_count_xfer(hmd);
+			continue;
+		}
+		failed++;
+		psvr2_usb_ended(hmd, xfer);
+		PSVR2_ERROR(hmd, "Could not submit USB transfer for %s data: %s", i < NUM_CAM_XFERS ? "camera" : "SLAM",
+		            libusb_error_name(res));
+	}
+	os_mutex_unlock(&hmd->data_lock);
+	u_startup_mark("headset: worn, cameras and head tracking started");
+	PSVR2_INFO(hmd, "Headset worn: cameras and head tracking started%s", failed > 0 ? ", not all of them" : "");
+}
+
 static void
 psvr2_usb_stop(struct psvr2_hmd *hmd)
 {
 #define X(xfer)                                                                                                        \
-	if (xfer) {                                                                                                    \
+	if (xfer && !psvr2_xfer_held(hmd, xfer)) {                                                                                                    \
 		int cancel_ret = libusb_cancel_transfer(xfer);                                                         \
 		if (cancel_ret == LIBUSB_ERROR_NOT_FOUND) {                                                            \
 			PSVR2_INFO(hmd, "USB shutdown: %s had already stopped (logged when it stopped)", #xfer);       \
@@ -3066,7 +3115,7 @@ psvr2_usb_restart(struct psvr2_hmd *hmd, bool reset)
 	// As psvr2_usb_start: the status stream first, then the camera mode, then the others.
 	int submitted = 0, failed = 0;
 #define X(xfer)                                                                                                        \
-	if (xfer) {                                                                                                    \
+	if (xfer && !psvr2_xfer_held(hmd, xfer)) {                                                                     \
 		const int res = libusb_submit_transfer(xfer);                                                          \
 		if (res == 0) {                                                                                        \
 			psvr2_usb_count_xfer(hmd);                                                                     \
