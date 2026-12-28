@@ -11,7 +11,13 @@
 #   macos/run-on-display.sh [--display-id N] [--seconds N] [--sample-secs N] [--no-flat]
 #                           [--set-mode WxH@Hz] [--test-display-gone] [--test-gone-sec N]
 #                           [--runtime-json PATH] [--hello-xr PATH] [--evidence DIR]
-#                           [--headset simulated|real]
+#                           [--headset simulated|real] [--graphics vulkan|metal]
+#
+# --graphics: what hello_xr draws with, "vulkan" (the default) or "metal". With
+# "metal" the script stops before it starts anything if the runtime or hello_xr
+# was built without Metal. XRT_MACOS_METAL_CPU_WAIT=0 in front of the command
+# tries the other way to hand over Metal pictures (docs/macos-port/reports/
+# WP-18.md).
 #
 # --headset: "simulated" (the default) is Monado's simulated head, also when a
 # headset is plugged in. "real" is the PS VR2 driver: it takes the headset's USB
@@ -55,7 +61,7 @@
 # only if needed (the WP-08 pattern).
 set -euo pipefail
 
-usage() { sed -n '5,54s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '5,60s/^# \{0,1\}//p' "$0"; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # This script lives in macos/, one level below the repository root.
@@ -75,6 +81,7 @@ runtime_json=${XR_RUNTIME_JSON:-$root/build-macos-metal/openxr_monado-dev.json}
 hello_xr=${HELLO_XR_BIN:-$(cd "$main_root/.." && pwd)/openxr-sdk-source/build/src/tests/hello_xr/hello_xr}
 evidence=""
 headset=simulated
+graphics=vulkan
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -103,6 +110,11 @@ while [ $# -gt 0 ]; do
 		headset=$2
 		shift
 		;;
+	--graphics)
+		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 64; }
+		graphics=$2
+		shift
+		;;
 	--no-flat) flat=0 ;;
 	--test-display-gone) test_display_gone=1 ;;
 	-h | --help) usage; exit 0 ;;
@@ -115,9 +127,34 @@ case "$headset" in
 simulated | real) ;;
 *) echo "--headset takes simulated or real, not '$headset'" >&2; exit 64 ;;
 esac
+case "$graphics" in
+vulkan) graphics_plugin=Vulkan2 ;;
+metal) graphics_plugin=Metal ;;
+*) echo "--graphics takes vulkan or metal, not '$graphics'" >&2; exit 64 ;;
+esac
 [ "$(uname -s)" = Darwin ] || { echo "this script is for macOS" >&2; exit 1; }
 [ -x "$hello_xr" ] || { echo "hello_xr not found or not executable: $hello_xr (run macos/tools/build-hello-xr.sh)" >&2; exit 1; }
 [ -f "$runtime_json" ] || { echo "runtime manifest not found: $runtime_json (build Monado first; see this script's header)" >&2; exit 1; }
+
+# --graphics metal needs a runtime and a hello_xr that were both built with Metal; hello_xr's help text lists Metal either way.
+if [ "$graphics" = metal ]; then
+	runtime_lib=$(plutil -extract runtime.library_path raw -o - "$runtime_json" 2>/dev/null) || runtime_lib=""
+	case "$runtime_lib" in /*) ;; *) runtime_lib="$(dirname "$runtime_json")/$runtime_lib" ;; esac
+	if ! grep -q XR_KHR_metal_enable "$runtime_lib" 2>/dev/null; then
+		echo "NO METAL IN THE RUNTIME: --graphics metal was asked for, but this runtime was built without it:" >&2
+		echo "  $runtime_lib" >&2
+		echo "Nothing was started. Build it with Metal:" >&2
+		echo "  macos/tools/with-build-lock.sh macos/build-macos.sh --build-dir \"\$PWD/build-macos-metal\" -- -DBUILD_TESTING=OFF -DXRT_MACOS_METAL_HANDLES=ON" >&2
+		echo "or use --graphics vulkan." >&2
+		exit 1
+	fi
+	if ! grep -q XR_KHR_metal_enable "$hello_xr"; then
+		echo "NO METAL IN HELLO_XR: --graphics metal was asked for, but this hello_xr was built without it:" >&2
+		echo "  $hello_xr" >&2
+		echo "Nothing was started. Build it again with macos/tools/build-hello-xr.sh, or use --graphics vulkan." >&2
+		exit 1
+	fi
+fi
 
 # Warn when the runtime was built without the handle type MoltenVK can share with (WP-08's check).
 runtime_dir=$(cd "$(dirname "$runtime_json")" && pwd)
@@ -344,6 +381,9 @@ fi
 	echo "display:       id=$display_id ($display_source), borderless full screen (XRT_MACOS_DISPLAY_ID)"
 	echo "flat:          $([ "$flat" = 1 ] && echo 'XRT_MACOS_FLAT=1 (lens distortion off — headset 1080p mode)' || echo 'off (XRT_MACOS_FLAT=0)')"
 	echo "headset:       $headset (SIMULATED_ENABLE=$simulated)"
+	if [ "$graphics" = metal ]; then
+		echo "graphics:      Metal (XRT_MACOS_METAL_CPU_WAIT=${XRT_MACOS_METAL_CPU_WAIT:-1})"
+	fi
 	echo "mode change:   $([ -n "$set_mode" ] && echo "displays set $display_id $set_mode (restored on exit)" || echo 'none (display keeps its current mode)')"
 	echo "gone test:     $([ "$test_display_gone" = 1 ] && echo "SIMULATED (XRT_MACOS_TEST_DISPLAY_GONE=1, ${test_gone_sec}s)" || echo 'no')"
 	echo "run:           ${seconds}s, sampling every ${sample_secs}s"
@@ -365,7 +405,7 @@ XR_RUNTIME_JSON="$runtime_json" \
 	XRT_MACOS_TEST_DISPLAY_GONE="$test_display_gone" \
 	XRT_MACOS_TEST_DISPLAY_GONE_SEC="$test_gone_sec" \
 	XRT_LOG="${XRT_LOG:-info}" \
-	"$hello_xr" -g Vulkan2 -v <"$fifo" >"$log" 2>&1 &
+	"$hello_xr" -g "$graphics_plugin" -v <"$fifo" >"$log" 2>&1 &
 pid=$!
 echo "hello_xr pid:  $pid" | tee -a "$summary"
 sleep 1
