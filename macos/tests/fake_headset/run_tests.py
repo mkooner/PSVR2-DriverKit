@@ -44,6 +44,9 @@ ALLOWED_STREAMS = {  # endpoint: (length, libusb type)
     0x83: (1024, 2), 0x85: (32768, 2), 0x87: (1040640, 2), 0x88: (1024, 3), 0x89: (36944, 2), 0x8A: (821120, 2),
     0x8B: (32768, 2),
 }  # fmt: skip
+# On USB 2 (WP-22) only the head positions are read, one record at a time, and nothing is switched on.
+USB2_STREAMS = {0x83: (512, 2)}
+USB2_REPORTS = (0x81, 0x8F, 0x12, 0x0C, 0x0B)
 INTERFACES = [7, 3, 5, 6, 8, 9, 10]  # in the order the driver takes them; 7 has alternate setting 1 while running
 
 # Every place in the driver's source that talks to the headset over a control or a waiting interrupt transfer.
@@ -103,7 +106,7 @@ class Recording:
         need(self.calls and self.calls[-1][2] == "end", "the process didn't end by itself: no last line in the recording")
         return {k: int(v) for k, v in fields(self.calls[-1][3]).items()}
 
-    def check_requests(self):
+    def check_requests(self, usb2=False):
         """Nothing was sent but what is on the list."""
         for ns, thread, kind, text in self.calls:
             f = fields(text)
@@ -112,12 +115,13 @@ class Recording:
                 need(got[3] != 0x80 and got[2] != 0x80, "REPORT 0x80 WAS REQUESTED: " + text)
                 ok = any(got == list(a[:5]) and re.fullmatch(a[5], f["data"]) for a in ALLOWED_REQUESTS)
                 need(ok and f["index"] == "0000", "a request that is not on the list: " + text)
+                need(not usb2 or got[3] in USB2_REPORTS and f["data"] != "010000000a000000", "not to be sent on USB 2: " + text)
             elif kind == "submit":
-                want = ALLOWED_STREAMS.get(int(f["ep"], 16))
+                want = (USB2_STREAMS if usb2 else ALLOWED_STREAMS).get(int(f["ep"], 16))
                 need(want == (int(f["length"]), int(f["type"])), "a stream that is not on the list: " + text)
             elif kind == "alt setting":
                 no, alt = int(f["interface"]), int(f["alt"])
-                need(no in INTERFACES and (alt == 0 or (no == 7 and alt == 1)), "not on the list: " + text)
+                need(no in INTERFACES and (alt == 0 or (no == 7 and alt == 1 and not usb2)), "not on the list: " + text)
             elif kind in ("string descriptor", "auto detach", "wrong"):
                 raise Failed("%s: %s" % (kind, text))
 
@@ -299,7 +303,7 @@ class Run:
         need(os.path.exists(self.fake["PSVR2_FAKE_HEADSET_LOG"]), "the fake headset wasn't loaded")
         self.usb = Recording(self.fake["PSVR2_FAKE_HEADSET_LOG"])
         self.views = Views(self.fake["PSVR2_VIEW_LOG"])
-        self.usb.check_requests()
+        self.usb.check_requests(usb2="usb2=" in self.fake["PSVR2_FAKE_HEADSET"])
         self.views.sane()
 
     def has(self, *texts):
@@ -330,13 +334,16 @@ class Run:
 
     def told_to_stop(self):
         """The end as on Linux: told to stop, streams cancelled, interface 7 back to 0, all seven released."""
+        usb2 = "usb2=" in self.fake["PSVR2_FAKE_HEADSET"]
         calls = [(c[2], fields(c[3])) for c in self.usb.calls]
         kinds = [k for k, _ in calls]
         first_cancel = len(kinds) - 1 - kinds[::-1].index("submit") + kinds[len(kinds) - 1 - kinds[::-1].index("submit"):].index("cancel")  # fmt: skip
         stop = [(f["report"], f["data"]) for k, f in calls[:first_cancel] if k == "control" and f["report"] != "0a"][-2:]
         need(stop == [("0c", ""), ("0b", "0100000000000000")], "not told to stop first: %s" % stop)
-        need([int(f["interface"]) for k, f in calls if k == "release"] == INTERFACES, "interfaces not released in order")
-        need([f for k, f in calls if k == "alt setting"][-1] == {"interface": "7", "alt": "0", "res": "0"}, "alt setting")
+        need([int(f["interface"]) for k, f in calls if k == "release"] == (
+            [3] if usb2 else INTERFACES), "interfaces not released in order")  # fmt: skip
+        if not usb2:  # there 7 was never at 1
+            need([f for k, f in calls if k == "alt setting"][-1] == {"interface": "7", "alt": "0", "res": "0"}, "alt setting")
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -704,6 +711,119 @@ def calibration_too_long():
     return "the entry is left out; everything else goes on"
 
 
+@case()
+def alt_setting_refused():
+    """On USB 3: alternate setting 1 of interface 7 is there but can't be set. An error as ever, not taken for USB 2."""
+    r = Run("alt_setting_refused", "alt_error=-5").app(2).wait(15)
+    need(r.code == 3, "exit code %s" % r.code)
+    r.has("Failed to set USB status interface alt 1: LIBUSB_ERROR_NOT_FOUND")
+    need("USB 2 port" not in r.log and not r.usb.of("control"), "taken for USB 2, or something was sent")
+    r.gave_all_back()
+    return "the same error as before; the app gets no system"
+
+
+# ---- the headset on a USB 2 port (WP-22): head positions, no motion samples
+
+
+def usb2_said(r):
+    """That the driver took it for one, said so once, and stopped in order."""
+    r.used_driver()
+    need([f["interface"] for f in r.usb.of("claim")] == ["3"], "interfaces claimed: %s" % r.usb.of("claim"))
+    need(r.log.count("The headset is on a USB 2 port (12 Mbit/s") == 1, "the log doesn't say USB 2 once")
+    need("Failed to" not in r.log.split("USB stream stopped")[0] and "sends nothing" not in r.log, "an error in the log")
+    r.ended_clean()
+
+
+def usb2_follows(r):
+    said = follows(r)
+    usb2_said(r)
+    r.told_to_stop()
+    t = r.usb.truth[0][0]
+    need({v[2] for v in r.views.valid() if 0.5e9 < v[0] - t < 11e9} == {15}, "not tracked all the time")
+    return said
+
+
+@case()
+def usb2():
+    """A whole round of head movements, followed by the head positions alone."""
+    return usb2_follows(Run("usb2", "usb2=1").app(12).wait(25))
+
+
+@case()
+def usb2_empty_packets():
+    """The same if the headset ends every record with an empty packet, and with six positions from 17 minutes before first."""
+    r = Run("usb2_empty_packets", "usb2=2,old_slam=6").app(12).wait(25)
+    return "old positions left out; " + usb2_follows(r)
+
+
+@case()
+def usb2_counter_wraps():
+    """The headset's microsecond counter starts again at 0 in the middle of the turn to the left."""
+    return usb2_follows(Run("usb2_counter_wraps", "usb2=1,wrap_at=3000").app(12).wait(25))
+
+
+@case()
+def usb2_unplugged():
+    r = Run("usb2_unplugged", "usb2=1,unplug_at=3300").app(6).wait(20)
+    said = stays_still(r)
+    usb2_said(r)
+    return said
+
+
+def pause(r, end):
+    """No positions from 3.0 s to end, in the middle of a turn: the view stands still, not tracked, then goes on."""
+    usb2_said(r)
+    t = r.usb.truth[0][0]
+    quiet = [v for v in r.views.all if 3.25e9 < v[0] - t < (end - 0.05) * 1e9]
+    moved = max(angle_between(v[4], quiet[0][4]) for v in quiet)
+    need({v[2] for v in quiet} == {3} and moved < 0.01, "flags %s, moved %.2f" % ({v[2] for v in quiet}, moved))
+    after = [v for v in r.views.all if (end + 0.2) * 1e9 < v[0] - t < 11e9]
+    need({v[2] for v in after} == {15}, "flags after it: %s" % {v[2] for v in after})
+    r.has("No head position from the headset any more", "Head positions come again")
+    return r.views.compare(r.usb.truth, begin=end + 0.3)[1:3]
+
+
+@case()
+def usb2_slam_pauses():
+    """Positions stop for 0.45 s, and for 2.5 s."""
+    deg, metres = pause(Run("usb2_slam_pauses", "usb2=1,slam_off=3000,slam_on=3450").app(12).wait(25), 3.45)
+    need(deg < 2.5 and metres < 0.015, "after 0.45 s %.2f deg and %.1f mm off" % (deg, metres * 1000))
+    # Longer than 0.5 s: on every system the driver goes on from where it had the head, wherever that has got to (psvr2_slam_latch).
+    r = Run("usb2_slam_pauses", "usb2=1,slam_off=3000,slam_on=5500").app(12).wait(25)
+    long_deg, long_metres = pause(r, 5.5)
+    r.has("Headset tracks again after")
+    need(long_deg < 2.5 and long_metres < 0.12, "after 2.5 s %.2f deg and %.1f mm off" % (long_deg, long_metres * 1000))
+    return "stands still and NOT tracked, then goes on: after 0.45 s at most %.2f deg and %.1f mm off; after 2.5 s %.2f deg, and a place %.0f mm off" % (
+        deg, metres * 1000, long_deg, long_metres * 1000)  # fmt: skip
+
+
+@case()
+def usb2_never_a_position():
+    """No position at all: said, nothing restarted, no USB reset, no view."""
+    r = Run("usb2_never_a_position", "usb2=1,slam_from=100000000").app(6).wait(20)
+    usb2_said(r)
+    need(not r.views.valid() and len(r.usb.of("submit")) == 1, "views, or streams started again")
+    r.has("No head position from the headset yet")
+    return "says so after 2 s; no restart, no USB reset; the app stops as usual"
+
+
+@case()
+def usb2_clock():
+    """The clock by itself (clock_test.c): 6 hours in a moment."""
+    p = subprocess.run([os.path.join(BUILD, "clock_test")], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    need(p.returncode == 0, p.stdout.strip())
+    return p.stdout.strip()
+
+
+@case(WINDOW)
+def usb2_hello_xr():
+    """hello_xr in a window through a whole round, on USB 2."""
+    r = Run("usb2_hello_xr", "usb2=1").hello()
+    said = whole_round(r)
+    usb2_said(r)
+    return said
+
+
 # ---- with a window
 
 
@@ -999,7 +1119,7 @@ echo "USB shutdown: every interface released"; echo "hello ended" >>"$DAY_DIR/ca
 class Day:
     """One run of the kit. modes: what macOS "offers"; refused: mode=exit code of `displays set`; grey: no head position there."""
 
-    def __init__(self, case_name, options="--real-driver", answers="", modes="", refused="", grey="", port=True, on_usb=True, wait=True):
+    def __init__(self, case_name, options="--real-driver", answers="", modes="", refused="", grey="", port=True, on_usb=True, wait=True, speed=""):
         with LOCK:
             Day.count = getattr(Day, "count", 0) + 1
             self.dir = os.path.join(LOGS, case_name, "day-%d" % Day.count)
@@ -1011,7 +1131,7 @@ class Day:
             os.path.join(macos, "tools/displays/build/displays"): FAKE_DISPLAYS,
             os.path.join(macos, "tools/psvr2_probe/build/psvr2_probe"): "echo probe >>\"$DAY_DIR/calls\"\n",
             os.path.join(bin_dir, "ioreg"): "echo '\"idVendor\" = 1356'; echo '\"idProduct\" = %d'\n" % (3294 if on_usb else 1),
-            os.path.join(bin_dir, "system_profiler"): "",
+            os.path.join(bin_dir, "system_profiler"): "[ $1 = SPUSBHostDataType ] && printf 'Vendor ID: 0x054c\\nLink Speed: %s\\n'\n" % speed if speed else "",
             os.path.join(bin_dir, "pgrep"): "exit 1\n",
             os.path.join(bin_dir, "screencapture"): "exit 1\n",
             os.path.join(bin_dir, "hello_xr"): FAKE_HELLO,
@@ -1090,6 +1210,17 @@ def day_90_works():
     d = Day("day_90_works", "--real-driver --diagnose", "y\n", BOTH)
     d.expect(0, "1:OK 2:OK 90:OK 5:OK", vr("89.91") + "probe", "every step was OK")
     return "VR at 90 Hz, both eyes, lens correction on, real driver; the flat steps are left out, the earlier mode is back"
+
+
+@case()
+def day_usb2():
+    """headset-day.sh: the headset at 12 Mbit/s, in the Mac's USB 2 port."""
+    d = Day("day_usb2", answers="y\n\n", modes=BOTH, speed="12 Mb/s")
+    d.expect(0, "1:OK 2:OK 90:OK 5:OK", vr("89.91") + "probe", "NOT a reason to stop", "On USB 2 (step 1)", "Charge it first")
+    d = Day("day_usb2", answers="y\n\n", modes=BOTH, speed="5 Gb/s")
+    d.expect(0, "1:OK 2:OK 90:OK 5:OK", vr("89.91") + "probe", "5 Gb/s")
+    need("NOT a reason to stop" not in d.said and "On USB 2 (step 1)" not in d.said, "5 Gb/s was taken for USB 2")
+    return "says what is missing, that it is expected, and goes on; nothing of it at 5 Gb/s"
 
 
 @case()
@@ -1265,7 +1396,7 @@ def main():
         chosen.insert(0, "normal")
     window = [n for n in chosen if n in WINDOW]
     # hello_xr itself alone, so that nothing disturbs its timing; full screen alone too.
-    alone = [n for n in window if n in ("hello_xr", "hello_xr_metal") or "full_screen" in n]
+    alone = [n for n in window if n in ("hello_xr", "hello_xr_metal", "usb2_hello_xr") or "full_screen" in n]
     for names, at_once in (([n for n in chosen if n not in WINDOW], 7), ([n for n in window if n not in alone], 3), (alone, 1)):
         with concurrent.futures.ThreadPoolExecutor(at_once) as pool:
             for result in pool.map(run_case, names):

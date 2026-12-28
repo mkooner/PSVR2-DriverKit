@@ -81,6 +81,7 @@
 #include "psvr2_start_watch.h"
 #ifdef XRT_OS_OSX
 #include "psvr2_calibration_path_macos.h"
+#include "psvr2_usb2_macos.h"
 #endif
 #include "xrt/xrt_config_drivers.h"
 #ifdef XRT_BUILD_DRIVER_HANDTRACKING
@@ -99,6 +100,11 @@
 // clang-format off
 #define SLAM_POSE_CORRECTION {.orientation = {.x = 0, .y = 0, .z = sqrt(2) / 2, .w = sqrt(2) / 2}}
 // clang-format on
+
+#ifdef XRT_OS_OSX
+//! The headset on a USB 2 port, without motion samples (WP-22). One for the process: the driver opens one headset.
+static struct psvr2_usb2 usb2;
+#endif
 
 DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_default_brightness, "PSVR2_DEFAULT_BRIGHTNESS", 1.0f)
 DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_refresh_hz, "PSVR2_REFRESH_HZ", 89.91f)
@@ -426,6 +432,9 @@ psvr2_hmd_get_tracked_pose(struct xrt_device *xdev,
 	// Push the normal head pose
 	hmd_get_raw_tracker_pose(hmd, prediction_ns_hw, m_relation_chain_reserve(&chain));
 
+#ifdef XRT_OS_OSX
+	const bool usb2_quiet = usb2.on && os_monotonic_get_ns() - hmd->checks.imu.last.host_ns > PSVR2_USB2_QUIET_NS;
+#endif
 	os_mutex_unlock(&hmd->data_lock);
 
 	// Resolve the final relation
@@ -435,6 +444,11 @@ psvr2_hmd_get_tracked_pose(struct xrt_device *xdev,
 	if (__atomic_load_n(&hmd->checks.status_ended, __ATOMIC_ACQUIRE) && __atomic_load_n(&hmd->checks.slam_ended, __ATOMIC_ACQUIRE)) {
 		out_relation->relation_flags &= ~(XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT);
 	}
+#ifdef XRT_OS_OSX
+	if (usb2_quiet) { // no motion samples carry the view on: as if it had left
+		out_relation->relation_flags &= ~(XRT_SPACE_RELATION_ORIENTATION_TRACKED_BIT | XRT_SPACE_RELATION_POSITION_TRACKED_BIT);
+	}
+#endif
 
 	return XRT_SUCCESS;
 }
@@ -1213,6 +1227,21 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 		}
 		return;
 	}
+#ifdef XRT_OS_OSX
+	if (usb2.on) {
+		os_mutex_lock(&hmd->data_lock);
+		const bool in_time = psvr2_usb2_time(&usb2, &hmd->checks.imu, slam_us, (int64_t)os_monotonic_get_ns(),
+		                                     &hmd->last_imu_vts_ns, &hmd->hw2mono_vts);
+		if (in_time) {
+			hmd->last_imu_vts_us = slam_us;
+			hmd->timestamp_samples = TIMESTAMP_SAMPLES;
+		}
+		os_mutex_unlock(&hmd->data_lock);
+		if (!in_time) {
+			return;
+		}
+	}
+#endif
 	int64_t step_ns = 0;
 	if (hmd->timestamp_samples < TIMESTAMP_SAMPLES ||
 	    !psvr2_stream_time_usable(&hmd->checks.slam, &hmd->checks.imu, slam_us, (int64_t)os_monotonic_get_ns(), &step_ns)) {
@@ -1318,12 +1347,23 @@ process_slam_record(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read)
 		hmd->room_hold_last = vts_ns;
 	}
 
+#ifdef XRT_OS_OSX
+	if (usb2.on) {
+		psvr2_usb2_push_rate(&usb2, &hmd->pose_filter, vts_ns, &hmd->pose.orientation);
+		hmd->last_gyro = usb2.rate;
+	}
+#endif
 	struct psvr2_pose_filter_update filter_update = {0};
 	if (!taken) {
 		psvr2_pose_filter_push_slam_orientation(&hmd->pose_filter, vts_ns, &hmd->pose.orientation);
 	} else {
 		psvr2_pose_filter_push_slam(&hmd->pose_filter, vts_ns, &hmd->pose, &filter_update);
 	}
+#ifdef XRT_OS_OSX
+	if (usb2.on) {
+		position_lost_locked(hmd, vts_ns); // else with every motion sample
+	}
+#endif
 	// What the room correction adds from this pose on: by itself, so the filter doesn't take it for movement or a slide.
 	psvr2_pose_filter_shift(&hmd->pose_filter, &room_step);
 	math_vec3_accum(&room_step, &hmd->pose.position);
@@ -2317,10 +2357,51 @@ calibration_block_fallback(struct psvr2_hmd *hmd)
 static void
 psvr2_usb_restart(struct psvr2_hmd *hmd, bool reset);
 
+#ifdef XRT_OS_OSX
+/*!
+ * On USB 2, in place of the below: without status reports nothing tells a silent headset from one that isn't worn, so the
+ * streams aren't started again and USB isn't reset. Says when no position comes, and when they stop. USB thread.
+ */
+static void
+psvr2_usb2_watch(struct psvr2_hmd *hmd)
+{
+	os_mutex_lock(&hmd->xfer_lock);
+	const bool started = hmd->usb_started;
+	os_mutex_unlock(&hmd->xfer_lock);
+	if (!started) {
+		return;
+	}
+	const int64_t now = os_monotonic_get_ns();
+	if (usb2.settled < PSVR2_USB2_SETTLE) {
+		usb2.started_ns = usb2.started_ns == 0 ? now : usb2.started_ns;
+		if (!usb2.told_wait && now - usb2.started_ns > PSVR2_START_WAIT_NS) {
+			usb2.told_wait = true;
+			PSVR2_WARN(hmd, "No head position from the headset yet, so no picture: put it on, in a lit room. If none comes, "
+			                "plug its USB in again");
+		}
+		return;
+	}
+	os_mutex_lock(&hmd->data_lock);
+	const bool quiet = now - hmd->checks.imu.last.host_ns > PSVR2_USB2_QUIET_NS;
+	os_mutex_unlock(&hmd->data_lock);
+	if (quiet != usb2.quiet) {
+		usb2.quiet = quiet;
+		PSVR2_WARN(hmd, "%s", quiet ? "No head position from the headset any more: the view stands still until one comes"
+		                            : "Head positions come again");
+	}
+}
+#endif
+
 //! Watches a start for a headset that sends nothing (psvr2_start_watch.h). USB thread.
 static void
 psvr2_watch_start(struct psvr2_hmd *hmd, struct psvr2_start_watch *watch)
 {
+#ifdef XRT_OS_OSX
+	if (usb2.on) {
+		psvr2_usb2_watch(hmd);
+		return;
+	}
+#endif
 	os_mutex_lock(&hmd->xfer_lock);
 	const bool started = hmd->usb_started;
 	os_mutex_unlock(&hmd->xfer_lock);
@@ -2426,6 +2507,9 @@ psvr2_usb_thread(void *ptr)
 			}
 		}
 
+#ifdef XRT_OS_OSX
+		calib_checked |= usb2.on; // that stream isn't read there
+#endif
 		if (!calib_checked &&
 		    os_monotonic_get_ns() - start_ns > time_s_to_ns(debug_get_float_option_psvr2_calib_wait_s())) {
 			calib_checked = true;
@@ -2496,6 +2580,17 @@ struct psvr2_interface_info interface_list[] = {
 static void
 psvr2_release_interfaces(struct psvr2_hmd *hmd, size_t count)
 {
+#ifdef XRT_OS_OSX
+	if (usb2.on) { // it has only this one
+		const int res = libusb_release_interface(hmd->dev, PSVR2_SLAM_INTERFACE);
+		if (res < 0) {
+			PSVR2_WARN(hmd, "USB shutdown: letting go of the SLAM interface: %s", libusb_error_name(res));
+		} else {
+			PSVR2_INFO(hmd, "USB shutdown: every interface released");
+		}
+		return;
+	}
+#endif
 	int failed = 0;
 	for (size_t i = 0; i < count; i++) {
 		const int no = interface_list[i].interface_no;
@@ -2534,6 +2629,30 @@ psvr2_usb_open(struct psvr2_hmd *hmd, struct xrt_prober_device *xpdev)
 		PSVR2_ERROR(hmd, "Failed to open USB device");
 		return false;
 	}
+
+#ifdef XRT_OS_OSX
+	memset(&usb2, 0, sizeof(usb2));
+	usb2.on = psvr2_usb2_detect(hmd->dev);
+	if (usb2.on) {
+		PSVR2_WARN(hmd,
+		           "The headset is on a USB 2 port (%s, no motion sensor there): the view follows its head position only, a "
+		           "little less smoothly. For full tracking plug its USB into a USB 3 port; if this is one, plug it in again",
+		           libusb_get_device_speed(libusb_get_device(hmd->dev)) == LIBUSB_SPEED_FULL ? "12 Mbit/s" : "not at 12 Mbit/s");
+		// Only what is read there (psvr2_usb2_start). Whether the headset has all the others on USB 2 isn't known.
+		res = libusb_claim_interface(hmd->dev, PSVR2_SLAM_INTERFACE);
+		if (res < 0) {
+			PSVR2_ERROR(hmd, "Failed to claim USB SLAM interface: %s", libusb_error_name(res));
+			return false;
+		}
+		res = libusb_set_interface_alt_setting(hmd->dev, PSVR2_SLAM_INTERFACE, 0);
+		if (res < 0) {
+			PSVR2_ERROR(hmd, "Failed to set USB SLAM interface alt 0: %s", libusb_error_name(res));
+			psvr2_release_all_interfaces(hmd);
+			return false;
+		}
+		return true;
+	}
+#endif
 
 	for (size_t i = 0; i < sizeof(interface_list) / sizeof(interface_list[0]); i++) {
 		int intf_no = interface_list[i].interface_no;
@@ -2794,9 +2913,69 @@ cycle_camera_mode(struct psvr2_hmd *hmd)
 }
 
 
+#ifdef XRT_OS_OSX
+/*!
+ * psvr2_usb_start on USB 2: the head positions and nothing else. The status stream isn't there, and cameras, room pictures and
+ * the like are far too much for 12 Mbit/s, so the headset isn't told to send them.
+ */
+static bool
+psvr2_usb2_start(struct psvr2_hmd *hmd)
+{
+	bool result = false;
+	os_thread_helper_lock(&hmd->usb_thread);
+
+	hmd->proximity_sensor = 1;                                           // no wear sensor: taken for worn
+	__atomic_store_n(&hmd->checks.status_ended, true, __ATOMIC_RELEASE); // so the end of the positions is the end of tracking
+
+	// Eye tracking isn't started, but the app may ask for it: it gets nothing.
+	if (os_mutex_init(&hmd->et_data.data_mutex) != 0) {
+		goto out;
+	}
+	hmd->et_data.data_mutex_created = true;
+	hmd->et_data.calib = psvr2_eye_calib_none();
+	m_relation_history_create(&hmd->et_data.gaze_relation_history);
+
+	hmd->slam_xfer = libusb_alloc_transfer(0);
+	uint8_t *buf = malloc(sizeof(struct slam_usb_record));
+	if (hmd->slam_xfer == NULL || buf == NULL) {
+		free(buf);
+		goto out;
+	}
+	/*
+	 * Exactly one record long. At 12 Mbit/s a packet has 64 bytes, a record is 8 full ones, and only a shorter one ends a
+	 * transfer early: asked for more, two records could come as one. If the headset does end them itself, an empty transfer
+	 * comes in between, which slam_xfer_cb leaves out.
+	 */
+	libusb_fill_bulk_transfer(hmd->slam_xfer, hmd->dev, LIBUSB_ENDPOINT_IN | PSVR2_SLAM_ENDPOINT, buf,
+	                          sizeof(struct slam_usb_record), slam_xfer_cb, hmd, 0);
+	hmd->slam_xfer->flags |= LIBUSB_TRANSFER_FREE_BUFFER;
+	const int res = libusb_submit_transfer(hmd->slam_xfer);
+	if (res < 0) {
+		PSVR2_ERROR(hmd, "Could not submit USB transfer for SLAM data: %s", libusb_error_name(res));
+		goto out;
+	}
+	psvr2_usb_count_xfer(hmd);
+
+	u_startup_mark("headset: USB streams started (USB 2: head positions only)");
+	os_mutex_lock(&hmd->xfer_lock);
+	hmd->usb_started = true;
+	os_mutex_unlock(&hmd->xfer_lock);
+	result = true;
+
+out:
+	os_thread_helper_unlock(&hmd->usb_thread);
+	return result;
+}
+#endif
+
 static bool
 psvr2_usb_start(struct psvr2_hmd *hmd)
 {
+#ifdef XRT_OS_OSX
+	if (usb2.on) {
+		return psvr2_usb2_start(hmd);
+	}
+#endif
 	bool result = false;
 	int res;
 
@@ -3549,6 +3728,14 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	}
 	pose_filter_params.gyro_bias_tau_s = debug_get_float_option_psvr2_gyro_bias_tau();
 	pose_filter_params.accel_gravity_pause_rad_s = DEG_TO_RAD(debug_get_float_option_psvr2_gravity_pause_deg());
+#ifdef XRT_OS_OSX
+	if (usb2.on) {
+		// No motion samples: nothing to learn a gyro's offset from, and the rotation can't rest on it (0.15 s) either.
+		pose_filter_params.accel_enable = false;
+		pose_filter_params.gyro_bias_tau_s = 0.0f;
+		pose_filter_params.orient_tau_s = PSVR2_USB2_ORIENT_TAU_S;
+	}
+#endif
 	PSVR2_INFO(hmd, "Gyro bias estimation: %s (PSVR2_GYRO_BIAS_TAU %.1f s)",
 	           pose_filter_params.gyro_bias_tau_s > 0.0f ? "on" : "off", pose_filter_params.gyro_bias_tau_s);
 	PSVR2_INFO(hmd, "Head position: %s (PSVR2_ACCEL_FUSION)",
@@ -3591,6 +3778,13 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	hmd->base.supported.compositor_info = true;
 	hmd->base.supported.eye_gaze = true;
 	hmd->base.supported.face_tracking = true;
+#ifdef XRT_OS_OSX
+	if (usb2.on) { // the app is told so instead of waiting for them
+		hmd->base.supported.presence = false;
+		hmd->base.supported.eye_gaze = false;
+		hmd->base.supported.face_tracking = false;
+	}
+#endif
 
 	// Set up display details
 	// refresh rate
