@@ -1478,6 +1478,42 @@ oxr_session_create_impl(struct oxr_logger *log,
 	}
 #endif
 
+#if defined(XRT_OS_OSX) && defined(XR_USE_GRAPHICS_API_METAL)
+	// WP-16 (XR_KHR_metal_enable): sign the app in and check its command queue.
+	// The three wrong-queue answers are the ones the OpenXR specification names:
+	// XR_ERROR_GRAPHICS_DEVICE_INVALID for a missing queue or a queue on another
+	// device, XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING when the requirements
+	// were never asked for (same as the other graphics APIs above).
+	XrGraphicsBindingMetalKHR const *metal =
+	    OXR_GET_INPUT_FROM_CHAIN(createInfo, XR_TYPE_GRAPHICS_BINDING_METAL_KHR, XrGraphicsBindingMetalKHR);
+	if (metal != NULL) {
+		OXR_CHECK_XSYSC(log, sys);
+
+		if (!sys->gotten_requirements) {
+			return oxr_error(log, XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING,
+			                 "Has not called xrGetMetalGraphicsRequirementsKHR");
+		}
+
+		if (!sys->suggested_metal_device_valid) {
+			return oxr_error(log, XR_ERROR_VALIDATION_FAILURE,
+			                 "Has not called xrGetMetalGraphicsRequirementsKHR");
+		}
+
+		ret = oxr_metal_check_command_queue(log, sys, metal->commandQueue);
+		if (ret != XR_SUCCESS) {
+			return ret;
+		}
+
+		ret = oxr_session_allocate_and_init(log, sys, OXR_SESSION_GRAPHICS_EXT_METAL, out_session);
+		OXR_CHECK_XR_SUCCESS(log, ret, "Failed to allocate session");
+
+		ret = oxr_create_xrt_session_and_native_compositor(log, xsi, *out_session);
+		OXR_CHECK_XR_SUCCESS(log, ret, "Failed to create session/compositor");
+
+		return oxr_session_populate_metal(log, sys, metal, *out_session);
+	}
+#endif // XRT_OS_OSX && XR_USE_GRAPHICS_API_METAL
+
 #ifdef XR_USE_PLATFORM_EGL
 	XrGraphicsBindingEGLMNDX const *egl =
 	    OXR_GET_INPUT_FROM_CHAIN(createInfo, XR_TYPE_GRAPHICS_BINDING_EGL_MNDX, XrGraphicsBindingEGLMNDX);

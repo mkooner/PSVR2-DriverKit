@@ -154,6 +154,18 @@ if(XRT_HAVE_D3D12)
 	target_link_libraries(st_oxr PRIVATE aux_d3d)
 endif()
 
+# WP-16 (XR_KHR_metal_enable): the Metal sign-in files. macOS only, and only when
+# the Metal-handles option is on; with it off, this build has no Metal code at all
+# and the extension is not listed (the generated xrt_openxr_config.h leaves
+# XR_USE_GRAPHICS_API_METAL undefined).
+if(APPLE)
+	if(XRT_MACOS_METAL_HANDLES)
+		target_sources(st_oxr PRIVATE oxr_metal_macos.m oxr_session_gfx_metal_macos.c)
+		target_compile_options(st_oxr PRIVATE $<$<COMPILE_LANGUAGE:OBJC>:-fblocks>)
+		target_link_libraries(st_oxr PRIVATE "-framework Metal")
+	endif()
+endif()
+
 if(ANDROID)
 	target_sources(st_oxr PRIVATE oxr_session_gfx_gles_android.c)
 	target_link_libraries(st_oxr PRIVATE aux_android)

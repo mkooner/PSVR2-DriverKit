@@ -89,6 +89,11 @@ options=(
 	-DBUILD_TESTS=ON
 	-DBUILD_SDK_TESTS=ON
 	-DBUILD_CONFORMANCE_TESTS=OFF
+	# hello_xr -g Metal. Its CMake leaves Metal out when it can't find the "metal" compiler, which only comes with the full
+	# Xcode, but nothing in the build ever runs it: the shaders are compiled while hello_xr runs. So these two only have to
+	# name something that exists; should a later release run them, the build fails and says so.
+	-DMetalTools_METAL_EXECUTABLE=/usr/bin/false
+	-DMetalTools_METALLIB_EXECUTABLE=/usr/bin/false
 )
 
 cmake -S "$src" -B "$src/build" -G Ninja "${options[@]}"

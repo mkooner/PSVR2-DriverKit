@@ -102,6 +102,11 @@ oxr_instance_destroy(struct oxr_logger *log, struct oxr_handle_base *hb)
 		inst->system.visibility_mask[i] = NULL;
 	}
 
+#if defined(XRT_OS_OSX) && defined(XR_USE_GRAPHICS_API_METAL)
+	// Release the device xrGetMetalGraphicsRequirementsKHR kept (WP-16).
+	oxr_metal_cleanup_system(&inst->system);
+#endif
+
 	os_mutex_destroy(&inst->system_init_lock);
 	os_mutex_destroy(&inst->sessions_mutex);
 

@@ -380,6 +380,10 @@ handle_non_null(struct oxr_instance *inst, struct oxr_logger *log, const char *n
 	ENTRY_IF_EXT(xrCreateVulkanInstanceKHR, KHR_vulkan_enable2);
 #endif // OXR_HAVE_KHR_vulkan_enable2
 
+#if defined(XRT_OS_OSX) && defined(XR_USE_GRAPHICS_API_METAL)
+	ENTRY_IF_EXT(xrGetMetalGraphicsRequirementsKHR, KHR_metal_enable);
+#endif // XRT_OS_OSX && XR_USE_GRAPHICS_API_METAL
+
 #ifdef OXR_HAVE_KHR_D3D11_enable
 	ENTRY_IF_EXT(xrGetD3D11GraphicsRequirementsKHR, KHR_D3D11_enable);
 #endif // OXR_HAVE_KHR_D3D11_enable
