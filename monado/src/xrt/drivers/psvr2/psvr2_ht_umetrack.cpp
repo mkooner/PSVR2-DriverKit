@@ -51,6 +51,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -99,6 +100,11 @@ constexpr int k_crop = 96;
  * one picture ago. 8 % more room keeps the fingers of a hand that comes nearer in it.
  */
 constexpr float k_focal_mult = 0.88f;
+/*!
+ * From this uncertainty on the cut-out gets more room, as much as the last picture's result was less certain. A hand taken for further
+ * away than it is gets a smaller cut-out, which cuts its fingers off, and what's left of it looks further away still.
+ */
+constexpr float k_roomy_from = 0.012f, k_focal_least = 0.6f;
 
 //! One model input: a name, a persistent float buffer, and its shape.
 struct TensorIn
@@ -228,6 +234,7 @@ struct HandState
 	float mem[18 * 6 * 6]; //!< the FTL memory (648 floats), zero until first tracked
 	float prev_ext[16];    //!< previous frame's cam0 world_to_eye (metres), row-major
 	bool had_result;       //!< tracked last frame -> use_memory next frame
+	float unc;             //!< how uncertain its last result was, the mean of its points; 0: none
 };
 
 /*!
@@ -552,6 +559,7 @@ psvr2_ht_ut_reset_hand(struct psvr2_ht_ut *ut, int hand_idx)
 	memset(ut->hand[hand_idx].mem, 0, sizeof(ut->hand[hand_idx].mem));
 	memset(ut->hand[hand_idx].prev_ext, 0, sizeof(ut->hand[hand_idx].prev_ext));
 	ut->hand[hand_idx].had_result = false;
+	ut->hand[hand_idx].unc = 0.0f;
 }
 
 /*!
@@ -801,6 +809,7 @@ process(struct psvr2_ht_ut *ut,
 		if (!hands[h].has_seed) {
 			memset(st.mem, 0, sizeof(st.mem));
 			st.had_result = false;
+			st.unc = 0.0f;
 			continue;
 		}
 
@@ -849,17 +858,19 @@ process(struct psvr2_ht_ut *ut,
 		if (n_eligible < 1) {
 			memset(st.mem, 0, sizeof(st.mem));
 			st.had_result = false;
+			st.unc = 0.0f;
 			continue;
 		}
 
 		// -- 2. Crop generation + warp for the selected views.
 		Vec3 seed_pts[63];
 		crop_points(hands[h].seed, k_ut_open_hand, k_ut_relaxed_hand, ut->scale / K_UT_SCALE, is_right, seed_pts);
+		const float focal = st.unc > k_roomy_from ? std::max(k_focal_mult * k_roomy_from / st.unc, k_focal_least) : k_focal_mult;
 		bool crop_ok = true;
 		for (int i = 0; i < n_eligible; i++) {
 			const psvr2_ht_ut_view &v = views[eligible[i]];
 			Camera vc = view_camera(v);
-			CropCam cc = gen_crop_parameters(vc, seed_pts, 63, k_crop, k_crop, is_right, v.angle, k_focal_mult);
+			CropCam cc = gen_crop_parameters(vc, seed_pts, 63, k_crop, k_crop, is_right, v.angle, focal);
 			if (!cc.ok) {
 				crop_ok = false;
 				break;
@@ -882,6 +893,7 @@ process(struct psvr2_ht_ut *ut,
 		if (!crop_ok) {
 			memset(st.mem, 0, sizeof(st.mem));
 			st.had_result = false;
+			st.unc = 0.0f;
 			continue;
 		}
 
@@ -907,6 +919,9 @@ process(struct psvr2_ht_ut *ut,
 	ut->crew.run(n_busy, [&](int i) {
 		const int h = busy[i];
 		run_hand_chain(ut, h, hands[h].is_right, first[h], count[h], &out[h]);
+		if (out[h].tracked) {
+			ut->hand[h].unc = std::accumulate(out[h].unc, out[h].unc + 21, 0.0f) / 21.0f;
+		}
 		if (read && out[h].tracked) {
 			reading[h] = picture_distance(ca, a.img, a.stride > 0 ? a.stride : ca.width, cb, b.img, b.stride > 0 ? b.stride : cb.width,
 			                              out[h].landmarks);
