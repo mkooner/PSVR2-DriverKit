@@ -149,6 +149,7 @@ window_init(struct comp_target *ct)
 				COMP_WARN(ct->c, "macOS display %u could not be watched for removal; running unwatched",
 				          display_id);
 			}
+			comp_macos_display_watch_set_window(w->display_watch, (uint32_t)[w->window windowNumber]);
 		}
 	}
 	return w->window != nil && w->layer != nil;

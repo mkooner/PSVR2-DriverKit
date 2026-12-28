@@ -485,7 +485,11 @@ elapsed=0
 shot_start=0
 
 while :; do
-	sleep "$sample_secs"
+	# Look for the marker every second: hello_xr can't close its window by itself then, and macOS has moved it to another screen.
+	for ((i = 0; i < sample_secs; i++)); do
+		sleep 1
+		if ! alive "$pid" || grep -q "DISPLAY-GONE" "$log" 2>/dev/null; then break; fi
+	done
 	now=$(date +%s)
 	elapsed=$((now - start_ts))
 	if ! alive "$pid"; then
@@ -498,6 +502,11 @@ while :; do
 	# then confirm rendering actually stopped.
 	if [ "$marker_seen" = 0 ] && grep -q "DISPLAY-GONE" "$log" 2>/dev/null; then
 		marker_seen=1
+		if [ "$test_display_gone" = 0 ]; then
+			echo "display $display_id went away at ~${elapsed}s; stopping hello_xr" | tee -a "$summary"
+			stop_reason="display-lost"
+			break
+		fi
 		frames_at_marker=$(frame_count)
 		echo "DISPLAY-GONE marker seen at ~${elapsed}s; confirming output stopped..." | tee -a "$summary"
 		sleep 2
@@ -568,6 +577,9 @@ report_headset
 status=0
 if [ "$frames_rendered" -eq 0 ]; then
 	echo "RESULT: FAIL, no rendered frames recorded" | tee -a "$summary"
+	status=1
+elif [ "$stop_reason" = display-lost ]; then
+	echo "RESULT: FAIL, display $display_id went away during the run (~${elapsed}s); the app was stopped" | tee -a "$summary"
 	status=1
 elif [ "$stop_reason" = exited ] && [ "$elapsed" -lt $((seconds - sample_secs)) ]; then
 	echo "RESULT: FAIL, hello_xr exited early (~${elapsed}s of ~${seconds}s)" | tee -a "$summary"

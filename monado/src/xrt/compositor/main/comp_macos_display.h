@@ -85,6 +85,17 @@ comp_macos_display_gone_decision(bool online, uint32_t reconfig_flags)
 struct comp_macos_display_watch;
 
 /*!
+ * Also watch where the window server has the output window. In an app that
+ * handles no window events (hello_xr) CoreGraphics can go on answering as if
+ * the display were still there; the window server has by then moved the window
+ * to another display, where nothing of ours must be drawn.
+ *
+ * @param window_id the window's number (-[NSWindow windowNumber]).
+ */
+void
+comp_macos_display_watch_set_window(struct comp_macos_display_watch *watch, uint32_t window_id);
+
+/*!
  * Read the display's state and current mode. Returns false when the display
  * cannot answer a mode read-back (unknown, or gone), in which case @p out is
  * zeroed. Never changes anything.

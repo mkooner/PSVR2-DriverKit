@@ -51,6 +51,9 @@ struct comp_macos_display_watch
 	int64_t inject_delay_ns;
 	int64_t last_poll_ns;
 	bool callback_registered;
+	//! The output window, or 0; it counts once it was seen on the display.
+	uint32_t window_id;
+	bool window_arrived;
 };
 
 static void
@@ -97,9 +100,10 @@ comp_macos_display_query(uint32_t display_id, struct comp_macos_display_info *ou
 	if (display_id == kCGNullDirectDisplay) {
 		return false;
 	}
-	out->builtin = CGDisplayIsBuiltin(display_id) != 0;
-	out->online = CGDisplayIsOnline(display_id) != 0;
-	out->active = CGDisplayIsActive(display_id) != 0;
+	// Asked about a display that is gone these answer -1, not 0: only 1 means yes.
+	out->builtin = CGDisplayIsBuiltin(display_id) == 1;
+	out->online = CGDisplayIsOnline(display_id) == 1;
+	out->active = CGDisplayIsActive(display_id) == 1;
 
 	// The mode read-back is the "this display can host a window" proof: it
 	// fails for unknown and for removed displays.
@@ -152,6 +156,60 @@ comp_macos_display_watch_start(uint32_t display_id)
 	return watch;
 }
 
+void
+comp_macos_display_watch_set_window(struct comp_macos_display_watch *watch, uint32_t window_id)
+{
+	if (watch != NULL) {
+		watch->window_id = window_id;
+	}
+}
+
+/*!
+ * Has the window server moved our window to another display? Its bounds come
+ * from the window server at each call. A window that is on no known display
+ * (the displays were rearranged) is left alone.
+ */
+static bool
+window_moved_away(struct comp_macos_display_watch *watch)
+{
+	if (watch->window_id == 0) {
+		return false;
+	}
+	const void *ids[1] = {(const void *)(uintptr_t)watch->window_id};
+	CFArrayRef wanted = CFArrayCreate(NULL, ids, 1, NULL);
+	CFArrayRef found = wanted != NULL ? CGWindowListCreateDescriptionFromArray(wanted) : NULL;
+	CGRect bounds = CGRectNull;
+	if (found != NULL && CFArrayGetCount(found) == 1) {
+		CFDictionaryRef window = (CFDictionaryRef)CFArrayGetValueAtIndex(found, 0);
+		CFDictionaryRef dict = (CFDictionaryRef)CFDictionaryGetValue(window, kCGWindowBounds);
+		if (dict == NULL || !CGRectMakeWithDictionaryRepresentation(dict, &bounds)) {
+			bounds = CGRectNull;
+		}
+	}
+	if (found != NULL) {
+		CFRelease(found);
+	}
+	if (wanted != NULL) {
+		CFRelease(wanted);
+	}
+	if (CGRectIsNull(bounds) || CGRectIsEmpty(bounds)) {
+		return false;
+	}
+	CGDirectDisplayID on[8];
+	uint32_t count = 0;
+	CGPoint middle = CGPointMake(CGRectGetMidX(bounds), CGRectGetMidY(bounds));
+	if (CGGetDisplaysWithPoint(middle, 8, on, &count) != kCGErrorSuccess || count == 0) {
+		return false;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		if (on[i] == watch->display_id) {
+			watch->window_arrived = true;
+			return false;
+		}
+	}
+	return watch->window_arrived;
+}
+
 bool
 comp_macos_display_watch_gone(struct comp_macos_display_watch *watch)
 {
@@ -172,9 +230,14 @@ comp_macos_display_watch_gone(struct comp_macos_display_watch *watch)
 	int64_t now_ns = os_monotonic_get_ns();
 	if (now_ns - watch->last_poll_ns >= COMP_MACOS_DISPLAY_POLL_INTERVAL_NS) {
 		watch->last_poll_ns = now_ns;
-		bool online = CGDisplayIsOnline(watch->display_id) != 0;
+		// -1, not 0, for a display that is gone (see comp_macos_display_query).
+		bool online = CGDisplayIsOnline(watch->display_id) == 1;
 		if (comp_macos_display_gone_decision(online, 0)) {
 			mark_gone(watch, "went offline (poll)");
+			return true;
+		}
+		if (window_moved_away(watch)) {
+			mark_gone(watch, "left: macOS moved the window to another display");
 			return true;
 		}
 	}
