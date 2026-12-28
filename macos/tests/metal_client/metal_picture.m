@@ -369,6 +369,7 @@ draw_slowly(struct app *a, id<MTLCommandQueue> queue, XrTime shown_at)
 		pass.colorAttachments[0].loadAction = last ? MTLLoadActionLoad : MTLLoadActionClear;
 		pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
 		pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+		pass.renderTargetArrayLength = 1; // the vertex shader names a layer
 		id<MTLRenderCommandEncoder> draw = [commands renderCommandEncoderWithDescriptor:pass];
 		[draw setRenderPipelineState:last ? slow.mark : slow.work];
 		[draw setVertexBytes:settings length:sizeof(settings) atIndex:0];
@@ -434,7 +435,7 @@ frame(struct app *a, id<MTLCommandQueue> queue, id<MTLRenderPipelineState> pipel
 				pass.depthAttachment.clearDepth = 1;
 			}
 			// The array: one pass, a triangle for each layer.
-			pass.renderTargetArrayLength = c->layers > 1 ? c->layers : 0;
+			pass.renderTargetArrayLength = c->layers;
 			id<MTLRenderCommandEncoder> draw = [commands renderCommandEncoderWithDescriptor:pass];
 			const uint32_t settings[2] = {s->swapped ? 1 - i : i, s->flipped};
 			[draw setRenderPipelineState:pipeline];

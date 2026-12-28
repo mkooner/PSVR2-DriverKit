@@ -1494,8 +1494,9 @@ oxr_session_create_impl(struct oxr_logger *log,
 			                 "Has not called xrGetMetalGraphicsRequirementsKHR");
 		}
 
+		// Only another graphics API's requirements were asked for.
 		if (!sys->suggested_metal_device_valid) {
-			return oxr_error(log, XR_ERROR_VALIDATION_FAILURE,
+			return oxr_error(log, XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING,
 			                 "Has not called xrGetMetalGraphicsRequirementsKHR");
 		}
 
