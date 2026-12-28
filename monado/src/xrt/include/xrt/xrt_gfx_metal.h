@@ -6,7 +6,7 @@
  *
  * The shapes of the structs and of @ref xrt_gfx_metal_provider_create are the ones
  * docs/macos-port/WORK_PACKAGES.md gives for WP-16, so that WP-17 can rely on them.
- * The provider itself comes with WP-17; until then it returns NULL (WP-16).
+ * The provider is in compositor/client/comp_metal_client_macos.m.
  *
  * @author PSVR2-DriverKit macOS port
  * @ingroup xrt_iface
@@ -56,8 +56,7 @@ struct xrt_compositor_metal
  *
  * @p command_queue is the app's id<MTLCommandQueue> from XrGraphicsBindingMetalKHR.
  *
- * WP-16: returns NULL; the session then fails with a clear message. WP-17 brings
- * the real client (comp_metal_client_macos).
+ * NULL if it can't be made.
  *
  * @ingroup xrt_iface
  * @public @memberof xrt_compositor_native

@@ -31,6 +31,10 @@ metal_wait_image(struct oxr_logger *log, struct oxr_swapchain *sc, const XrSwapc
 	CHECK_OXR_RET(oxr_swapchain_verify_wait_state(log, sc));
 	CHECK_OXR_RET(oxr_swapchain_common_wait(log, sc, waitInfo->timeout));
 
+	if (sc->inflight.index < 0) {
+		return oxr_error(log, XR_ERROR_RUNTIME_FAILURE, "Invalid state: sc->inflight.index < 0");
+	}
+
 	xrt_result_t xret = xrt_swapchain_barrier_image(sc->swapchain, XRT_BARRIER_TO_APP, (uint32_t)sc->inflight.index);
 	OXR_CHECK_XRET(log, sc->sess, xret, xrt_swapchain_barrier_image);
 
