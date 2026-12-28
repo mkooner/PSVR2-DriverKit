@@ -45,7 +45,7 @@ Two techniques from the GAV reuse audit
   wide) the warning says so explicitly. The signature is a warning label,
   never identity — the width-4000 check alone can false-positive on a real
   4000-wide display.
-- **Mode read-back.** After `CGDisplaySetDisplayMode` returns success, the
+- **Mode read-back.** After macOS accepts the change, the
   tool reads the actual mode back with `CGDisplayCopyDisplayMode` and prints
   `actual mode after set: WxH @ R Hz`. If width, height or refresh differ
   from what was asked (refresh tolerance ±0.5 Hz, the same one the selector
@@ -59,6 +59,9 @@ Two techniques from the GAV reuse audit
   applies to this login session's window server. macOS may keep display
   settings per user across logins; run `displays restore` before logging out
   to be sure.
+- The change is made with `CGCompleteDisplayConfiguration(…, .forSession)`. Until WP-21 it was
+  `CGDisplaySetDisplayMode`, whose mode, says Apple's header `CGDirectDisplay.h`, goes back when the
+  program that set it ends: here, at once.
 - The mode list includes HiDPI ("looks like") modes; the tool de-duplicates
   by pixel size, because what matters for the headset is the pixel clock.
 - Selection rules (unit tested in `tests/`): exact match within 0.5 Hz, else
