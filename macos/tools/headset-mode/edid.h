@@ -9,14 +9,15 @@
 
 struct vr_mode
 {
-	const char *name;
+	const char *name, *hz;
 	uint32_t clock_10khz, w, h_front, h_sync, h_back, h, v_front, v_sync, v_back;
 };
 
-// From macos/tools/vr-timing.py (CVT 1.2, reduced blanking version 2), both at 89.91 Hz.
+// From macos/tools/vr-timing.py (CVT 1.2, reduced blanking version 2), the first is the headset's own size.
 static const struct vr_mode vr_modes[] = {
-    {"3200", 50222, 3200, 8, 32, 40, 1632, 57, 8, 6},
-    {"2000", 19917, 2000, 8, 32, 40, 1020, 31, 8, 6},
+    {"4000", "60", 51359, 4000, 8, 32, 40, 2040, 44, 8, 6}, // 12.33 of the 12.96 Gbit/s of two HBR3 lanes
+    {"3200", "89.91", 50222, 3200, 8, 32, 40, 1632, 57, 8, 6},
+    {"2000", "89.91", 19917, 2000, 8, 32, 40, 1020, 31, 8, 6},
 };
 
 static inline bool

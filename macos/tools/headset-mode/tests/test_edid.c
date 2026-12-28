@@ -1,7 +1,9 @@
 // Copyright 2026, PSVR2-DriverKit contributors
 // SPDX-License-Identifier: BSL-1.0
 #include "../edid.h"
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); bad = 1; } } while (0)
 static int bad;
 static void fix(uint8_t *b) { uint8_t s = 0; for (int i = 0; i < 127; i++) s += b[i]; b[127] = (uint8_t)-s; }
@@ -13,14 +15,14 @@ int main(void)
 	memcpy(e + 54, own, 18); e[75] = 0x10; e[126] = 2; fix(e); e[128] = 2; fix(e + 128); e[256] = 0x70; fix(e + 256);
 	memcpy(before, e, 384);
 	CHECK(edid_is_psvr2(e, 384));
-	for (int i = 0; i < 2; i++) { // the second one replaces the first
+	for (int i = 0; i < 3; i++) { // each one replaces the one before
 		const struct vr_mode *m = &vr_modes[i];
 		CHECK(edid_add_mode(e, 384, m));
 		CHECK(edid_is_psvr2(e, 384));
 		const uint8_t *d = e + 72; // read back as a screen would
 		uint32_t w = d[2] | (d[4] >> 4) << 8, hb = d[3] | (d[4] & 15) << 8, h = d[5] | (d[7] >> 4) << 8, vb = d[6] | (d[7] & 15) << 8;
 		double hz = (d[0] | d[1] << 8) * 10000.0 / ((w + hb) * (h + vb));
-		CHECK(w == m->w && h == m->h && hb == 80 && hz > 89.90 && hz < 89.92);
+		CHECK(w == m->w && h == m->h && hb == 80 && fabs(hz - atof(m->hz)) < 0.01);
 		CHECK((d[8] | (d[11] >> 6) << 8) == 8 && (d[9] | (d[11] >> 4 & 3) << 8) == 32);
 		CHECK((uint32_t)(d[10] >> 4 | (d[11] >> 2 & 3) << 4) == m->v_front && (d[10] & 15) == 8);
 		CHECK(memcmp(e, before, 72) == 0 && memcmp(e + 90, before + 90, 37) == 0 && memcmp(e + 128, before + 128, 256) == 0);

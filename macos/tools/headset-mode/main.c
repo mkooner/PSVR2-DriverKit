@@ -62,7 +62,7 @@ main(int argc, char **argv)
 		mode = strcmp(argv[2], vr_modes[i].name) == 0 ? &vr_modes[i] : mode;
 	}
 	if (!undo && mode == NULL) {
-		fprintf(stderr, "Usage: headset-mode add 3200|2000 [--apply]   (without --apply nothing is changed)\n"
+		fprintf(stderr, "Usage: headset-mode add 4000|3200|2000 [--apply]   (without --apply nothing is changed)\n"
 		                "       headset-mode undo\n");
 		return 2;
 	}
@@ -81,7 +81,7 @@ main(int argc, char **argv)
 			fprintf(stderr, "This headset's EDID has no free place for a mode. Nothing was changed.\n");
 			return 4;
 		}
-		printf("PS VR2 found. The mode: %ux%u at 89.91 Hz, %.2f MHz.\n", mode->w, mode->h, mode->clock_10khz / 100.0);
+		printf("PS VR2 found. The mode: %ux%u at %s Hz, %.2f MHz.\n", mode->w, mode->h, mode->hz, mode->clock_10khz / 100.0);
 		if (argc == 3) {
 			printf("Nothing was changed. Add --apply to give it to macOS.\n");
 			return 0;
