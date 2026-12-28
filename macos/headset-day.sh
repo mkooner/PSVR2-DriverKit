@@ -11,6 +11,8 @@
 #                      4000x2040, both eyes, lens correction on, the PS VR2 driver. The kit goes down one rung only when
 #                      macOS doesn't offer the mode, can't set it, the run fails or you say you saw no picture. When a VR
 #                      rung works, steps 3, 4, 6 and 7 (the flat 1080p rung) are left out; steps 5 and 8 still run.
+#   VR 3200, VR 2000   the same picture in a smaller size, 3200x1632 and 2000x1020 at about 90 Hz, for a Mac whose port can't
+#                      send 4000x2040. Tried after VR 60. macOS lists them only if somebody gave it those modes.
 #   3  1080p60         WP-05 displays set <id> 1920x1080@60 — the H-03 mode (built-in refused by design)
 #   4  desktop picture checks + what you should see: the Mac desktop in the headset (M2-04, the first picture)
 #   5  probe           WP-04 psvr2_probe — what does the headset send over USB?
@@ -42,11 +44,11 @@
 #
 # Usage:
 #   macos/headset-day.sh [--diagnose] [--real-driver] [--graphics vulkan|metal] [--probe-seconds N]
-#                        [--hello-seconds N] [--display-id N] [--start-at 90|60|1080] [--only 90|60|1080]
+#                        [--hello-seconds N] [--display-id N] [--start-at RUNG] [--only RUNG]
 #
 #   --real-driver    also run the VR rungs and step 7, which send the headset settings (the list is in reports/WP-15.md).
 #                    Without it the kit leaves them out. Use it only once you have agreed to that list.
-#   --start-at       the rung to begin with: 90 (the default), 60 or 1080 (flat, as steps 3 to 7).
+#   --start-at       the rung to begin with: 90 (the default), 60, 3200, 2000 or 1080 (flat, as steps 3 to 7).
 #   --only           this rung and no other; a VR rung that doesn't work then ends the run with 19.
 #   --graphics       what hello_xr draws with. vulkan (the default): steps 6 and 7. metal: the same steps with
 #                    Vulkan first, then also step 8 with Metal: with the PS VR2 driver if --real-driver is
@@ -80,7 +82,7 @@
 # "Before you start" has the exact command). If the build is missing, they stop with the command.
 set -euo pipefail
 
-usage() { sed -n '5,81s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '5,83s/^# \{0,1\}//p' "$0"; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # This script lives in macos/, one level below the repository root.
@@ -126,8 +128,8 @@ vulkan) metal=0 ;;
 metal) metal=1 ;;
 *) echo "--graphics takes vulkan or metal, not '$graphics'" >&2; exit 2 ;;
 esac
-case "$start_at" in 90 | 60 | 1080) ;; *) echo "--start-at takes 90, 60 or 1080, not '$start_at'" >&2; exit 2 ;; esac
-case "$only" in '' | 90 | 60 | 1080) ;; *) echo "--only takes 90, 60 or 1080, not '$only'" >&2; exit 2 ;; esac
+case "$start_at" in 90 | 60 | 3200 | 2000 | 1080) ;; *) echo "--start-at takes 90, 60, 3200, 2000 or 1080, not '$start_at'" >&2; exit 2 ;; esac
+case "$only" in '' | 90 | 60 | 3200 | 2000 | 1080) ;; *) echo "--only takes 90, 60, 3200, 2000 or 1080, not '$only'" >&2; exit 2 ;; esac
 [ -z "$only" ] || start_at=$only
 case "$probe_seconds" in '' | *[!0-9]*) echo "--probe-seconds wants an integer" >&2; exit 2 ;; esac
 case "$hello_seconds" in '' | *[!0-9]*) echo "--hello-seconds wants an integer" >&2; exit 2 ;; esac
@@ -177,7 +179,7 @@ headset_display_id=""
 mode_set_ok=0
 metal_rc=0
 list_log="$run_dir/02-displays-list.log" # the newest list of displays
-vr_rung=""     # 90 or 60 once that rung has worked
+vr_rung=""     # 90, 60, 3200 or 2000 once that rung has worked
 vr_seen=""     # what its wearer answered: yes, or nothing when nobody answered
 mode_back=1    # 0 when the display was left in another mode than before a VR rung
 vr_mode=""     # the mode of the rung, as macOS offers it: 4000x2040@89.91
@@ -626,14 +628,22 @@ step5_probe() {
 # No USB command for a VR mode is known: the headset takes it from the picture it is sent (audit/linux-driver.md 4.1).
 # The lens correction and the head position come from the PS VR2 driver, so without it there is no VR rung.
 
-# The rate if the runner's evidence says the window filled a 4000x2040 display at about $2 Hz; else nothing.
+# The size and the rate of a rung, and what to call it.
+rung_size() { case "$1" in 3200) echo 3200x1632 ;; 2000) echo 2000x1020 ;; *) echo 4000x2040 ;; esac; }
+rung_hz() { case "$1" in 60) echo 60 ;; *) echo 90 ;; esac; }
+rung_name() { case "$1" in 3200 | 2000) echo "VR at 90 Hz in $(rung_size "$1")" ;; *) echo "VR at $1 Hz" ;; esac; }
+rung_after() { case "$1" in 90) echo 60 ;; 60) echo 3200 ;; 3200) echo 2000 ;; *) echo 1080 ;; esac; }
+
+# The rate if the runner's evidence says the window filled a display of size $3 at about $2 Hz; else nothing.
 vr_mode_was() {
-	sed -nE 's/^mode line:.* mode: 4000x2040 @ ([0-9.]+) Hz.* window extent 4000x2040.*/\1/p' "$1" 2>/dev/null |
+	sed -nE "s/^mode line:.* mode: $3 @ ([0-9.]+) Hz.* window extent $3.*/\\1/p" "$1" 2>/dev/null |
 		awk -v want="$2" '$1 - want <= 0.5 && want - $1 <= 0.5 { print; exit }'
 }
 
 vr_rung_run() {
-	local hz=$1
+	local rung=$1 hz size
+	hz=$(rung_hz "$rung")
+	size=$(rung_size "$rung")
 	if [ "$real_driver" != 1 ]; then
 		step_msg="skipped, it needs the PS VR2 driver and --real-driver was not given"
 		echo "SKIPPED: the lens correction and the head position come from the PS VR2 driver, and without them this is"
@@ -648,22 +658,26 @@ vr_rung_run() {
 	fi
 
 	# What does macOS offer? `displays set` would take the nearest rate, so the kit asks only for one that is in the list.
-	local section="$run_dir/vr$hz-modes.log" rates rate
+	local section="$run_dir/vr$rung-modes.log" rates rate
 	awk -v id="$headset_display_id" '
 		$0 ~ "^Display " id "( |$)" { p = 1; print; next }
 		/^Display [0-9]/ { p = 0 }
 		p' "$list_log" >"$section"
-	rates=$(sed -nE 's/^ +\*? *4000x2040 @ ([0-9.]+) Hz.*/\1/p' "$section")
+	rates=$(sed -nE "s/^ +\\*? *$size @ ([0-9.]+) Hz.*/\\1/p" "$section")
 	rate=$(printf '%s\n' "$rates" | awk -v want="$hz" 'NF && $1 - want <= 0.5 && want - $1 <= 0.5 { print; exit }')
 	if [ -z "$rate" ]; then
 		if [ -n "$rates" ]; then
-			step_msg="macOS offers 4000x2040 only at $(printf '%s' "$rates" | tr '\n' ' ' | sed 's/ $//; s/ /, /g') Hz"
+			step_msg="macOS offers $size only at $(printf '%s' "$rates" | tr '\n' ' ' | sed 's/ $//; s/ /, /g') Hz"
 		else
-			step_msg="macOS does not offer 4000x2040 at any rate"
+			step_msg="macOS does not offer $size at any rate"
 		fi
 		echo "NOT OFFERED: $step_msg. Everything it offers for this display:"
 		grep -E '@ .*Hz' "$section" || true
-		if [ "$hz" = 60 ]; then
+		if [ "$size" != 4000x2040 ]; then
+			echo "The headset does not advertise $size, so this is expected. What is missing: macOS must be given that mode,"
+			echo "for example with BetterDisplay's EDID override, which needs the owner's yes. The numbers to enter are in"
+			echo "docs/macos-port/audit/vr-modes-on-macos.md. The kit installs nothing and changes no system setting for it."
+		elif [ "$hz" = 60 ]; then
 			echo "The headset does not advertise 60 Hz, so this is expected. What it would take:"
 			echo "docs/macos-port/audit/vr-modes-on-macos.md. The kit changes no system setting for it."
 		else
@@ -672,25 +686,25 @@ vr_rung_run() {
 		fi
 		return 5
 	fi
-	vr_mode="4000x2040@$rate"
+	vr_mode="$size@$rate"
 
-	echo "macOS offers 4000x2040 at $rate Hz. Sets it, runs hello_xr for ${hello_seconds}s with the REAL PS VR2 driver, then puts the"
+	echo "macOS offers $size at $rate Hz. Sets it, runs hello_xr for ${hello_seconds}s with the REAL PS VR2 driver, then puts the"
 	echo "earlier mode back. The driver takes the headset's USB interfaces and sends it settings (the list:"
 	echo "docs/macos-port/reports/WP-15.md). Wear the headset in a lit room: without a head position from it the app"
 	echo "draws nothing."
 	echo "Look for: cubes with depth, the same scene in both eyes, straight edges out to the sides, and cubes that stay"
 	echo "where they are in the room while you turn your head. Afterwards the kit asks whether you saw a picture."
 	echo "running (Ctrl-C stops it and restores the mode)..."
-	local log="$run_dir/vr$hz-run-on-display.log" rc=0 why="" was
-	bash "$root/macos/run-on-display.sh" --display-id "$headset_display_id" --seconds "$hello_seconds" --evidence "$run_dir/vr$hz-hello-xr" \
-		--headset real --no-flat --set-mode "$vr_mode" --refresh-hz "$rate" >"$log" 2>&1 &
+	local log="$run_dir/vr$rung-run-on-display.log" rc=0 why="" was
+	bash "$root/macos/run-on-display.sh" --display-id "$headset_display_id" --seconds "$hello_seconds" --evidence "$run_dir/vr$rung-hello-xr" \
+		--headset real --no-flat --set-mode "$vr_mode" --refresh-hz "$rate" --panel-size "$size" >"$log" 2>&1 &
 	child_pid=$!
 	wait "$child_pid" 2>/dev/null || rc=$?
 	child_pid=""
 	cat "$log"
 	# The next rung goes by what the display is and offers now.
-	if "$displays_tool" list >"$run_dir/vr$hz-list-after.log" 2>&1; then
-		list_log="$run_dir/vr$hz-list-after.log"
+	if "$displays_tool" list >"$run_dir/vr$rung-list-after.log" 2>&1; then
+		list_log="$run_dir/vr$rung-list-after.log"
 	fi
 	local before after
 	before=$(grep -m1 '^  current: ' "$section" || true)
@@ -706,7 +720,7 @@ vr_rung_run() {
 		why=$(sed -nE 's/^displays set failed \(exit ([0-9]+)\).*/macOS offered the mode but it could not be set (displays exit \1)/p; s/^RESULT: FAIL, //p' "$log" | head -1)
 		[ -n "$why" ] || why="the runner exited $rc: $(tail -1 "$log")"
 	else
-		was=$(vr_mode_was "$log" "$rate")
+		was=$(vr_mode_was "$log" "$rate" "$size")
 		[ -n "$was" ] || why="the picture did not run in the mode asked for ($(grep -m1 '^mode line:' "$log" || echo "no mode line in the log"))"
 	fi
 	if [ -n "$why" ]; then
@@ -717,12 +731,12 @@ vr_rung_run() {
 	fi
 
 	echo
-	echo "The run finished: 4000x2040 at $was Hz, set and read back. Evidence: $run_dir/vr$hz-hello-xr/summary.txt"
+	echo "The run finished: $size at $was Hz, set and read back. Evidence: $run_dir/vr$rung-hello-xr/summary.txt"
 	echo "('frame rate' there says whether this Mac kept up). Whether there was a picture, only you can say."
 	ask_picture
 	case "$picture" in
 	yes)
-		vr_rung=$hz
+		vr_rung=$rung
 		vr_seen=yes
 		step_msg="$vr_mode, set and read back; its wearer saw a picture${picture_note:+: $picture_note}"
 		return 0
@@ -732,7 +746,7 @@ vr_rung_run() {
 		return 6
 		;;
 	esac
-	vr_rung=$hz
+	vr_rung=$rung
 	step_msg="$vr_mode, set and read back; nobody said whether there was a picture"
 	echo "No answer. The kit does not take that for a picture, and does not go down a rung for it either."
 	return 7
@@ -840,7 +854,7 @@ hello_step() {
 		args+=(--graphics metal)
 	fi
 	if [ -n "$vr_rung" ]; then
-		args+=(--no-flat --set-mode "$vr_mode" --refresh-hz "${vr_mode#*@}")
+		args+=(--no-flat --set-mode "$vr_mode" --refresh-hz "${vr_mode#*@}" --panel-size "${vr_mode%@*}")
 	elif [ "$mode_set_ok" != 1 ]; then
 		args+=(--set-mode 1920x1080@60)
 	fi
@@ -861,11 +875,11 @@ hello_step() {
 		echo "RESULT line), compositor-frames.log, errors.txt, screenshots if TCC allowed them."
 		if [ "$gfx" = metal ]; then
 			echo "What only YOU can see: the same cubes as with Vulkan, in the same colours, the right way up, as"
-			echo "smooth as before. Report it as '$([ -n "$vr_rung" ] && echo "VR at $vr_rung Hz" || echo "flat 1080p"), Metal' (rule 4)."
+			echo "smooth as before. Report it as '$([ -n "$vr_rung" ] && rung_name "$vr_rung" || echo "flat 1080p"), Metal' (rule 4)."
 			if [ "$headset" = real ]; then
 				echo "Optional: try the other way to hand over Metal pictures, turn your head the same way and write down"
 				echo "which of the two is smoother (HEADSET_DAY.md, 'Metal in step 8'):"
-				echo "  XRT_MACOS_METAL_CPU_WAIT=0 macos/run-on-display.sh --headset real --graphics metal --display-id $headset_display_id$([ -n "$vr_rung" ] && echo " --no-flat --set-mode $vr_mode --refresh-hz ${vr_mode#*@}" || echo " --refresh-hz 60")"
+				echo "  XRT_MACOS_METAL_CPU_WAIT=0 macos/run-on-display.sh --headset real --graphics metal --display-id $headset_display_id$([ -n "$vr_rung" ] && echo " --no-flat --set-mode $vr_mode --refresh-hz ${vr_mode#*@} --panel-size ${vr_mode%@*}" || echo " --refresh-hz 60")"
 			else
 				echo "This was the SIMULATED head: the picture does not follow yours. With --real-driver it does."
 			fi
@@ -930,13 +944,13 @@ logged() {
 
 # A rung that doesn't work never stops the run: the next one is tried.
 run_rung() {
-	local hz=$1 rc=0 state
+	local rung=$1 rc=0 state
 	echo
 	echo "=========================================================================="
-	echo "== VR at $hz Hz: 4000x2040, both eyes, lens correction on"
+	echo "== VR at $(rung_hz "$rung") Hz: $(rung_size "$rung"), both eyes, lens correction on"
 	echo "=========================================================================="
 	step_msg=""
-	logged "vr$hz" vr_rung_run "$hz" || rc=$?
+	logged "vr$rung" vr_rung_run "$rung" || rc=$?
 	case "$rc" in
 	0) state="OK" ;;
 	2) state="MISSING" ;;
@@ -946,10 +960,12 @@ run_rung() {
 	7) state="RAN, NOT CONFIRMED" ;;
 	*) state="FAILED" ;;
 	esac
-	printf 'rung VR %s Hz: %s — %s\n' "$hz" "$state" "${step_msg:-no message recorded}" >>"$status_file"
+	local label="$rung Hz"
+	[ "$(rung_size "$rung")" = 4000x2040 ] || label=$(rung_size "$rung")
+	printf 'rung VR %s: %s — %s\n' "$label" "$state" "${step_msg:-no message recorded}" >>"$status_file"
 	if [ -z "$vr_rung" ]; then
 		echo
-		echo "No VR at $hz Hz: ${step_msg:-no message recorded}."
+		echo "No $(rung_name "$rung"): ${step_msg:-no message recorded}."
 	fi
 }
 
@@ -988,12 +1004,14 @@ preflight
 
 run_step 1 "port state — is the headset on a port?" step1_port_state
 run_step 2 "display list — is the headset a display?" step2_display_list
-for hz in 90 60; do
-	if [ -z "$vr_rung" ] && [ "$start_at" != 1080 ] && [ "$hz" -le "$start_at" ] && [ "${only:-$hz}" = "$hz" ]; then
-		run_rung "$hz"
+begun=0
+for rung in 90 60 3200 2000; do
+	[ "$rung" != "$start_at" ] || begun=1
+	if [ -z "$vr_rung" ] && [ "$begun" = 1 ] && [ "${only:-$rung}" = "$rung" ]; then
+		run_rung "$rung"
 	fi
 done
-if [ -z "$vr_rung" ] && { [ "$only" = 90 ] || [ "$only" = 60 ]; }; then
+if [ -z "$vr_rung" ] && [ -n "$only" ] && [ "$only" != 1080 ]; then
 	echo
 	echo "STOPPED: --only $only was asked for, so no other rung was tried. Logs: $run_dir"
 	exit 19
@@ -1001,12 +1019,13 @@ fi
 
 if [ -n "$vr_rung" ]; then
 	echo
-	echo "Steps 3, 4, 6 and 7 are the flat 1080p rung and are left out, because VR at $vr_rung Hz ran."
+	echo "Steps 3, 4, 6 and 7 are the flat 1080p rung and are left out, because $(rung_name "$vr_rung") ran."
 	echo "To run them all the same: macos/headset-day.sh --start-at 1080 --real-driver"
 else
 	if [ "$start_at" != 1080 ]; then
 		echo
-		echo "Next: the last rung, flat 1080p at 60 Hz (steps 3 to $((6 + real_driver))). It is not VR."
+		echo "Next: the last rung, flat 1080p at 60 Hz (steps 3 to $((6 + real_driver))). It is not VR,"
+		echo "and it may stay dark: two community reports say current headset firmware shows nothing at 1080p."
 	fi
 	run_step 3 "1080p60 — set the headset's mode" step3_set_mode
 	run_step 4 "desktop picture — the first picture (M2-04)" step4_desktop_picture
@@ -1045,10 +1064,10 @@ if [ "$diagnose" = 1 ]; then
 fi
 if [ -n "$vr_rung" ]; then
 	if [ "$vr_seen" = yes ]; then
-		echo "DONE: a picture in the headset, seen by its wearer. Report it as 'VR at $vr_rung Hz'."
+		echo "DONE: a picture in the headset, seen by its wearer. Report it as '$(rung_name "$vr_rung")'."
 	else
-		echo "DONE: VR at $vr_rung Hz ran, but nobody said whether there was a picture, so it does not count as seen."
-		echo "Run it again and answer the question, or go on with the next rung: --start-at $([ "$vr_rung" = 90 ] && echo 60 || echo 1080)"
+		echo "DONE: $(rung_name "$vr_rung") ran, but nobody said whether there was a picture, so it does not count as seen."
+		echo "Run it again and answer the question, or go on with the next rung: --start-at $(rung_after "$vr_rung")"
 	fi
 	if [ "$metal_rc" != 0 ]; then echo "Step 8 with Metal did not work."; fi
 	if [ "$mode_back" = 1 ]; then

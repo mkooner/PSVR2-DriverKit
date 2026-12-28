@@ -81,6 +81,7 @@
 #include "psvr2_start_watch.h"
 #ifdef XRT_OS_OSX
 #include "psvr2_calibration_path_macos.h"
+#include "psvr2_panel_size_macos.h"
 #include "psvr2_usb2_macos.h"
 #endif
 #include "xrt/xrt_config_drivers.h"
@@ -104,6 +105,10 @@
 #ifdef XRT_OS_OSX
 //! The headset on a USB 2 port, without motion samples (WP-22). One for the process: the driver opens one headset.
 static struct psvr2_usb2 usb2;
+
+//! The size of the picture for both eyes (WP-24), from PSVR2_MACOS_PANEL_SIZE.
+static const struct psvr2_panel_size *panel_size = &psvr2_panel_sizes[0];
+DEBUG_GET_ONCE_OPTION(psvr2_macos_panel_size, "PSVR2_MACOS_PANEL_SIZE", "4000x2040")
 #endif
 
 DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_default_brightness, "PSVR2_DEFAULT_BRIGHTNESS", 1.0f)
@@ -2895,6 +2900,11 @@ psvr2_hmd_get_compositor_info(struct xrt_device *xdev,
 	    .scanout_direction = XRT_SCANOUT_DIRECTION_TOP_TO_BOTTOM,
 	    .scanout_time_ns = mode->frame_interval_ns * scanout_duration,
 	};
+#ifdef XRT_OS_OSX
+	if (panel_size != &psvr2_panel_sizes[0]) { // their timing has less blanking
+		out_info->scanout_time_ns = mode->frame_interval_ns * ((double)panel_size->h / panel_size->v_total);
+	}
+#endif
 
 	return XRT_SUCCESS;
 }
@@ -3859,6 +3869,19 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 
 	hmd->info.display.w_pixels = 4000;
 	hmd->info.display.h_pixels = 2040;
+#ifdef XRT_OS_OSX
+	const char *wanted_size = debug_get_option_psvr2_macos_panel_size();
+	panel_size = psvr2_panel_size_find(wanted_size);
+	if (panel_size == NULL) {
+		panel_size = &psvr2_panel_sizes[0];
+		PSVR2_ERROR(hmd,
+		            "PSVR2_MACOS_PANEL_SIZE=%s REFUSED: it takes 4000x2040, 3200x1632 or 2000x1020; using %s",
+		            wanted_size, panel_size->name);
+	}
+	hmd->info.display.w_pixels = panel_size->w;
+	hmd->info.display.h_pixels = panel_size->h;
+	PSVR2_INFO(hmd, "Picture size: %ux%u for both eyes", hmd->info.display.w_pixels, hmd->info.display.h_pixels);
+#endif
 	hmd->info.display.w_meters = 0.13f;
 	hmd->info.display.h_meters = 0.07f;
 	hmd->info.lens_horizontal_separation_meters = 0.13f / 2.0f;

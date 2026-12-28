@@ -426,6 +426,30 @@ def normal():
     return said
 
 
+@case(WINDOW)
+def smaller_size():
+    """PSVR2_MACOS_PANEL_SIZE=3200x1632: the driver and the app take the smaller size, the head is followed as ever."""
+    r = Run("smaller_size", env={"PSVR2_MACOS_PANEL_SIZE": "3200x1632"}).hello()
+    said = whole_round(r)
+    r.has("Picture size: 3200x1632 for both eyes", "Recommended Width=2240 Height=2284")  # 140 % of one eye's half
+    need("REFUSED" not in r.log, "it was refused")
+    return "each eye 1600x1632, the app draws 2240x2284; " + said
+
+
+@case(WINDOW)
+def size_refused():
+    """PSVR2_MACOS_PANEL_SIZE with a size that isn't there: said clearly, and the full size is used."""
+    r = Run("size_refused", env={"PSVR2_MACOS_PANEL_SIZE": "1920x1080"}).hello()
+    time.sleep(6)
+    r.key()
+    r.wait(20)
+    r.used_driver()
+    r.ended_clean()
+    r.has("PSVR2_MACOS_PANEL_SIZE=1920x1080 REFUSED: it takes 4000x2040, 3200x1632 or 2000x1020; using 4000x2040",
+          "Picture size: 4000x2040 for both eyes", "Recommended Width=2800 Height=2856")  # fmt: skip
+    return "the log says what is allowed; 4000x2040 is used"
+
+
 @case()
 def no_headset():
     """Without a headset on USB the runtime takes its simulated one, unasked: the scripts have to look at the log."""
@@ -1135,7 +1159,7 @@ esac
 # Says what the runtime with the PS VR2 driver would say, for as long as it runs. XR_KHR_metal_enable: the scripts look for that.
 FAKE_HELLO = r"""
 mode=$(cat "$DAY_DIR/mode")
-echo "hello $mode $2 flat=$XRT_MACOS_FLAT simulated=$SIMULATED_ENABLE refresh=${PSVR2_REFRESH_HZ:-none}" >>"$DAY_DIR/calls"
+echo "hello $mode $2 flat=$XRT_MACOS_FLAT simulated=$SIMULATED_ENABLE refresh=${PSVR2_REFRESH_HZ:-none}${PSVR2_MACOS_PANEL_SIZE:+ size=$PSVR2_MACOS_PANEL_SIZE}" >>"$DAY_DIR/calls"
 if [ "$SIMULATED_ENABLE" = 0 ]; then
 	echo "Using builder psvr2: PlayStation VR 2"; echo "head: PS VR2 HMD (FAKESERIAL)"
 	case " $DAY_GREY " in *" $mode "*) ;; *) echo "first head-tracking (SLAM) pose" ;; esac
@@ -1210,7 +1234,7 @@ class Day:
 
     def expect(self, code, status, calls, *says):
         """The exit code, the state of every rung and step in order, and everything that was started, in order."""
-        got = re.findall(r"^(?:step|rung VR) (\d+)(?: Hz)?: (.*?) +—", self.status, re.M)
+        got = re.findall(r"^(?:step|rung VR) (\d+)(?: Hz|x\d+)?: (.*?) +—", self.status, re.M)
         need(self.code == code, "exit code %d, not %d; %s" % (self.code, code, self.dir))
         need(" ".join("%s:%s" % (n, s.replace(" ", "-")) for n, s in got) == status, "the steps were %s; %s" % (got, self.dir))
         want = [c.strip() for c in calls.split(";") if c.strip()]
@@ -1221,8 +1245,9 @@ class Day:
             need(text in self.said, "it doesn't say: %s; %s" % (text, self.dir))
 
 
-def vr(hz, graphics="Vulkan2"):
-    return "set %s%s; hello %s%s %s flat=0 simulated=0 refresh=%s; restore; " % (VR, hz, VR, hz, graphics, hz)
+def vr(hz, graphics="Vulkan2", size=VR):
+    mode = size + hz
+    return "set %s; hello %s %s flat=0 simulated=0 refresh=%s size=%s; restore; " % (mode, mode, graphics, hz, size[:-1])
 
 
 # The 1080p rung with the real driver, which has to time its frames for 60 Hz.
@@ -1230,6 +1255,9 @@ FLAT_STEPS = "3:OK 4:OK 5:OK 6:OK 7:OK"
 FLAT_SIMULATED = "set %s; probe; hello %s Vulkan2 flat=1 simulated=1 refresh=none; " % (FLAT, FLAT)
 FLAT_CALLS = FLAT_SIMULATED + "hello %s Vulkan2 flat=1 simulated=0 refresh=60" % FLAT
 BOTH = "4000x2040@89.91 4000x2040@119.88"
+SMALL = "3200x1632@"
+SMALLEST = "2000x1020@"
+NO_SMALL = "3200:NOT-OFFERED 2000:NOT-OFFERED "
 
 
 @case()
@@ -1266,7 +1294,7 @@ def day_90_metal():
 def day_90_not_set():
     """headset-day.sh: 90 Hz is offered, but macOS refuses it, or takes another mode instead."""
     d = Day("day_90_not_set", modes=BOTH, refused=VR + "89.91=5")
-    d.expect(0, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED " + FLAT_STEPS, "set %s89.91; %s" % (VR, FLAT_CALLS),
+    d.expect(0, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED " + NO_SMALL + FLAT_STEPS, "set %s89.91; %s" % (VR, FLAT_CALLS),
              "could not be set (displays exit 5)", "It is not VR")  # fmt: skip
     d = Day("day_90_not_set", answers="y\n", modes=BOTH + " 4000x2040@60", refused=VR + "89.91=7")
     d.expect(0, "1:OK 2:OK 90:FAILED 60:OK 5:OK", "set %s89.91; restore; %sprobe" % (VR, vr("60")), "displays exit 7")
@@ -1283,9 +1311,36 @@ def day_60():
 
 
 @case()
+def day_smaller():
+    """headset-day.sh: 4000x2040 is not offered, or shows nothing; a smaller size at 90 Hz is offered."""
+    d = Day("day_smaller", "--real-driver --graphics metal", "y\n\n", modes=SMALL + "89.91 " + SMALLEST + "89.91")
+    d.expect(0, "1:OK 2:OK 90:NOT-OFFERED 60:NOT-OFFERED 3200:OK 5:OK 8:OK", vr("89.91", size=SMALL) + "probe; " + vr("89.91", "Metal", SMALL),
+             "Report it as 'VR at 90 Hz in 3200x1632'.", "--panel-size 3200x1632")  # fmt: skip
+    need(d.mode == d.first_mode, "the display was left at " + d.mode)
+    d = Day("day_smaller", answers="n\n\nn\n\ny\n\n", modes=BOTH + " " + SMALL + "89.91 " + SMALLEST + "89.91")
+    d.expect(0, "1:OK 2:OK 90:NO-PICTURE 60:NOT-OFFERED 3200:NO-PICTURE 2000:OK 5:OK",
+             vr("89.91") + vr("89.91", size=SMALL) + vr("89.91", size=SMALLEST) + "probe", "'VR at 90 Hz in 2000x1020'")  # fmt: skip
+    d = Day("day_smaller", modes=SMALL + "60 " + SMALLEST + "90")
+    d.expect(0, "1:OK 2:OK 90:NOT-OFFERED 60:NOT-OFFERED 3200:NOT-OFFERED 2000:RAN,-NOT-CONFIRMED 5:OK", vr("90", size=SMALLEST) + "probe",
+             "offers 3200x1632 only at 60 Hz", "--start-at 1080")  # fmt: skip
+    return "sets the size, tells the driver, puts the mode back; 3200x1632 before 2000x1020, both before flat 1080p"
+
+
+@case()
+def day_smaller_not_offered():
+    """headset-day.sh: macOS doesn't list the smaller sizes."""
+    d = Day("day_smaller_not_offered", "--real-driver --only 3200", modes=BOTH)
+    d.expect(19, "1:OK 2:OK 3200:NOT-OFFERED", "", "macOS must be given that mode", "BetterDisplay's EDID override, which needs the owner's yes",
+             "The kit installs nothing")  # fmt: skip
+    d = Day("day_smaller_not_offered", "--real-driver --start-at 3200", modes=BOTH)
+    d.expect(0, "1:OK 2:OK " + NO_SMALL + FLAT_STEPS, FLAT_CALLS, "does not offer 2000x1020 at any rate", "it may stay dark")
+    return "says what is missing and who has to agree, and goes on to flat 1080p"
+
+
+@case()
 def day_only_1080_offered():
     d = Day("day_only_1080_offered")
-    d.expect(0, "1:OK 2:OK 90:NOT-OFFERED 60:NOT-OFFERED " + FLAT_STEPS, FLAT_CALLS, "does not offer 4000x2040 at any rate",
+    d.expect(0, "1:OK 2:OK 90:NOT-OFFERED 60:NOT-OFFERED " + NO_SMALL + FLAT_STEPS, FLAT_CALLS, "does not offer 4000x2040 at any rate",
              "The headset does not advertise 60 Hz", "Report it as 'flat 1080p with head tracking'")  # fmt: skip
     need("Report it as 'VR" not in d.said, "flat 1080p was called VR")
     return "flat 1080p as before, and never called VR"
@@ -1295,7 +1350,7 @@ def day_only_1080_offered():
 def day_no_picture():
     """headset-day.sh: the runs work, but the owner sees nothing."""
     d = Day("day_no_picture", answers="n\nblack\nn\n\n", modes=BOTH + " 4000x2040@60")
-    d.expect(0, "1:OK 2:OK 90:NO-PICTURE 60:NO-PICTURE " + FLAT_STEPS, vr("89.91") + vr("60") + FLAT_CALLS, "saw no picture: black")
+    d.expect(0, "1:OK 2:OK 90:NO-PICTURE 60:NO-PICTURE " + NO_SMALL + FLAT_STEPS, vr("89.91") + vr("60") + FLAT_CALLS, "saw no picture: black")
     return "each no leads to the next rung, down to flat 1080p"
 
 
@@ -1306,7 +1361,7 @@ def day_no_answer():
     d.expect(0, "1:OK 2:OK 90:RAN,-NOT-CONFIRMED 5:OK", vr("89.91") + "probe", "does not count as seen", "--start-at 60")
     need("Report it as" not in d.said, "a picture nobody saw was called one")
     d = Day("day_no_answer", modes=BOTH, grey=VR + "89.91")
-    d.expect(0, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED " + FLAT_STEPS, vr("89.91") + FLAT_CALLS, "FAILED: the headset sent no head position")
+    d.expect(0, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED " + NO_SMALL + FLAT_STEPS, vr("89.91") + FLAT_CALLS, "FAILED: the headset sent no head position")
     return "no answer: not counted as seen; no head position: says so and goes on"
 
 
@@ -1316,7 +1371,7 @@ def day_no_headset():
     d = Day("day_no_headset", port=False, modes=BOTH)
     d.expect(11, "1:MISSING", "", "no sign of the headset on any port")
     d = Day("day_no_headset", on_usb=False, modes=BOTH)
-    d.expect(17, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED 3:OK 4:OK 5:OK 6:OK 7:MISSING", FLAT_SIMULATED, "FAILED: the headset is not on USB")
+    d.expect(17, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED " + NO_SMALL + "3:OK 4:OK 5:OK 6:OK 7:MISSING", FLAT_SIMULATED, "FAILED: the headset is not on USB")
     return "stops at step 1; without USB the driver is not started and no VR mode is set"
 
 
@@ -1324,10 +1379,10 @@ def day_no_headset():
 def day_without_real_driver():
     """headset-day.sh: without --real-driver no VR rung runs, whatever macOS offers."""
     d = Day("day_without_real_driver", "", modes=BOTH + " 4000x2040@60")
-    d.expect(0, "1:OK 2:OK 90:SKIPPED 60:SKIPPED 3:OK 4:OK 5:OK 6:OK", FLAT_SIMULATED, "run the kit again with --real-driver")
+    d.expect(0, "1:OK 2:OK 90:SKIPPED 60:SKIPPED 3200:SKIPPED 2000:SKIPPED 3:OK 4:OK 5:OK 6:OK", FLAT_SIMULATED, "run the kit again with --real-driver")
     d = Day("day_without_real_driver", "--only 90", modes=BOTH)
     d.expect(19, "1:OK 2:OK 90:SKIPPED", "", "--real-driver was not given")
-    return "both rungs are skipped and say why; the steps with the simulated head as before"
+    return "all VR rungs are skipped and say why; the steps with the simulated head as before"
 
 
 @case()
@@ -1337,6 +1392,8 @@ def day_choose_rung():
     Day("day_choose_rung", "--real-driver --start-at 60", "y\n", offered).expect(0, "1:OK 2:OK 60:OK 5:OK", vr("60") + "probe")
     Day("day_choose_rung", "--real-driver --start-at 1080", "", offered).expect(0, "1:OK 2:OK " + FLAT_STEPS, FLAT_CALLS)
     Day("day_choose_rung", "--real-driver --only 90", "n\n", offered).expect(19, "1:OK 2:OK 90:NO-PICTURE", vr("89.91"))
+    small = SMALL + "89.91 " + SMALLEST + "89.91 " + offered
+    Day("day_choose_rung", "--real-driver --only 2000", "y\n", small).expect(0, "1:OK 2:OK 2000:OK 5:OK", vr("89.91", size=SMALLEST) + "probe")
     for options in ("--start-at 75", "--only", "--only flat"):
         Day("day_choose_rung", options).expect(2, "", "")
     return "each begins where it should; --only stops with 19; an unknown rung gives 2"
