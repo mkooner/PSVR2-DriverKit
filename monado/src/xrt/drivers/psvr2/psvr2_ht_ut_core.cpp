@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 namespace psvr2_ut {
 
@@ -432,10 +433,78 @@ even_contrast(float *img, int n)
 	}
 }
 
+/*!
+ * The view's part for a cut-out, each pixel the mean of what it covers: 3 x 3 points. A cut-out is 2 to 5 times coarser than the
+ * picture: with one point for each pixel, as the reference does it, most of the picture was skipped, and the least shift gave the
+ * network another one. As the cut-out follows the last result, a hand shook even in a picture that stood still (2026-12-27: with this a
+ * sixth less at the palm, four parts of a recording). Where a point is in the picture is worked out for every 2nd pixel's corner,
+ * straight lines between.
+ */
+static void
+warp_mean(const Camera &src, const uint8_t *img, int stride, const Camera &dst, float *out)
+{
+	struct At
+	{
+		float u, v;
+		bool on;
+	};
+	constexpr int n = 3, cell = 2, across = n * cell;
+	const auto at = [&](float x, float y) {
+		At a = {0, 0, false};
+		a.on = cam_eye_to_window(src, cam_world_to_eye(src, cam_eye_to_world(dst, cam_window_to_eye(dst, x, y))), a.u, a.v);
+		return a;
+	};
+	const float right = (float)(src.width - 1), low = (float)(src.height - 1);
+	const auto inside = [&](const At &a) { return a.on && a.u >= 0.0f && a.v >= 0.0f && a.u < right && a.v < low; };
+	std::vector<At> above(dst.width / cell + 2), below(dst.width / cell + 2);
+	const int cells = (dst.width + cell - 1) / cell;
+	for (int i = 0; i <= cells; i++) {
+		below[i] = at((float)(i * cell) - 0.5f, -0.5f);
+	}
+	for (int y0 = 0; y0 < dst.height; y0 += cell) {
+		std::swap(above, below);
+		for (int i = 0; i <= cells; i++) {
+			below[i] = at((float)(i * cell) - 0.5f, (float)(y0 + cell) - 0.5f);
+		}
+		for (int i = 0; i < cells; i++) {
+			const At &a = above[i], &b = above[i + 1], &c = below[i], &d = below[i + 1];
+			const bool whole = inside(a) && inside(b) && inside(c) && inside(d);
+			float sum[cell][cell] = {};
+			for (int k = 0; k < across; k++) {
+				const float t = (k + 0.5f) / across;
+				const float lu = a.u + (c.u - a.u) * t, lv = a.v + (c.v - a.v) * t;
+				const float su = (b.u + (d.u - b.u) * t - lu) / across, sv = (b.v + (d.v - b.v) * t - lv) / across;
+				for (int j = 0; j < across; j++) {
+					float &to = sum[k / n][j / n];
+					if (whole) {
+						const float u = lu + su * (j + 0.5f), v = lv + sv * (j + 0.5f);
+						const int iu = (int)u, iv = (int)v;
+						const float fu = u - iu, fv = v - iv;
+						const uint8_t *p = img + (size_t)iv * stride + iu, *q = p + stride;
+						const float top = p[0] + (p[1] - p[0]) * fu, bot = q[0] + (q[1] - q[0]) * fu;
+						to += top + (bot - top) * fv;
+						continue;
+					}
+					// At the picture's edge each point by itself; nothing beyond it.
+					const At one = at(i * cell - 0.5f + (j + 0.5f) / n, y0 - 0.5f + (k + 0.5f) / n);
+					if (one.on && one.u > -2.0f && one.v > -2.0f && one.u < src.width + 1.0f && one.v < src.height + 1.0f) {
+						to += bilinear_uint8(img, src.width, src.height, stride, one.u, one.v);
+					}
+				}
+			}
+			for (int y = 0; y < cell && y0 + y < dst.height; y++) {
+				for (int x = 0; x < cell && i * cell + x < dst.width; x++) {
+					out[(y0 + y) * dst.width + i * cell + x] = sum[y][x] / (n * n * 255.0f);
+				}
+			}
+		}
+	}
+}
+
 void
 cut_out_hand(const Camera &src, const uint8_t *src_img, int src_stride, const Camera &dst, float *dst_img)
 {
-	warp_view_to_crop(src, src_img, src.width, src.height, src_stride, dst, dst_img, dst.width, dst.height);
+	warp_mean(src, src_img, src_stride, dst, dst_img);
 	even_contrast(dst_img, dst.width * dst.height);
 }
 
