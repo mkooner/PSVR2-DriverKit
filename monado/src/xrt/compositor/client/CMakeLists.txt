@@ -77,7 +77,10 @@ endif()
 # driver's images are Metal textures.
 if(APPLE)
 	if(XRT_MACOS_METAL_HANDLES)
-		target_sources(comp_client PRIVATE comp_metal_client_macos.m comp_metal_client_macos.h)
+		target_sources(
+			comp_client PRIVATE comp_metal_client_macos.m comp_metal_client_macos.h comp_metal_sync_macos.m
+					    comp_metal_sync_macos.h
+			)
 		target_link_libraries(comp_client PRIVATE "-framework Metal" "-framework Foundation")
 	endif()
 endif()

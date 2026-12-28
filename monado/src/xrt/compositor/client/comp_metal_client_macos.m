@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief  Metal client side glue to compositor implementation, macOS only (WP-17).
+ * @brief  Metal client side glue to compositor implementation, macOS only (WP-17, WP-18).
  *
  * See comp_metal_client_macos.h for where this comes from and for who owns which reference.
  *
@@ -14,9 +14,11 @@
 #import <Metal/Metal.h>
 
 #include "comp_metal_client_macos.h"
+#include "comp_metal_sync_macos.h"
 
 #include "xrt/xrt_vulkan_includes.h"
 
+#include "util/u_debug.h"
 #include "util/u_logging.h"
 #include "util/u_misc.h"
 
@@ -30,6 +32,10 @@
 #ifndef XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE
 #error "Needs XRT_MACOS_METAL_HANDLES: the native images have to be Metal textures"
 #endif
+
+// On unless set to 0: without it a heavy app draws more pictures, but the driver misses display turns, and with them the
+// correction for the head's movement (docs/macos-port/reports/WP-18.md). To be decided again with a headset.
+DEBUG_GET_ONCE_BOOL_OPTION(macos_metal_cpu_wait, "XRT_MACOS_METAL_CPU_WAIT", true)
 
 
 /*
@@ -147,8 +153,8 @@ texture_fits(id<MTLTexture> texture, const struct xrt_swapchain_create_info *inf
 }
 
 /*!
- * The hand-over from the app to the driver: returns when the GPU is done with everything the app has committed to its
- * queue. A queue runs its command buffers in order, so waiting for an empty one is enough. WP-18 replaces this wait.
+ * The normal hand-over (XRT_MACOS_METAL_CPU_WAIT): returns when the GPU is done with everything the app has committed to
+ * its queue. A queue runs its command buffers in order, so waiting for an empty one is enough.
  */
 static xrt_result_t
 finish_app_work(struct client_metal_compositor *c)
@@ -212,7 +218,10 @@ client_metal_swapchain_barrier_image(struct xrt_swapchain *xsc, enum xrt_barrier
 	if (direction != XRT_BARRIER_TO_COMP) {
 		return XRT_SUCCESS;
 	}
-	return finish_app_work(client_metal_swapchain(xsc)->c);
+
+	// With XRT_MACOS_METAL_CPU_WAIT=0 the driver waits for the whole frame instead, see client_metal_compositor_layer_commit.
+	struct client_metal_compositor *c = client_metal_swapchain(xsc)->c;
+	return c->frames_done != NULL ? XRT_SUCCESS : finish_app_work(c);
 }
 
 static xrt_result_t
@@ -434,14 +443,32 @@ client_metal_compositor_layer_passthrough(struct xrt_compositor *xc,
 static xrt_result_t
 client_metal_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handle_t sync_handle)
 {
+	struct client_metal_compositor *c = client_metal_compositor(xc);
+
 	// Nothing to wait for: every picture was finished when the app released it, see finish_app_work.
-	return xrt_comp_layer_commit(to_native_compositor(xc), sync_handle);
+	if (c->frames_done == NULL) {
+		return xrt_comp_layer_commit(&c->xcn->base, sync_handle);
+	}
+
+	// Metal apps have no handle to give, the state tracker always passes the invalid one.
+	assert(!xrt_graphics_sync_handle_is_valid(sync_handle));
+
+	// The app has committed the drawing of every picture it released, so the signal comes after it.
+	uint64_t value = ++c->frames_done_value;
+	xrt_result_t xret = comp_metal_sync_signal(c->frames_done, c->command_queue, value);
+	if (xret != XRT_SUCCESS) {
+		return xret;
+	}
+	return xrt_comp_layer_commit_with_semaphore(&c->xcn->base, c->frames_done, value);
 }
 
 static void
 client_metal_compositor_destroy(struct xrt_compositor *xc)
 {
 	struct client_metal_compositor *c = client_metal_compositor(xc);
+
+	// The driver may still wait for the last frame, with a reference of its own.
+	xrt_compositor_semaphore_reference(&c->frames_done, NULL);
 
 	// The session destroys its swapchains before this, and the native compositor after it.
 	[(id<MTLCommandQueue>)c->command_queue release];
@@ -502,6 +529,13 @@ xrt_gfx_metal_provider_create(struct xrt_compositor_native *xcn, void *command_q
 
 	c->xcn = xcn;
 	c->command_queue = [(id<MTLCommandQueue>)command_queue retain];
+
+	if (debug_get_bool_option_macos_metal_cpu_wait() || xcn->base.layer_commit_with_semaphore == NULL ||
+	    comp_metal_sync_create([(id<MTLCommandQueue>)command_queue device], &c->frames_done) != XRT_SUCCESS) {
+		U_LOG_I("Metal: the app's thread waits for the GPU in xrReleaseSwapchainImage");
+	} else {
+		U_LOG_I("Metal: the driver waits for the GPU, the app's thread doesn't");
+	}
 
 	return &c->base;
 }
