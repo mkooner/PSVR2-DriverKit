@@ -418,6 +418,14 @@ psvr2_hmd_get_tracked_pose(struct xrt_device *xdev,
 	if (hmd->timestamp_samples < TIMESTAMP_SAMPLES) {
 		os_mutex_unlock(&hmd->data_lock);
 		*out_relation = (struct xrt_space_relation)XRT_SPACE_RELATION_ZERO;
+#ifdef XRT_OS_OSX
+		if (name == XRT_INPUT_GENERIC_HEAD_POSE && __atomic_load_n(&usb2.fixed_view, __ATOMIC_ACQUIRE)) {
+			// Straight ahead, valid but not tracked: apps draw nothing without a valid view.
+			out_relation->pose.orientation.w = 1.0f;
+			out_relation->relation_flags = (enum xrt_space_relation_flags)(XRT_SPACE_RELATION_ORIENTATION_VALID_BIT |
+			                                                               XRT_SPACE_RELATION_POSITION_VALID_BIT);
+		}
+#endif
 		return XRT_SUCCESS;
 	}
 
@@ -2381,8 +2389,9 @@ psvr2_usb2_watch(struct psvr2_hmd *hmd)
 		usb2.started_ns = usb2.started_ns == 0 ? now : usb2.started_ns;
 		if (!usb2.told_wait && now - usb2.started_ns > PSVR2_START_WAIT_NS) {
 			usb2.told_wait = true;
-			PSVR2_WARN(hmd, "No head position from the headset yet, so no picture: put it on, in a lit room. If none comes, "
-			                "plug its USB in again");
+			__atomic_store_n(&usb2.fixed_view, true, __ATOMIC_RELEASE);
+			PSVR2_WARN(hmd, "No head position from the headset yet: the picture has a fixed view until one comes. Put it on, in "
+			                "a lit room. If none comes, plug its USB in again");
 		}
 		return;
 	}

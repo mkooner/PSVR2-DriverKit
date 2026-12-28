@@ -370,6 +370,8 @@ report_headset() {
 	echo "headset off:   $stopped (streams stopped, interfaces released)" | tee -a "$summary"
 	if grep -q "The headset still sends nothing" "$log"; then
 		real_problem="the headset sent nothing: turn it off and on, then start again"
+	elif [ "$tracked" = no ] && grep -q "the picture has a fixed view" "$log"; then
+		real_problem="the headset sent no head position, so the picture was drawn with a fixed view that does not follow the head"
 	elif [ "$tracked" = no ]; then
 		real_problem="the headset sent no head position, so the app drew nothing: the picture is one grey or black area. Wear the headset, in a lit room"
 	elif grep -q "USB stream stopped" "$log"; then

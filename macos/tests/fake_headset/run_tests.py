@@ -854,12 +854,39 @@ def usb2_slam_pauses():
 
 @case()
 def usb2_never_a_position():
-    """No position at all: said, nothing restarted, no USB reset, no view."""
+    """No position at all: said, nothing restarted, no USB reset, a fixed view."""
     r = Run("usb2_never_a_position", "usb2=1,slam_from=100000000").app(6).wait(20)
     usb2_said(r)
-    need(not r.views.valid() and len(r.usb.of("submit")) == 1, "views, or streams started again")
+    need(len(r.usb.of("submit")) == 1, "streams started again")
+    views = r.views.valid()
+    need(len(views) > 100, "no fixed view: %d" % len(views))
+    need({v[2] for v in views} == {3}, "a fixed view that claims to be tracked")
+    r.views.sane()
+    need(all(abs(a - b) < 1e-4 for v in views for a, b in zip(v[3] + v[4], views[0][3] + views[0][4])), "the fixed view moves")
     r.has("No head position from the headset yet")
-    return "says so after 2 s; no restart, no USB reset; the app stops as usual"
+    return "says so after 2 s, then a fixed view, not tracked; no restart, no USB reset; the app stops as usual"
+
+
+@case()
+def usb2_late_position():
+    """The first position comes after the fixed view: the view follows the head from then on."""
+    r = Run("usb2_late_position", "usb2=1,slam_from=4000").app(12).wait(25)
+    usb2_said(r)
+    r.has("No head position from the headset yet")
+    flags = [v[2] for v in r.views.valid()]
+    need(3 in flags and flags[-1] == 15 and 3 not in flags[flags.index(15):], "not fixed first and tracked after")
+    return "fixed view first, tracked after"
+
+
+@case(WINDOW)
+def usb2_script_no_position():
+    """run-on-display.sh on USB 2 without a position: the app draws, and the script says the view is fixed."""
+    r = ScriptRun("usb2_script_no_position", "usb2=1,slam_from=100000000").script(
+        ["run-on-display.sh", "--headset", "real", "--seconds", "6"]).wait(40)  # fmt: skip
+    need(r.code == 1, "exit code %d" % r.code)
+    r.says("RESULT: FAIL, the headset sent no head position, so the picture was drawn with a fixed view")
+    r.driver()
+    return "says that the view was fixed; headset stopped in order"
 
 
 @case()

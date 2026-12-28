@@ -45,6 +45,7 @@ struct psvr2_usb2
 	timepoint_ns rate_ts;  //!< the position it was last updated with
 	int64_t started_ns;    //!< the streams were started
 	bool quiet, told_wait; //!< said in the log
+	bool fixed_view;       //!< none came in time: a view that stands still until one does (atomic)
 };
 
 /*!
