@@ -1,4 +1,4 @@
-# The Metal tests (WP-16 and WP-17)
+# The Metal tests (WP-16 to WP-18)
 
 Small apps that ask the runtime for Metal, check the answers, draw, and look at the driver's
 picture. Everything is off-screen and simulated; no USB device is used.
@@ -8,9 +8,11 @@ picture. Everything is off-screen and simulated; no USB device is used.
 ```sh
 macos/tests/metal_client/run-tests.sh            # needs build-macos-metal with -DXRT_MACOS_METAL_HANDLES=ON, and hello_xr
 macos/tests/metal_client/run-tests.sh /path/to/build-dir
+macos/tests/metal_client/run-tests.sh --frames 10000   # more slow frames
+macos/tests/metal_client/run-tests.sh --speed          # only the speed of Metal against Vulkan, about 6 minutes
 ```
 
-About 40 s. Exit code: 0 all checks passed, 1 a check failed, 2 it couldn't be built or run.
+About 2 minutes. Exit code: 0 all checks passed, 1 a check failed, 2 it couldn't be built or run.
 Logs and pictures (`<name>/app.log`, `picture.png`) are in `build/` beside this file.
 
 ## The pictures (WP-17)
@@ -24,6 +26,21 @@ Logs and pictures (`<name>/app.log`, `picture.png`) are in `build/` beside this 
 
 The headset is the real PS VR2 driver with the fake USB headset (`macos/tests/fake_headset`).
 The known colours are drawn without the lens correction (`XRT_MACOS_FLAT=1`), `hello_xr` with it.
+
+All of these run twice: the driver waits for the app's GPU work (normal), and the app does (`XRT_MACOS_METAL_CPU_WAIT=1`).
+
+## The hand-over (WP-18)
+
+| Part | What must happen |
+|---|---|
+| `sync_test.m`, the semaphore alone | timeouts, order, a late commit, everybody letting go too early, queues that fail (made up) |
+| `metal_picture late` | drawing that is committed only after `xrEndFrame` doesn't hold the app up; session and instance end while the driver waits |
+| `metal_picture slow` | heavy work in a wrong colour, the right one last. When the driver is told that a frame is finished, the app's own GPU signal must have come, and every pixel of both pictures must be right |
+| `handover.py` | from the driver's own log: it begins no picture before the GPU is done with the app frame in it |
+| The same with the driver's wait taken out | both checks have to notice. The test app does that to the running process; the driver has no such switch |
+| `--speed` (`speed_app.m`, `speed_table.py`) | a table, no pass or fail |
+
+`handover.py` also says how often the app drew in a picture that the driver still read. That is reported and doesn't fail: see WP-18's report.
 
 ## The sign-in checks (WP-16)
 
