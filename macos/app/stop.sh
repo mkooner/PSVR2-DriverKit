@@ -53,6 +53,7 @@ state=ended
 ! find_run || look_up
 [ "$state" != unsure ] || die 1 "Nothing was ended. $(unsure_text)"
 if [ "$state" != running ]; then
+	[ -z "$run" ] || settle_screen
 	if [ "$state" = reused ]; then
 		echo "Nothing to stop: the program has ended. Its process number belongs to another program now, which was left alone."
 	else
@@ -78,5 +79,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 	[ ! -e "$run/exit" ] || break
 	sleep 0.1
 done
+settle_screen
 code=$(value exit)
 echo "Stopped${code:+ (it ended with code $code)}. Log: $(value log)"
+value screen-back || true

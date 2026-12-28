@@ -35,6 +35,8 @@ else
 	echo "Program: nothing is running. The last one, $(value program), ended without leaving a code."
 fi
 [ -z "$run" ] || echo "Log: $(value log)"
+# Only when launch.sh changed the headset's screen and it couldn't be put back.
+case $(value screen-back) in '' | *"is back in its"*) ;; *) echo "Screen: $(value screen-back)" ;; esac
 build=$(default_build_dir)
 if build_ready "$build"; then echo "Driver: built, in $build"; else echo "Driver: $problem"; fi
 /bin/bash "$app_dir/headset.sh"

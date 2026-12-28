@@ -181,6 +181,38 @@ head_text() { # after read_head
 }
 
 # What without_personal_data takes out. Very common words are left, they'd only spoil the report.
+displays_path() { printf '%s' "${DRIVERKIT_DISPLAYS_TOOL:-$root/macos/tools/displays/build/displays}"; }
+screen_list() { "$1" list 2>/dev/null | awk -v id="$2" '$1 == "Display" { p = $2 == id } p'; } # <tool> <number>: its part of the list
+screen_now() { screen_list "$1" "$2" | sed -nE 's/^  current: ([0-9]+x[0-9]+) @ ([0-9.]+) Hz.*/\1@\2/p' | head -n 1; }
+
+# The headset's screen gets the mode it had before launch.sh changed it. "screen" in the record says that there is something to
+# do; whoever renames it does it. Only this one screen: "displays restore" would also change others that were set once.
+put_screen_back() {
+	local tool id old now text
+	mv "$run/screen" "$run/screen-done" 2>/dev/null || return 0
+	{ read -r tool; read -r id; read -r old; } <"$run/screen-done"
+	"$tool" set "$id" "$old" >"$run/screen-says" 2>&1
+	now=$(screen_now "$tool" "$id")
+	if [ "$now" = "$old" ]; then
+		text="The headset's screen is back in its earlier mode, $old."
+	elif [ -z "$now" ]; then
+		text="The headset's screen isn't there any more. Before the start it was at $old; look at it in System Settings > Displays when it is back."
+	else
+		text="The headset's screen could NOT be put back to $old, it is at $now. Change it in System Settings > Displays."
+	fi
+	echo "== $text" >>"$(value log)"
+	echo "$text" >"$run/screen-back.new" && mv "$run/screen-back.new" "$run/screen-back"
+}
+# After the program has ended: waits for its watcher to do that, and does it if the watcher is gone.
+settle_screen() {
+	local n=0
+	while [ "$n" -lt 150 ] && { [ -e "$run/screen" ] || [ -e "$run/screen-done" ]; } && [ ! -e "$run/screen-back" ]; do
+		if [ -e "$run/screen" ] && ! look_at "$(value parent)"; then put_screen_back; fi
+		n=$((n + 1))
+		sleep 0.1
+	done
+}
+
 personal_words() {
 	id -un
 	id -F

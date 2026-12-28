@@ -1174,7 +1174,7 @@ echo "USB shutdown: every interface released"; echo "hello ended" >>"$DAY_DIR/ca
 class Day:
     """One run of the kit. modes: what macOS "offers"; refused: mode=exit code of `displays set`; grey: no head position there."""
 
-    def __init__(self, case_name, options="--real-driver", answers="", modes="", refused="", grey="", port=True, on_usb=True, wait=True, speed=""):
+    def __init__(self, case_name, options="--real-driver", answers="", modes="", refused="", grey="", port=True, on_usb=True, wait=True, speed="", from_app=False):
         with LOCK:
             Day.count = getattr(Day, "count", 0) + 1
             self.dir = os.path.join(LOGS, case_name, "day-%d" % Day.count)
@@ -1207,7 +1207,14 @@ class Day:
                    XR_RUNTIME_JSON=os.path.join(self.dir, "runtime.json"), HELLO_XR_BIN=os.path.join(bin_dir, "hello_xr"))  # fmt: skip
         for name in [n for n in env if n.startswith("PSVR2_")]:
             del env[name]
-        self.process = subprocess.Popen([os.path.join(macos, "headset-day.sh"), "--hello-seconds", "1", "--probe-seconds", "1"] + options.split(),
+        kit = "headset-day.sh"
+        if from_app:  # as the app's window starts it (WP-25); its log goes into the home folder
+            kit = "app/run-headset-day.sh"
+            os.makedirs(os.path.join(macos, "app"))
+            for script in ("run-headset-day.sh", "common.sh"):
+                shutil.copy(os.path.join(ROOT, "macos/app", script), os.path.join(macos, "app"))
+            env["HOME"] = self.dir
+        self.process = subprocess.Popen([os.path.join(macos, kit), "--hello-seconds", "1", "--probe-seconds", "1"] + options.split(),
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)  # fmt: skip
         self.answers = answers
         if wait:
@@ -1221,7 +1228,7 @@ class Day:
             raise Failed("the kit didn't end")
         self.code = self.process.returncode
         with open(os.path.join(self.dir, "said.log"), "w") as f:
-            f.write(self.said)
+            f.write(self.said or "")
         self.calls = self.lines("calls")
         self.mode = self.lines("mode")[0]
         runs = os.path.join(self.dir, ".refs/headset-day")
@@ -1413,6 +1420,84 @@ def day_ctrl_c():
     need(d.code == 130 and d.mode == d.first_mode, "exit code %d, the display is at %s" % (d.code, d.mode))
     need(d.calls[-2:] == ["hello ended", "restore"], "it ended with %s" % d.calls)
     return "hello_xr is stopped in order, then the earlier mode is put back"
+
+
+class AppDay(Day):
+    """The same run, started as the app's window does: what the kit says is in a file, the answers go in one at a time."""
+
+    def __init__(self, case_name, options, modes=BOTH):
+        super().__init__(case_name, options, modes=modes, wait=False, from_app=True)
+        self.log = self.process.stdout.readline().strip()
+        need(self.log.startswith(self.dir), "the first line isn't the log: " + self.log)
+
+    def wait_for(self, what, calls=False):
+        for _ in range(600):
+            if what in ("\n".join(self.lines("calls")) if calls else open(self.log).read()):
+                return
+            time.sleep(0.1)
+        self.process.stdin.close()
+        raise Failed("waited for %s in vain; %s" % (what, self.dir))
+
+    def answer(self, question, text):
+        self.wait_for(question)
+        self.process.stdin.write(text + "\n")
+        self.process.stdin.flush()
+
+    def finish(self):
+        self.answers = None
+        try:
+            self.process.wait(100)  # with its input still open: closing it would stop the run
+        except subprocess.TimeoutExpired:
+            pass
+        super().finish()
+        self.said = open(self.log).read()
+
+
+@case()
+def day_from_app():
+    """run-headset-day.sh: the app's window starts the kit and answers its questions."""
+    d = AppDay("day_from_app", "--real-driver")
+    d.answer("QUESTION: did you see the cubes", "y")
+    d.answer("What did you see? One line", "  'left' eye $(only) \\ é")
+    d.finish()
+    d.expect(0, "1:OK 2:OK 90:OK 5:OK", vr("89.91") + "probe", "seen by its wearer")
+    need("saw a picture: 'left' eye $(only) \\ é" in d.status, "the words are: " + d.status)
+    d = AppDay("day_from_app", "--real-driver --only 90")
+    d.answer("QUESTION: did you see the cubes", "n")
+    d.answer("What did you see? One line", "")
+    d.finish()
+    d.expect(19, "1:OK 2:OK 90:NO-PICTURE", vr("89.91"))
+    return "yes, no, and words with every kind of character arrive; exit codes 0 and 19 come back"
+
+
+@case()
+def day_app_gone():
+    """run-headset-day.sh: stopped by the window, or the app is gone: its end of the pipe closes, whatever the reason."""
+    for options, modes, moment, calls in (
+        ("--real-driver --hello-seconds 60", BOTH, "hello 4000", True),
+        ("--real-driver", BOTH, "QUESTION: did you see the cubes", False),
+        ("--real-driver", BOTH, "What did you see? One line", False),
+        ("--start-at 1080 --hello-seconds 60", "", "hello 1920", True),
+    ):
+        d = AppDay("day_app_gone", options, modes)
+        if moment.startswith("What"):
+            d.answer("QUESTION: did you see the cubes", "y")
+        d.wait_for(moment, calls)
+        time.sleep(1)
+        # Nobody reads what it says any more, as after a crash of the app.
+        d.process.stdin.close()
+        d.process.stdout.close()
+        d.process.stdin = d.process.stdout = None
+        began = time.time()
+        d.finish()
+        where = "%s, at %s; %s" % (options, moment, d.dir)
+        need(d.code == 143, "exit code %d: %s" % (d.code, where))
+        need(d.mode == d.first_mode, "the display is at %s: %s" % (d.mode, where))
+        need(d.calls[-2:] == ["hello ended", "restore"], "it ended with %s: %s" % (d.calls, where))
+        need(time.time() - began < 30, "it took too long: " + where)
+        left = subprocess.run(["pgrep", "-f", d.dir + "/"], capture_output=True, text=True).stdout.split()
+        need(not left, "still there: %s: %s" % (left, where))
+    return "in a run, at both questions and in flat 1080p: hello_xr ends, then the earlier mode is put back"
 
 
 # ---------------------------------------------------------------------------------------------------------------------

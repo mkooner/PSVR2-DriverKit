@@ -200,10 +200,28 @@ extra_env=("DRIVERKIT_BUILD_DIR=$T/other build")
 # The real headset: only when it's there, on a screen that isn't the Mac's own
 cat >"$T/displays" <<'EOF'
 #!/bin/bash
-echo "Display 1 (built-in), vendor 0x0610, model 0xA066, 27.9 cm x 17.5 cm"
-echo "Display 5 (external), vendor 0x4DD9, model 0x1234, 10 cm x 10 cm"
-echo "Display 6 (external), vendor 0x10AC, model 0x1234, 60 cm x 34 cm, main screen"
+# The mode of screen 5 is in the file "mode"; "calls" has what was set; "refuse" is an exit code for the next set of 4000x2040.
+d=$(dirname "$0"); mode=$(cat "$d/mode")
+show() { echo "${1%@*} @ ${1#*@} Hz"; }
+case $1 in
+list)
+	echo "Display 1 (built-in), vendor 0x0610, model 0xA066, 27.9 cm x 17.5 cm"; echo "  current: 2408x1506 @ 60 Hz"; echo "   * 2408x1506 @ 60 Hz"
+	[ ! -e "$d/unplugged" ] || exit 0
+	echo "Display 5 (external), vendor 0x4DD9, model 0x1234, 10 cm x 10 cm"; echo "  current: $(show "$mode")"; echo "  5 modes offered:"
+	for m in $(cat "$d/offers"); do
+		[ "$m" = "$mode" ] && echo "   * $(show "$m")" || echo "     $(show "$m") (scaled, looks like 1x1)"
+	done
+	echo "Display 6 (external), vendor 0x10AC, model 0x1234, 60 cm x 34 cm, main screen"; echo "  current: 2000x1020 @ 90 Hz"; echo "   * 2000x1020 @ 90 Hz" ;;
+set)
+	echo "$2 $3" >>"$d/calls"
+	[ ! -e "$d/unplugged" ] || exit 2
+	case $3 in 4000*) if [ -e "$d/refuse" ]; then r=$(cat "$d/refuse"); [ "$r" != 7 ] || echo 1920x1080@60 >"$d/mode"; exit "$r"; fi ;; esac
+	echo "$3" >"$d/mode" ;;
+*) echo "$*" >>"$d/calls" ;;
+esac
 EOF
+echo 1920x1080@50 >"$T/mode"
+echo 1920x1080@50 1920x1080@60 4000x2040@89.91 4000x2040@119.88 3200x1632@90 >"$T/offers"
 chmod +x "$T/displays"; rm "$T/fake-out"
 extra_env+=("DRIVERKIT_DISPLAYS_TOOL=$T/displays")
 run launch.sh --headset --display-id 5 "$fake" exit 0; is_code 7 "headset absent"; says "not connected" "headset absent"
@@ -214,6 +232,7 @@ run launch.sh --headset --display-id 1 "$fake" exit 0; is_code 7 "the Mac's own 
 run launch.sh --headset --display-id 9 "$fake" exit 0; is_code 7 "a screen that isn't there"
 run launch.sh --headset --display-id 6 "$fake" exit 0; is_code 7 "the screen with the menu bar"; says "main screen" "the screen with the menu bar"
 check "none of these started it" [ ! -e "$T/fake-out" ]
+check "nor changed a screen" [ ! -e "$T/calls" ]
 run launch.sh --headset --display-id 5 "$fake" exit 0; is_code 0 "headset"
 file_has "$T/fake-out" "SIMULATED_ENABLE=0" "headset"; file_has "$T/fake-out" "XRT_MACOS_WINDOWED=0" "headset"
 file_has "$T/fake-out" "XRT_MACOS_DISPLAY_ID=5" "headset"; file_has "$T/fake-out" "XRT_MACOS_FLAT=1" "headset"
@@ -231,4 +250,68 @@ file_has "$T/fake-out" "XRT_COMPOSITOR_SCALE_PERCENTAGE=70" "from the file"; fil
 extra_env+=(XRT_COMPOSITOR_SCALE_PERCENTAGE=90)
 run launch.sh "$fake" exit 0; file_has "$T/fake-out" "XRT_COMPOSITOR_SCALE_PERCENTAGE=90" "the terminal's goes first"
 check "nothing in the file is run" [ ! -e "$T/bad" ]
+
+# The headset's screen gets the size and the rate that were chosen, and its earlier mode afterwards
+screen() { # <what> <mode now> <every set so far, one after another>
+	check "$1: the screen is at $2, not $(cat "$T/mode")" [ "$(cat "$T/mode")" = "$2" ]
+	check "$1: set was $(tr '\n' ';' <"$T/calls")" [ "$(tr '\n' ';' <"$T/calls")" = "$3" ]
+	: >"$T/calls"
+}
+for bad in PSVR2_MACOS_PANEL_SIZE=1920x1080 XRT_MACOS_METAL_CPU_WAIT=yes; do
+	echo "$bad" >"$conf"; run settings.sh; is_code 1 "$bad"; says "Not used" "$bad"
+done
+rm "$conf"; : >"$T/calls"
+printf '#!/bin/bash\necho "  head: PS VR2 HMD (X), view count: 2"\nexec "%s" "$@"\n' "$fake" >"$T/on the headset"; chmod +x "$T/on the headset" # launch.sh waits for that line
+hs=(launch.sh --headset --display-id 5 "$T/on the headset")
+run "${hs[@]}" term; is_code 0 "flat"; says "1920x1080@60. Its earlier mode, 1920x1080@50, comes back" "flat"; says_not "Note:" "flat"
+screen "flat" 1920x1080@60 "5 1920x1080@60;"
+file_has "$T/fake-out" "PSVR2_REFRESH_HZ=60" "flat"; file_has "$T/fake-out" "PSVR2_MACOS_PANEL_SIZE=(unset)" "flat"
+run stop.sh --wait 1; is_code 0 "flat, stopped"; says "back in its earlier mode, 1920x1080@50" "flat, stopped"; screen "flat, stopped" 1920x1080@50 "5 1920x1080@50;"
+printf 'PSVR2_MACOS_PANEL_SIZE=3200x1632\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
+run "${hs[@]}" term; says "you chose don't count" "flat, with choices"; run stop.sh --wait 1; : >"$T/calls"
+printf 'XRT_MACOS_FLAT=0\nXRT_MACOS_METAL_CPU_WAIT=0\nPSVR2_MACOS_PANEL_SIZE=3200x1632\n' >"$conf"
+run settings.sh; is_code 0 "size and Metal"
+run "${hs[@]}" term; is_code 0 "3200"; says_not "Note:" "3200"; screen "3200" 3200x1632@90 "5 3200x1632@90;"
+file_has "$T/fake-out" "PSVR2_MACOS_PANEL_SIZE=3200x1632" "3200"; file_has "$T/fake-out" "PSVR2_REFRESH_HZ=90" "3200: the list's own rate"
+file_has "$T/fake-out" "XRT_MACOS_METAL_CPU_WAIT=0" "Metal's setting"
+run "${hs[@]}" term; is_code 4 "a second one"; screen "a second one" 3200x1632@90 ""
+# It ends by itself: nobody stops it
+kill "$(cat "$(run_dir)/pid")"; for _ in $(seq 50); do [ ! -e "$(run_dir)/exit" ] || break; sleep 0.1; done
+screen "ended by itself" 1920x1080@50 "5 1920x1080@50;"
+printf 'XRT_MACOS_FLAT=0\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
+run "${hs[@]}" exit 9; is_code 5 "fails at once"; says "back in its earlier mode" "fails at once"; screen "fails at once" 1920x1080@50 "5 4000x2040@119.88;5 1920x1080@50;"
+printf '#!/nowhere\n' >"$T/no start"; chmod +x "$T/no start"
+run launch.sh --headset --display-id 5 "$T/no start"; is_code 5 "can't start"; screen "can't start" 1920x1080@50 "5 4000x2040@119.88;5 1920x1080@50;"
+echo 4000x2040@119.88 >"$T/mode"; run "${hs[@]}" term; run stop.sh --wait 1; screen "in that mode already" 4000x2040@119.88 ""
+echo 1920x1080@50 >"$T/mode"
+# 90 and 120 Hz, each to the end: the screen, the driver, and back; and on a screen that hasn't got it
+offers=$(cat "$T/offers")
+for rate in 89.91 119.88; do
+	printf 'XRT_MACOS_FLAT=0\nPSVR2_REFRESH_HZ=%s\n' "$rate" >"$conf"
+	run "${hs[@]}" term; is_code 0 "$rate"; screen "$rate" "4000x2040@$rate" "5 4000x2040@$rate;"
+	file_has "$T/fake-out" "PSVR2_REFRESH_HZ=$rate" "$rate"; file_has "$T/fake-out" "PSVR2_MACOS_PANEL_SIZE=4000x2040" "$rate"
+	run stop.sh --wait 1; is_code 0 "$rate, stopped"; screen "$rate, stopped" 1920x1080@50 "5 1920x1080@50;"
+	echo "${offers/4000x2040@$rate /}" >"$T/offers"; rm "$T/fake-out"
+	run "${hs[@]}" term; is_code 9 "$rate not offered"; says "nothing was changed: macOS doesn't offer 4000x2040 at $rate Hz" "$rate not offered"
+	screen "$rate not offered" 1920x1080@50 ""; check "$rate not offered: not started" [ ! -e "$T/fake-out" ]
+	echo "$offers" >"$T/offers"
+done
+# Not offered, refused, or another mode than asked for
+printf 'XRT_MACOS_FLAT=0\nPSVR2_MACOS_PANEL_SIZE=2000x1020\n' >"$conf"; rm -f "$T/fake-out"
+run "${hs[@]}" term; is_code 9 "not offered"; says "doesn't offer 2000x1020 at 89.91 Hz" "not offered"; says "1920x1080 at 50, 60 Hz; 4000x2040 at 89.91, 119.88 Hz; 3200x1632 at 90 Hz." "not offered"
+printf 'XRT_MACOS_FLAT=0\nPSVR2_MACOS_PANEL_SIZE=3200x1632\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
+run "${hs[@]}" term; is_code 9 "the size, but not at that rate"; screen "not offered" 1920x1080@50 ""
+echo 'XRT_MACOS_FLAT=0' >"$conf"
+echo 5 >"$T/refuse"; run "${hs[@]}" term; is_code 9 "refused"; check "refused: it stays" [ "$(cat "$T/mode")" = 1920x1080@50 ]
+echo 7 >"$T/refuse"; run "${hs[@]}" term; is_code 9 "another mode"; says "back in its earlier mode" "another mode"; check "another mode: put back" [ "$(cat "$T/mode")" = 1920x1080@50 ]
+rm "$T/refuse"; check "none of these started it" [ ! -e "$T/fake-out" ]; run status.sh; is_code 1 "none of these started it"; : >"$T/calls"
+# The watcher is gone: stop.sh does it, or the next start
+run "${hs[@]}" term; kill -9 "$(cat "$(run_dir)/parent")"; run stop.sh --wait 1; is_code 0 "no watcher"; screen "no watcher" 1920x1080@50 "5 4000x2040@89.91;5 1920x1080@50;"
+run "${hs[@]}" term; kill -9 "$(cat "$(run_dir)/parent")" "$(cat "$(run_dir)/pid")"; sleep 0.2
+run launch.sh "$fake" exit 0; is_code 0 "no watcher, the next start"; screen "no watcher, the next start" 1920x1080@50 "5 4000x2040@89.91;5 1920x1080@50;"
+# Unplugged while it runs
+run "${hs[@]}" term; : >"$T/unplugged"; run stop.sh --wait 1; is_code 0 "unplugged"; says "isn't there any more" "unplugged"
+run status.sh; says "Screen: The headset's screen isn't there" "unplugged"; rm "$T/unplugged"; echo 1920x1080@50 >"$T/mode"
+echo 'PSVR2_MACOS_PANEL_SIZE=3200x1632' >"$conf"; : >"$T/calls"
+run launch.sh "$fake" exit 0; says "does nothing with the simulated headset" "a size, simulated"; screen "simulated" 1920x1080@50 ""
 done_testing

@@ -17,7 +17,8 @@ main(int argc, char **argv)
 	const char *out = getenv("FAKE_OUT");
 	if (out != NULL) {
 		static const char *names[] = {"XR_RUNTIME_JSON", "SIMULATED_ENABLE", "XRT_MACOS_WINDOWED", "XRT_MACOS_DISPLAY_ID",
-		                              "XRT_MACOS_FLAT", "XRT_COMPOSITOR_SCALE_PERCENTAGE", "XRT_LOG"};
+		                              "XRT_MACOS_FLAT", "XRT_COMPOSITOR_SCALE_PERCENTAGE", "XRT_LOG",
+		                              "PSVR2_MACOS_PANEL_SIZE", "XRT_MACOS_METAL_CPU_WAIT", "PSVR2_REFRESH_HZ"};
 		FILE *f = fopen(out, "w");
 		if (f == NULL) {
 			return 99;
