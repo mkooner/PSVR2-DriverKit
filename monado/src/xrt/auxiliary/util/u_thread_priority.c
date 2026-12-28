@@ -21,6 +21,10 @@
 #include "util/u_android.h"
 #endif
 
+#ifdef XRT_OS_OSX
+#include "util/u_thread_priority_macos.h"
+#endif
+
 bool
 u_try_to_set_realtime_priority_on_thread(enum u_logging_level log_level, const char *name)
 {
@@ -37,6 +41,12 @@ u_try_to_set_realtime_priority_on_thread(enum u_logging_level log_level, const c
 	 * to the highest priority achievable within standard app sandbox constraints.
 	 */
 	if (u_android_try_to_set_highest_priority_on_thread(log_level, name)) {
+		return true;
+	}
+#endif
+
+#ifdef XRT_OS_OSX
+	if (u_macos_try_to_set_realtime_priority_on_thread(log_level, name)) {
 		return true;
 	}
 #endif

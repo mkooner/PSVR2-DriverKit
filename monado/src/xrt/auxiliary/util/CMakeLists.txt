@@ -291,4 +291,5 @@ endif()
 # The Metal texture handles in u_handles.c are retained and released with CoreFoundation.
 if(APPLE)
 	target_link_libraries(aux_util PRIVATE "-framework CoreFoundation")
+	target_sources(aux_util PRIVATE u_thread_priority_macos.c u_thread_priority_macos.h)
 endif()
