@@ -1,23 +1,31 @@
-# WP-16: the Metal sign-in test
+# The Metal tests (WP-16 and WP-17)
 
-What it is: a small app that asks the runtime for Metal and checks the answers. It is the
-test for WP-16 (XR_KHR_metal_enable): the extension is listed, the requirements call
-returns this Mac's GPU, and the three wrong-queue cases give the errors the OpenXR
-specification names. No pictures are drawn — that is WP-17 — and nothing here touches USB
-or the display.
+Small apps that ask the runtime for Metal, check the answers, draw, and look at the driver's
+picture. Everything is off-screen and simulated; no USB device is used.
 
 ## Run it
 
 ```sh
-macos/tests/metal_client/run-tests.sh            # needs build-macos-metal with -DXRT_MACOS_METAL_HANDLES=ON
+macos/tests/metal_client/run-tests.sh            # needs build-macos-metal with -DXRT_MACOS_METAL_HANDLES=ON, and hello_xr
 macos/tests/metal_client/run-tests.sh /path/to/build-dir
 ```
 
-Exit code: 0 all checks passed, 1 a check failed, 2 it couldn't be built or run. The
-runtime's own log (including the error messages the runtime logged) is in `build/run.log`
-beside this file and is printed by the script.
+About 40 s. Exit code: 0 all checks passed, 1 a check failed, 2 it couldn't be built or run.
+Logs and pictures (`<name>/app.log`, `picture.png`) are in `build/` beside this file.
 
-## The checks
+## The pictures (WP-17)
+
+| Part | What must happen |
+|---|---|
+| Known colours (`metal_picture.m`, `compare.c`) | four colours in each eye, different for each eye, in the right eye and the right way up, within 2 of 255: a swapchain for each eye, one array of 2 drawn in a single pass, with depth, quad layers, and all five colour formats |
+| The same, wrong on purpose | eyes swapped or upside down has to be noticed |
+| 100 sessions | every texture the app was given is gone at the end; one kept on purpose has to be noticed |
+| `hello_xr` | the picture with `-g Metal` is the one with `-g Vulkan2`, within 2 of 255; `compare.c` says how pixels on an edge are treated |
+
+The headset is the real PS VR2 driver with the fake USB headset (`macos/tests/fake_headset`).
+The known colours are drawn without the lens correction (`XRT_MACOS_FLAT=1`), `hello_xr` with it.
+
+## The sign-in checks (WP-16)
 
 | # | What the app does | What must happen |
 |---|---|---|
@@ -26,7 +34,7 @@ beside this file and is printed by the script.
 | 3 | `xrCreateSession` with the binding's `commandQueue` NULL, after the requirements call | `XR_ERROR_GRAPHICS_DEVICE_INVALID` |
 | 4 | `xrCreateSession` with a queue whose device is another object, after the requirements call | `XR_ERROR_GRAPHICS_DEVICE_INVALID` |
 | 5 | `xrCreateSession` with a real queue, **without** the requirements call | `XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING` |
-| 6 | `xrCreateSession` with everything right | `XR_ERROR_INITIALIZATION_FAILED` — WP-16's provider is a stub, so the session fails with a clear message instead of drawing. WP-17 turns this case into a session that works |
+| 6 | `xrCreateSession` with everything right | `XR_SUCCESS` (WP-16 still had a stub that failed here) |
 | 7 | `xrCreateSession` with the binding, but the extension was not enabled at instance creation | `XR_ERROR_FUNCTION_UNSUPPORTED` — the answer this runtime gives for every graphics binding whose extension is not enabled (Vulkan and D3D included) |
 
 Each case gets a fresh instance and system, because "requirements asked for?" and the
@@ -43,13 +51,12 @@ nothing further to confirm on hardware for this case.
 
 ## How the runtime is loaded
 
-The same way `macos/tests/fake_headset/fake_app.c` does it: `dlopen` the runtime dylib
+The same way `macos/tests/fake_headset/fake_app.c` does it (`hello_xr` uses its loader): `dlopen` the runtime dylib
 and negotiate the loader interface, so no OpenXR manifest and no loader are needed. The
-run uses `XRT_COMPOSITOR_NULL=1`, the headless environment the fake headset's `fake_app`
-uses: no window and no Vulkan device, while every check below still runs (the checks live
-in the OpenXR layer; the session's native compositor is created over the null one). The
-headset is the simulated one — the default when no PS VR2 is on USB — and no USB device
-is opened by the test itself.
+sign-in run uses `XRT_COMPOSITOR_NULL=1`, the headless environment the fake headset's
+`fake_app` uses: no window and no picture, while every check above still runs (the checks
+live in the OpenXR layer). Every run has the fake USB headset in place of libusb, so a real
+one is left alone even when it is plugged in.
 
 ## Evidence level
 
