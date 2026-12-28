@@ -12,6 +12,7 @@
 #                           [--set-mode WxH@Hz] [--test-display-gone] [--test-gone-sec N]
 #                           [--runtime-json PATH] [--hello-xr PATH] [--evidence DIR]
 #                           [--headset simulated|real] [--graphics vulkan|metal]
+#                           [--refresh-hz HZ]
 #
 # --graphics: what hello_xr draws with, "vulkan" (the default) or "metal". With
 # "metal" the script stops before it starts anything if the runtime or hello_xr
@@ -24,6 +25,10 @@
 # interfaces and sends it settings (docs/macos-port/reports/WP-15.md lists every
 # one). With no headset on USB the script starts nothing and exits with 3; if the
 # runtime doesn't use the PS VR2 driver, it stops with a FAIL.
+#
+# --refresh-hz: the display's refresh rate, for the PS VR2 driver (--headset real).
+# The driver doesn't read the rate from the display: it times its frames for
+# 89.91 Hz unless told otherwise. It sends nothing to the headset.
 #
 # Display choice: --display-id takes the CoreGraphics ID (the same XRT_MACOS_
 # DISPLAY_ID the runtime uses). Without it, the WP-05 `displays` tool picks the
@@ -61,7 +66,7 @@
 # only if needed (the WP-08 pattern).
 set -euo pipefail
 
-usage() { sed -n '5,60s/^# \{0,1\}//p' "$0"; }
+usage() { sed -n '5,65s/^# \{0,1\}//p' "$0"; }
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # This script lives in macos/, one level below the repository root.
@@ -82,6 +87,7 @@ hello_xr=${HELLO_XR_BIN:-$(cd "$main_root/.." && pwd)/openxr-sdk-source/build/sr
 evidence=""
 headset=simulated
 graphics=vulkan
+refresh_hz=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -115,6 +121,11 @@ while [ $# -gt 0 ]; do
 		graphics=$2
 		shift
 		;;
+	--refresh-hz)
+		[ $# -ge 2 ] || { echo "$1 needs a value" >&2; exit 64; }
+		refresh_hz=$2
+		shift
+		;;
 	--no-flat) flat=0 ;;
 	--test-display-gone) test_display_gone=1 ;;
 	-h | --help) usage; exit 0 ;;
@@ -131,6 +142,9 @@ case "$graphics" in
 vulkan) graphics_plugin=Vulkan2 ;;
 metal) graphics_plugin=Metal ;;
 *) echo "--graphics takes vulkan or metal, not '$graphics'" >&2; exit 64 ;;
+esac
+case "$refresh_hz" in
+*[!0-9.]* | *.*.* | . | 0*) echo "--refresh-hz wants a number, not '$refresh_hz'" >&2; exit 64 ;;
 esac
 [ "$(uname -s)" = Darwin ] || { echo "this script is for macOS" >&2; exit 1; }
 [ -x "$hello_xr" ] || { echo "hello_xr not found or not executable: $hello_xr (run macos/tools/build-hello-xr.sh)" >&2; exit 1; }
@@ -194,7 +208,8 @@ fi
 # Pre-check the display exists (when the tool is available); the runtime's own
 # check remains the authority.
 if [ -x "$displays_tool" ]; then
-	if ! "$displays_tool" list 2>/dev/null | grep -q "^Display $display_id "; then
+	# Not grep -q: it stops reading at the match, a long list then ends in SIGPIPE, and with pipefail that means "not found".
+	if ! "$displays_tool" list 2>/dev/null | grep "^Display $display_id " >/dev/null; then
 		echo "display $display_id is not in the current display list; refusing to start." >&2
 		"$displays_tool" list >&2 || true
 		exit 1
@@ -226,6 +241,9 @@ if [ "$headset" = real ]; then
 		esac
 	done
 	export PSVR2_LOG=info PROBER_LOG=info
+	if [ -n "$refresh_hz" ]; then
+		export PSVR2_REFRESH_HZ="$refresh_hz"
+	fi
 fi
 
 if [ "$seconds" -gt 120 ]; then
@@ -369,6 +387,7 @@ if [ -n "$set_mode" ]; then
 	set_mode_rc=0
 	"$displays_tool" set "$display_id" "$set_mode" || set_mode_rc=$?
 	if [ "$set_mode_rc" -ne 0 ]; then
+		if [ "$set_mode_rc" -eq 7 ]; then mode_set_by_script=1; fi # another mode than asked for: the trap puts the old one back
 		echo "displays set failed (exit $set_mode_rc); refusing to launch. The built-in screen is refused by design (WP-05)." >&2
 		exit 1
 	fi
@@ -381,6 +400,9 @@ fi
 	echo "display:       id=$display_id ($display_source), borderless full screen (XRT_MACOS_DISPLAY_ID)"
 	echo "flat:          $([ "$flat" = 1 ] && echo 'XRT_MACOS_FLAT=1 (lens distortion off — headset 1080p mode)' || echo 'off (XRT_MACOS_FLAT=0)')"
 	echo "headset:       $headset (SIMULATED_ENABLE=$simulated)"
+	if [ -n "$refresh_hz" ] && [ "$headset" = real ]; then
+		echo "refresh:       ${refresh_hz} Hz, what the PS VR2 driver times its frames for"
+	fi
 	if [ "$graphics" = metal ]; then
 		echo "graphics:      Metal (XRT_MACOS_METAL_CPU_WAIT=${XRT_MACOS_METAL_CPU_WAIT:-1})"
 	fi
@@ -510,6 +532,9 @@ error_lines=${error_lines:-0}
 	echo "mode line:     ${mode_line:-not found in log}"
 	echo "frames:        $frames_rendered rendered (W), $frames_presented presented (P) in $frames"
 	echo "frame span:    ${frame_span_s:-unknown}s of rendered frames (monotonic ns ${first_frame_ns:-none} to ${last_frame_ns:-none})"
+	if [ -n "$frame_span_s" ]; then
+		echo "frame rate:    $(awk -v n="$frames_rendered" -v s="$frame_span_s" 'BEGIN { if (s > 0) printf "%.1f", (n - 1) / s; else printf "?" }') rendered frames per second"
+	fi
 	echo "eyes:          $eye_swapchains eye swapchains created (hello_xr log)"
 	echo "errors:        $error_lines lines matching error|failed|failure; the lines are in $evidence/errors.txt"
 } | tee -a "$summary"

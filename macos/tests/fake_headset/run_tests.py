@@ -63,6 +63,9 @@ ALLOWED_SOURCE = {
 }
 
 
+LOCK = threading.Lock()
+
+
 class Failed(Exception):
     pass
 
@@ -927,6 +930,19 @@ def script_full_screen():
 
 
 @case(WINDOW)
+def script_full_screen_vr():
+    """run-on-display.sh as a VR rung of headset-day.sh starts it, but in the mode of the Mac's own display."""
+    r = ScriptRun("script_full_screen_vr").script(
+        ["run-on-display.sh", "--headset", "real", "--no-flat", "--refresh-hz", "60", "--seconds", "6"]).wait(40)  # fmt: skip
+    need(r.code == 0, "exit code %d: %s" % (r.code, r.said[-300:]))
+    r.says("RESULT: PASS (the PS VR2 driver ran, full screen")
+    r.says("60 Hz, what the PS VR2 driver times its frames for")
+    need("lens distortion off" not in r.log, "the lens correction is off")
+    r.driver()
+    return "PASS with the driver and the lens correction, on the Mac's own display"
+
+
+@case(WINDOW)
 def script_default():
     """Without the option: the simulated headset as ever, and a real one is left alone."""
     r = ScriptRun("script_default").script(["run-hello-xr.sh", "--seconds", "4"]).wait(30)
@@ -935,6 +951,249 @@ def script_default():
     r.has("Using builder simulated")
     need(not r.usb.of("open") and not r.usb.of("control"), "the headset was opened")
     return "the simulated headset, PASS as before"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# macos/headset-day.sh (WP-21): the real kit and the real run-on-display.sh, with stand-ins for everything that would touch a
+# display or a headset. No display's mode is changed, and nothing is asked of USB.
+
+VR = "4000x2040@"
+FLAT = "1920x1080@60"
+
+FAKE_DISPLAYS = r"""
+d=$DAY_DIR; mode=$(cat "$d/mode")
+show() { echo "${1%@*} @ ${1#*@} Hz"; }
+case "$1" in
+list)
+	echo "Display 1 (built-in), main screen"; echo "  current: 2408x1506 @ 60 Hz"; echo "   * 2408x1506 @ 60 Hz"
+	echo "Display 2 (external), vendor 0x4DD9"; echo "  current: $(show "$mode")"
+	for m in $DAY_MODES; do [ "$m" = "$mode" ] && echo "   * $(show "$m")" || echo "     $(show "$m")"; done ;;
+set)
+	echo "set $3" >>"$d/calls"
+	case " $DAY_MODES " in *" $3 "*) ;; *) exit 4 ;; esac
+	echo "$mode" >"$d/saved"
+	case " $DAY_REFUSED " in
+	*" $3=5 "*) echo "CoreGraphics error" >&2; exit 5 ;;
+	*" $3=7 "*) echo 1920x1080@120 >"$d/mode"; echo "WARNING: did not stick" >&2; exit 7 ;;
+	esac
+	echo "$3" >"$d/mode"; echo "display $2 set to $(show "$3")"; echo "actual mode after set: $(show "$3")" ;;
+restore) echo restore >>"$d/calls"; cp "$d/saved" "$d/mode" ;;
+esac
+"""
+
+# Says what the runtime with the PS VR2 driver would say, for as long as it runs. XR_KHR_metal_enable: the scripts look for that.
+FAKE_HELLO = r"""
+mode=$(cat "$DAY_DIR/mode")
+echo "hello $mode $2 flat=$XRT_MACOS_FLAT simulated=$SIMULATED_ENABLE refresh=${PSVR2_REFRESH_HZ:-none}" >>"$DAY_DIR/calls"
+if [ "$SIMULATED_ENABLE" = 0 ]; then
+	echo "Using builder psvr2: PlayStation VR 2"; echo "head: PS VR2 HMD (FAKESERIAL)"
+	case " $DAY_GREY " in *" $mode "*) ;; *) echo "first head-tracking (SLAM) pose" ;; esac
+fi
+echo "macOS display 2 mode: ${mode%@*} @ ${mode#*@} Hz; window extent ${mode%@*}"
+echo "W,1000000000" >"$XRT_COMPOSITOR_FRAME_LOG"; echo "W,2000000000" >>"$XRT_COMPOSITOR_FRAME_LOG"
+read -r -n 1 _
+echo "USB shutdown: every interface released"; echo "hello ended" >>"$DAY_DIR/calls"
+"""
+
+
+class Day:
+    """One run of the kit. modes: what macOS "offers"; refused: mode=exit code of `displays set`; grey: no head position there."""
+
+    def __init__(self, case_name, options="--real-driver", answers="", modes="", refused="", grey="", port=True, on_usb=True, wait=True):
+        with LOCK:
+            Day.count = getattr(Day, "count", 0) + 1
+            self.dir = os.path.join(LOGS, case_name, "day-%d" % Day.count)
+        shutil.rmtree(self.dir, ignore_errors=True)
+        bin_dir, macos = os.path.join(self.dir, "bin"), os.path.join(self.dir, "macos")
+        port_says = "Headset (054c:0cde) on USB: " + ("present" if port else "absent")
+        for path, text in {
+            os.path.join(macos, "tools/port-state.sh"): "echo '%s'\n" % port_says,
+            os.path.join(macos, "tools/displays/build/displays"): FAKE_DISPLAYS,
+            os.path.join(macos, "tools/psvr2_probe/build/psvr2_probe"): "echo probe >>\"$DAY_DIR/calls\"\n",
+            os.path.join(bin_dir, "ioreg"): "echo '\"idVendor\" = 1356'; echo '\"idProduct\" = %d'\n" % (3294 if on_usb else 1),
+            os.path.join(bin_dir, "system_profiler"): "",
+            os.path.join(bin_dir, "pgrep"): "exit 1\n",
+            os.path.join(bin_dir, "screencapture"): "exit 1\n",
+            os.path.join(bin_dir, "hello_xr"): FAKE_HELLO,
+        }.items():
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("#!/bin/bash\n# XR_KHR_metal_enable\n" + text)
+            os.chmod(path, 0o755)
+        for script in ("headset-day.sh", "run-on-display.sh"):
+            shutil.copy(os.path.join(ROOT, "macos", script), macos)
+        self.first_mode = "1920x1080@50"
+        with open(os.path.join(self.dir, "mode"), "w") as f:
+            f.write(self.first_mode + "\n")
+        with open(os.path.join(self.dir, "runtime.json"), "w") as f:
+            json.dump({"runtime": {"library_path": "./bin/hello_xr"}}, f)
+        env = dict(os.environ, PATH=bin_dir + ":" + os.environ["PATH"], DAY_DIR=self.dir, DAY_REFUSED=refused, DAY_GREY=grey,
+                   DAY_MODES=" ".join([self.first_mode, "1920x1080@120", FLAT] + modes.split()),
+                   XR_RUNTIME_JSON=os.path.join(self.dir, "runtime.json"), HELLO_XR_BIN=os.path.join(bin_dir, "hello_xr"))  # fmt: skip
+        for name in [n for n in env if n.startswith("PSVR2_")]:
+            del env[name]
+        self.process = subprocess.Popen([os.path.join(macos, "headset-day.sh"), "--hello-seconds", "1", "--probe-seconds", "1"] + options.split(),
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)  # fmt: skip
+        self.answers = answers
+        if wait:
+            self.finish()
+
+    def finish(self):
+        try:
+            self.said = self.process.communicate(self.answers, timeout=100)[0]
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            raise Failed("the kit didn't end")
+        self.code = self.process.returncode
+        with open(os.path.join(self.dir, "said.log"), "w") as f:
+            f.write(self.said)
+        self.calls = self.lines("calls")
+        self.mode = self.lines("mode")[0]
+        runs = os.path.join(self.dir, ".refs/headset-day")
+        run = os.path.join(runs, os.listdir(runs)[0]) if os.path.isdir(runs) else self.dir
+        self.status = open(os.path.join(run, "status.txt")).read() if run != self.dir else ""
+
+    def lines(self, name):
+        path = os.path.join(self.dir, name)
+        return open(path).read().splitlines() if os.path.exists(path) else []
+
+    def expect(self, code, status, calls, *says):
+        """The exit code, the state of every rung and step in order, and everything that was started, in order."""
+        got = re.findall(r"^(?:step|rung VR) (\d+)(?: Hz)?: (.*?) +—", self.status, re.M)
+        need(self.code == code, "exit code %d, not %d; %s" % (self.code, code, self.dir))
+        need(" ".join("%s:%s" % (n, s.replace(" ", "-")) for n, s in got) == status, "the steps were %s; %s" % (got, self.dir))
+        want = [c.strip() for c in calls.split(";") if c.strip()]
+        need([c for c in self.calls if c != "hello ended"] == want, "it started %s; %s" % (self.calls, self.dir))
+        started = sum(c.startswith("hello ") and c != "hello ended" for c in self.calls)
+        need(self.calls.count("hello ended") == started, "hello_xr was left running or killed; " + self.dir)
+        for text in says:
+            need(text in self.said, "it doesn't say: %s; %s" % (text, self.dir))
+
+
+def vr(hz, graphics="Vulkan2"):
+    return "set %s%s; hello %s%s %s flat=0 simulated=0 refresh=%s; restore; " % (VR, hz, VR, hz, graphics, hz)
+
+
+# The 1080p rung with the real driver, which has to time its frames for 60 Hz.
+FLAT_STEPS = "3:OK 4:OK 5:OK 6:OK 7:OK"
+FLAT_SIMULATED = "set %s; probe; hello %s Vulkan2 flat=1 simulated=1 refresh=none; " % (FLAT, FLAT)
+FLAT_CALLS = FLAT_SIMULATED + "hello %s Vulkan2 flat=1 simulated=0 refresh=60" % FLAT
+BOTH = "4000x2040@89.91 4000x2040@119.88"
+
+
+@case()
+def day_90_works():
+    """headset-day.sh: 90 Hz is offered, runs, and the owner sees it."""
+    d = Day("day_90_works", answers="what\ny\nboth eyes, stays in place\n", modes=BOTH + " 4000x2040@60")
+    d.expect(0, "1:OK 2:OK 90:OK 5:OK", vr("89.91") + "probe", "Please type y or n.", "Report it as 'VR at 90 Hz'")
+    need("saw a picture: both eyes, stays in place" in d.status and d.mode == d.first_mode, "the answer or the earlier mode is lost")
+    d = Day("day_90_works", "--real-driver --diagnose", "y\n", BOTH)
+    d.expect(0, "1:OK 2:OK 90:OK 5:OK", vr("89.91") + "probe", "every step was OK")
+    return "VR at 90 Hz, both eyes, lens correction on, real driver; the flat steps are left out, the earlier mode is back"
+
+
+@case()
+def day_90_metal():
+    """headset-day.sh: step 8 runs in the mode of the VR rung that worked."""
+    d = Day("day_90_metal", "--real-driver --graphics metal", "y\n\n", BOTH)
+    d.expect(0, "1:OK 2:OK 90:OK 5:OK 8:OK", vr("89.91") + "probe; " + vr("89.91", "Metal"), "'VR at 90 Hz, Metal'")
+    return "Metal in the same mode, with the same settings"
+
+
+@case()
+def day_90_not_set():
+    """headset-day.sh: 90 Hz is offered, but macOS refuses it, or takes another mode instead."""
+    d = Day("day_90_not_set", modes=BOTH, refused=VR + "89.91=5")
+    d.expect(0, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED " + FLAT_STEPS, "set %s89.91; %s" % (VR, FLAT_CALLS),
+             "could not be set (displays exit 5)", "It is not VR")  # fmt: skip
+    d = Day("day_90_not_set", answers="y\n", modes=BOTH + " 4000x2040@60", refused=VR + "89.91=7")
+    d.expect(0, "1:OK 2:OK 90:FAILED 60:OK 5:OK", "set %s89.91; restore; %sprobe" % (VR, vr("60")), "displays exit 7")
+    need(d.mode == d.first_mode, "the display was left at " + d.mode)
+    return "says why and goes on to 60 Hz, or to 1080p when 60 isn't offered; the earlier mode is back"
+
+
+@case()
+def day_60():
+    """headset-day.sh: 90 Hz is not offered, 60 Hz is."""
+    d = Day("day_60", answers="yes\n", modes="4000x2040@60 4000x2040@119.88")
+    d.expect(0, "1:OK 2:OK 90:NOT-OFFERED 60:OK 5:OK", vr("60") + "probe", "only at 60, 119.88 Hz", "Report it as 'VR at 60 Hz'")
+    return "says at which rates macOS offers the size, runs 60 Hz with the driver timed for it"
+
+
+@case()
+def day_only_1080_offered():
+    d = Day("day_only_1080_offered")
+    d.expect(0, "1:OK 2:OK 90:NOT-OFFERED 60:NOT-OFFERED " + FLAT_STEPS, FLAT_CALLS, "does not offer 4000x2040 at any rate",
+             "The headset does not advertise 60 Hz", "Report it as 'flat 1080p with head tracking'")  # fmt: skip
+    need("Report it as 'VR" not in d.said, "flat 1080p was called VR")
+    return "flat 1080p as before, and never called VR"
+
+
+@case()
+def day_no_picture():
+    """headset-day.sh: the runs work, but the owner sees nothing."""
+    d = Day("day_no_picture", answers="n\nblack\nn\n\n", modes=BOTH + " 4000x2040@60")
+    d.expect(0, "1:OK 2:OK 90:NO-PICTURE 60:NO-PICTURE " + FLAT_STEPS, vr("89.91") + vr("60") + FLAT_CALLS, "saw no picture: black")
+    return "each no leads to the next rung, down to flat 1080p"
+
+
+@case()
+def day_no_answer():
+    """headset-day.sh: nobody answers, and a headset that sends no head position."""
+    d = Day("day_no_answer", modes=BOTH)
+    d.expect(0, "1:OK 2:OK 90:RAN,-NOT-CONFIRMED 5:OK", vr("89.91") + "probe", "does not count as seen", "--start-at 60")
+    need("Report it as" not in d.said, "a picture nobody saw was called one")
+    d = Day("day_no_answer", modes=BOTH, grey=VR + "89.91")
+    d.expect(0, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED " + FLAT_STEPS, vr("89.91") + FLAT_CALLS, "FAILED: the headset sent no head position")
+    return "no answer: not counted as seen; no head position: says so and goes on"
+
+
+@case()
+def day_no_headset():
+    """headset-day.sh: no headset at all, and one that leaves USB after step 1."""
+    d = Day("day_no_headset", port=False, modes=BOTH)
+    d.expect(11, "1:MISSING", "", "no sign of the headset on any port")
+    d = Day("day_no_headset", on_usb=False, modes=BOTH)
+    d.expect(17, "1:OK 2:OK 90:FAILED 60:NOT-OFFERED 3:OK 4:OK 5:OK 6:OK 7:MISSING", FLAT_SIMULATED, "FAILED: the headset is not on USB")
+    return "stops at step 1; without USB the driver is not started and no VR mode is set"
+
+
+@case()
+def day_without_real_driver():
+    """headset-day.sh: without --real-driver no VR rung runs, whatever macOS offers."""
+    d = Day("day_without_real_driver", "", modes=BOTH + " 4000x2040@60")
+    d.expect(0, "1:OK 2:OK 90:SKIPPED 60:SKIPPED 3:OK 4:OK 5:OK 6:OK", FLAT_SIMULATED, "run the kit again with --real-driver")
+    d = Day("day_without_real_driver", "--only 90", modes=BOTH)
+    d.expect(19, "1:OK 2:OK 90:SKIPPED", "", "--real-driver was not given")
+    return "both rungs are skipped and say why; the steps with the simulated head as before"
+
+
+@case()
+def day_choose_rung():
+    """headset-day.sh: --start-at and --only."""
+    offered = BOTH + " 4000x2040@60"
+    Day("day_choose_rung", "--real-driver --start-at 60", "y\n", offered).expect(0, "1:OK 2:OK 60:OK 5:OK", vr("60") + "probe")
+    Day("day_choose_rung", "--real-driver --start-at 1080", "", offered).expect(0, "1:OK 2:OK " + FLAT_STEPS, FLAT_CALLS)
+    Day("day_choose_rung", "--real-driver --only 90", "n\n", offered).expect(19, "1:OK 2:OK 90:NO-PICTURE", vr("89.91"))
+    for options in ("--start-at 75", "--only", "--only flat"):
+        Day("day_choose_rung", options).expect(2, "", "")
+    return "each begins where it should; --only stops with 19; an unknown rung gives 2"
+
+
+@case()
+def day_ctrl_c():
+    """headset-day.sh: stopped in the middle of a VR run."""
+    d = Day("day_ctrl_c", "--real-driver --hello-seconds 60", modes=BOTH, wait=False)
+    for _ in range(200):
+        if any(c.startswith("hello") for c in d.lines("calls")):
+            break
+        time.sleep(0.1)
+    time.sleep(1)
+    d.process.send_signal(signal.SIGINT)
+    d.finish()
+    need(d.code == 130 and d.mode == d.first_mode, "exit code %d, the display is at %s" % (d.code, d.mode))
+    need(d.calls[-2:] == ["hello ended", "restore"], "it ended with %s" % d.calls)
+    return "hello_xr is stopped in order, then the earlier mode is put back"
 
 
 # ---------------------------------------------------------------------------------------------------------------------

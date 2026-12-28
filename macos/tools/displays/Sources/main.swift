@@ -111,6 +111,20 @@ func currentModeInfo(_ display: CGDirectDisplayID) -> ModeInfo? {
                     refreshHz: mode.refreshRate)
 }
 
+/// Applies a mode for this login session. CGDisplaySetDisplayMode is not used: its header says the mode "automatically
+/// reverts to the permanent setting when the program terminates", and this program ends right after setting it.
+func applyMode(_ display: CGDirectDisplayID, _ mode: CGDisplayMode) -> CGError {
+    var config: CGDisplayConfigRef?
+    var err = CGBeginDisplayConfiguration(&config)
+    guard err == .success else { return err }
+    err = CGConfigureDisplayWithDisplayMode(config, display, mode, nil)
+    guard err == .success else {
+        CGCancelDisplayConfiguration(config)
+        return err
+    }
+    return CGCompleteDisplayConfiguration(config, .forSession)
+}
+
 func describeDisplay(_ id: CGDirectDisplayID) -> String {
     let builtin = CGDisplayIsBuiltin(id) != 0
     let vendor = CGDisplayVendorNumber(id)
@@ -257,7 +271,7 @@ func cmdSet(_ args: [String]) {
                                    refreshHz: cur.refreshHz, savedAt: stamp))
             saveModes(saved)
         }
-        let err = CGDisplaySetDisplayMode(CGDirectDisplayID(id), modeObj, nil)
+        let err = applyMode(CGDirectDisplayID(id), modeObj)
         guard err == .success else {
             fail("displays set: CoreGraphics error \(err.rawValue) setting \(chosen.description)", .applyFailed)
         }
@@ -311,7 +325,7 @@ func cmdRestore(_ args: [String]) {
             print("dry run: would restore display \(entry.displayID) to \(info.description) (not applied)")
             continue
         }
-        let err = CGDisplaySetDisplayMode(id, modeObj, nil)
+        let err = applyMode(id, modeObj)
         guard err == .success else {
             print("display \(entry.displayID): CoreGraphics error \(err.rawValue) restoring \(info.description)")
             didNotStick = true
