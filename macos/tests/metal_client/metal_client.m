@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: BSL-1.0
 /*
  * WP-16 Metal sign-in test: an app asks for Metal and gets clear answers. No pictures
- * are drawn (that is WP-17); nothing here touches USB or the display.
+ * are drawn (metal_picture.m does that); nothing here touches USB or the display.
  *
  *   metal_client <libopenxr_monado.dylib>
  *
@@ -20,8 +20,7 @@
  *     GPU"; this Mac has one GPU, see the README) gets XR_ERROR_GRAPHICS_DEVICE_INVALID;
  *  5. a session created before xrGetMetalGraphicsRequirementsKHR was called gets
  *     XR_ERROR_GRAPHICS_REQUIREMENTS_CALL_MISSING;
- *  6. a session with everything right gets XR_ERROR_INITIALIZATION_FAILED in WP-16,
- *     because the provider is still the stub (WP-17 brings the real one);
+ *  6. a session with everything right works (since WP-17);
  *  7. a session with the binding but without the extension enabled at instance
  *     creation gets XR_ERROR_FUNCTION_UNSUPPORTED, the answer this runtime gives
  *     for every graphics binding whose extension is not enabled.
@@ -318,9 +317,7 @@ main(int argc, char **argv)
 			destroy_instance(instance);
 		}
 
-		// 6. Everything right: WP-16's stub provider answers, so the session fails
-		// with a clear message instead of drawing anything. WP-17 turns this case
-		// into a session that works.
+		// 6. Everything right: a session that works. It goes with its instance.
 		if (new_instance_system(metal_ext, 1, &instance, &system)) {
 			XrGraphicsRequirementsMetalKHR requirements = {0};
 			if (ask_requirements(instance, system, &requirements)) {
@@ -330,9 +327,8 @@ main(int argc, char **argv)
 					failures++;
 				} else {
 					XrResult r = create_session_with_queue(instance, system, (__bridge void *)queue);
-					CHECK(r == XR_ERROR_INITIALIZATION_FAILED,
-					      "valid queue, WP-16 stub -> %s (%d), wanted %s (%d)", result_name(r), (int)r,
-					      "XR_ERROR_INITIALIZATION_FAILED", (int)XR_ERROR_INITIALIZATION_FAILED);
+					CHECK(r == XR_SUCCESS, "everything right -> %s (%d), wanted %s (%d)", result_name(r),
+					      (int)r, "XR_SUCCESS", (int)XR_SUCCESS);
 				}
 			}
 			destroy_instance(instance);
