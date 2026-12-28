@@ -235,6 +235,11 @@ struct psvr2_hmd
 	bool camera_enable;                 //< Whether the camera is enabled
 	enum psvr2_camera_mode camera_mode; //< The current camera mode
 	bool camera_mode_unsent;            //< It didn't reach the headset (atomic)
+	/*!
+	 * The cameras and the head tracking aren't started yet: the headset isn't worn (atomic). Changed under camera_mode_lock, by
+	 * the start and the USB thread. See psvr2_start_tracking.
+	 */
+	bool tracking_held;
 	struct u_var_button camera_enable_btn;
 	struct u_var_button camera_mode_btn;
 

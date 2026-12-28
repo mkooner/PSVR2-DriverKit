@@ -722,6 +722,37 @@ def alt_setting_refused():
     return "the same error as before; the app gets no system"
 
 
+def tracking_submits(r):
+    """When the cameras' and the head tracking's transfers were first sent, in s from the driver's first status transfer."""
+    subs = [(c[0], fields(c[3])["ep"]) for c in r.usb.calls if c[2] == "submit"]
+    first = next(t for t, ep in subs if ep == "88")
+    return [(t - first) * 1e-9 for t, ep in subs if ep in ("83", "87")]
+
+
+@case()
+def worn_late():
+    """Put on after 11.5 s, between two rounds of movements (straight ahead is where the head is then): all starts then, not before."""
+    r = Run("worn_late", "worn_at=11500,slam_from=11500").app(25).wait(40)
+    r.used_driver()
+    at = tracking_submits(r)
+    need(at and min(at) >= 11.5 and max(at) < 12.0, "started at %s s" % at)
+    need(r.log.count("Headset worn: cameras and head tracking started") == 1, "the log doesn't say so once")
+    need("sends nothing" not in r.log and "not all of them" not in r.log, "restarted, or not all started")
+    said = follows(r)
+    r.ended_clean()
+    return "nothing before, all %d transfers after %.2f s; %s" % (len(at), max(at), said)
+
+
+@case()
+def never_worn():
+    """Never put on: nothing is started, no restart, and it stops in order."""
+    r = Run("never_worn", "worn_at=100000000").app(6).wait(20)
+    r.used_driver()
+    need(not tracking_submits(r) and "sends nothing" not in r.log, "started, or restarted")
+    r.ended_clean()
+    return "no camera or head tracking transfer, no restart; the app stops as usual"
+
+
 # ---- the headset on a USB 2 port (WP-22): head positions, no motion samples
 
 

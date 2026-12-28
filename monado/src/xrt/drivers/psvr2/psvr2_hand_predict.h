@@ -42,6 +42,17 @@
 //! Still under the first, moving over the second (mm/s).
 #define PSVR2_HT_PREDICT_STILL 52.0f
 #define PSVR2_HT_PREDICT_MOVING 260.0f
+/*!
+ * What the results are off counts for that as a running mean, each new one with this much: a still hand's are 2 mm off, to and fro, and one
+ * alone looked like 60 mm/s. A moving hand's are off the same way each time, and stay.
+ */
+#define PSVR2_HT_PREDICT_OFF_NEW 0.35f
+/*!
+ * A movement is off the same way in two results in a row, a wrong result once and then back. Taken for a movement, one 40 mm off threw the
+ * hand 58. So as far as a result says something else than the last one, by more than this (mm; all of it at twice that), it doesn't
+ * change the speed yet. The place it does change, and if the next result agrees the speed catches up.
+ */
+#define PSVR2_HT_PREDICT_DISAGREE_MM 8.0f
 #define PSVR2_HT_PREDICT_BLEND_S 0.0254f
 //! Carried on by this much of its speed, this long after the moment asked for, and slowing down (1/s).
 #define PSVR2_HT_PREDICT_LEAD 1.0f
@@ -69,6 +80,9 @@ struct psvr2_ht_predict
 	float place[PSVR2_HT_PREDICT_POINTS][3]; //!< at ns, mm in the room
 	float speed[PSVR2_HT_PREDICT_POINTS][3]; //!< mm/s
 	float left[PSVR2_HT_PREDICT_POINTS][3];  //!< what was shown at came_ns, from where this result has it: still to blend in
+	float off[PSVR2_HT_PREDICT_POINTS][3]; //!< how far the results are from where they were expected, running mean (mm)
+	float last[PSVR2_HT_PREDICT_POINTS][3]; //!< how far the newest one was (mm)
+	float kept[PSVR2_HT_PREDICT_POINTS]; //!< so much of it didn't go into the speed, 0 to 1
 	unsigned cameras; //!< the newest result is from these; 0: the hand is held there
 	float step[PSVR2_HT_PREDICT_POINTS][3]; //!< from other cameras' place, or a held one, at step_ns (mm): still to blend in, slower
 	int64_t step_ns;
@@ -272,7 +286,8 @@ psvr2_ht_predict_push(struct psvr2_ht_predict *p, const float lm[PSVR2_HT_PREDIC
 		for (int a = 0; a < 3; a++) {
 			p->place[i][a] += p->speed[i][a] * dt;
 			offs[i][a] = lm[i][a] - p->place[i][a];
-			seen[i][a] = p->speed[i][a] + 0.5f * offs[i][a] / dt;
+			p->off[i][a] += PSVR2_HT_PREDICT_OFF_NEW * (offs[i][a] - p->off[i][a]);
+			seen[i][a] = p->speed[i][a] + 0.5f * p->off[i][a] / dt;
 		}
 	}
 	psvr2_ht_predict_speeds(p->place, seen, v);
@@ -283,9 +298,18 @@ psvr2_ht_predict_push(struct psvr2_ht_predict *p, const float lm[PSVR2_HT_PREDIC
 		const float speed = PSVR2_HT_PREDICT_SPEED_STILL + m * (PSVR2_HT_PREDICT_SPEED_MOVING - PSVR2_HT_PREDICT_SPEED_STILL);
 		// The same over the same time, however many results come in it.
 		const float g = 1.0f - powf(1.0f - place, dt * 60.0f), h = 1.0f - powf(1.0f - speed, dt * 60.0f);
+		const float *last = p->last[i];
+		const float d[3] = {off[0] - last[0], off[1] - last[1], off[2] - last[2]};
+		const float all = off[0] * off[0] + off[1] * off[1] + off[2] * off[2];
+		const float same = all > 1e-6f ? (off[0] * last[0] + off[1] * last[1] + off[2] * last[2]) / all : 1.0f;
+		const float apart = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / PSVR2_HT_PREDICT_DISAGREE_MM - 1.0f;
+		const float kept = fminf(fmaxf(apart, 0.0f), 1.0f) * (1.0f - fminf(fmaxf(same, 0.0f), 1.0f));
+		const float up = (1.0f - kept) * (1.0f - (1.0f - h) * (1.0f - h * p->kept[i]));
+		p->kept[i] = kept;
 		for (int a = 0; a < 3; a++) {
 			p->place[i][a] += g * off[a];
-			p->speed[i][a] += h * off[a] / dt;
+			p->speed[i][a] += up * off[a] / dt;
+			p->last[i][a] = off[a];
 		}
 	}
 	p->ns = ts;
@@ -308,8 +332,8 @@ psvr2_ht_predict_move(struct psvr2_ht_predict *p, const struct xrt_pose *move)
 		struct xrt_vec3 at = {p->place[i][0] / 1000.0f, p->place[i][1] / 1000.0f, p->place[i][2] / 1000.0f};
 		math_pose_transform_point(move, &at, &at);
 		p->place[i][0] = at.x * 1000.0f, p->place[i][1] = at.y * 1000.0f, p->place[i][2] = at.z * 1000.0f;
-		float *both[3] = {p->speed[i], p->left[i], p->step[i]};
-		for (int k = 0; k < 3; k++) {
+		float *both[5] = {p->speed[i], p->left[i], p->step[i], p->off[i], p->last[i]};
+		for (int k = 0; k < 5; k++) {
 			struct xrt_vec3 v = {both[k][0], both[k][1], both[k][2]};
 			math_pose_transform_point(&turn, &v, &v);
 			both[k][0] = v.x, both[k][1] = v.y, both[k][2] = v.z;

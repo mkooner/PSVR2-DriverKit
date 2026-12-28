@@ -38,6 +38,7 @@
  *                        ends there isn't known: 1 by itself (two become one transfer if there's room), 2 with an empty packet
  *   slam_delay=MS        a SLAM record comes this long after its moment (default 8; 24 on USB 2, as psvr2_head_at.h measured)
  *   slam_off=MS slam_on=MS   no SLAM records from slam_off to slam_on
+ *   worn_at=MS           the wear sensor says worn only from then on (default: from the start)
  *   old_slam=N           the first N SLAM records are leftovers, 17 minutes old and somewhere else
  *   wrap_at=MS           the headset's 32-bit microsecond counter starts again at 0 then
  * PSVR2_FAKE_HEADSET_LOG names the recording: every call, and the true head pose of every SLAM record ("truth").
@@ -82,7 +83,7 @@ struct flying
 static struct
 {
 	int absent, open_error, claim_error, claim_no, submit_error_at, unplug_at, slam_from, slam_until, silent_until, damage,
-	    calib, loop, alt_error, usb2, slam_delay, slam_off, slam_on, old_slam, wrap_at;
+	    calib, loop, alt_error, usb2, slam_delay, slam_off, slam_on, old_slam, wrap_at, worn_at;
 } set = {.claim_no = 7, .slam_until = 0x7fffffff, .calib = 1, .loop = 1};
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -185,6 +186,7 @@ setting(const char *name, int value)
 	    {"slam_delay", &set.slam_delay},
 	    {"slam_off", &set.slam_off},
 	    {"slam_on", &set.slam_on},
+	    {"worn_at", &set.worn_at},
 	    {"old_slam", &set.old_slam},
 	    {"wrap_at", &set.wrap_at},
 	};
@@ -392,7 +394,7 @@ rubbish(uint8_t *out, int size, int64_t seed)
 static int
 make_status(uint8_t *out, int64_t report, int64_t since)
 {
-	struct status_record_hdr h = {.dprx_status = 2, .prox_sensor_flag = 1, .ipd_dial_mm = 64};
+	struct status_record_hdr h = {.dprx_status = 2, .prox_sensor_flag = since >= set.worn_at * MS, .ipd_dial_mm = 64};
 	memcpy(out, &h, sizeof(h));
 	for (int i = 0; i < SAMPLES_PER_STATUS; i++) {
 		const struct imu_usb_record r = imu_record(report * SAMPLES_PER_STATUS + i);
