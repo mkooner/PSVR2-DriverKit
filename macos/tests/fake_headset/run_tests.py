@@ -1074,10 +1074,10 @@ def vr(hz, graphics="Vulkan2"):
     return "set %s%s; hello %s%s %s flat=0 simulated=0 refresh=%s; restore; " % (VR, hz, VR, hz, graphics, hz)
 
 
-# The 1080p rung with the real driver, as it was before WP-21.
+# The 1080p rung with the real driver, which has to time its frames for 60 Hz.
 FLAT_STEPS = "3:OK 4:OK 5:OK 6:OK 7:OK"
 FLAT_SIMULATED = "set %s; probe; hello %s Vulkan2 flat=1 simulated=1 refresh=none; " % (FLAT, FLAT)
-FLAT_CALLS = FLAT_SIMULATED + "hello %s Vulkan2 flat=1 simulated=0 refresh=none" % FLAT
+FLAT_CALLS = FLAT_SIMULATED + "hello %s Vulkan2 flat=1 simulated=0 refresh=60" % FLAT
 BOTH = "4000x2040@89.91 4000x2040@119.88"
 
 

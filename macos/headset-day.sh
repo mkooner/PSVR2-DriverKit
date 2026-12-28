@@ -835,6 +835,10 @@ hello_step() {
 	elif [ "$mode_set_ok" != 1 ]; then
 		args+=(--set-mode 1920x1080@60)
 	fi
+	# The driver doesn't read the rate from the display and would time its frames for 89.91 Hz.
+	if [ -z "$vr_rung" ] && [ "$headset" = real ]; then
+		args+=(--refresh-hz 60)
+	fi
 	echo "running (this takes about ${hello_seconds}s plus startup; Ctrl-C stops it and restores the mode)..."
 	local log="$run_dir/0$n-run-on-display.log" rc=0
 	bash "$root/macos/run-on-display.sh" "${args[@]}" >"$log" 2>&1 &
@@ -852,7 +856,7 @@ hello_step() {
 			if [ "$headset" = real ]; then
 				echo "Optional: try the other way to hand over Metal pictures, turn your head the same way and write down"
 				echo "which of the two is smoother (HEADSET_DAY.md, 'Metal in step 8'):"
-				echo "  XRT_MACOS_METAL_CPU_WAIT=0 macos/run-on-display.sh --headset real --graphics metal --display-id $headset_display_id${vr_rung:+ --no-flat --set-mode $vr_mode --refresh-hz ${vr_mode#*@}}"
+				echo "  XRT_MACOS_METAL_CPU_WAIT=0 macos/run-on-display.sh --headset real --graphics metal --display-id $headset_display_id$([ -n "$vr_rung" ] && echo " --no-flat --set-mode $vr_mode --refresh-hz ${vr_mode#*@}" || echo " --refresh-hz 60")"
 			else
 				echo "This was the SIMULATED head: the picture does not follow yours. With --real-driver it does."
 			fi
