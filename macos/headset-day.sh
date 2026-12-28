@@ -212,10 +212,13 @@ interrupted() {
 trap 'interrupted 130' INT
 trap 'interrupted 143' TERM
 
+usb2=0 # step 1 found the headset on a USB 2 link
+
 note() { printf 'step %s: %s\n' "$1" "$2" >>"$status_file"; }
 
 # --- step 0: pre-flight (not numbered; a failure here is a kit failure, exit 1) ------------------
 preflight() {
+	echo "With the video cable and the headset's USB both ports of this Mac are taken: it runs on battery. Charge it first."
 	{
 		echo "headset-day run: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 		echo "macOS: $(sw_vers -productVersion 2>/dev/null || echo unknown)"
@@ -282,11 +285,12 @@ step1_port_state() {
 			echo "Link Speed (system_profiler, headset block): $speed — log: $sp"
 			case "$speed" in
 			*"12 Mb/s"*)
-				echo "WARNING: the headset enumerated at 12 Mbit/s — a USB 2 path. KI-05: on a USB 2"
-				echo "path the headset sends no IMU data. A bad plug-in looks identical (GAV rec 3):"
-				echo "reseat the cable once and re-check. The probe's speed warning cannot tell a bad"
-				echo "plug-in from a genuine USB 2 link; the interface-7 descriptor pre-check that"
-				echo "would is not in the probe — see HEADSET_DAY.md (pre-claim checks)."
+				usb2=1
+				echo "NOTE: 12 Mbit/s, a USB 2 link. EXPECTED on this Mac when the video cable is in port 1 and the"
+				echo "headset's USB in port 2, which is USB 2 only: NOT a reason to stop. The picture doesn't depend"
+				echo "on it. The view follows your head by the headset's own position, a little less smoothly."
+				echo "Missing: motion sensor, wear sensor, function button, lens dial, cameras, eyes."
+				echo "Only if the headset's USB is in a USB 3 port is this a bad plug-in: then plug it in again."
 				;;
 			esac
 		else
@@ -561,7 +565,7 @@ step4_desktop_picture() {
 step5_probe() {
 	echo "Runs the WP-04 probe: --seconds $probe_seconds --record (allow-list: report 0x81 only;"
 	echo "it refuses 0x80 and sends no settings; Ctrl-C stops it cleanly)."
-	echo "Should see in its summary: USB speed (5 Gb/s expected), interfaces 3 and 7, dprx_status,"
+	echo "Should see in its summary: USB speed (5 Gb/s, or 12 Mbit/s in the Mac's USB 2 port), interfaces 3 and 7, dprx_status,"
 	echo "dp_frame_cnt, SLAM and IMU rates."
 	local log="$run_dir/05-probe.log" rec="$run_dir/05-probe-raw.bin" rc=0
 	"$probe_bin" --seconds "$probe_seconds" --record "$rec" >"$log" 2>&1 &
@@ -575,6 +579,11 @@ step5_probe() {
 		echo "the recording — raw bytes of partly unknown meaning, WP-04)."
 		echo "Read with the caveats: a running dp_frame_cnt is not proof of a picture, and the"
 		echo "meanings of dprx_status are the driver's guesses (WP-04)."
+		if [ "$usb2" = 1 ]; then
+			echo "On USB 2 (step 1): no data on interface 7 and the warning about 12 Mbit/s are expected; only"
+			echo "the positions (SLAM) count. 'Packets came, but none that we understand' would be news: two"
+			echo "positions in one packet. The driver is ready for that; send the log to the lead."
+		fi
 		echo "The driver notes SLAM waits for the headset to be worn: run this step once NOT worn,"
 		echo "then wear the headset and re-run the kit for the worn run."
 		step_msg="probe ran ${probe_seconds}s; recording saved (not for publication)"
