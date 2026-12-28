@@ -4,6 +4,8 @@
  * @file
  * @brief  Tells the driver when the GPU has finished a Metal app's frame, macOS only (WP-18).
  *
+ * Only used with XRT_MACOS_METAL_CPU_WAIT=0, see comp_metal_client_macos.m.
+ *
  * An xrt_compositor_semaphore on top of an MTLSharedEvent. xrEndFrame puts a signal behind everything the app has
  * committed to its queue and returns; the multi compositor's wait thread waits for that signal, on the CPU, before the
  * frame may be shown. So the app's thread doesn't wait for the frame it ends, but a thread of the driver does: this isn't a

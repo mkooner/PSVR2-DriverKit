@@ -33,7 +33,9 @@
 #error "Needs XRT_MACOS_METAL_HANDLES: the native images have to be Metal textures"
 #endif
 
-DEBUG_GET_ONCE_BOOL_OPTION(macos_metal_cpu_wait, "XRT_MACOS_METAL_CPU_WAIT", false)
+// On unless set to 0: without it a heavy app draws more pictures, but the driver misses display turns, and with them the
+// correction for the head's movement (docs/macos-port/reports/WP-18.md). To be decided again with a headset.
+DEBUG_GET_ONCE_BOOL_OPTION(macos_metal_cpu_wait, "XRT_MACOS_METAL_CPU_WAIT", true)
 
 
 /*
@@ -151,7 +153,7 @@ texture_fits(id<MTLTexture> texture, const struct xrt_swapchain_create_info *inf
 }
 
 /*!
- * The hand-over with XRT_MACOS_METAL_CPU_WAIT=1: returns when the GPU is done with everything the app has committed to
+ * The normal hand-over (XRT_MACOS_METAL_CPU_WAIT): returns when the GPU is done with everything the app has committed to
  * its queue. A queue runs its command buffers in order, so waiting for an empty one is enough.
  */
 static xrt_result_t
@@ -217,7 +219,7 @@ client_metal_swapchain_barrier_image(struct xrt_swapchain *xsc, enum xrt_barrier
 		return XRT_SUCCESS;
 	}
 
-	// The driver waits for the whole frame instead, see client_metal_compositor_layer_commit.
+	// With XRT_MACOS_METAL_CPU_WAIT=0 the driver waits for the whole frame instead, see client_metal_compositor_layer_commit.
 	struct client_metal_compositor *c = client_metal_swapchain(xsc)->c;
 	return c->frames_done != NULL ? XRT_SUCCESS : finish_app_work(c);
 }

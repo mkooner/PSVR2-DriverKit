@@ -7,8 +7,8 @@
 #
 #   macos/tests/metal_client/run-tests.sh [--hello-xr PATH] [--frames N] [--speed] [BUILD_DIR]
 #
-# --frames: how many slow frames are looked at, 1000 if not given. --speed: only compares the speed of Metal, Metal with
-# XRT_MACOS_METAL_CPU_WAIT=1 and Vulkan, about 6 minutes; nothing else should run beside it.
+# --frames: how many slow frames are looked at, 1000 if not given. --speed: only compares the speed of Metal with
+# XRT_MACOS_METAL_CPU_WAIT=0 ("metal") and 1 ("metal-cpu-wait", the default) and Vulkan, about 6 minutes; nothing else should run beside it.
 #
 # Needs a Monado build with -DXRT_MACOS_METAL_HANDLES=ON (default: <repo>/build-macos-metal; it is not built here) and
 # hello_xr from macos/tools/build-hello-xr.sh. Logs and pictures go to build/ beside this file.
@@ -182,18 +182,23 @@ for way in XRT_MACOS_METAL_CPU_WAIT=0 XRT_MACOS_METAL_CPU_WAIT=1; do
 	grep -q "Metal: $said" "$out/mode/app.log" && echo "ok: $said" || fail "$way didn't do what it says"
 done
 
+run default XRT_LOG=info -- "$out/metal_picture" "$runtime" sessions 1
+grep -q "Metal: the app's thread waits for the GPU" "$out/default/app.log" && echo "ok: that is the default" ||
+	fail "the default isn't the app's thread waiting"
+
+# The rest is about the way that isn't the default.
 echo "== an app that commits its drawing late, and a session that ends while the driver waits"
-run late -- "$out/metal_picture" "$runtime" late || fail "late, see $out/late/app.log"
+run late XRT_MACOS_METAL_CPU_WAIT=0 -- "$out/metal_picture" "$runtime" late || fail "late, see $out/late/app.log"
 grep -E "^(drawing|the session|at the end|FAIL)" "$out/late/app.log"
 
 echo "== $frames slow frames"
 # handover.py also says how often the app drew in a picture that the driver still read. That is reported but doesn't fail:
 # nothing in the shared swapchain code counts who uses a picture (docs/macos-port/reports/WP-18.md).
-run slow XRT_COMPOSITOR_FRAME_LOG="$out/slow/frames.csv" -- "$out/metal_picture" "$runtime" slow "$frames" 25 ||
+run slow XRT_MACOS_METAL_CPU_WAIT=0 XRT_COMPOSITOR_FRAME_LOG="$out/slow/frames.csv" -- "$out/metal_picture" "$runtime" slow "$frames" 25 ||
 	fail "slow, see $out/slow/app.log"
 grep -E "^(.* frames in|handed|FAIL)" "$out/slow/app.log"
 python3 -I "$here/handover.py" "$out/slow" || fail "the driver used unfinished pictures"
-run wrong-nowait XRT_COMPOSITOR_FRAME_LOG="$out/wrong-nowait/frames.csv" -- \
+run wrong-nowait XRT_MACOS_METAL_CPU_WAIT=0 XRT_COMPOSITOR_FRAME_LOG="$out/wrong-nowait/frames.csv" -- \
 	"$out/metal_picture" "$runtime" slow 300 100 nowait && fail "a wait taken out was not noticed"
 grep -q "^FAIL: the driver was given unfinished pictures" "$out/wrong-nowait/app.log" &&
 	! python3 -I "$here/handover.py" "$out/wrong-nowait" > "$out/wrong-nowait/handover.log" &&

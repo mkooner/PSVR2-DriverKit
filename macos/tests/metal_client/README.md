@@ -27,7 +27,7 @@ Logs and pictures (`<name>/app.log`, `picture.png`) are in `build/` beside this 
 The headset is the real PS VR2 driver with the fake USB headset (`macos/tests/fake_headset`).
 The known colours are drawn without the lens correction (`XRT_MACOS_FLAT=1`), `hello_xr` with it.
 
-All of these run twice: the driver waits for the app's GPU work (normal), and the app does (`XRT_MACOS_METAL_CPU_WAIT=1`).
+All of these run twice: the driver waits for the app's GPU work (`XRT_MACOS_METAL_CPU_WAIT=0`), and the app does (normal).
 
 ## The hand-over (WP-18)
 
