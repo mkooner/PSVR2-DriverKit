@@ -2,8 +2,8 @@
 # Copyright 2026, PSVR2-DriverKit contributors
 # SPDX-License-Identifier: BSL-1.0
 #
-# The real PS VR2 driver against a fake USB headset (WP-15), all cases, in under two minutes. SIMULATED: no USB device is used,
-# not even when a headset is plugged in (fake_libusb.c says why), and nothing here says anything about a real headset.
+# The real PS VR2 driver against a fake USB headset (WP-15), all cases, in under three minutes. SIMULATED: no USB device is used,
+# not even when a headset is plugged in (fake_libusb.c says why), no display's mode is changed, and nothing here says anything about a real headset.
 #
 #   macos/tests/fake_headset/run-tests.sh [--build-dir DIR] [--hello-xr PATH] [--no-window] [--list] [CASE ...]
 #
