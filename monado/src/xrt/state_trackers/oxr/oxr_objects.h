@@ -1054,6 +1054,12 @@ oxr_session_populate_metal(struct oxr_logger *log,
                            XrGraphicsBindingMetalKHR const *next,
                            struct oxr_session *sess);
 
+XrResult
+oxr_swapchain_metal_create(struct oxr_logger *log,
+                           struct oxr_session *sess,
+                           const XrSwapchainCreateInfo *createInfo,
+                           struct oxr_swapchain **out_swapchain);
+
 #endif // XRT_OS_OSX && XR_USE_GRAPHICS_API_METAL
 
 /*

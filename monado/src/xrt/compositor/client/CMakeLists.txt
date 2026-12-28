@@ -72,3 +72,12 @@ if(XRT_HAVE_D3D12)
 		comp_client PRIVATE comp_d3d12_client.cpp comp_d3d12_client.h comp_d3d12_glue.c
 		)
 endif()
+
+# WP-17 (XR_KHR_metal_enable): Metal apps draw into the driver's own Metal textures. macOS only, and only when the
+# driver's images are Metal textures.
+if(APPLE)
+	if(XRT_MACOS_METAL_HANDLES)
+		target_sources(comp_client PRIVATE comp_metal_client_macos.m comp_metal_client_macos.h)
+		target_link_libraries(comp_client PRIVATE "-framework Metal" "-framework Foundation")
+	endif()
+endif()
