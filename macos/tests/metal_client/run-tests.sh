@@ -198,6 +198,11 @@ run slow XRT_MACOS_METAL_CPU_WAIT=0 XRT_COMPOSITOR_FRAME_LOG="$out/slow/frames.c
 	fail "slow, see $out/slow/app.log"
 grep -E "^(.* frames in|handed|FAIL)" "$out/slow/app.log"
 python3 -I "$here/handover.py" "$out/slow" || fail "the driver used unfinished pictures"
+# The default way: nothing of ours to look at in between, so only the driver's log tells.
+run slow-default XRT_COMPOSITOR_FRAME_LOG="$out/slow-default/frames.csv" -- "$out/metal_picture" "$runtime" slow 300 100 ||
+	fail "slow-default, see $out/slow-default/app.log"
+echo "the default way:"
+python3 -I "$here/handover.py" "$out/slow-default" || fail "the driver used unfinished pictures, the default way"
 run wrong-nowait XRT_MACOS_METAL_CPU_WAIT=0 XRT_COMPOSITOR_FRAME_LOG="$out/wrong-nowait/frames.csv" -- \
 	"$out/metal_picture" "$runtime" slow 300 100 nowait && fail "a wait taken out was not noticed"
 grep -q "^FAIL: the driver was given unfinished pictures" "$out/wrong-nowait/app.log" &&

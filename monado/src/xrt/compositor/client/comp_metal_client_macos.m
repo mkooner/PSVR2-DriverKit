@@ -170,9 +170,10 @@ finish_app_work(struct client_metal_compositor *c)
 		[commands commit];
 		[commands waitUntilCompleted];
 		if ([commands status] != MTLCommandBufferStatusCompleted) {
-			U_LOG_E("Waiting for the app's Metal command queue failed: %s",
+			// The GPU is done with the picture all the same. An error here would leave the app's swapchain image
+			// waited for but never released, and with it every later frame refused.
+			U_LOG_E("The app's Metal command queue failed, its picture may be wrong: %s",
 			        [[[commands error] localizedDescription] UTF8String]);
-			return XRT_ERROR_NATIVE_HANDLE_FENCE_ERROR;
 		}
 	}
 	return XRT_SUCCESS;
