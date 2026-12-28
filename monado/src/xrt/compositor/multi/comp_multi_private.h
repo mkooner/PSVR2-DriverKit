@@ -22,6 +22,10 @@
 
 #include "comp_multi_interface.h"
 
+#ifdef XRT_OS_OSX
+#include "multi/comp_multi_image_use_macos.h"
+#endif
+
 
 #ifdef __cplusplus
 extern "C" {
@@ -90,6 +94,10 @@ struct multi_layer_slot
 	uint32_t layer_count;
 	struct multi_layer_entry layers[MULTI_MAX_LAYERS];
 	bool active;
+#ifdef XRT_OS_OSX
+	//! The layers' images are counted as used, see comp_multi_image_use_macos.h.
+	bool images_in_use;
+#endif
 };
 
 /*!
@@ -411,6 +419,10 @@ struct multi_system_compositor
 	struct comp_multi_recenter recenter;
 	//! Protected by list_and_timing_lock.
 	struct comp_multi_passthrough passthrough;
+#ifdef XRT_OS_OSX
+	//! What the render loop is drawing from, only its thread's.
+	struct comp_multi_image_reads image_reads;
+#endif
 };
 
 /*!

@@ -63,6 +63,10 @@ slot_clear_locked(struct multi_compositor *mc, struct multi_layer_slot *slot)
 		u_pa_retired(mc->upa, slot->data.frame_id, now_ns);
 	}
 
+#ifdef XRT_OS_OSX
+	comp_multi_image_use_drop(slot);
+#endif
+
 	for (size_t i = 0; i < slot->layer_count; i++) {
 		for (size_t k = 0; k < ARRAY_SIZE(slot->layers[i].xscs); k++) {
 			xrt_swapchain_reference(&slot->layers[i].xscs[k], NULL);
@@ -236,6 +240,12 @@ wait_for_scheduled_free(struct multi_compositor *mc)
 	os_mutex_lock(&mc->msc->list_and_timing_lock);
 	os_mutex_lock(&mc->slot_lock);
 	slot_move_and_clear_locked(mc, &mc->scheduled, &mc->progress);
+#ifdef XRT_OS_OSX
+	// The session ended meanwhile: the frame won't be shown, so don't keep its images from the app.
+	if (!mc->state.session_active) {
+		slot_clear_locked(mc, &mc->scheduled);
+	}
+#endif
 	os_mutex_unlock(&mc->slot_lock);
 	os_mutex_unlock(&mc->msc->list_and_timing_lock);
 }
@@ -589,6 +599,16 @@ multi_compositor_end_session(struct xrt_compositor *xc)
 		mc->state.session_active = false;
 	}
 
+#ifdef XRT_OS_OSX
+	// Its frames won't be shown any more, and the render loop may stop now: don't keep their images from the app.
+	os_mutex_lock(&mc->msc->list_and_timing_lock);
+	os_mutex_lock(&mc->slot_lock);
+	slot_clear_locked(mc, &mc->scheduled);
+	slot_clear_locked(mc, &mc->delivered);
+	os_mutex_unlock(&mc->slot_lock);
+	os_mutex_unlock(&mc->msc->list_and_timing_lock);
+#endif
+
 	return XRT_SUCCESS;
 }
 
@@ -898,6 +918,9 @@ multi_compositor_layer_commit(struct xrt_compositor *xc, xrt_graphics_sync_handl
 	struct xrt_compositor_fence *xcf = NULL;
 	int64_t frame_id = mc->progress.data.frame_id;
 	frame_log_commit(mc);
+#ifdef XRT_OS_OSX
+	comp_multi_image_use_take(&mc->progress);
+#endif
 
 	do {
 		if (!xrt_graphics_sync_handle_is_valid(sync_handle)) {
@@ -947,6 +970,9 @@ multi_compositor_layer_commit_with_semaphore(struct xrt_compositor *xc,
 	int64_t frame_id = mc->progress.data.frame_id;
 
 	frame_log_commit(mc);
+#ifdef XRT_OS_OSX
+	comp_multi_image_use_take(&mc->progress);
+#endif
 	push_semaphore_to_wait_thread(mc, frame_id, xcsem, value);
 
 	return XRT_SUCCESS;

@@ -53,6 +53,24 @@ swapchain_acquire_image(struct xrt_swapchain *xsc, uint32_t *out_index)
 
 	VK_TRACE(sc->vk, "ACQUIRE_IMAGE");
 
+#ifdef XRT_OS_OSX
+	// Images in use go to the back of the queue (KI-22). If all are, that restores the order, and the app waits for the oldest.
+	for (uint32_t i = 0; i < sc->base.base.image_count; i++) {
+		uint32_t index = 0;
+		if (u_index_fifo_peek(&sc->fifo, &index) < 0) {
+			break;
+		}
+		os_mutex_lock(&sc->images[index].use_mutex);
+		const bool in_use = sc->images[index].use_count > 0;
+		os_mutex_unlock(&sc->images[index].use_mutex);
+		if (!in_use) {
+			break;
+		}
+		(void)u_index_fifo_pop(&sc->fifo, &index);
+		(void)u_index_fifo_push(&sc->fifo, index);
+	}
+#endif
+
 	// Returns negative on empty fifo.
 	int res = u_index_fifo_pop(&sc->fifo, out_index);
 	if (res >= 0) {
@@ -93,6 +111,15 @@ swapchain_dec_image_use(struct xrt_swapchain *xsc, uint32_t index)
 	assert(sc->images[index].use_count > 0 && "use count already 0");
 
 	sc->images[index].use_count--;
+#ifdef XRT_OS_OSX
+	// The code below unlocks twice when the count reaches 0, which a pthread mutex doesn't allow.
+	if (sc->images[index].use_count == 0) {
+		pthread_cond_broadcast(&sc->images[index].use_cond);
+	}
+	os_mutex_unlock(&sc->images[index].use_mutex);
+	SWAPCHAIN_TRACE_END(swapchain_dec_image_use);
+	return XRT_SUCCESS;
+#endif
 	if (sc->images[index].use_count == 0) {
 		os_mutex_unlock(&sc->images[index].use_mutex);
 		pthread_cond_broadcast(&sc->images[index].use_cond);
@@ -198,6 +225,34 @@ swapchain_wait_image(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t ind
 	return XRT_SUCCESS;
 }
 
+#ifdef XRT_OS_OSX
+/*!
+ * On macOS images are counted as used (KI-22), so the wait above really waits. The image on the display stays in use until the
+ * app sends a newer frame. An app that asks for it before that, and waits for ever, would never send one: it gets the image after
+ * this time, as it did when nothing was counted.
+ */
+#define MACOS_MAX_WAIT_NS (250 * U_TIME_1MS_IN_NS)
+
+static xrt_result_t
+swapchain_wait_image_macos(struct xrt_swapchain *xsc, int64_t timeout_ns, uint32_t index)
+{
+	if (timeout_ns <= MACOS_MAX_WAIT_NS) {
+		return swapchain_wait_image(xsc, timeout_ns, index);
+	}
+
+	xrt_result_t xret = swapchain_wait_image(xsc, MACOS_MAX_WAIT_NS, index);
+	if (xret != XRT_TIMEOUT) {
+		return xret;
+	}
+
+	VK_WARN(comp_swapchain(xsc)->vk,
+	        "The app waits for image %u while it is shown, and has sent no newer frame for 250 ms: "
+	        "it gets the image now", index);
+
+	return XRT_SUCCESS;
+}
+#endif
+
 static xrt_result_t
 swapchain_release_image(struct xrt_swapchain *xsc, uint32_t index)
 {
@@ -233,6 +288,9 @@ set_common_fields(struct comp_swapchain *sc,
 	sc->base.base.inc_image_use = swapchain_inc_image_use;
 	sc->base.base.dec_image_use = swapchain_dec_image_use;
 	sc->base.base.wait_image = swapchain_wait_image;
+#ifdef XRT_OS_OSX
+	sc->base.base.wait_image = swapchain_wait_image_macos;
+#endif
 	sc->base.base.release_image = swapchain_release_image;
 	sc->base.base.image_count = image_count;
 	sc->base.limited_unique_id = u_limited_unique_id_get();
@@ -694,6 +752,13 @@ comp_swapchain_get_create_properties(const struct xrt_swapchain_create_info *inf
                                      struct xrt_swapchain_create_properties *xsccp)
 {
 	uint32_t image_count = 3;
+#ifdef XRT_OS_OSX
+	/*
+	 * One on the display, one that waits for its turn, one the app's GPU is working on, and one for the app to draw in next.
+	 * With three, an app that keeps the GPU busy has to wait for an image now that they are counted (KI-22).
+	 */
+	image_count = 4;
+#endif
 
 	if ((info->create & XRT_SWAPCHAIN_CREATE_STATIC_IMAGE) != 0) {
 		image_count = 1;

@@ -445,6 +445,9 @@ transfer_layers_locked(struct multi_system_compositor *msc, int64_t display_time
 
 		for (uint32_t i = 0; i < mc->delivered.layer_count; i++) {
 			struct multi_layer_entry *layer = &mc->delivered.layers[i];
+#ifdef XRT_OS_OSX
+			comp_multi_image_reads_add(&msc->image_reads, layer);
+#endif
 
 			switch (layer->data.type) {
 			case XRT_LAYER_PROJECTION: do_projection_layer(xc, mc, layer, i); break;
@@ -691,6 +694,11 @@ multi_main_loop(struct multi_system_compositor *msc)
 
 		xrt_comp_layer_commit(xc, XRT_GRAPHICS_SYNC_HANDLE_INVALID);
 
+#ifdef XRT_OS_OSX
+		// That waited for the GPU.
+		comp_multi_image_reads_done(&msc->image_reads);
+#endif
+
 		// Re-lock the thread for check in while statement.
 		os_thread_helper_lock(&msc->oth);
 	}
@@ -930,6 +938,10 @@ system_compositor_destroy(struct xrt_system_compositor *xsc)
 
 	// Destroy the render thread first, destroy also stops the thread.
 	os_thread_helper_destroy(&msc->oth);
+
+#ifdef XRT_OS_OSX
+	comp_multi_image_reads_fini(&msc->image_reads);
+#endif
 
 	u_paf_destroy(&msc->upaf);
 

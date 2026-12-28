@@ -1,4 +1,4 @@
-# The Metal tests (WP-16 to WP-18)
+# The Metal tests (WP-16 to WP-18, WP-23)
 
 Small apps that ask the runtime for Metal, check the answers, draw, and look at the driver's
 picture. Everything is off-screen and simulated; no USB device is used.
@@ -12,7 +12,7 @@ macos/tests/metal_client/run-tests.sh --frames 10000   # more slow frames
 macos/tests/metal_client/run-tests.sh --speed          # only the speed of Metal against Vulkan, about 6 minutes
 ```
 
-About 2 minutes. Exit code: 0 all checks passed, 1 a check failed, 2 it couldn't be built or run.
+About 3 minutes. Exit code: 0 all checks passed, 1 a check failed, 2 it couldn't be built or run.
 Logs and pictures (`<name>/app.log`, `picture.png`) are in `build/` beside this file.
 
 ## The pictures (WP-17)
@@ -40,7 +40,14 @@ All of these run twice: the driver waits for the app's GPU work (`XRT_MACOS_META
 | The same with the driver's wait taken out | both checks have to notice. The test app does that to the running process; the driver has no such switch |
 | `--speed` (`speed_app.m`, `speed_table.py`) | a table, no pass or fail |
 
-`handover.py` also says how often the app drew in a picture that the driver still read. That is reported and doesn't fail: see WP-18's report.
+`handover.py` also fails if the app drew in a picture that the driver still read.
+
+## Pictures given back too early (KI-22, WP-23)
+
+`speed_app ... reuse` shows a frame twice, leaves it on the display for 60 ms and asks for its pictures; the frame has the left eye's
+picture in two layers. `reuse.py` fails if the app got one before the driver's last read of it was over. The app also checks that the
+other pictures come at once, that all do after the session's end, and that the one on the display comes after a while when the app never
+sends a newer frame. Metal both ways and Vulkan, 20 rounds each.
 
 ## The sign-in checks (WP-16)
 
