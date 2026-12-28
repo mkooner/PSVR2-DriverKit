@@ -2,7 +2,7 @@
 # Copyright 2026, PSVR2-DriverKit contributors
 # SPDX-License-Identifier: BSL-1.0
 #
-# The Metal tests (WP-16 to WP-18), in about two minutes. SIMULATED: the real PS VR2 driver with the fake USB headset,
+# The Metal tests (WP-16 to WP-18, WP-23), in about three minutes. SIMULATED: the real PS VR2 driver with the fake USB headset,
 # drawn off-screen. No USB device is used, not even when a headset is plugged in. README.md lists the checks.
 #
 #   macos/tests/metal_client/run-tests.sh [--hello-xr PATH] [--frames N] [--speed] [BUILD_DIR]
@@ -192,8 +192,7 @@ run late XRT_MACOS_METAL_CPU_WAIT=0 -- "$out/metal_picture" "$runtime" late || f
 grep -E "^(drawing|the session|at the end|FAIL)" "$out/late/app.log"
 
 echo "== $frames slow frames"
-# handover.py also says how often the app drew in a picture that the driver still read. That is reported but doesn't fail:
-# nothing in the shared swapchain code counts who uses a picture (docs/macos-port/reports/WP-18.md).
+# handover.py also looks for pictures that the app drew in while the driver still read them.
 run slow XRT_MACOS_METAL_CPU_WAIT=0 XRT_COMPOSITOR_FRAME_LOG="$out/slow/frames.csv" -- "$out/metal_picture" "$runtime" slow "$frames" 25 ||
 	fail "slow, see $out/slow/app.log"
 grep -E "^(.* frames in|handed|FAIL)" "$out/slow/app.log"
@@ -209,6 +208,17 @@ grep -q "^FAIL: the driver was given unfinished pictures" "$out/wrong-nowait/app
 	! python3 -I "$here/handover.py" "$out/wrong-nowait" > "$out/wrong-nowait/handover.log" &&
 	grep "^handed" "$out/wrong-nowait/app.log" && cat "$out/wrong-nowait/handover.log" &&
 	echo "ok: the wait taken out on purpose is noticed, both ways" || fail "the wait taken out, see $out/wrong-nowait"
+
+echo "== the app gets no picture back that the driver still reads (KI-22)"
+for way in metal metal-driver-wait vulkan; do
+	name="reuse-$way" cpu_wait=1
+	[ $way = metal-driver-wait ] && cpu_wait=0
+	run "$name" PSVR2_REFRESH_HZ=89.91 XRT_MACOS_METAL_CPU_WAIT=$cpu_wait XRT_COMPOSITOR_FRAME_LOG="$out/$name/frames.csv" -- \
+		"$out/speed_app" "$runtime" "${way%%-*}" 1 reuse 20 "$out/$name/reuse.csv" || fail "$name, see $out/$name/app.log"
+	printf '%s: ' "$way"
+	python3 -I "$here/reuse.py" "$out/$name" || fail "$name"
+	grep -E "^(asked|FAIL)" "$out/$name/app.log"
+done
 
 [ $failed = 0 ] && echo "metal_client: PASS (simulated)" || echo "metal_client: FAIL"
 exit $failed

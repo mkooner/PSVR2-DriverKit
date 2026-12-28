@@ -7,7 +7,7 @@ app.csv: for each app frame its display time, the image used for each eye, begin
 driver began each of its pictures, and from which app frame (its display time). gpu.csv: the driver's own GPU work.
 Early: the driver began a picture before the GPU was done with the app frame in it. Reused: the app's GPU work on a later frame
 began in the same image while the driver's GPU still read it.
-Exit code: 0 nothing early, 1 something was, 2 the files don't fit together. Reused doesn't change it: a matter of shared code.
+Exit code: 0 neither, 1 something was early or reused, 2 the files don't fit together.
 """
 import os
 import sys
@@ -40,4 +40,4 @@ for frame_id, began, at in drawn:
 print("%d pictures by the driver from %d of the app's %d frames: %d begun before the app's GPU work was done (closest %.2f ms after), "
       "%d of %d still being read when the app drew in them again (closest %.2f ms before)"
       % (len(drawn), len(shown), len(app), early, min(margin) / 1e6, reused, len(gap), min(gap) / 1e6))  # fmt: skip
-sys.exit(1 if early else 0)
+sys.exit(1 if early or reused else 0)

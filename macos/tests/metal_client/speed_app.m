@@ -4,12 +4,15 @@
  * WP-18: the same frame drawn with Metal or with Vulkan, to compare how long the hand-over to the driver holds the app up.
  *
  *   speed_app RUNTIME metal|vulkan COPIES SECONDS
+ *   speed_app RUNTIME metal|vulkan COPIES reuse ROUNDS FILE    (WP-23: when does the app get a picture back? See reuse_round)
  *
  * For each eye one command buffer that copies a whole picture COPIES times into the driver's; no shaders, so the GPU does the
  * same work with either. The app never waits for its GPU itself. The first 3 s are left out. Exit code: 0 done, 1 failed.
  */
 #define XR_USE_GRAPHICS_API_METAL
 #define XR_USE_GRAPHICS_API_VULKAN
+#define XR_USE_TIMESPEC
+#include <time.h>
 #include <vulkan/vulkan.h>
 
 #include <openxr/openxr.h>
@@ -22,7 +25,6 @@
 
 #include <string.h>
 #include <sys/resource.h>
-#include <time.h>
 #include <unistd.h>
 
 #define MAX_FRAMES 20000
@@ -42,6 +44,7 @@ struct eye
 
 static struct eye eyes[2];
 static int copies;
+static uint32_t image_count; // Of each eye's swapchain.
 
 static id<MTLCommandQueue> queue;
 static id<MTLTexture> source;
@@ -241,6 +244,114 @@ draw(bool vulkan, struct eye *e, uint32_t image, int slot)
 	vk_submit(e, slot);
 }
 
+// Takes the next picture of an eye, waits for it, and draws in it. Returns which one it was.
+static uint32_t
+take(struct eye *e)
+{
+	uint32_t image = 0;
+	CALL(xrAcquireSwapchainImage, e->chain, NULL, &image);
+	const XrSwapchainImageWaitInfo wait = {.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout = XR_INFINITE_DURATION};
+	CALL(xrWaitSwapchainImage, e->chain, &wait);
+	return image;
+}
+
+// One more frame with the pictures released last, drawn or not. Returns its display time as the driver's log has it.
+static long long
+submit(XrSession session, XrSpace space, const XrCompositionLayerProjectionView *views)
+{
+	XrFrameState state = {.type = XR_TYPE_FRAME_STATE};
+	CALL(xrWaitFrame, session, NULL, &state);
+	CALL(xrBeginFrame, session, NULL);
+	const XrCompositionLayerProjection projection = {
+	    .type = XR_TYPE_COMPOSITION_LAYER_PROJECTION, .space = space, .viewCount = 2, .views = views};
+	// The left eye's picture a second time in the same frame.
+	const XrCompositionLayerQuad quad = {.type = XR_TYPE_COMPOSITION_LAYER_QUAD,
+	                                     .space = space,
+	                                     .subImage = views[0].subImage,
+	                                     .pose = {{0, 0, 0, 1}, {0, 0, -2}},
+	                                     .size = {0.5f, 0.5f}};
+	const XrCompositionLayerBaseHeader *layers[] = {(const XrCompositionLayerBaseHeader *)&projection,
+	                                                (const XrCompositionLayerBaseHeader *)&quad};
+	const XrFrameEndInfo end = {.type = XR_TYPE_FRAME_END_INFO,
+	                            .displayTime = state.predictedDisplayTime,
+	                            .environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE,
+	                            .layerCount = 2,
+	                            .layers = layers};
+	CALL(xrEndFrame, session, &end);
+	struct timespec at;
+	CALL(xrConvertTimeToTimespecTimeKHR, instance, state.predictedDisplayTime, &at);
+	return at.tv_sec * 1000000000LL + at.tv_nsec;
+}
+
+static void
+draw_unseen(bool vulkan, uint32_t images[2])
+{
+	static int slot = 0;
+	slot = (slot + 1) % SLOTS;
+	for (int i = 0; i < 2; i++) {
+		images[i] = take(&eyes[i]);
+		draw(vulkan, &eyes[i], images[i], slot);
+		CALL(xrReleaseSwapchainImage, eyes[i].chain, NULL);
+	}
+}
+
+/*
+ * Frame X is shown twice without being drawn again and stays on the display, because this app then sends nothing for 60 ms or more.
+ * Meanwhile it draws pictures without showing them; the driver has others to give, so that must not take long. Then it sends a
+ * newer frame and draws on until it has X's pictures back. FILE gets X's two display times, when the app got the first of its
+ * pictures, and when it sent the newer frame.
+ */
+static void
+reuse_round(bool vulkan, XrSession session, XrSpace space, const XrCompositionLayerProjectionView *views, FILE *file)
+{
+	uint32_t shown[2], other[2];
+	draw_unseen(vulkan, shown);
+	const long long first = submit(session, space, views);
+	const long long second = submit(session, space, views);
+	usleep(60000);
+	double back = 0;
+	const double before = now_ms();
+	for (uint32_t i = 0; i < 2 * image_count; i++) {
+		draw_unseen(vulkan, other);
+		if (back == 0 && (other[0] == shown[0] || other[1] == shown[1])) {
+			back = now_ms();
+		}
+	}
+	const double took = now_ms() - before;
+	NEED(took < 200, "%u pictures that aren't shown took %.1f ms to get and draw", 2 * image_count, took);
+	const double sent = now_ms();
+	submit(session, space, views);
+	for (uint32_t i = 0; back == 0; i++) {
+		NEED(i < 100, "the driver keeps the picture");
+		usleep(1000);
+		draw_unseen(vulkan, other);
+		if (other[0] == shown[0] || other[1] == shown[1]) {
+			back = now_ms();
+		}
+	}
+	fprintf(file, "%lld,%lld,%.0f,%.0f\n", first, second, back * 1e6, sent * 1e6);
+	submit(session, space, views);
+}
+
+// The app takes every picture, also the one on the display, and sends no newer frame: the driver has to give it back after a while.
+static void
+take_all(void)
+{
+	const double before = now_ms();
+	for (uint32_t i = 0; i < image_count; i++) {
+		uint32_t image = 0;
+		CALL(xrAcquireSwapchainImage, eyes[0].chain, NULL, &image);
+	}
+	for (uint32_t i = 0; i < image_count; i++) {
+		const XrSwapchainImageWaitInfo wait = {.type = XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, .timeout = XR_INFINITE_DURATION};
+		CALL(xrWaitSwapchainImage, eyes[0].chain, &wait);
+		CALL(xrReleaseSwapchainImage, eyes[0].chain, NULL);
+	}
+	const double took = now_ms() - before;
+	printf("asked for every picture, also the one on the display, without sending a newer one: got them after %.1f ms\n", took);
+	NEED(took < 1000, "that is too long");
+}
+
 static int
 compare(const void *a, const void *b)
 {
@@ -263,10 +374,14 @@ int
 main(int argc, char **argv)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
-	NEED(argc == 5, "usage: see the top of speed_app.m");
+	const bool reuse = argc == 7 && strcmp(argv[4], "reuse") == 0;
+	NEED(argc == 5 || reuse, "usage: see the top of speed_app.m");
 	const bool vulkan = strcmp(argv[2], "vulkan") == 0;
 	copies = atoi(argv[3]);
 	const double seconds = atof(argv[4]);
+	int rounds = reuse ? atoi(argv[5]) : 0;
+	FILE *file = reuse ? fopen(argv[6], "w") : NULL;
+	NEED(!reuse || file != NULL, "can't write %s", argv[6]);
 	static double handover[MAX_FRAMES], interval[MAX_FRAMES], thread[MAX_FRAMES];
 
 	@autoreleasepool {
@@ -321,6 +436,7 @@ main(int argc, char **argv)
 			}
 			CALL(xrEnumerateSwapchainImages, e->chain, 8, &n,
 			     vulkan ? (XrSwapchainImageBaseHeader *)e->vulkan : (XrSwapchainImageBaseHeader *)e->metal);
+			image_count = n;
 		}
 		make_source(vulkan);
 
@@ -343,6 +459,14 @@ main(int argc, char **argv)
 					} else if (event.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED && state == XR_SESSION_STATE_STOPPING) {
 						CALL(xrEndSession, session);
 						over = true;
+						// Nothing shows them any more: each picture comes back at once.
+						for (int i = 0; reuse && i < 2 * (int)image_count; i++) {
+							const double asked = now_ms();
+							take(&eyes[i % 2]);
+							const double took = now_ms() - asked;
+							NEED(took < 50, "after the session's end a picture took %.1f ms", took);
+							CALL(xrReleaseSwapchainImage, eyes[i % 2].chain, NULL);
+						}
 					}
 					event = (XrEventDataBuffer){.type = XR_TYPE_EVENT_DATA_BUFFER};
 				}
@@ -401,6 +525,17 @@ main(int argc, char **argv)
 				}
 				if (begin == 0) {
 					begin = done;
+				}
+				if (reuse && done - begin > 1000) {
+					reuse_round(vulkan, session, space, projected, file);
+					if (--rounds == 0) {
+						usleep(60000);
+						take_all();
+						fclose(file);
+						CALL(xrRequestExitSession, session);
+						leaving = true;
+					}
+					continue;
 				}
 				if (done - begin < 3000) {
 					skipped++;
