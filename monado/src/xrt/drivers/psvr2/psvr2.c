@@ -109,6 +109,9 @@ static struct psvr2_usb2 usb2;
 //! The size of the picture for both eyes (WP-24), from PSVR2_MACOS_PANEL_SIZE.
 static const struct psvr2_panel_size *panel_size = &psvr2_panel_sizes[0];
 DEBUG_GET_ONCE_OPTION(psvr2_macos_panel_size, "PSVR2_MACOS_PANEL_SIZE", "4000x2040")
+
+//! WP-30, for the fake headset tests only: run the passthrough in-process, with no service and no WayVR.
+DEBUG_GET_ONCE_BOOL_OPTION(xrt_macos_test_passthrough, "XRT_MACOS_TEST_PASSTHROUGH", false)
 #endif
 
 DEBUG_GET_ONCE_FLOAT_OPTION(psvr2_default_brightness, "PSVR2_DEFAULT_BRIGHTNESS", 1.0f)
@@ -4023,6 +4026,21 @@ psvr2_hmd_create(struct xrt_prober_device *xpdev)
 	 * without one): the LED tracker for the controllers and the cameras are built from it right away.
 	 */
 	calibration_block_load_saved(hmd, true);
+
+#ifdef XRT_OS_OSX
+	// WP-30, test only: the fake headset tests run the room path in-process, with no service and no WayVR.
+	// This does what the builder does for monado-service (and what WP-27 adds for macOS): the passthrough
+	// source on, and the headset's function button taken without WayVR. Nothing but the tests sets the
+	// variable; the driver itself never calls this, and the service's own path is untouched.
+	if (debug_get_bool_option_xrt_macos_test_passthrough()) {
+		if (!psvr2_hmd_enable_passthrough(&hmd->base)) {
+			PSVR2_ERROR(hmd, "XRT_MACOS_TEST_PASSTHROUGH: the passthrough couldn't be set up");
+		} else {
+			hmd->base.hmd->passthrough->without_wayvr = true;
+			PSVR2_INFO(hmd, "XRT_MACOS_TEST_PASSTHROUGH: passthrough on, the button taken without WayVR (tests)");
+		}
+	}
+#endif
 
 	u_startup_mark("headset: driver created (USB streams submitted)");
 	return &hmd->base;

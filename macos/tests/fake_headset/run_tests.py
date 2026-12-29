@@ -35,6 +35,9 @@ ALLOWED_REQUESTS = [
     (0x42, 0x09, 0x00, 0x14, 1, "55000000f40100000100802400000000"),  # LED detector, as Sony's driver
     (0x42, 0x09, 0x00, 0x09, 1, "fe000000fe000000b4204020803cb4040a20020200000000"),  # the same
     (0x42, 0x09, 0x0B, 0x0B, 1, "010000000a000000"),  # cameras on, mode 0xa
+    # WP-30: the room's mode, the bottom pair at full size (0x10). The same request as mode 0xa above -- the
+    # setting the Linux and Windows drivers already send for passthrough (rule 5: no new request, no GET scan).
+    (0x42, 0x09, 0x0B, 0x0B, 1, "0100000010000000"),  # cameras on, mode 0x10
     (0x42, 0x09, 0x0B, 0x0B, 1, "0100000000000000"),  # cameras off
     (0x42, 0x09, 0x0C, 0x0C, 2, ""),  # eye tracking off
     (0x42, 0x09, 0x00, 0x0A, 4, "01000000" + "00" * 28),  # RelocPre pictures on
@@ -904,6 +907,128 @@ def usb2_hello_xr():
     said = whole_round(r)
     usb2_said(r)
     return said
+
+
+# ---- the room (WP-30): the fake headset's made-up camera pictures and the function button
+
+
+def made_up_pair():
+    """The fake headset's made-up camera pair, as fake_libusb.c's camera_pair() builds it: two BC4 pictures of four
+    known tones each (top left, top right, bottom left, bottom right), the left eye's first."""
+    tones = ((40, 80, 120, 160), (200, 220, 100, 60))
+    out = bytearray()
+    for eye in range(2):
+        for by in range(1016 // 4):
+            for bx in range(1024 // 4):
+                q = (2 if by >= 1016 // 8 else 0) + (1 if bx >= 1024 // 8 else 0)
+                level = tones[eye][q]
+                out += bytes((level, level, 0, 0, 0, 0, 0, 0))  # a BC4 block of one level
+    return bytes(out)
+
+
+@case()
+def camera_pictures():
+    """WP-30: the fake headset's made-up camera pictures reach the driver's camera path byte for byte.
+    PSVR2_RECORD_CAMERA asks for the room's mode 0x10 -- the setting the Linux and Windows drivers already send
+    (rule 5); check_requests holds this case to the allow list, so no new request can hide here."""
+    name = "camera_pictures"
+    rec = os.path.join(LOGS, name, "cam.bin")
+    r = Run(name, env={"PSVR2_RECORD_CAMERA": rec}).app(3.5).wait(25)
+    r.used_driver()
+    modes = [f["data"] for f in r.usb.of("control") if f["report"] == "0b"]
+    need(modes and modes[0] == "0100000010000000", "the room's mode never went out first: %s" % (modes[:2],))
+    need(modes[-1] == "0100000000000000", "the cameras were not turned off at the end: %s" % (modes[-1:],))
+    pair = made_up_pair()
+    with open(rec, "rb") as f:
+        data = f.read()
+    need(data[:4] == b"PV2C" and len(data) > 8, "no camera recording at %s" % rec)
+    off, n, last_count = 8, 0, -1
+    while off + 16 <= len(data):
+        length = int.from_bytes(data[off + 8:off + 12], "little")
+        need(length == 1040640 and off + 16 + length <= len(data), "a record of %d bytes" % length)
+        frame = data[off + 16:off + 16 + length]
+        need(frame[256:] == pair, "record %d is not the made-up pair" % n)
+        count = int.from_bytes(frame[12:16], "little")
+        need(count > last_count, "the frame count went backwards at record %d" % n)
+        last_count = count
+        off += 16 + length
+        n += 1
+    need(off == len(data) and n >= 20, "the recording ends mid-record, or only %d transfers" % n)
+    # The driver's own say-so (PSVR2_LOG=info): the mode it asked for, the first full-size frame, and camera data
+    # at the end. (The recorder's own U_LOG_I lines stay at the global level, above info here.)
+    r.has("Camera mode 0x10", "first camera frame (1040640 bytes)", "camera yes")
+    r.ended_clean()
+    r.told_to_stop()
+    return ("%d transfers of 1040640 bytes in 3.5 s, the pair byte for byte and the frame counts rising; "
+            "mode 0x10 out at the start, off at the end" % n)
+
+
+@case()
+def function_button():
+    """WP-30: the headset's function button, pressed on the fake: the driver counts each press once. The seam runs
+    the passthrough in-process; the camera mode stays at the default, as nobody keeps the cameras alive here.
+    XRT_LOG=info: the passthrough's own lines are info-level on every system."""
+    r = Run("function_button", "button_at=3000,button2_at=3600",
+            env={"XRT_MACOS_TEST_PASSTHROUGH": "1", "XRT_LOG": "info"}).app(6).wait(20)
+    r.used_driver()
+    r.has("XRT_MACOS_TEST_PASSTHROUGH: passthrough on", "Passthrough button: press 1", "Passthrough button: press 2")
+    need(r.log.count("Passthrough button: press") == 2, "%d presses counted, not 2" % r.log.count("Passthrough button: press"))
+    modes = [f["data"] for f in r.usb.of("control") if f["report"] == "0b" and f["data"] == "0100000010000000"]
+    need(not modes, "the room's mode went out with nobody watching: %s" % modes)
+    r.ended_clean()
+    return "two presses, each counted once; no camera mode with no one keeping the cameras alive"
+
+
+@case(WINDOW)
+def room_over_app():
+    """WP-30: the function button puts the room over the running app, and the next press brings the app back;
+    the made-up pictures flow the whole time (the worker says so every 10 s while the cameras are on)."""
+    r = Run("room_over_app", "button_at=6000,button2_at=18000",
+            env={"XRT_MACOS_TEST_PASSTHROUGH": "1", "XRT_LOG": "info"}).hello()
+    time.sleep(24)
+    r.key()
+    r.wait(15)
+    r.used_driver()
+    r.has("XRT_MACOS_TEST_PASSTHROUGH: passthrough on", "Passthrough: ready",
+          "Passthrough button: press 1", "Passthrough button: press 2",
+          "Passthrough cameras on", "Passthrough cameras off")
+    modes = [f["data"] for f in r.usb.of("control") if f["report"] == "0b"]
+    need("0100000010000000" in modes, "the room's mode 0x10 never went out: %s" % modes)
+    # The pictures: pushed and shown, as the worker says every 10 s while on.
+    said = re.findall(r"Passthrough: (\d+) pictures in [\d.]+ s, (\d+) shown", r.log)
+    need(said, "the worker never reported pictures")
+    pushed, shown = int(said[-1][0]), int(said[-1][1])
+    need(pushed > 50 and shown > 50, "the worker reported %s pictures, %s shown" % (pushed, shown))
+    r.ended_clean()
+    r.told_to_stop()
+    return ("press 1 put the room over the app (cameras on, mode 0x10, %s of %s pictures shown in a 10 s window), "
+            "press 2 brought the app back (cameras off 2 s later)" % (shown, pushed))
+
+
+@case(WINDOW)
+def cameras_stop():
+    """WP-30: the cameras go quiet while the room is over the app: the pictures stop and the worker says so, the
+    cameras stay on as the switch keeps them while the room is wanted, and the app comes back -- the switch's own
+    rule for pictures that stopped (tests_psvr2_passthrough.cpp: the game stays until there's a picture; the GPU
+    test: not the old picture for ever)."""
+    r = Run("cameras_stop", "button_at=5000,cam_stop=10000",
+            env={"XRT_MACOS_TEST_PASSTHROUGH": "1", "XRT_LOG": "info"}).hello()
+    time.sleep(27)
+    r.key()
+    r.wait(15)
+    r.used_driver()
+    r.has("Passthrough button: press 1", "Passthrough cameras on")
+    need("Passthrough cameras off" not in r.log, "the cameras were turned off: the switch keeps them on while the room is wanted")
+    need(r.usb.of("cameras stopped"), "the fake never said the cameras stopped")
+    # The worker's window entirely after the stop: no pictures at all.
+    said = re.findall(r"Passthrough: (\d+) pictures in [\d.]+ s, (\d+) shown", r.log)
+    need(len(said) >= 2, "only %s worker reports" % len(said))
+    pushed, shown = int(said[-1][0]), int(said[-1][1])
+    need(pushed == 0 and shown == 0, "after the stop the worker still had %s pictures, %s shown" % (pushed, shown))
+    need(r.views.valid(), "the app stopped with the cameras")
+    r.ended_clean()
+    return ("pictures stopped at 10 s (the fake says so), the last 10 s window of the worker has 0 pictures; "
+            "the cameras stay on and the app comes back (the switch's rule, unit-tested)")
 
 
 # ---- with a window

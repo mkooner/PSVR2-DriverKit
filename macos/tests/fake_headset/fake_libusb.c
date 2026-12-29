@@ -43,6 +43,16 @@
  *   worn_at=MS           the wear sensor says worn only from then on (default: from the start)
  *   old_slam=N           the first N SLAM records are leftovers, 17 minutes old and somewhere else
  *   wrap_at=MS           the headset's 32-bit microsecond counter starts again at 0 then
+ *   cam_stop=MS          the camera pictures stop from then on, the mode as it is (cameras that went quiet)
+ *   button_at=MS         the function button is pressed then, for a quarter of a second
+ *   button2_at=MS        a second press then (0: none)
+ *
+ * Camera pictures (WP-30): in the room's mode (0x10, the setting the Linux and Windows drivers already send; never a
+ * new request) the fake sends its made-up pair every 50 ms: a 256-byte header (the pair's exposure VTS on the IMU's
+ * clock, and a frame count) and two BC4 pictures of four known tones each, the left eye's first. The calibration
+ * block carries two cameras, so the driver has a camera calibration (psvr2_get_bottom_cameras). In any other mode,
+ * and on USB 2, no picture: as the headset, which sends one kind at a time.
+ *
  * PSVR2_FAKE_HEADSET_LOG names the recording: every call, and the true head pose of every SLAM record ("truth").
  */
 #include <libusb.h>
@@ -62,6 +72,14 @@
 
 #define MS 1000000LL
 #define MAX_FLYING 32
+
+// The picture's geometry, as psvr2_passthrough_view.h has it (that header's include chain is too much for the fake;
+// the size check in fill() keeps this honest if the driver's ever changes).
+#define PT_STRIDE 1024
+#define PT_ROWS 1016
+#define PT_IMAGE_BYTES (PT_STRIDE * PT_ROWS / 2)
+#define CAM_NS (50 * MS)          //!< One made-up pair every 50 ms (20 a second).
+#define BUTTON_HOLD_NS (250 * MS) //!< A press lasts this long: more than the driver's 100 ms debounce.
 
 struct libusb_context
 {
@@ -85,7 +103,8 @@ struct flying
 static struct
 {
 	int absent, appear_at, open_error, claim_error, claim_no, submit_error_at, unplug_at, slam_from, slam_until, silent_until, damage,
-	    calib, loop, alt_error, usb2, slam_delay, slam_off, slam_on, old_slam, wrap_at, worn_at;
+	    calib, loop, alt_error, usb2, slam_delay, slam_off, slam_on, old_slam, wrap_at, worn_at,
+	    cam_stop, button_at, button2_at;
 } set = {.claim_no = 7, .slam_until = 0x7fffffff, .calib = 1, .loop = 1};
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -103,6 +122,11 @@ static bool gone, reloc_on;
 static int64_t t0; //!< the driver's first status transfer, on USB 2 its first SLAM transfer
 static int64_t status_sent, slam_sent, reloc_sent;
 static bool calib_sent, slam_empty_next;
+//! WP-30: the camera mode last set (report 0x0B), -1: none yet; and whether the made-up pair is going out.
+static int cam_mode = -1;
+static bool cam_streaming;
+static int64_t cam_sent;
+static bool cam_pair_noted, cam_stop_noted, button1_noted, button2_noted;
 
 /*
  *
@@ -192,6 +216,9 @@ setting(const char *name, int value)
 	    {"worn_at", &set.worn_at},
 	    {"old_slam", &set.old_slam},
 	    {"wrap_at", &set.wrap_at},
+	    {"cam_stop", &set.cam_stop},
+	    {"button_at", &set.button_at},
+	    {"button2_at", &set.button2_at},
 	};
 	for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); i++) {
 		if (strcmp(all[i].name, name) == 0) {
@@ -394,10 +421,31 @@ rubbish(uint8_t *out, int size, int64_t seed)
 	}
 }
 
+//! The function button's state at @p since (WP-30): pressed for a quarter of a second at each set time.
+static bool
+function_button_at(int64_t since)
+{
+	const int64_t b1 = set.button_at * MS, b2 = set.button2_at * MS;
+	const bool down1 = set.button_at != 0 && since >= b1 && since < b1 + BUTTON_HOLD_NS;
+	const bool down2 = set.button2_at != 0 && since >= b2 && since < b2 + BUTTON_HOLD_NS;
+	if (down1 && !button1_noted) {
+		button1_noted = true;
+		note("button press\t1");
+	}
+	if (down2 && !button2_noted) {
+		button2_noted = true;
+		note("button press\t2");
+	}
+	return down1 || down2;
+}
+
 static int
 make_status(uint8_t *out, int64_t report, int64_t since)
 {
-	struct status_record_hdr h = {.dprx_status = 2, .prox_sensor_flag = since >= set.worn_at * MS, .ipd_dial_mm = 64};
+	struct status_record_hdr h = {.dprx_status = 2,
+	                              .prox_sensor_flag = since >= set.worn_at * MS,
+	                              .function_button = function_button_at(since),
+	                              .ipd_dial_mm = 64};
 	memcpy(out, &h, sizeof(h));
 	for (int i = 0; i < SAMPLES_PER_STATUS; i++) {
 		const struct imu_usb_record r = imu_record(report * SAMPLES_PER_STATUS + i);
@@ -478,7 +526,38 @@ make_slam(uint8_t *out, int64_t record, int64_t since)
 	return 512;
 }
 
-//! The start-up data stream: one block with one entry, a made-up calibration of no cameras.
+//! One made-up camera pair: each eye a BC4 picture of four known tones, the left eye's first (the driver's
+//! decoded[0] is the left eye). Built once: the room is the same picture every time, as a room is.
+static const uint8_t *
+camera_pair(void)
+{
+	static uint8_t pair[2 * PT_IMAGE_BYTES];
+	static bool built;
+	if (built) {
+		return pair;
+	}
+	built = true;
+	// Top left, top right, bottom left, bottom right, of each eye; all eight different.
+	static const uint8_t tones[2][4] = {
+	    {40, 80, 120, 160},
+	    {200, 220, 100, 60},
+	};
+	for (int eye = 0; eye < 2; eye++) {
+		uint8_t *img = pair + (size_t)eye * PT_IMAGE_BYTES;
+		for (int by = 0; by < PT_ROWS / 4; by++) {
+			for (int bx = 0; bx < PT_STRIDE / 4; bx++) {
+				const int q = (by >= PT_ROWS / 8 ? 2 : 0) + (bx >= PT_STRIDE / 8 ? 1 : 0);
+				const uint8_t level = tones[eye][q];
+				// A BC4 block of one level: both endpoints the tone, every index 0 (psvr2_pt_decode_block).
+				uint8_t *b = img + ((size_t)by * (PT_STRIDE / 4) + bx) * 8;
+				b[0] = b[1] = level;
+			}
+		}
+	}
+	return pair;
+}
+
+//! The start-up data stream: one block with one entry, a made-up calibration of two cameras (WP-30).
 static int
 make_calibration(uint8_t *out)
 {
@@ -493,9 +572,62 @@ make_calibration(uint8_t *out)
 	memcpy(out + 0x20, &type, 2);
 	memcpy(out + 0x24, &size, 4);
 	memcpy(out + 0x28, &offset, 4);
+	uint8_t *block = out + ENTRY;
 	const uint16_t block_size = SIZE;
-	memcpy(out + ENTRY, "SIE\x01", 4);
-	memcpy(out + ENTRY + 4, &block_size, 2);
+	memcpy(block, "SIE\x01", 4);
+	memcpy(block + 4, &block_size, 2);
+	/*
+	 * Two bottom cameras (psvr2_constellation_tracking.h's layouts): so the driver has a camera calibration
+	 * (psvr2_get_bottom_cameras) and the passthrough can build its maps. Made-up values: 1016x1016 pictures,
+	 * fx fy 380, cx cy 508 (as tests_psvr2_passthrough_source.cpp's), no distortion (the model is then a plain
+	 * pinhole), camera 1 6 cm from camera 0, and camera 0's mount at 0x6f0 a plain rotation (the driver tilts it
+	 * by -15 degrees, psvr2_cam_mount.h).
+	 */
+	block[15] = 2; // camera_distortion_calibration_count
+	block[16] = 1; // camera_relation_count
+	for (int i = 0; i < 2; i++) {
+		uint8_t *c = block + 24 + i * 228;
+		const uint32_t id = (uint32_t)i;
+		const uint16_t px = 1016;
+		memcpy(c, &id, 4);
+		memcpy(c + 4, &px, 2);
+		memcpy(c + 6, &px, 2);
+		const float K[3][3] = {{380, 0, 508}, {0, 380, 508}, {0, 0, 1}};
+		for (int j = 0; j < 9; j++) {
+			const float f = K[j / 3][j % 3];
+			uint32_t bits;
+			memcpy(&bits, &f, 4);
+			bits = __cpu_to_le32(bits);
+			memcpy(c + 8 + j * 4, &bits, 4);
+		}
+		// distortion_coeffs[20]: all zero, the memset above.
+	}
+	// The relation "to camera 0, from camera 1": identity rotation, 6 cm along x.
+	uint8_t *r = block + 24 + 2 * 228;
+	r[0] = 0;
+	r[1] = 1;
+	for (int j = 0; j < 9; j++) {
+		const float f = j % 3 == j / 3 ? 1.0f : 0.0f;
+		uint32_t bits;
+		memcpy(&bits, &f, 4);
+		bits = __cpu_to_le32(bits);
+		memcpy(r + 4 + j * 4, &bits, 4);
+	}
+	const float t[3] = {0.06f, 0.0f, 0.0f};
+	for (int j = 0; j < 3; j++) {
+		uint32_t bits;
+		memcpy(&bits, &t[j], 4);
+		bits = __cpu_to_le32(bits);
+		memcpy(r + 40 + j * 4, &bits, 4);
+	}
+	// Camera 0's mount at 0x6f0: identity as stored.
+	for (int j = 0; j < 9; j++) {
+		const float f = j % 3 == j / 3 ? 1.0f : 0.0f;
+		uint32_t bits;
+		memcpy(&bits, &f, 4);
+		bits = __cpu_to_le32(bits);
+		memcpy(block + 0x6f0 + j * 4, &bits, 4);
+	}
 	return LEN;
 }
 
@@ -547,7 +679,15 @@ due_at(const struct flying *f)
 	}
 	case 0x80 | PSVR2_VD_ENDPOINT: return calib_sent || set.calib == 0 ? never : t0 + 150 * MS;
 	case 0x80 | PSVR2_RP_ENDPOINT: return reloc_on ? t0 + (reloc_sent + 1) * RELOC_NS : never;
-	default: return never; // the eyes, the cameras and the LED detector send nothing here
+	case 0x80 | PSVR2_CAMERA_ENDPOINT: {
+		// WP-30: the made-up pair, in the room's mode only, until cam_stop.
+		if (!cam_streaming) {
+			return never;
+		}
+		const int64_t at = (cam_sent + 1) * CAM_NS;
+		return set.cam_stop != 0 && at >= set.cam_stop * MS ? never : t0 + at;
+	}
+	default: return never; // the eyes and the LED detector send nothing here
 	}
 }
 
@@ -577,6 +717,27 @@ fill(struct libusb_transfer *x, int64_t now)
 		}
 		return make_slam(x->buffer, slam_sent++, since);
 	case 0x80 | PSVR2_VD_ENDPOINT: calib_sent = true; return make_calibration(x->buffer);
+	case 0x80 | PSVR2_CAMERA_ENDPOINT: {
+		// WP-30: the header img_xfer_cb reads (the exposure VTS at 8, on the IMU's clock; the frame count at
+		// 12, psvr2_camera_time) and the made-up pair after it.
+		if (x->length != 256 + 2 * PT_IMAGE_BYTES) {
+			bad("camera transfer of %d bytes, not the pair's %d", x->length, 256 + 2 * PT_IMAGE_BYTES);
+			return 0;
+		}
+		cam_sent++;
+		if (!cam_pair_noted) {
+			cam_pair_noted = true;
+			note("camera pair\t%u bytes", 256u + 2u * PT_IMAGE_BYTES);
+		}
+		uint8_t *out = x->buffer;
+		memset(out, 0, 256);
+		const uint32_t vts = __cpu_to_le32(vts_start_us() + (uint32_t)(since / 1000));
+		const uint32_t count = __cpu_to_le32((uint32_t)cam_sent);
+		memcpy(out + 8, &vts, 4);
+		memcpy(out + 12, &count, 4);
+		memcpy(out + 256, camera_pair(), 2 * PT_IMAGE_BYTES);
+		return (int)x->length;
+	}
 	case 0x80 | PSVR2_RP_ENDPOINT: {
 		// A picture of nothing from a top camera, with a time stamp: the driver has to answer it.
 		reloc_sent = since / RELOC_NS;
@@ -623,6 +784,10 @@ handle_events(libusb_context *ctx, int64_t until, const int *completed)
 	for (;;) {
 		const int64_t now = now_ns();
 		check_unplug(now);
+		if (set.cam_stop != 0 && t0 != 0 && cam_streaming && !cam_stop_noted && now - t0 >= set.cam_stop * MS) {
+			cam_stop_noted = true;
+			note("cameras stopped");
+		}
 		int64_t next = until;
 		if (set.unplug_at != 0 && t0 != 0 && !gone && t0 + set.unplug_at * MS < next) {
 			next = t0 + set.unplug_at * MS;
@@ -951,6 +1116,23 @@ libusb_control_transfer(libusb_device_handle *h,
 		}
 	} else if (res >= 0 && report == PSVR2_REPORT_ID_SET_RELOC_PRE && sub == PSVR2_RELOC_SUBCMD_OUTPUT) {
 		reloc_on = p.data[0] != 0;
+	} else if (res >= 0 && report == PSVR2_REPORT_ID_SET_CAMERA_MODE) {
+		// WP-30: the mode the driver sets (psvr2_set_camera_mode: 1, then the mode). The fake streams its
+		// made-up pair in the room's mode (0x10) only, as the headset sends one kind at a time; on USB 2 there
+		// are no cameras (WP-22), so never there.
+		uint32_t mode;
+		memcpy(&mode, p.data + 4, sizeof(mode));
+		cam_mode = (int)__le32_to_cpu(mode);
+		const bool was = cam_streaming;
+		cam_streaming = cam_mode == PSVR2_CAMERA_MODE_BOTTOM_SBS_BC4 && !set.usb2;
+		if (cam_streaming && !was) {
+			cam_sent = 0;
+			cam_pair_noted = false;
+			cam_stop_noted = false;
+			note("cameras on\tmode=%d", cam_mode);
+		} else if (!cam_streaming && was) {
+			note("cameras off");
+		}
 	}
 	char hex[3 * 32 + 1] = "";
 	for (unsigned i = 0; i < size && i < 32 && (type & 0x80) == 0; i++) {
