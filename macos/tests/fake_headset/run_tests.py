@@ -1132,7 +1132,7 @@ class ScriptRun(Run):
             with open(os.path.join(self.evidence, "hello-xr.log"), errors="replace") as f:
                 self.log = f.read()
             self.usb = Recording(self.fake["PSVR2_FAKE_HEADSET_LOG"])
-            self.usb.check_requests()
+            self.usb.check_requests(usb2="usb2=" in self.fake["PSVR2_FAKE_HEADSET"])
 
     def says(self, text):
         need(text in self.said, "the script doesn't say: " + text)
