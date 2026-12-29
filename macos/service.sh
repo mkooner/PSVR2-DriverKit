@@ -10,6 +10,9 @@
 #   macos/service.sh log                                        where its log is, and the end of it
 #
 # NAME=VALUE: the service's settings, such as XRT_MACOS_DISPLAY_ID=3 or SIMULATED_ENABLE=1. It gets nothing from the terminal.
+# Without SIMULATED_ENABLE the service waits for a real headset instead of taking the simulated one (KI-25): a headset
+# plugged in later is found when an app asks, because the service looks again while apps ask. SIMULATED_ENABLE=1 asks for
+# the simulated one as before; then a headset plugged in later needs stop and start.
 #
 # macOS has to start it itself, or apps get no pictures from it (monado/src/xrt/ipc/shared/ipc_textures_macos.h). Between start
 # and stop it also comes back by itself: an app that finds it gone has macOS start it again. It is forgotten when you
@@ -45,6 +48,14 @@ start)
 		esac
 		shift
 	done
+	# KI-25: without this the service takes the simulated headset when none is on USB and keeps it until it is
+	# restarted, so one plugged in later is never found. Not asked for: wait for a real one; an app that asks while
+	# it waits gets it looked at again (the service tries again every 2 s while apps ask).
+	have_simulated=0
+	for setting in ${settings[@]+"${settings[@]}"}; do
+		case "$setting" in SIMULATED_ENABLE=*) have_simulated=1 ;; esac
+	done
+	[ "$have_simulated" = 1 ] || settings+=(SIMULATED_ENABLE=0)
 	built="$build/src/xrt/targets/service/monado-service" program="$home/monado-service"
 	[ -x "$built" ] || { echo "no service in $build; the top of this script says how to build it" >&2; exit 2; }
 	[ -z "$(known)" ] || { echo "already started; use stop first" >&2; exit 1; }
