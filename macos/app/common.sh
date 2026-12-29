@@ -183,6 +183,14 @@ head_text() { # after read_head
 # What without_personal_data takes out. Very common words are left, they'd only spoil the report.
 displays_path() { printf '%s' "${DRIVERKIT_DISPLAYS_TOOL:-$root/macos/tools/displays/build/displays}"; }
 screen_list() { "$1" list 2>/dev/null | awk -v id="$2" '$1 == "Display" { p = $2 == id } p'; } # <tool> <number>: its part of the list
+# A headset that shows the Mac's own picture gets one of its own: macOS mirrors a new screen on some Macs.
+no_mirror() { ! screen_list "$1" "$2" | grep -q 'is mirroring another display' || "$1" extend "$2"; } # <tool> <number>
+screen_offers() { screen_list "$1" "$2" | sed -nE 's/^ +\*? *([0-9]+x[0-9]+) @ ([0-9.]+) Hz.*/\1 \2/p'; } # "1920x1080 60", one to a line
+offered_rate() { awk -v size="$1" -v want="$2" '$1 == size && $2 - want <= 0.5 && want - $2 <= 0.5 { print $2; exit }'; } # <size> <rate>, of those
+offers_text() {
+	awk 'NF { if (!($1 in r)) { o[++n] = $1; r[$1] = $2 } else r[$1] = r[$1] ", " $2 }
+		END { for (i = 1; i <= n; i++) printf "%s%s at %s Hz", (i > 1 ? "; " : ""), o[i], r[o[i]]; if (!n) printf "nothing that can be read" }'
+}
 screen_now() { screen_list "$1" "$2" | sed -nE 's/^  current: ([0-9]+x[0-9]+) @ ([0-9.]+) Hz.*/\1@\2/p' | head -n 1; }
 
 # The headset's screen gets the mode it had before launch.sh changed it. "screen" in the record says that there is something to

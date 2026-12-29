@@ -110,6 +110,16 @@ options=(
 	-DXRT_HAVE_JPEG=ON
 )
 
+# With our own libraries (macos/tools/build-libraries.sh): those before Homebrew's, and with their OpenCV and onnxruntime also
+# hand tracking and the eye calibration, as on Windows. @loader_path/lib: where macos/service.sh and the app have them.
+libraries="$root/build-macos-deps/install"
+if [ -f "$libraries/lib/libonnxruntime.1.dylib" ] && [ -f "$libraries/lib/libopencv_core.dylib" ]; then
+	export PKG_CONFIG_PATH="$libraries/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+	options+=(-DCMAKE_PREFIX_PATH="$libraries;$brew_prefix" -DXRT_HAVE_OPENCV=ON -DXRT_OPENCV_HIGHGUI=OFF -DXRT_HAVE_ONNXRUNTIME=ON
+		-DXRT_MODULE_MERCURY_HANDTRACKING=ON -DXRT_BUILD_DRIVER_HANDTRACKING=ON -DONNXRuntime_ROOT_DIR="$libraries"
+		-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath,@loader_path/lib)
+fi
+
 # The manifest generator needs Python 3.10 (it writes "str | None"), Apple's command line tools have 3.9. Without a newer
 # one, run Python scripts with their annotations left unevaluated, which is the only part 3.9 can't do.
 python=$(command -v python3)

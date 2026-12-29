@@ -95,7 +95,11 @@ private:
 	void
 	loop()
 	{
+#ifdef __APPLE__
+		pthread_setname_np("HT bg job"); // it names the calling thread
+#else
 		pthread_setname_np(pthread_self(), "HT bg job");
+#endif
 		std::unique_lock<std::mutex> lock(m_mutex);
 		while (true) {
 			m_changed.wait(lock, [&] { return m_quit || m_state == State::Running; });

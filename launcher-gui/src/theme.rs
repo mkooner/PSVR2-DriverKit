@@ -241,8 +241,6 @@ pub fn device(ui: &mut egui::Ui, width: f32, picture: Option<&egui::TextureHandl
         Some(false) => "Not connected",
         None => "Not paired",
     };
-    #[cfg(target_os = "macos")]
-    let state = if controller { crate::macos::grey::CONTROLLERS } else { state };
     egui::Frame::new()
         .fill(if lit { Color32::from_rgba_premultiplied(0x10, 0x3C, 0x80, 0xC0) } else { PANEL })
         .stroke(Stroke::new(1.0, if lit { LIT.gamma_multiply(0.8) } else { VISOR }))

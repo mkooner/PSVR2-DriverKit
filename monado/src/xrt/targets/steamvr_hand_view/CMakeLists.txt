@@ -59,8 +59,7 @@ endif()
 endif()
 
 # The optional eye tracking calibration (DriverKit: Settings, "Calibrate eyes"), on SteamVR or monado-service.
-# WP-29: not on macOS — it is a headset feature (rule 6), and this pass builds only the models program.
-if(XRT_BUILD_DRIVER_PSVR2 AND NOT APPLE)
+if(XRT_BUILD_DRIVER_PSVR2)
 	add_executable(psvr2-eye-calibration eye_calibration.cpp ec_fit.hpp hv_gpu.cpp hv_gpu.hpp ${HV_SHADERS})
 	target_include_directories(psvr2-eye-calibration PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 	target_link_libraries(

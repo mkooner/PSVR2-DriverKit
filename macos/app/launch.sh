@@ -82,6 +82,7 @@ if [ "$mode" = headset ]; then
 	displays=$(displays_path)
 	[ -x "$displays" ] || die 7 "The tool that lists the screens isn't built yet. Build it with: macos/tools/displays/build.sh$(
 		have_source || printf '\n%s' "There is no source to build here: set DRIVERKIT_DISPLAYS_TOOL to a finished one.")"
+	no_mirror "$displays" "$display" >/dev/null 2>&1
 	# The picture covers the whole screen, so it must not be the one the user works on.
 	screen=$("$displays" list 2>/dev/null | grep "^Display $display (external)") ||
 		die 7 "Screen $display isn't an external screen that is connected now. The list: $displays list"
@@ -110,10 +111,14 @@ read_settings
 [ -z "$settings_wrong" ] || printf 'These lines of %s are not used:\n%s' "$settings_file" "$settings_wrong"
 export XRT_LOG="${XRT_LOG:-info}" PSVR2_LOG="${PSVR2_LOG:-info}"
 export XRT_COMPOSITOR_LOG="${XRT_COMPOSITOR_LOG:-$XRT_LOG}" # the part that makes the picture has a level of its own
+# As the DriverKit window has it for a new user on every system; the driver alone would take 140.
+export XRT_COMPOSITOR_SCALE_PERCENTAGE="${XRT_COMPOSITOR_SCALE_PERCENTAGE:-100}"
 export XR_RUNTIME_JSON="$build/openxr_monado-dev.json"
+# In the app: its own MoltenVK, for the driver and for an app that brings none.
+[ ! -f "$build/vulkan/MoltenVK_icd.json" ] || export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$build/vulkan/MoltenVK_icd.json}"
 if [ "$mode" = headset ]; then
 	unset OXR_NO_PRINTING OXR_NO_PRINTING_STDERR # the log has to say which headset is used
-	export SIMULATED_ENABLE=0 XRT_MACOS_WINDOWED=0 XRT_MACOS_DISPLAY_ID="$display" XRT_MACOS_FLAT="${XRT_MACOS_FLAT:-1}"
+	export SIMULATED_ENABLE=0 XRT_MACOS_WINDOWED=0 XRT_MACOS_DISPLAY_ID="$display" XRT_MACOS_FLAT="${XRT_MACOS_FLAT:-0}"
 	# The screen's own mode decides what the headset shows, so it has to be the one the driver draws for.
 	size=${PSVR2_MACOS_PANEL_SIZE:-4000x2040} rate=${PSVR2_REFRESH_HZ:-89.91}
 	if [ "$XRT_MACOS_FLAT" != 0 ]; then
@@ -123,11 +128,10 @@ if [ "$mode" = headset ]; then
 		size=1920x1080 rate=60
 		unset PSVR2_MACOS_PANEL_SIZE
 	fi
-	offered=$(screen_list "$displays" "$display" | sed -nE 's/^ +\*? *([0-9]+x[0-9]+) @ ([0-9.]+) Hz.*/\1 \2/p')
-	exact=$(printf '%s\n' "$offered" | awk -v size="$size" -v want="$rate" '$1 == size && $2 - want <= 0.5 && want - $2 <= 0.5 { print $2; exit }')
+	offered=$(screen_offers "$displays" "$display")
+	exact=$(printf '%s\n' "$offered" | offered_rate "$size" "$rate")
 	[ -n "$exact" ] || die 9 "Not started, and nothing was changed: macOS doesn't offer $size at $rate Hz for the headset's screen. It offers: $(
-		printf '%s\n' "$offered" | awk 'NF { if (!($1 in r)) { o[++n] = $1; r[$1] = $2 } else r[$1] = r[$1] ", " $2 }
-			END { for (i = 1; i <= n; i++) printf "%s%s at %s Hz", (i > 1 ? "; " : ""), o[i], r[o[i]]; if (!n) printf "nothing that can be read" }')."
+		printf '%s\n' "$offered" | offers_text)."
 	mode_wanted="$size@$exact"
 	mode_before=$(screen_now "$displays" "$display")
 	[ -n "$mode_before" ] || die 9 "Not started, and nothing was changed: the mode of the headset's screen can't be read, so it couldn't be put back."

@@ -17,6 +17,7 @@ macos/tools/displays/tests/run-tests.sh   # unit tests for the selection logic
 | `displays list` | Each online display: ID, built-in/external, vendor and model numbers (hex), physical size, current mode, all modes (pixel sizes, HiDPI de-duplicated). Warns if a display is mirroring another |
 | `displays watch` | Prints the state now, then a line for every reconfiguration (display added/removed, mode changed), including mirroring warnings, until Ctrl-C |
 | `displays set <id> <WxH@Hz>` | Sets an **external** display's mode. **Refuses the built-in screen** (exit 3). Saves the previous mode first, then **reads the mode back** from the display (exit 7 if it did not stick) |
+| `displays extend <id>` | Ends mirroring for an **external** display. Does nothing if it isn't mirrored. `launch.sh` and `service.sh` do this for the headset. Not tried with a second display yet |
 | `displays restore` | Puts the mode saved by the last `set` back; same read-back and exit 7 on mismatch |
 | `--dry-run` on `set`/`restore` | Shows what would happen, changes nothing |
 

@@ -1272,7 +1272,7 @@ p_open_hid_interface(struct xrt_prober *xp,
 			continue;
 		}
 
-#ifdef XRT_OS_WINDOWS
+#if defined(XRT_OS_WINDOWS) || defined(XRT_OS_OSX)
 		// Here the serial is the address, which hidapi writes differently.
 		if (pdev->base.bus == XRT_BUS_TYPE_BLUETOOTH) {
 			if (!p_hidapi_windows_is_bluetooth_dev(pdev, cur)) {
@@ -1495,7 +1495,7 @@ p_get_string_descriptor(struct xrt_prober *xp,
 	if (pdev && pdev->base.bus == XRT_BUS_TYPE_BLUETOOTH) {
 		switch (which_string) {
 		case XRT_PROBER_STRING_SERIAL_NUMBER: {
-#ifdef XRT_OS_WINDOWS
+#if defined(XRT_OS_WINDOWS) || defined(XRT_OS_OSX)
 			// No address, better no serial than the same one for every such device.
 			if (pdev->bluetooth.id == 0) {
 				break;

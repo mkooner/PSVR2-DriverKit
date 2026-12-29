@@ -25,6 +25,8 @@ target_include_directories(tests_psvr2_simulated_motion PRIVATE
 
 target_link_libraries(tests_psvr2_simulated_motion PRIVATE
 	drv_psvr2
+	# drv_psvr2 hands the controllers to the camera tracker (psvr2_constellation_tracking.c).
+	$<TARGET_NAME_IF_EXISTS:drv_pssense>
 	xrt-interfaces
 	aux_os
 	aux_util

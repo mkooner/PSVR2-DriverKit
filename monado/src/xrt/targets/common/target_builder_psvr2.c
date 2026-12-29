@@ -450,6 +450,20 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 	if (right_xdev != NULL) {
 		tbo->right = right_xdev;
 	}
+#ifdef XRT_OS_OSX
+	/*
+	 * The controllers get the LED tracker's origin when it is created, which waits for the headset's calibration block. The
+	 * first time a headset is used no copy of that is saved, and the spaces are set up before it arrives, from the
+	 * controllers' own origins: both hands were 20 cm to the side, 30 cm down and 50 cm forward of where they are until the
+	 * next start. The head's origin has the offset that the tracker's gets.
+	 */
+	for (int i = 0; i < 2; i++) {
+		struct xrt_device *side = i == 0 ? left_xdev : right_xdev;
+		if (side != NULL) {
+			side->tracking_origin = head_xdev->tracking_origin;
+		}
+	}
+#endif
 	((struct psvr2_hmd *)head_xdev)->pssense_left = left_xdev;
 	((struct psvr2_hmd *)head_xdev)->pssense_right = right_xdev;
 	if (left_xdev != NULL || right_xdev != NULL) {

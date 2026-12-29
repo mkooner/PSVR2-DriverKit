@@ -8,5 +8,6 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build
-/usr/bin/swiftc -O -o build/displays Sources/ModeSelect.swift Sources/main.swift
+# For macOS 15 on, as the rest of the app; else it would need the macOS it is built on.
+/usr/bin/swiftc -O -target arm64-apple-macos15.0 -o build/displays Sources/ModeSelect.swift Sources/main.swift
 echo "built build/displays"

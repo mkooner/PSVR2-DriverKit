@@ -2582,8 +2582,13 @@ t_hand_tracking_sync_mercury_create(struct t_stereo_camera_calibration *calib,
 
 	u_var_add_i32(hgt, &hgt->tuneable_values.max_num_outside_view,
 	              "max allowed number of hand joints outside view");
+#ifdef XRT_OS_OSX // size_t is a type of its own there, of the same size
+	u_var_add_u64(hgt, reinterpret_cast<uint64_t *>(&hgt->tuneable_values.num_frames_before_display),
+	              "Number of frames before we show hands to OpenXR");
+#else
 	u_var_add_u64(hgt, &hgt->tuneable_values.num_frames_before_display,
 	              "Number of frames before we show hands to OpenXR");
+#endif
 
 
 	u_var_add_bool(hgt, &hgt->tuneable_values.scribble_predictions_into_next_frame,

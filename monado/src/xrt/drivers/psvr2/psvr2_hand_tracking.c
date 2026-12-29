@@ -60,6 +60,9 @@
 	#else
 		#define le32toh(x) (x)
 	#endif
+#elif defined(__APPLE__)
+	#include <libkern/OSByteOrder.h>
+	#define le32toh(x) OSSwapLittleToHostInt32(x)
 #else
 	#include <endian.h>
 #endif

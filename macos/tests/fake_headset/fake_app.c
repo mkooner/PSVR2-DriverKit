@@ -6,6 +6,9 @@
  *
  *   fake_app <libopenxr_monado.dylib> <seconds>
  *
+ * With FAKE_APP_HANDS naming a file it also asks for both hands as an app for Touch controllers does, and writes a line for
+ * each answer: "<host's clock> <time asked for> <L|R> <validity flags> <position> <orientation> <trigger>". 5 s in it lets both vibrate.
+ *
  * Exit code: 0 ran and stopped, 3 the runtime gave no system (the headset couldn't be opened), 128 + n it crashed with signal
  * n (it says where, and macOS files no crash report), 1 anything else.
  */
@@ -56,6 +59,94 @@ threads_left(void)
 	printf("\n");
 }
 
+static struct
+{
+	FILE *out;
+	XrActionSet set;
+	XrAction grip, trigger, haptic;
+	XrPath side[2];
+	XrSpace space[2];
+	bool shaken;
+} hands;
+
+#define NAMED(info, id) (strcpy((info).actionName, id), strcpy((info).localizedActionName, id))
+
+static int
+hands_begin(XrInstance instance, XrSession session)
+{
+	const char *path = getenv("FAKE_APP_HANDS");
+	if (path == NULL || (hands.out = fopen(path, "w")) == NULL) {
+		return 0;
+	}
+	XrActionSetCreateInfo set = {.type = XR_TYPE_ACTION_SET_CREATE_INFO, .actionSetName = "hands", .localizedActionSetName = "hands"};
+	CALL(instance, xrCreateActionSet, instance, &set, &hands.set);
+	CALL(instance, xrStringToPath, instance, "/user/hand/left", &hands.side[0]);
+	CALL(instance, xrStringToPath, instance, "/user/hand/right", &hands.side[1]);
+	XrActionCreateInfo a = {.type = XR_TYPE_ACTION_CREATE_INFO, .countSubactionPaths = 2, .subactionPaths = hands.side};
+	a.actionType = XR_ACTION_TYPE_POSE_INPUT, NAMED(a, "grip");
+	CALL(instance, xrCreateAction, hands.set, &a, &hands.grip);
+	a.actionType = XR_ACTION_TYPE_FLOAT_INPUT, NAMED(a, "trigger");
+	CALL(instance, xrCreateAction, hands.set, &a, &hands.trigger);
+	a.actionType = XR_ACTION_TYPE_VIBRATION_OUTPUT, NAMED(a, "haptic");
+	CALL(instance, xrCreateAction, hands.set, &a, &hands.haptic);
+	XrActionSuggestedBinding all[6];
+	for (int i = 0; i < 6; i++) {
+		static const char *names[3] = {"input/grip/pose", "input/trigger/value", "output/haptic"};
+		char name[64];
+		snprintf(name, sizeof(name), "/user/hand/%s/%s", i % 2 == 0 ? "left" : "right", names[i / 2]);
+		all[i].action = i / 2 == 0 ? hands.grip : i / 2 == 1 ? hands.trigger : hands.haptic;
+		CALL(instance, xrStringToPath, instance, name, &all[i].binding);
+	}
+	XrInteractionProfileSuggestedBinding bind = {
+	    .type = XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING, .countSuggestedBindings = 6, .suggestedBindings = all};
+	CALL(instance, xrStringToPath, instance, "/interaction_profiles/oculus/touch_controller", &bind.interactionProfile);
+	CALL(instance, xrSuggestInteractionProfileBindings, instance, &bind);
+	const XrSessionActionSetsAttachInfo attach = {
+	    .type = XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO, .countActionSets = 1, .actionSets = &hands.set};
+	CALL(instance, xrAttachSessionActionSets, session, &attach);
+	for (int i = 0; i < 2; i++) {
+		const XrActionSpaceCreateInfo space = {.type = XR_TYPE_ACTION_SPACE_CREATE_INFO,
+		                                       .action = hands.grip,
+		                                       .subactionPath = hands.side[i],
+		                                       .poseInActionSpace.orientation.w = 1.0f};
+		CALL(instance, xrCreateActionSpace, session, &space, &hands.space[i]);
+	}
+	return 0;
+}
+
+static int
+hands_frame(XrInstance instance, XrSession session, XrSpace base, XrTime at, bool shake)
+{
+	if (hands.out == NULL) {
+		return 0;
+	}
+	const XrActiveActionSet active = {.actionSet = hands.set};
+	const XrActionsSyncInfo sync = {.type = XR_TYPE_ACTIONS_SYNC_INFO, .countActiveActionSets = 1, .activeActionSets = &active};
+	CALL(instance, xrSyncActions, session, &sync);
+	for (int i = 0; i < 2; i++) {
+		XrSpaceLocation where = {.type = XR_TYPE_SPACE_LOCATION};
+		CALL(instance, xrLocateSpace, hands.space[i], base, at, &where);
+		const XrActionStateGetInfo get_info = {
+		    .type = XR_TYPE_ACTION_STATE_GET_INFO, .action = hands.trigger, .subactionPath = hands.side[i]};
+		XrActionStateFloat trigger = {.type = XR_TYPE_ACTION_STATE_FLOAT};
+		CALL(instance, xrGetActionStateFloat, session, &get_info, &trigger);
+		const XrPosef *p = &where.pose;
+		fprintf(hands.out, "%llu %lld %c %llu %.6f %.6f %.6f %.7f %.7f %.7f %.7f %.3f\n",
+		        (unsigned long long)clock_gettime_nsec_np(CLOCK_UPTIME_RAW), (long long)at, "LR"[i],
+		        (unsigned long long)where.locationFlags, p->position.x, p->position.y, p->position.z, p->orientation.x,
+		        p->orientation.y, p->orientation.z, p->orientation.w, trigger.isActive ? trigger.currentState : -1.0f);
+		if (shake && !hands.shaken) {
+			const XrHapticActionInfo on = {
+			    .type = XR_TYPE_HAPTIC_ACTION_INFO, .action = hands.haptic, .subactionPath = hands.side[i]};
+			const XrHapticVibration v = {.type = XR_TYPE_HAPTIC_VIBRATION, .duration = 300000000, .amplitude = 1.0f};
+			CALL(instance, xrApplyHapticFeedback, session, &on, (const XrHapticBaseHeader *)&v);
+		}
+	}
+	hands.shaken = hands.shaken || shake;
+	fflush(hands.out);
+	return 0;
+}
+
 static int
 run(XrInstance instance, XrSystemId system, double seconds)
 {
@@ -67,6 +158,10 @@ run(XrInstance instance, XrSystemId system, double seconds)
 	                                               .poseInReferenceSpace.orientation.w = 1.0f};
 	XrSpace space = XR_NULL_HANDLE;
 	CALL(instance, xrCreateReferenceSpace, session, &space_info, &space);
+
+	if (hands_begin(instance, session) != 0) {
+		return 1;
+	}
 
 	PFN_xrLocateViews locate = NULL;
 	PFN_xrPollEvent poll = NULL;
@@ -120,6 +215,9 @@ run(XrInstance instance, XrSystemId system, double seconds)
 			return 1;
 		}
 		view_log(&info, &state, count, views);
+		if (hands_frame(instance, session, space, at, clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - begin > 5000000000) != 0) {
+			return 1;
+		}
 		usleep(16000);
 	}
 	CALL(instance, xrDestroySession, session);

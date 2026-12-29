@@ -38,6 +38,12 @@ pub const MODES: &str = "From the next app you launch. The refresh rate and the 
 
 /// main's first step. Some: that was all, end with that code.
 pub fn start(args: &[String]) -> Option<i32> {
+    // The app's own MoltenVK, for the programs of the driver that are started from here (the eye calibration); Homebrew's in the project.
+    if let Some(icd) = scripts::find_root().map(|r| scripts::service_build(&r).join("vulkan/MoltenVK_icd.json")).filter(|f| f.is_file()) {
+        if std::env::var_os("VK_DRIVER_FILES").is_none() {
+            std::env::set_var("VK_DRIVER_FILES", icd); // before any thread is started
+        }
+    }
     match args.iter().skip(1).map(String::as_str).collect::<Vec<_>>()[..] {
         [] => None,
         // Finder adds one of its own on some versions
@@ -170,8 +176,24 @@ pub fn process_running(_name: &str) -> bool {
     false
 }
 
+/// Left, right: connected, only paired, or None. As macOS lists its Bluetooth devices.
 pub fn bt_controllers() -> (Option<bool>, Option<bool>) {
-    (None, None)
+    let out = process::Command::new("/usr/sbin/system_profiler").args(["SPBluetoothDataType", "-json"]).output();
+    out.map_or((None, None), |o| sense_controllers(&String::from_utf8_lossy(&o.stdout)))
+}
+
+pub fn sense_controllers(list: &str) -> (Option<bool>, Option<bool>) {
+    let (mut found, mut on) = ((None, None), false);
+    for line in list.lines().map(str::trim) {
+        match line.split('"').nth(1) {
+            Some("device_connected") => on = true,
+            Some("device_not_connected") => on = false,
+            Some(name) if name.contains("Sense Controller (L)") => found.0 = Some(found.0 == Some(true) || on),
+            Some(name) if name.contains("Sense Controller (R)") => found.1 = Some(found.1 == Some(true) || on),
+            _ => {}
+        }
+    }
+    found
 }
 
 pub fn detect_steam() -> (Option<PathBuf>, Option<PathBuf>, String) {
@@ -182,7 +204,7 @@ pub fn check_build(_folder: &Path) -> CheckResult {
     CheckResult::Failed(tabs::UPDATES.into())
 }
 
-/// The controllers wait for the first picture in the headset, and their charge with them.
+/// macOS doesn't list the controllers' charge.
 pub mod battery {
     pub struct Batteries;
 

@@ -14,6 +14,9 @@
 #include "math/m_api.h"
 #include "psvr2.h"
 #include "psvr2_interface.h"
+#ifdef XRT_OS_OSX
+#include "xrt/xrt_config_drivers.h" // whether PS Sense is built
+#endif
 #include "tracking/t_tracking.h"
 #include "tracking/t_camera_models.h"
 #include "util/u_sink.h"
@@ -507,7 +510,7 @@ psvr2_parse_gen_calibration_block(struct psvr2_hmd *hmd, uint8_t *data, uint32_t
 	    (struct t_blob_sink *[]){hmd->blob_sinks[0], hmd->blob_sinks[1], hmd->blob_sinks[2], hmd->blob_sinks[3]},
 	    camera_models, &hmd->blobwatch);
 
-#ifndef XRT_OS_OSX // macOS builds no PS Sense (WP-07): the pointers stay NULL, the hand-off is not linked there
+#if !defined(XRT_OS_OSX) || defined(XRT_BUILD_DRIVER_PSSENSE) // a macOS build without PS Sense: the pointers stay NULL
 	if (hmd->pssense_left) {
 		pssense_add_to_constellation_tracker(hmd->pssense_left, hmd->led_tracker);
 	}
@@ -531,7 +534,7 @@ psvr2_hmd_add_late_controller(struct xrt_device *hmd_xdev, struct xrt_device *ps
 	*slot = pssense_xdev;
 	if (hmd->led_tracker != NULL) {
 		// The tracker takes devices while running (its device lock).
-#ifndef XRT_OS_OSX // macOS builds no PS Sense (WP-07), and nothing calls this here; see the block above
+#if !defined(XRT_OS_OSX) || defined(XRT_BUILD_DRIVER_PSSENSE) // see the block above
 		pssense_add_to_constellation_tracker(pssense_xdev, hmd->led_tracker);
 		PSVR2_INFO(hmd, "Late %s Sense controller added to the running LED tracker", left ? "left" : "right");
 #endif

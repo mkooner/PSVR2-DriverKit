@@ -297,6 +297,33 @@ func cmdSet(_ args: [String]) {
     }
 }
 
+/// Ends mirroring for one external display, so that it shows a picture of its own. Nothing happens if it has one already.
+func cmdExtend(_ args: [String]) {
+    guard args.count == 1, let number = UInt32(args[0]) else { fail("usage: displays extend <id>", .usage) }
+    let id = CGDirectDisplayID(number)
+    requireOnline(id)
+    if CGDisplayIsBuiltin(id) != 0 {
+        fail("displays extend: refusing display \(id): it is the built-in screen.", .refusedBuiltin)
+    }
+    // Those that show another one's picture: this one, or others that show this one's.
+    let copies = onlineDisplays().filter { CGDisplayMirrorsDisplay($0) != 0 && ($0 == id || CGDisplayMirrorsDisplay($0) == id) }
+    if copies.isEmpty {
+        print("display \(id) isn't mirrored")
+        return
+    }
+    var config: CGDisplayConfigRef?
+    var err = CGBeginDisplayConfiguration(&config)
+    for d in copies where err == .success {
+        err = CGConfigureDisplayMirrorOfDisplay(config, d, kCGNullDirectDisplay)
+    }
+    if err == .success { err = CGCompleteDisplayConfiguration(config, .forSession) } else { CGCancelDisplayConfiguration(config) }
+    guard err == .success else { fail("displays extend: CoreGraphics error \(err.rawValue)", .applyFailed) }
+    guard onlineDisplays().contains(id), CGDisplayMirrorsDisplay(id) == 0 else {
+        fail("WARNING: display \(id) is still mirrored", .modeDidNotStick)
+    }
+    print("display \(id) isn't mirrored any more")
+}
+
 func cmdRestore(_ args: [String]) {
     var dryRun = false
     for a in args where a == "--dry-run" { dryRun = true }
@@ -400,6 +427,7 @@ func cmdUsage() {
       displays list                       ID, vendor/model, size, modes, current mode
       displays watch                      print displays as they come and go
       displays set <id> <WxH@Hz>          set an EXTERNAL display's mode (refuses built-in)
+      displays extend <id>                end mirroring for an EXTERNAL display
       displays restore                    put the mode saved by the last `set` back
       displays <command> --dry-run        show what would happen, change nothing
 
@@ -429,6 +457,7 @@ switch command {
 case "list": cmdList()
 case "watch": cmdWatch()
 case "set": cmdSet(Array(arguments.dropFirst()))
+case "extend": cmdExtend(Array(arguments.dropFirst()))
 case "restore": cmdRestore(Array(arguments.dropFirst()))
 case "help", "-h", "--help": cmdUsage()
 default:

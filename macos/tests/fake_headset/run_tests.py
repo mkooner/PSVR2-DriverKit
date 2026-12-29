@@ -228,6 +228,69 @@ def follows(run, end=1e9):
     return said
 
 
+def multiply(a, b):
+    x, y, z, w = a
+    X, Y, Z, W = b
+    return [w * X + x * W + y * Z - z * Y, w * Y - x * Z + y * W + z * X, w * Z + x * Y - y * X + z * W, w * W - x * X - y * Y - z * Z]
+
+
+class Hands:
+    """Where the app was told the controllers are (fake_app.c), and where fake_sense.h had them."""
+
+    # The grip pose in the axes of the driver's LED model, as the driver gives it (pssense_get_tracked_pose), mirrored but for its
+    # sensors' places. The same whether the controller is still, moves or turns: that is what is tested.
+    GRIP = {"L": ([0.0194, -0.0098, -0.0062], [0.506, -0.002, 0.005, 0.8625]), "R": ([-0.0179, -0.0097, -0.0058], [0.5035, 0.003, -0.006, 0.864])}
+
+    def __init__(self, path, usb_log, start):
+        """start: the head's origin at the start, where fake_sense.h begins, as the app's space has it."""
+        self.start = start
+        self.seen, self.true = {"L": [], "R": []}, {"L": [], "R": []}
+        with open(path) as f:
+            for line in f:
+                w = line.split()
+                n = [float(x) for x in w[4:]]
+                self.seen[w[2]].append((int(w[1]), int(w[0]), int(w[3]), n[0:3], n[3:7], n[7]))
+        with open(usb_log) as f:
+            for line in f:
+                c = line.rstrip("\n").split("\t")
+                if len(c) > 3 and c[2] == "sense":
+                    w = c[3].split()
+                    n = [float(x) for x in w[2:9]]
+                    self.true[w[1]].append((int(w[0]), n[0:3], n[3:7]))
+
+    def check(self, side, found_by=8.0, trigger=1.0, settle=1.0):
+        """From settle seconds after it is first seen to the end: how much of that it is tracked, and how far off it is then."""
+        true, seen = self.true[side], self.seen[side]
+        need(len(true) > 600 and len(seen) > 400, "%s: only %d lights and %d answers" % (side, len(true), len(seen)))
+        times = [t[0] for t in true]
+        begin = next((s[1] for s in seen if s[2] == 15), None)
+        need(begin is not None, side + ": never tracked by the cameras")
+        found = (begin - times[0]) / 1e9
+        need(found < found_by, "%s: first tracked after %.1f s" % (side, found))
+        after = [s for s in seen if s[1] > begin + settle * 1e9]
+        tracked = [s for s in after if s[2] == 15]
+        share = len(tracked) / len(after)
+        at, turn = self.GRIP[side]
+        best = None
+        for delay in range(-20, 61, 5):  # as Views.compare
+            off = []
+            for s in tracked:
+                i = bisect.bisect(times, s[1] + delay * 1000000)
+                if i == len(times):
+                    continue
+                _, p, q = true[i]
+                want = [a + b + c for a, b, c in zip(p, rotate(q, at), self.start)]
+                off.append((math.dist(want, s[3]), angle_between(multiply(q, turn), s[4])))
+            middle = sorted(o[0] for o in off)[len(off) // 2], sorted(o[0] for o in off)[len(off) * 95 // 100]
+            if best is None or sum(middle) < sum(best[1:3]):
+                best = delay, middle[0], middle[1], sorted(o[1] for o in off)[len(off) * 95 // 100]
+        said = "%s: found after %.1f s, tracked %.0f %%, %.1f mm off (95 %%: %.1f mm, %.1f deg), %d ms ahead" % (
+            side, found, share * 100, best[1] * 1000, best[2] * 1000, best[3], best[0])  # fmt: skip
+        need(share > 0.8 and best[1] < 0.005 and best[2] < 0.03 and best[3] < 5, said)
+        need(abs(tracked[-1][5] - trigger) < 0.02, "%s: the trigger is at %.2f, not %.2f" % (side, tracked[-1][5], trigger))
+        return said
+
+
 class Run:
     """One process with the fake headset in place of libusb."""
 
@@ -427,6 +490,40 @@ def normal():
     r.ended_clean()
     r.told_to_stop()
     return said
+
+
+def with_controllers(r, home=None):
+    r.fake.update({
+        "PSVR2_FAKE_SENSE": "LR", "PSVR2_FAKE_SENSE_LOG": os.path.join(r.dir, "sense.log"),
+        "FAKE_APP_HANDS": os.path.join(r.dir, "hands.log"),
+    })  # fmt: skip
+    r.env["XRT_LOG"] = "info"  # for the lines below
+    if home is not None:
+        r.env.update({k: home for k in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME")})
+    r.app(26).wait(45)
+    r.used_driver()
+    r.ended_clean()
+    r.has("Sense left (Bluetooth)", "Sense right (Bluetooth)", "controllers: LED tracker created",
+          "[left] controller: LED timing found", "[right] controller: LED timing found")  # fmt: skip
+    with open(r.fake["PSVR2_FAKE_SENSE_LOG"]) as f:
+        told = [line.split() for line in f]
+    need(not [t for t in told if t[2] == "wrong"], "a report that a controller would not take")
+    for side in "LR":
+        need([t for t in told if t[1] == side and t[2] == "output" and int(t[3]) > 0], side + ": the vibration didn't arrive")
+    hands = Hands(r.fake["FAKE_APP_HANDS"], r.fake["PSVR2_FAKE_HEADSET_LOG"], Views.HEAD_IN_IMU)  # its space begins where the sensor was
+    return "%s; %s; both vibrated" % (hands.check("L", trigger=0.5), hands.check("R"))
+
+
+@case()
+def controllers():
+    """Both Sense controllers, the first time and again: found by their lights, in the right place, trigger, vibration."""
+    first = Run("controllers")
+    said = with_controllers(first)
+    first.has("No saved calibration block yet")
+    again = Run("controllers_again")
+    said_again = with_controllers(again, first.home)
+    again.has("Using the saved calibration block")
+    return "the first time: %s. Again: %s" % (said, said_again)
 
 
 @case(WINDOW)
@@ -1695,11 +1792,21 @@ def main():
     p.add_argument("--hello-xr", default=os.path.join(beside, "openxr-sdk-source/build/src/tests/hello_xr/hello_xr"))
     p.add_argument("--no-window", action="store_true")
     p.add_argument("--list", action="store_true")
+    p.add_argument("--check-hands", nargs=2, metavar=("HANDS", "USB"), help="two recordings, for macos/tests/service")
     p.add_argument("cases", nargs="*")
     args = p.parse_args()
     if args.list:
         for name, f in CASES.items():
             print("%-30s %s" % (name, (f.__doc__ or "").strip()))
+        return 0
+    if args.check_hands:
+        try:
+            hands = Hands(*args.check_hands, [0, 0, 0])  # the service puts an app's space where the head is
+            # The first seconds: the other one's lights are being timed, and the head looks away.
+            print("; ".join([hands.check("L", 10, 0.5, 8), hands.check("R", 10, 1.0, 8)]))
+        except Failed as e:
+            print(e)
+            return 1
         return 0
     args.build_dir = os.path.abspath(args.build_dir)
     args.runtime = os.path.join(args.build_dir, "src/xrt/targets/openxr/libopenxr_monado.dylib")
@@ -1709,15 +1816,12 @@ def main():
         if not os.path.exists(path):
             print("not built: %s (see run-tests.sh)" % path, file=sys.stderr)
             return 2
-    # Under another name the real library would be loaded, and a headset that is plugged in would be used.
+    # DYLD_LIBRARY_PATH goes by the file's name: under another one the real library would be loaded, and a headset that is
+    # plugged in would be used.
     linked = subprocess.check_output(["otool", "-L", args.runtime], text=True)
     for lib in ("libusb-1.0.0.dylib", "libhidapi.0.dylib"):
-        ours = subprocess.check_output(["otool", "-D", os.path.join(BUILD, "lib", lib)], text=True).split()[-1]
-        if ours not in linked and lib.split(".")[0] in linked:
-            print("the driver links %s under another name than %s: not run" % (lib, ours), file=sys.stderr)
-            return 2
-        if ours not in linked and lib.startswith("libusb"):
-            print("the driver doesn't link %s: not run" % ours, file=sys.stderr)
+        if "/%s " % lib not in linked and (lib.startswith("libusb") or "libhidapi" in linked):
+            print("the driver doesn't link %s: not run" % lib, file=sys.stderr)
             return 2
     unknown = [n for n in chosen if n not in CASES]
     if unknown:

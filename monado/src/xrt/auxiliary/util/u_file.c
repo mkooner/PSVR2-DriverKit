@@ -268,6 +268,28 @@ u_file_get_hand_tracking_models_dir(char *out_path, size_t out_path_size)
 }
 #endif /* XRT_OS_WINDOWS */
 
+#ifdef XRT_OS_OSX
+#include <sys/stat.h>
+
+int
+u_file_get_hand_tracking_models_dir(char *out_path, size_t out_path_size)
+{
+	// One folder with all of them: macos/service.sh puts ours there, the DriverKit app Mercury's two.
+	const char *home = getenv("HOME");
+	struct stat st;
+	if (home != NULL) {
+		const int ret = snprintf(out_path, out_path_size, "%s/Library/Application Support/PSVR2-DriverKit/hand-tracking-models", home);
+		if (ret > 0 && (size_t)ret < out_path_size && stat(out_path, &st) == 0 && S_ISDIR(st.st_mode)) {
+			return ret;
+		}
+	}
+	if (out_path_size > 0) {
+		out_path[0] = '\0';
+	}
+	return 0;
+}
+#endif
+
 int
 u_file_get_runtime_dir(char *out_path, size_t out_path_size)
 {

@@ -60,19 +60,21 @@ pub const METAL: &[(&str, &str)] = &[("1", "The app waits"), ("0", "The driver w
 
 const RENDER_SCALE: &str = "XRT_COMPOSITOR_SCALE_PERCENTAGE";
 
-/// Each key with the driver's own value, as in macos/app/settings-list.sh (there is a test).
-pub const NORMAL: [(&str, &str); 7] = [(RENDER_SCALE, "140"), ("PSVR2_REFRESH_HZ", "89.91"), (PANEL_SIZE, "4000x2040"), (FLAT, "1"), (METAL_WAIT, "1"), ("XRT_LOG", "info"), ("PSVR2_LOG", "info")];
+/// Each key with its normal value (the driver's own, but for the render size: a new user's on every system), as in macos/app/settings-list.sh (there is a test).
+pub const NORMAL: [(&str, &str); 7] = [(RENDER_SCALE, "100"), ("PSVR2_REFRESH_HZ", "89.91"), (PANEL_SIZE, "4000x2040"), (FLAT, "0"), (METAL_WAIT, "1"), ("XRT_LOG", "info"), ("PSVR2_LOG", "info")];
+
+const RECALIBRATE: &str = "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE";
 
 /// WP-27: working settings that are not in macos.conf and so not in NORMAL. The sky is monado-service's: it reads these
 /// from the environment the window's Start gives it, not from the file the launch scripts read (an app started in-process
 /// has no sky). They are kept in settings.json like the rest.
-pub const SERVICE_ONLY: &[&str] = &["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_CONTROLLER_MODELS"];
+pub const SERVICE_ONLY: &[&str] = &["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_CONTROLLER_MODELS", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", RECALIBRATE];
 
 /// The settings on a Mac: those that its driver reads, then Linux's, which are greyed out (grey.rs has each with its reason).
 /// The render size, the picture's size and the refresh rate are in Headset Modes.
 pub fn settings(linux: Vec<Setting>) -> Vec<Setting> {
     let mut all = vec![
-        toggle(FLAT, "Flat screen", "Only with the real headset. On (default): the headset as a flat screen, in 1920 x 1080 at 60 Hz and without the lens correction, the first thing to try. The refresh rate and the picture size don't count then. Off: VR, in that size and rate.", true).monado(),
+        toggle(FLAT, "Flat screen", "Only with the real headset. Off (default): VR, in the size and at the rate of the Headset Modes. On: no VR, the headset as a flat screen in 1920 x 1080 at 60 Hz, for a Mac that can't send more.", false).monado(),
         value(METAL_WAIT, "Metal apps", "Only for apps that draw with Metal. The app waits (default): until its picture is ready; steady. The driver waits: faster for heavy apps, but the picture may skip the correction for head movement.", "1", true).monado(),
         value("XRT_LOG", "Driver's log", "How much the driver writes into the log.", "info", true).monado(),
         value("PSVR2_LOG", "Headset's log", "The same for the headset's part of the driver. Only with the real headset.", "info", true).monado(),
@@ -81,9 +83,18 @@ pub fn settings(linux: Vec<Setting>) -> Vec<Setting> {
         toggle("PSVR2_PASSTHROUGH", "Camera passthrough", "On (the default): the service shows the sky while no app runs, and apps that ask for it see through the headset. The room needs the headset's cameras (a USB 3 port); a USB 2 port has none, and the sky stays. Off: none of it is made. Counts from the service's next start.", true).monado(),
         value("PSVR2_SKYBOX", "Passthrough sky", "The sky the service shows while no app runs. Counts from the service's next start.", "lake", true).monado(),
         // WP-29, as on Windows: over the sky, which is on here too.
-        toggle("PSVR2_CONTROLLER_MODELS", "Controller Models", "On (the default): the service shows your controllers in 3D while no app runs. Needs Camera passthrough on, as they are shown in front of its sky. Your hands come with hand tracking, which isn't on macOS yet. Counts from the service's next start.", true).monado(),
+        toggle("PSVR2_CONTROLLER_MODELS", "Controller Models", "On (the default): the service shows your controllers in 3D while no app runs. Needs Camera passthrough on, as they are shown in front of its sky. With Hand tracking on, your hands while a controller is off. Counts from the service's next start.", true).monado(),
     ];
-    all.extend(linux.into_iter().filter(|s| super::grey::setting(&s.key).is_some()).map(|mut s| {
+    // The service's too: they need the headset's cameras, which only a USB 3 port has.
+    all.extend(linux.iter().filter(|s| s.target == Target::Monado && SERVICE_ONLY[3..].contains(&s.key.as_str())).cloned().map(|mut s| {
+        s.help = match s.key.as_str() {
+            "PSVR2_HAND_TRACKING" => "Off by default. Use your bare hands in OpenXR apps while the controllers are off: point, pinch to click, make a fist to grab. Needs the headset's cameras (a USB 3 port). The first start of the service with this on downloads two small model files (11 MB). Works best in even light with a plain background. Counts from the service's next start.".into(),
+            RECALIBRATE => "For better controller tracking. The driver measures the headset's cameras once by itself while you play and keeps the result. Turn this on only to measure again, for example after the headset was dropped: play about 10 minutes with the controllers in view, then turn it off. Needs the headset's cameras (a USB 3 port). Counts from the service's next start.".into(),
+            _ => s.help,
+        };
+        s
+    }));
+    all.extend(linux.into_iter().filter(|s| super::grey::setting(s).is_some()).map(|mut s| {
         // Nothing is compiled in this app, so no text sends anyone there.
         s.help = s.help.split_inclusive(". ").filter(|t| !t.to_lowercase().contains("compile")).collect::<String>().trim().into();
         s
@@ -143,7 +154,7 @@ pub fn show(cfg: &mut Config, conf: &BTreeMap<String, String>) {
     let get = |key: &str| conf.get(key).map(String::as_str).or(NORMAL.iter().find(|n| n.0 == key).map(|n| n.1)).unwrap_or_default().to_string();
     cfg.refresh_hz = get("PSVR2_REFRESH_HZ");
     cfg.mac.panel_size = get(PANEL_SIZE);
-    cfg.render_scale = get(RENDER_SCALE).parse::<u32>().map_or(crate::OLD_RENDER_SCALE, |n| (n + 2) / 5 * 5);
+    cfg.render_scale = get(RENDER_SCALE).parse::<u32>().map_or(crate::DEFAULT_RENDER_SCALE, |n| (n + 2) / 5 * 5);
     for s in cfg.settings.iter_mut().filter(|s| works(&s.key)) {
         let now = get(&s.key);
         match &mut s.kind {
@@ -230,10 +241,10 @@ pub mod tests {
     fn the_settings_a_mac_has() {
         let mut cfg = Config::default();
         assert_eq!(cfg.settings.iter().filter(|s| works(&s.key)).map(|s| s.key.as_str()).collect::<Vec<_>>(), [FLAT, METAL_WAIT, "XRT_LOG", "PSVR2_LOG"]);
-        assert!(cfg.settings.iter().all(|s| works(&s.key) != super::super::grey::setting(&s.key).is_some() || SERVICE_ONLY.contains(&s.key.as_str())));
+        assert!(cfg.settings.iter().all(|s| works(&s.key) != super::super::grey::setting(s).is_some() || SERVICE_ONLY.contains(&s.key.as_str())));
         // The sky's two are there, working and not greyed.
         for key in SERVICE_ONLY {
-            assert!(cfg.settings.iter().any(|s| s.key == *key) && !works(key) && super::super::grey::setting(key).is_none(), "{key}");
+            assert!(cfg.settings.iter().any(|s| s.key == *key && super::super::grey::setting(s).is_none()) && !works(key), "{key}");
         }
         assert!(cfg.settings.iter().all(|s| !s.help.is_empty() && !s.help.to_lowercase().contains("compile")));
         cfg.settings.iter_mut().filter(|s| !works(&s.key)).for_each(|s| s.enabled = !s.enabled);

@@ -9,6 +9,10 @@
  * is given and goes by the camera poses it is given: a wrong picture, camera, axis or head pose puts the hand elsewhere.
  * What this can't show is how well the real networks see real hands.
  */
+#ifdef __APPLE__ // libc++'s math.h has templates: not for the first time in extern "C"
+#include <math.h>
+#include <cmath>
+#endif
 extern "C" {
 #include "psvr2_hand_predict.h"
 #include "psvr2_hand_tracking.h"

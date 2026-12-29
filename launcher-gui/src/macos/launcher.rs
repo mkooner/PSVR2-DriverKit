@@ -57,8 +57,10 @@ pub struct State {
     /// macos.conf as it was last read, and the settings the window showed for it. None: read it.
     conf: Option<BTreeMap<String, String>>,
     shown: Vec<(String, String)>,
-    /// The real headset, on this screen; else the simulated one. Never kept: every start of DriverKit begins with the simulated one.
+    /// The real headset, on this screen; else the simulated one. Chosen by itself: the real one while it is connected, until `picked`.
     pub real: bool,
+    /// The user chose between the two.
+    pub picked: bool,
     pub screen: Option<u32>,
     pub screens: Vec<Screen>,
     pub screens_known: bool,
@@ -95,6 +97,7 @@ impl Default for State {
             conf: None,
             shown: vec![],
             real: false,
+            picked: false,
             screen: None,
             screens: vec![],
             screens_known: true,
@@ -232,6 +235,12 @@ impl Launcher {
             self.saved_scale = self.cfg.render_scale;
             (self.mac.shown, self.mac.conf) = (store::shown(&self.cfg), Some(conf));
         }
+        if !self.mac.picked && !self.running() && !self.mac.ask_real {
+            self.mac.real = self.mac.status.as_ref().is_some_and(|s| s.connected) && self.mac.screens.iter().any(|s| s.is_sony());
+        }
+        if self.mac.real && self.mac.screen.is_none() {
+            self.mac.screen = self.mac.screens.iter().find(|s| s.is_sony()).map(|s| s.number);
+        }
         // The shared tile shows it.
         self.status.lock().unwrap().headset = self.mac.status.as_ref().is_some_and(|s| s.connected);
     }
@@ -349,11 +358,11 @@ impl Launcher {
     /// And the sky's and the controller models' (WP-27, WP-29): both are monado-service's, and it reads these when it starts.
     fn service_settings(&self) -> Vec<String> {
         let mut v = self
-            .mac
-            .screens
-            .iter()
-            .find(|s| s.is_sony())
+            .chosen_screen()
+            .or_else(|| self.mac.screens.iter().find(|s| s.is_sony()))
             .map_or_else(|| vec!["XRT_MACOS_WINDOWED=1".to_string(), "SIMULATED_ENABLE=1".to_string()], |s| vec![format!("XRT_MACOS_DISPLAY_ID={}", s.number)]);
+        // The Headset Modes and the OpenXR settings, as launch.sh reads them for an app of its own.
+        v.extend(super::store::shown(&self.cfg).into_iter().map(|(k, v)| format!("{k}={v}")));
         v.extend(
             self.cfg
                 .env(Target::Monado)

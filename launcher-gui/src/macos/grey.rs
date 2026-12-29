@@ -3,7 +3,7 @@
 //! What DriverKit has on Linux and a Mac hasn't, shown greyed out in its usual place with the reason. To take one away for good,
 //! delete its line in CONTROLS or SETTINGS: a section without controls goes too. Nothing here can do anything: it is only drawn.
 
-use crate::{choices, dropdown, theme, Kind, Setting};
+use crate::{choices, dropdown, theme, Kind, Setting, Target};
 use eframe::egui;
 
 /// Three kinds, kept apart as in docs/macos-port/APP_MACOS.md.
@@ -31,9 +31,6 @@ const LINUX: Why = LinuxOnly("Not on macOS: it is a part of Linux.");
 const WAYVR: Why = LinuxOnly("Not on macOS: WayVR is a program for Linux.");
 const LINUX_STEAMVR: Why = LinuxOnly("Not on macOS: it is for SteamVR on Linux.");
 
-/// On the controllers' tiles, in place of a state: nothing looks for them.
-pub const CONTROLLERS: &str = "Not on macOS yet";
-
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Place {
     SteamVr,
@@ -42,7 +39,6 @@ pub enum Place {
     SteamGames,
     Window,
     Folders,
-    Eyes,
     Updates,
     Rules,
     Register,
@@ -72,8 +68,6 @@ pub const CONTROLS: &[(Place, What, &str, Why)] = &[
     (Place::Window, Check, "Keep running when the window is closed", NotBuilt("Not on macOS: nothing has to stay in the background. An app you launch goes on without the window.")),
     (Place::Folders, Field, "Steam", STEAMVR),
     (Place::Folders, Field, "SteamVR", STEAMVR),
-    (Place::Eyes, Button, "Calibrate eyes", LATER),
-    (Place::Eyes, Button, "Remove calibration", LATER),
     (Place::Updates, Button, "Check for Updates", NotBuilt(super::tabs::UPDATES)),
     (Place::Rules, Button, "Set XR Hardware Rules", LINUX),
     (Place::Register, Button, "Register our driver", STEAMVR),
@@ -98,16 +92,14 @@ pub const SETTINGS: &[(&str, Why)] = &[
     ("RECORD_DATASET", LATER),
     ("RECORD_SLAM", LATER),
     ("RECORD_CAMERA", LATER),
-    ("PSVR2_HAND_TRACKING", LATER),
-    ("PSVR2_HAND_RATE", LATER),
-    ("PSVR2_HAND_CAMERAS", LATER),
     ("RECOLOR_CAMERA", LATER),
-    ("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", LATER),
 ];
 
 /// Why this setting is greyed out; None: it isn't.
-pub fn setting(key: &str) -> Option<Why> {
-    SETTINGS.iter().find(|s| s.0 == key).map(|s| s.1)
+pub fn setting(s: &Setting) -> Option<Why> {
+    // Hand tracking and the cameras' measuring are in both runtimes' settings: they work here with monado-service only.
+    let service = super::store::SERVICE_ONLY.contains(&s.key.as_str()) && s.target == Target::SteamVR;
+    SETTINGS.iter().find(|x| x.0 == s.key).map(|x| x.1).or(service.then_some(STEAMVR))
 }
 
 /// This place's controls, and under them why.
@@ -169,7 +161,7 @@ pub fn row(ui: &mut egui::Ui, s: &Setting, modes: &[&mut Setting], why: Why) {
         ui.vertical(|ui| {
             value(ui, s);
             if s.key == "PSVR2_HAND_TRACKING" {
-                modes.iter().filter(|m| setting(&m.key).is_some()).for_each(|m| value(ui, m));
+                modes.iter().filter(|m| setting(m).is_some()).for_each(|m| value(ui, m));
             }
         });
     });

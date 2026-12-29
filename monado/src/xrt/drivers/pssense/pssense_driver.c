@@ -55,6 +55,9 @@
 #include <stdio.h>
 #include <errno.h>
 #include <time.h>
+#ifdef XRT_OS_OSX
+#include "util/u_thread_priority_macos.h"
+#endif
 #ifdef XRT_OS_LINUX
 #include <dirent.h>
 #include <sys/timex.h>
@@ -332,6 +335,10 @@ struct pssense_device
 		uint32_t last_sent_host_timestamp_us;
 		//! After a reconnect: the next report's tick counters only re-anchor, so timestamps keep going forward.
 		bool resume_ticks;
+#ifdef XRT_OS_OSX
+		//! What the controller's own counter is ahead of @ref device_ticks_total since a reconnect.
+		uint32_t resumed_ticks_ahead;
+#endif
 		//! When the report carrying the last LED sync sample went out, for the round trip stats.
 		timepoint_ns last_led_sample_send_ns;
 		struct
@@ -1187,6 +1194,10 @@ pssense_handle_packet(struct pssense_device *pssense,
 		pssense->timing.imu_ticks_last = imu_ticks - 1;
 		pssense->timing.device_ticks_last = __le32_to_cpu(data->device_timestamp_ticks) - 1;
 		pssense->timing.resume_ticks = false;
+#ifdef XRT_OS_OSX
+		pssense->timing.resumed_ticks_ahead =
+		    pssense->timing.device_ticks_last - (uint32_t)pssense->timing.device_ticks_total;
+#endif
 	}
 	int64_t imu_ticks_delta = imu_ticks - pssense->timing.imu_ticks_last;
 	if (imu_ticks_delta >= 0) {
@@ -1587,6 +1598,9 @@ pssense_run_thread(void *ptr)
 	if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)) {
 		PSSENSE_WARN(pssense, "Could not raise priority for thread 'PS Sense': error %lu", GetLastError());
 	}
+#endif
+#ifdef XRT_OS_OSX
+	u_macos_try_to_set_realtime_priority_on_thread(pssense->log_level, "PS Sense");
 #endif
 
 	os_thread_helper_lock(&pssense->controller_thread);
@@ -2758,6 +2772,14 @@ pssense_timing_event_sink_push(struct t_timing_event_sink *sink, const struct t_
 
 			// in IMU ticks
 			uint32_t cycle_position = NS_TO_IMU_TICKS(next_blink_time);
+#ifdef XRT_OS_OSX
+			/*
+			 * In the controller's own ticks. After a late connection or a reconnect our count goes on from where it was, so
+			 * the position was up to 12 minutes away from now, and every ppm that the cycle length changed by moved the
+			 * flash by up to 0.7 ms: out of the cameras' exposure (macos/tests/service, "controllers": 24 to 82 % tracked).
+			 */
+			cycle_position += pssense->timing.resumed_ticks_ahead;
+#endif
 
 			pssense->tracking.led_settings.cycle_position_absolute = __cpu_to_le32(cycle_position);
 		} else {

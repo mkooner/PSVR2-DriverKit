@@ -302,10 +302,10 @@ fn every_button_does_its_work() {
     assert_eq!(t.conf(), "PSVR2_REFRESH_HZ=119.88\n");
     t.click("Settings");
     t.click("Flat screen");
-    assert!(t.conf().contains("XRT_MACOS_FLAT=0") && t.sees("XRT_MACOS_FLAT=0"));
+    assert!(t.conf().contains("XRT_MACOS_FLAT=1") && t.sees("XRT_MACOS_FLAT=1"));
     t.click("Normal"); // the last one: the headset's log
     t.click("Warnings");
-    assert_eq!(t.conf(), "PSVR2_REFRESH_HZ=119.88\nXRT_MACOS_FLAT=0\nPSVR2_LOG=warn\n");
+    assert_eq!(t.conf(), "PSVR2_REFRESH_HZ=119.88\nXRT_MACOS_FLAT=1\nPSVR2_LOG=warn\n");
     t.click("Restore defaults");
     assert_eq!(t.conf(), "");
     t.click("Collect logs for a report");
@@ -352,7 +352,7 @@ fn service_start_stop_from_the_window() {
     t.finish();
     t.service_status();
     assert!(t.sees("started, pid 42") && t.sees("Running") && t.sees("Open its log"), "{}", t.l.message);
-    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] ");
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] [PSVR2_REFRESH_HZ=89.91] [XRT_COMPOSITOR_SCALE_PERCENTAGE=100] [XRT_MACOS_FLAT=0] [XRT_MACOS_METAL_CPU_WAIT=1] [XRT_LOG=info] [PSVR2_LOG=info] [PSVR2_MACOS_PANEL_SIZE=4000x2040] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] [PSVR2_HAND_TRACKING=0] [PSVR2_HAND_RATE=60] [PSVR2_HAND_CAMERAS=4] [T_CONSTELLATION_HEAD_CALIB_RECALIBRATE=0] ");
     assert!(t.l.mac.service_simulated);
     // A launch goes through the service: the app gets the service's runtime.
     t.write(APP, "/usr/bin/true");
@@ -379,7 +379,7 @@ fn service_start_stop_from_the_window() {
     t.service_status();
     t.click("Start Monado OpenXR");
     t.finish();
-    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] ");
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] [PSVR2_REFRESH_HZ=89.91] [XRT_COMPOSITOR_SCALE_PERCENTAGE=100] [XRT_MACOS_FLAT=0] [XRT_MACOS_METAL_CPU_WAIT=1] [XRT_LOG=info] [PSVR2_LOG=info] [PSVR2_MACOS_PANEL_SIZE=4000x2040] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] [PSVR2_HAND_TRACKING=0] [PSVR2_HAND_RATE=60] [PSVR2_HAND_CAMERAS=4] [T_CONSTELLATION_HEAD_CALIB_RECALIBRATE=0] ");
     assert!(!t.l.mac.service_simulated);
     fs::remove_dir_all(d).unwrap();
 }
@@ -475,11 +475,9 @@ fn each_refresh_rate_reaches_the_screen_and_the_driver() {
         t.l.app_path = app.display().to_string();
         t.status();
         t.screens();
-        t.click("PS VR2");
-        t.l.mac.screen = Some(3);
         t.frames(vec![]);
-        assert!(t.sees("set to 1920 x 1080 at 60 Hz") && t.sees(&format!("Screen 3 offers 4000 x 2040: {name}; 3200 x 1632: no; 2000 x 1020: no.")));
-        t.click("Turn Flat screen off");
+        // The connected headset is chosen by itself, and it is VR.
+        assert!(t.l.mac.real && t.l.mac.screen == Some(3) && !t.sees("set to 1920 x 1080 at 60 Hz") && t.sees(&format!("Screen 3 offers 4000 x 2040: {name}; 3200 x 1632: no; 2000 x 1020: no.")));
         if name == "120 Hz" {
             t.click("90 Hz");
             t.click(name);
@@ -562,7 +560,7 @@ fn headset_day_from_the_window() {
     t.click("Send");
     t.wait_for("You saw a picture in the headset: VR at 90 Hz.");
     let runtime = format!("metal=1 runtime={}/build-macos-metal/{}", d.display(), scripts::MANIFEST);
-    assert_eq!(kit(), format!("[--graphics metal --real-driver] {runtime}\ny|it's $(all) fine\n"));
+    assert_eq!(kit(), format!("[--graphics metal --real-driver --display-id 3] {runtime}\ny|it's $(all) fine\n"));
     assert!(t.sees("step 1: OK — found") && t.sees("Open the run's logs"));
     // It left the screen in another mode: put back on request
     assert!(t.sees("is at 4000x2040 at 89.91 Hz now. Before the run it was at 1920x1080 at 60 Hz."));
@@ -582,7 +580,7 @@ fn headset_day_from_the_window() {
     t.wait_for("What did you see? In your own words");
     t.click("Stop the run");
     t.wait_for("Stopped, as you asked.");
-    assert_eq!(kit(), format!("[--graphics metal] {runtime}\nstopped\n"));
+    assert_eq!(kit(), format!("[--graphics metal --display-id 3] {runtime}\nstopped\n"));
     // The window closes: first the run ends
     t.click("Start the run");
     t.wait_for("No picture");
@@ -669,8 +667,6 @@ fn pictures() {
     };
     t.l.app_path = "/Applications/hello_xr".into();
     (t.l.mac.real, t.l.mac.screen) = (true, Some(3));
-    shoot(&mut t, "launcher-flat");
-    t.click("Turn Flat screen off");
     shoot(&mut t, "launcher");
     t.click("Launch app");
     shoot(&mut t, "launcher-question");
@@ -705,7 +701,7 @@ fn greyed_out_does_nothing() {
     // Something saved for them, also a value that no list has: it stays.
     for s in &mut t.l.cfg.settings {
         match (&mut s.kind, s.key.as_str()) {
-            (crate::Kind::Value { value }, "PSVR2_HAND_RATE") => *value = "mine".into(),
+            (crate::Kind::Value { value }, "PSVR2_HAND_RATE") if s.target == crate::Target::SteamVR => *value = "mine".into(),
             (_, "WAYVR" | "ASYNC") => s.enabled = true,
             _ => {}
         }
@@ -715,9 +711,13 @@ fn greyed_out_does_nothing() {
     t.status();
     let kept = |t: &Try| (serde_json::to_string(&t.l.cfg).unwrap(), fs::read_to_string(store::config_path()).unwrap(), t.conf(), t.l.message.clone());
     let before = kept(&t);
-    assert!(before.1.matches("mine").count() == 2 && before.1 == serde_json::to_string_pretty(&t.l.cfg).unwrap());
+    assert!(before.1.matches("mine").count() == 1 && before.1 == serde_json::to_string_pretty(&t.l.cfg).unwrap());
 
-    let labels: Vec<String> = t.l.cfg.settings.iter().filter(|s| grey::setting(&s.key).is_some()).map(|s| s.label.clone()).collect();
+    let labels: Vec<String> = t.l.cfg.settings.iter().filter(|s| grey::setting(s).is_some()).map(|s| s.label.clone()).collect();
+    // Hand tracking and the cameras' measuring are there twice: monado-service's work, SteamVR's don't. Those by name would find both.
+    let works: Vec<String> = t.l.cfg.settings.iter().filter(|s| grey::setting(s).is_none()).map(|s| s.label.clone()).collect();
+    assert!(works.contains(&"Hand tracking".to_string()) && t.l.cfg.settings.iter().any(|s| s.key == "PSVR2_HAND_TRACKING" && grey::setting(s).is_some()));
+    let labels: Vec<String> = labels.into_iter().filter(|l| !works.contains(l)).collect();
     let names: Vec<&str> = CONTROLS.iter().map(|c| c.2).chain(labels.iter().map(String::as_str)).chain(["2", "60 fps tracking", "4 cameras", "Left controller", "Right controller"]).collect();
     let mut found = vec![];
     for tab in [Tab::Launcher, Tab::Settings, Tab::Compile] {
@@ -782,10 +782,7 @@ fn the_real_headset_only_when_it_is_there_and_after_a_question() {
     t.l.mac.to.send(News::Screens(Some(scripts::read_screens("Display 3 (external), vendor 0x4DD9, model 1\nDisplay 4 (external), vendor 0x10AC, model 1\n")))).unwrap();
     t.status();
     assert!(t.sees("Connected"));
-    t.click("Launch app"); // no screen chosen
-    assert!(!t.l.mac.ask_real);
-    t.click("Choose...");
-    t.click("Screen 3: looks like the PS VR2");
+    assert_eq!(t.l.mac.screen, Some(3)); // the one that looks like it
     t.click("Launch app");
     assert!(t.l.mac.ask_real);
     t.click("Cancel");
@@ -809,8 +806,16 @@ fn the_real_headset_only_when_it_is_there_and_after_a_question() {
     t.l.mac.to.send(News::Screens(None)).unwrap();
     t.frames(vec![]);
     assert!(t.sees("lacks the tool that lists the screens"));
-    // The next DriverKit begins with the simulated one
-    assert!(!Try::new(&d, &d).l.mac.real);
+    // The next DriverKit chooses by what is connected: nothing, then the headset, and what the user picks stays.
+    let mut t = Try::new(&d, &d);
+    t.status();
+    assert!(!t.l.mac.real);
+    t.l.mac.to.send(News::Screens(Some(scripts::read_screens("Display 3 (external), vendor 0x4DD9, model 1\n")))).unwrap();
+    t.frames(vec![]);
+    assert!(t.l.mac.real && t.l.mac.screen == Some(3));
+    t.click("Simulated, in a window on this Mac");
+    t.frames(vec![]);
+    assert!(!t.l.mac.real);
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -898,7 +903,7 @@ fn nothing_typed_is_lost_and_an_app_can_have_its_own_size() {
     assert_eq!(t.l.cfg.render_scale, 75);
     t.click("Settings");
     t.click("Flat screen");
-    assert_eq!(t.conf(), "# mine\nXRT_COMPOSITOR_SCALE_PERCENTAGE=73\nXRT_MACOS_FLAT=0\n");
+    assert_eq!(t.conf(), "# mine\nXRT_COMPOSITOR_SCALE_PERCENTAGE=73\nXRT_MACOS_FLAT=1\n");
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -985,4 +990,16 @@ fn real_run() {
     println!("{}", t.l.message);
     assert!(t.sees("Stopped"));
     fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn controllers_as_macos_lists_them() {
+    let one = |side: &str| format!("{{\n\"PlayStation VR2 Sense Controller ({side})\" : {{\n\"device_minorType\" : \"Gamepad\"\n}}\n}}\n");
+    let list = |on: &str, off: &str| format!("\"device_connected\" : [\n{on}],\n\"device_not_connected\" : [\n{off}]\n");
+    assert_eq!(super::sense_controllers(&list(&one("L"), &one("R"))), (Some(true), Some(false)));
+    assert_eq!(super::sense_controllers(&list(&(one("L") + &one("R")), "")), (Some(true), Some(true)));
+    // Paired twice, once with an old address: what is connected counts.
+    assert_eq!(super::sense_controllers(&list(&one("L"), &one("L"))), (Some(true), None));
+    assert_eq!(super::sense_controllers(&list("\"Magic Mouse\" : {\n}\n", "")), (None, None));
+    assert_eq!(super::sense_controllers(""), (None, None));
 }

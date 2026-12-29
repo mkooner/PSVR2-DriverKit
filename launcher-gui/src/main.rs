@@ -195,7 +195,7 @@ fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], targe
             settings.iter_mut().filter(|s| s.target == target).partition(|s| HAND_MODES.contains(&s.key.as_str()));
         for s in rows {
             #[cfg(target_os = "macos")]
-            if let Some(why) = macos::grey::setting(&s.key) {
+            if let Some(why) = macos::grey::setting(s) {
                 macos::grey::row(ui, s, &modes, why);
                 continue;
             }
@@ -1748,7 +1748,6 @@ mod compile_tests {
         let all = default_settings();
         let found: Vec<_> = all.iter().filter(|s| s.key == "PSVR2_PASSTHROUGH").collect();
         assert_eq!(found.len(), 1);
-        // On by default on Windows and macOS (the service makes the sky with no app there), off on Linux until turned on.
         assert!(found[0].target == Target::Monado && found[0].enabled == cfg!(any(windows, target_os = "macos")));
         let mut c = Config { settings: all.clone(), ..Config::default() };
         let env = |c: &Config, t| c.env(t).into_iter().find(|(k, _)| k == "PSVR2_PASSTHROUGH").map(|(_, v)| v);

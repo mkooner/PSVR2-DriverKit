@@ -163,6 +163,12 @@ load_onnxruntime(enum u_logging_level log_level)
 	names.push_back(std::string(XRT_ONNXRUNTIME_LIBDIR) + "/libonnxruntime.so.1");
 #endif
 	names.push_back("libonnxruntime.so");
+#ifdef __APPLE__
+	names = {"@rpath/libonnxruntime.1.dylib"};
+#ifdef XRT_ONNXRUNTIME_LIBDIR
+	names.push_back(std::string(XRT_ONNXRUNTIME_LIBDIR) + "/libonnxruntime.1.dylib");
+#endif
+#endif
 
 	for (const std::string &name : names) {
 		lib = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);

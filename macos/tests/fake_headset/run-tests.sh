@@ -22,12 +22,13 @@ brew=${HOMEBREW_PREFIX:-/opt/homebrew}
 mkdir -p "$out/lib"
 flags=(-std=gnu11 -O1 -g -Wall -Wextra -Werror -arch arm64)
 xr="$root/monado/src/external/openxr_includes"
+sense=(-isystem "$root/monado/src/xrt/drivers" -isystem "$root/monado/src/xrt/auxiliary" -isystem "$root/monado/src/xrt/include") # fake_sense.h
 build() { clang "${flags[@]}" "$@" || exit 2; }
 build -dynamiclib -install_name "$brew/opt/libusb/lib/libusb-1.0.0.dylib" -compatibility_version 7 -current_version 7 \
 	-isystem "$brew/include/libusb-1.0" -isystem "$root/monado/src/xrt/include" -isystem "$root/monado/src/xrt/drivers/psvr2" \
-	"$here/fake_libusb.c" -o "$out/lib/libusb-1.0.0.dylib"
+	"${sense[@]}" "$here/fake_libusb.c" -o "$out/lib/libusb-1.0.0.dylib"
 build -dynamiclib -install_name "$brew/opt/hidapi/lib/libhidapi.0.dylib" \
-	-isystem "$brew/include/hidapi" "$here/fake_hidapi.c" -o "$out/lib/libhidapi.0.dylib"
+	-isystem "$brew/include/hidapi" "${sense[@]}" "$here/fake_hidapi.c" -o "$out/lib/libhidapi.0.dylib"
 build -dynamiclib -fvisibility=hidden -isystem "$xr" "$here/view_layer.c" -o "$out/view_layer.dylib"
 build -isystem "$xr" "$here/fake_app.c" -o "$out/fake_app"
 build -Wno-unused-parameter -isystem "$brew/include/libusb-1.0" -isystem "$root/monado/src/xrt/include" -isystem "$root/monado/src/xrt/auxiliary" \

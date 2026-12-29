@@ -5,7 +5,7 @@
 use super::grey::{self, Place};
 use super::scripts::Screen;
 use super::{checks, scripts, store};
-use crate::{app_settings, config_path, copy_row, settings_rows, theme, Launcher, PickFor, Status, Tab, Target};
+use crate::{app_settings, config_path, copy_row, eye_calibration, settings_rows, theme, Launcher, PickFor, Status, Tab, Target};
 use eframe::egui;
 use std::fs;
 use std::path::Path;
@@ -126,14 +126,17 @@ impl Launcher {
         ui.horizontal(|ui| {
             ui.label("Headset");
             ui.add_enabled_ui(!running, |ui| {
-                ui.radio_value(&mut self.mac.real, false, "Simulated, in a window on this Mac");
-                ui.radio_value(&mut self.mac.real, true, "PS VR2").on_hover_text("Not tried with a headset yet.");
+                self.mac.picked |= ui.radio_value(&mut self.mac.real, false, "Simulated, in a window on this Mac").clicked();
+                self.mac.picked |= ui.radio_value(&mut self.mac.real, true, "PS VR2").on_hover_text("VR hasn't been tried with a headset on a Mac yet.").clicked();
             });
         });
         if !self.mac.real {
             return;
         }
         self.choose_screen(ui, "Choose...");
+        if !running && !self.running_service() {
+            theme::note(ui, "Start Monado OpenXR first for hand tracking, controllers that you turn on later, and the sky between apps.");
+        }
         match &self.mac.status {
             Some(s) if s.connected => {
                 if self.mac.screens.is_empty() {
@@ -174,7 +177,7 @@ impl Launcher {
     /// Why nothing can start on this screen. A screen whose modes aren't known is left to launch.sh.
     pub fn not_offered(&self, s: &Screen) -> Option<String> {
         let (size, hz) = self.wanted();
-        let other = if self.is_flat() { "Turn Flat screen off (Settings tab) for VR." } else { "Choose another picture size or refresh rate." };
+        let other = if self.is_flat() { "Turn Flat screen off (Settings tab) for VR." } else { "Choose another picture size or refresh rate, or turn Flat screen on (Settings tab)." };
         (!s.modes.is_empty() && !s.offers(size, hz)).then(|| format!("macOS doesn't offer {size} at {hz} Hz for the headset's screen, so nothing was started. {other}"))
     }
 
@@ -328,7 +331,50 @@ impl Launcher {
             }
         });
         self.keep_settings();
-        grey::section(ui, "Eye tracking", &[Place::Eyes]);
+        self.eye_section(ui);
+    }
+
+    /// As on Linux and Windows (main.rs), on monado-service: there is no SteamVR here. The program is in the service's build.
+    fn eye_section(&mut self, ui: &mut egui::Ui) {
+        let state = self.eyes.lock().unwrap().clone();
+        theme::section(ui, "Eye tracking", |ui| {
+            theme::note(ui, "Optional, not needed: eye tracking works without it. Calibrating fits it to your own eyes.");
+            theme::note(ui, "With the headset on, look at each dot until it moves (about 30 seconds). Kept only if it makes your eye tracking better.");
+            ui.add_space(4.0);
+            let build = self.mac.root.as_ref().map(|r| scripts::service_build(r)).unwrap_or_default();
+            let program = eye_calibration::program(&build.display().to_string());
+            let why = if !program.exists() {
+                Some("The driver here has no calibration program.")
+            } else if !self.running_service() || self.mac.service_simulated {
+                Some("Connect the headset and start Monado OpenXR first (Launcher tab), without an app.")
+            } else {
+                None
+            };
+            ui.horizontal(|ui| {
+                if state.running {
+                    if ui.button("Stop").clicked() {
+                        eye_calibration::stop(&self.eyes);
+                    }
+                } else if ui.add_enabled(why.is_none(), egui::Button::new("Calibrate eyes")).clicked() {
+                    eye_calibration::start(&self.eyes, &program, &build.join(scripts::MANIFEST));
+                }
+                let file = eye_calibration::file();
+                if !state.running && file.exists() && ui.button("Remove calibration").clicked() {
+                    self.eyes.lock().unwrap().line = match fs::remove_file(&file) {
+                        Ok(()) => "Calibration removed: eye tracking is as it comes from the headset.".into(),
+                        Err(e) => format!("Couldn't remove {}: {e}", store::short(&file.display().to_string())),
+                    };
+                }
+            });
+            if state.running {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            if !state.line.is_empty() {
+                theme::note(ui, &state.line);
+            } else if let Some(w) = why {
+                theme::note(ui, w);
+            }
+        });
     }
 
     /// The Driver tab, as on Windows: the driver comes ready-made.

@@ -425,7 +425,9 @@ start_once(void)
 		atomic_store(&g_running, 0);
 		return;
 	}
+#ifndef __APPLE__ // there a thread can only name itself
 	pthread_setname_np(g_thread, "hand diag");
+#endif
 	atomic_store(&g_started, 1);
 	fprintf(stderr, "PSVR2 hand diagnostics on (PSVR2_HT_DIAG=1): failures saved to %s%s%s\n", w->dir,
 	        w->request[0] != '\0' ? "; touch " : "", w->request);

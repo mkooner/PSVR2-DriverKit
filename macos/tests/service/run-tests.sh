@@ -5,11 +5,12 @@
 # monado-service on the Mac (WP-26), in about three minutes. SIMULATED: the real PS VR2 driver with the fake USB headset, drawn
 # off-screen; the apps are programs of their own and get everything from the service. No USB device is used and no window opens.
 #
-#   macos/tests/service/run-tests.sh [pictures] [late] [life] [sky] [models] [speed]     all of them if none is named
+#   macos/tests/service/run-tests.sh [pictures] [late] [controllers] [life] [sky] [models] [speed]     all of them if none is named
 #
 #   pictures  known colours in each eye with Metal, a wrong one noticed; hello_xr with Vulkan and Metal gives the same picture
 #             as without the service
 #   late      a headset plugged in after the start is found by the app that asks for it (KI-25)
+#   controllers  pretend Sense controllers that are turned on 10 s after the headset: an app gets both, in the right place
 #   life      apps one after another, two at once, one that is killed, 100 of them started and ended, 100 sessions in one, no headset, and a service that is killed: macOS starts
 #             it again when the next app comes; a second service is refused; it stops when told to
 #   sky       the sky with no app, off-screen (WP-27): each of the four skies and none as a saved picture; an app takes
@@ -31,7 +32,7 @@ out="$here/build" fake="$root/macos/tests/fake_headset" metal="$root/macos/tests
 with="$root/build-macos-service" without="$root/build-macos-metal"
 lib=src/xrt/targets/openxr/libopenxr_monado.dylib
 service="$root/macos/service.sh"
-parts=${*:-pictures late life sky models speed}
+parts=${*:-pictures late controllers life sky models speed}
 # Only the builds the parts asked for: late, life and sky need the service's; pictures and speed both of them.
 missing=""
 [ -f "$with/$lib" ] || missing="$missing build-macos-service"
@@ -56,7 +57,7 @@ fail() { echo "FAIL: $*"; failed=1; }
 headset() { # NAME: the settings of the driver, wherever it runs
 	mkdir -p "$box/$1/home"
 	echo "HOME=$box/$1/home XDG_CONFIG_HOME=$box/$1/home DYLD_LIBRARY_PATH=$box/lib PSVR2_FAKE_HEADSET_TEST=1" \
-		"PSVR2_FAKE_HEADSET_LOG=$box/$1/usb.log XRT_COMPOSITOR_FORCE_DEBUG_IMAGE=1 XRT_MACOS_PICTURE_DIR=$box/$1"
+		"XRT_COMPOSITOR_SCALE_PERCENTAGE=100 PSVR2_FAKE_HEADSET_LOG=$box/$1/usb.log XRT_COMPOSITOR_FORCE_DEBUG_IMAGE=1 XRT_MACOS_PICTURE_DIR=$box/$1"
 }
 start() { # NAME [VARIABLE=VALUE ...]
 	local name=$1
@@ -125,6 +126,14 @@ if [[ " $parts " == *" late "* ]]; then
 		grep -q "Using builder psvr2" "$out/late/service.log" && ok "the service built its system on the real driver" || fail "the service did not use the real driver"
 		runs && fail "it still runs" || ok "stopped"
 	fi
+fi
+
+if [[ " $parts " == *" controllers "* ]] && start controllers XRT_LOG=info PSVR2_FAKE_SENSE=lr PSVR2_FAKE_SENSE_LOG="$box/controllers/sense.log"; then
+	echo "== controllers that are turned on after the start"
+	app FAKE_APP_HANDS="$box/controllers/hands.log" "$fake/build/fake_app" "$with/$lib" 45 > "$box/controllers/app.log" 2>&1 || fail "the app didn't run"
+	finish controllers
+	said=$(bash "$fake/run-tests.sh" --check-hands "$out/controllers/hands.log" "$out/controllers/usb.log") && ok "$said" || fail "$said"
+	grep -q "output [1-9]" "$out/controllers/sense.log" && fail "a vibration before they were there" || true
 fi
 
 if [[ " $parts " == *" life "* ]] && start life PSVR2_LOG=info; then

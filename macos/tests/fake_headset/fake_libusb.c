@@ -53,8 +53,11 @@
  * block carries two cameras, so the driver has a camera calibration (psvr2_get_bottom_cameras). In any other mode,
  * and on USB 2, no picture: as the headset, which sends one kind at a time.
  *
+ * With PSVR2_FAKE_SENSE (fake_sense.h) the LED detector sends the lights of the controllers that both made-up cameras see.
+ *
  * PSVR2_FAKE_HEADSET_LOG names the recording: every call, and the true head pose of every SLAM record ("truth").
  */
+#include <dlfcn.h>
 #include <libusb.h>
 #include <mach-o/dyld.h>
 #include <math.h>
@@ -68,6 +71,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "fake_sense.h"
 #include "psvr2_protocol.h"
 
 #define MS 1000000LL
@@ -78,6 +82,8 @@
 #define PT_STRIDE 1024
 #define PT_ROWS 1016
 #define PT_IMAGE_BYTES (PT_STRIDE * PT_ROWS / 2)
+#define EXPOSURE_NS 800000LL     //!< psvr2.c and pssense_count_calibration.h: 606 to 1000 us were measured
+#define FAKE_LD_X_BIAS_PX 8.0 //!< psvr2_blobwatch.h
 #define CAM_NS (50 * MS)          //!< One made-up pair every 50 ms (20 a second).
 #define BUTTON_HOLD_NS (250 * MS) //!< A press lasts this long: more than the driver's 100 ms debounce.
 
@@ -126,6 +132,7 @@ static bool calib_sent, slam_empty_next;
 static int cam_mode = -1;
 static bool cam_streaming;
 static int64_t cam_sent;
+static int64_t led_sent;
 static bool cam_pair_noted, cam_stop_noted, button1_noted, button2_noted;
 
 /*
@@ -526,6 +533,111 @@ make_slam(uint8_t *out, int64_t record, int64_t since)
 	return 512;
 }
 
+int64_t
+fake_headset_t0(void)
+{
+	return t0; // set once
+}
+
+static bool
+lit(bool left, int64_t from)
+{
+	static bool (*get)(bool, int64_t, int64_t);
+	if (get == NULL) {
+		get = (bool (*)(bool, int64_t, int64_t))dlsym(RTLD_DEFAULT, "fake_sense_lit");
+	}
+	return get != NULL && get(left, from, from + EXPOSURE_NS);
+}
+
+static int
+higher(const void *a, const void *b)
+{
+	const struct ld_led *x = a, *y = b;
+	return (int)x->topmost - (int)y->topmost;
+}
+
+/*!
+ * The lights that the two cameras of make_calibration() see in frame @p frame, relative to the head's origin at the start. Camera 0 is where the driver puts it for that
+ * calibration (psvr2_constellation_tracking.c: its rig offset, and 15 degrees down), camera 1 is 6 cm to its left.
+ */
+static int
+make_leds(uint8_t *out, int64_t frame)
+{
+	struct ld_payload *all = (struct ld_payload *)out;
+	const int64_t at = frame * SLAM_NS;
+	const double t = (double)at * 1e-9, focal = 380.0, middle = 508.0;
+	memset(out, 0, sizeof(*all));
+	all->header.magic = 'L' | 'D' << 8;
+	all->header.timestamp = vts_start_us() + (uint32_t)(at / 1000);
+	all->header.frame_counter = (uint32_t)frame;
+	// The headset's positions are of its sensor, the head's origin is behind it (psvr2.c: T_imu_head).
+	struct pose head = motion(t);
+	const double behind[3] = {0.000247, -0.000273, 0.104826};
+	double turned[3];
+	rotate(head.q, behind, turned);
+	for (int i = 0; i < 3; i++) {
+		head.p[i] += turned[i] - behind[i];
+	}
+	const double head_inv[4] = {-head.q[0], -head.q[1], -head.q[2], head.q[3]};
+	double up[4];
+	turn(0, 15.0, up); // from the head's axes to the camera's
+	const bool on[2] = {lit(false, t0 + at), lit(true, t0 + at)};
+	for (int c = 0; c < 2; c++) {
+		const double from_head[3] = {-0.029 - 0.06 * c, -0.016, -0.113};
+		struct ld_camera *cam = &all->cameras[c];
+		for (int left = 1; left >= 0; left--) {
+			if (!on[left] || !sense_there(left, t0, t0 + at)) {
+				continue;
+			}
+			const struct sense_pose s = sense_at(left, t);
+			const struct t_constellation_tracker_led *leds = left ? pssense_left_leds : pssense_right_leds;
+			const size_t n = left ? sizeof(pssense_left_leds) / sizeof(*leds) : sizeof(pssense_right_leds) / sizeof(*leds);
+			for (size_t i = 0; i < n; i++) {
+				double p[3] = {leds[i].position.x, leds[i].position.y, leds[i].position.z};
+				double normal[3] = {leds[i].normal.x, leds[i].normal.y, leds[i].normal.z};
+				sense_rotate(s.q, p, p);
+				sense_rotate(s.q, normal, normal);
+				for (int k = 0; k < 3; k++) {
+					p[k] += s.p[k] - head.p[k];
+				}
+				rotate(head_inv, p, p);
+				rotate(head_inv, normal, normal);
+				for (int k = 0; k < 3; k++) {
+					p[k] -= from_head[k];
+				}
+				rotate(up, p, p);
+				rotate(up, normal, normal);
+				const double far = sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+				const double facing = -(p[0] * normal[0] + p[1] * normal[1] + p[2] * normal[2]) / far;
+				if (p[2] > -0.05 || facing < 0.25) { // behind the camera, or the light looks away
+					continue;
+				}
+				// The detector's pixels are two of the camera's wide; PSVR2_LD_X_BIAS_PX is what it is off by.
+				const double x = (middle + focal * p[0] / -p[2] - FAKE_LD_X_BIAS_PX) / 2.0;
+				const double y = (middle + focal * p[1] / p[2]) / 2.0;
+				if (x < 4.0 || y < 4.0 || x > 503.0 || y > 503.0) {
+					continue;
+				}
+				struct ld_led *led = &cam->leds[cam->num_leds++];
+				led->leftmost = (uint16_t)(x - 2.0), led->rightmost = (uint16_t)(x + 2.0);
+				led->topmost = (uint16_t)(y - 2.0), led->bottommost = (uint16_t)(y + 2.0);
+				led->m00 = 60 * 25 * 100;
+				led->m10 = (uint32_t)lrint((x - led->leftmost) * led->m00);
+				led->m01 = (uint32_t)lrint((y - led->topmost) * led->m00);
+			}
+		}
+		qsort(cam->leds, cam->num_leds, sizeof(cam->leds[0]), higher);
+	}
+	for (int left = 1; left >= 0; left--) {
+		if (sense_there(left, t0, t0 + at)) {
+			const struct sense_pose s = sense_at(left, t);
+			note("sense\t%lld %c %.6f %.6f %.6f %.7f %.7f %.7f %.7f %d %d", (long long)(t0 + at), left ? 'L' : 'R', s.p[0],
+			     s.p[1], s.p[2], s.q[0], s.q[1], s.q[2], s.q[3], all->cameras[0].num_leds, all->cameras[1].num_leds);
+		}
+	}
+	return (int)sizeof(*all);
+}
+
 //! One made-up camera pair: each eye a BC4 picture of four known tones, the left eye's first (the driver's
 //! decoded[0] is the left eye). Built once: the room is the same picture every time, as a room is.
 static const uint8_t *
@@ -687,7 +799,11 @@ due_at(const struct flying *f)
 		const int64_t at = (cam_sent + 1) * CAM_NS;
 		return set.cam_stop != 0 && at >= set.cam_stop * MS ? never : t0 + at;
 	}
-	default: return never; // the eyes and the LED detector send nothing here
+	case 0x80 | PSVR2_LD_ENDPOINT: {
+		const int64_t at = (led_sent + 1) * SLAM_NS + 8 * MS;
+		return sense_wanted(true) || sense_wanted(false) ? t0 + at : never;
+	}
+	default: return never; // the eyes send nothing here
 	}
 }
 
@@ -716,6 +832,11 @@ fill(struct libusb_transfer *x, int64_t now)
 			return 512 + make_slam(x->buffer + 512, slam_sent++, since);
 		}
 		return make_slam(x->buffer, slam_sent++, since);
+	case 0x80 | PSVR2_LD_ENDPOINT:
+		if (since / SLAM_NS - led_sent > 6) {
+			led_sent = since / SLAM_NS - 1;
+		}
+		return make_leds(x->buffer, ++led_sent);
 	case 0x80 | PSVR2_VD_ENDPOINT: calib_sent = true; return make_calibration(x->buffer);
 	case 0x80 | PSVR2_CAMERA_ENDPOINT: {
 		// WP-30: the header img_xfer_cb reads (the exposure VTS at 8, on the IMU's clock; the frame count at

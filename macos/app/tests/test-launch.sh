@@ -33,7 +33,7 @@ file_has "$T/fake-out" "XR_RUNTIME_JSON=$build/openxr_monado-dev.json" "our runt
 file_has "$T/fake-out" "SIMULATED_ENABLE=1" "simulated"
 file_has "$T/fake-out" "XRT_MACOS_WINDOWED=1" "in a window"
 file_has "$T/fake-out" "XRT_MACOS_DISPLAY_ID=(unset)" "in a window"
-file_has "$T/fake-out" "XRT_COMPOSITOR_SCALE_PERCENTAGE=(unset)" "no setting of ours"
+file_has "$T/fake-out" "XRT_COMPOSITOR_SCALE_PERCENTAGE=100" "no setting of ours"
 first=$(cat "$(run_dir)/pid")
 run status.sh; is_code 0 "running"; says "$fake" "running"; says "process $first" "running"; says "simulated" "running"
 run launch.sh "$fake" key; is_code 4 "started twice"; says "already running" "started twice"
@@ -211,12 +211,14 @@ list)
 	for m in $(cat "$d/offers"); do
 		[ "$m" = "$mode" ] && echo "   * $(show "$m")" || echo "     $(show "$m") (scaled, looks like 1x1)"
 	done
+	[ ! -e "$d/mirrored" ] || echo "  WARNING: display 5 is mirroring another display — a mirrored headset cannot carry per-eye stereo"
 	echo "Display 6 (external), vendor 0x10AC, model 0x1234, 60 cm x 34 cm, main screen"; echo "  current: 2000x1020 @ 90 Hz"; echo "   * 2000x1020 @ 90 Hz" ;;
 set)
 	echo "$2 $3" >>"$d/calls"
 	[ ! -e "$d/unplugged" ] || exit 2
 	case $3 in 4000*) if [ -e "$d/refuse" ]; then r=$(cat "$d/refuse"); [ "$r" != 7 ] || echo 1920x1080@60 >"$d/mode"; exit "$r"; fi ;; esac
 	echo "$3" >"$d/mode" ;;
+extend) echo "extend $2" >>"$d/calls"; rm "$d/mirrored" ;;
 *) echo "$*" >>"$d/calls" ;;
 esac
 EOF
@@ -235,7 +237,7 @@ check "none of these started it" [ ! -e "$T/fake-out" ]
 check "nor changed a screen" [ ! -e "$T/calls" ]
 run launch.sh --headset --display-id 5 "$fake" exit 0; is_code 0 "headset"
 file_has "$T/fake-out" "SIMULATED_ENABLE=0" "headset"; file_has "$T/fake-out" "XRT_MACOS_WINDOWED=0" "headset"
-file_has "$T/fake-out" "XRT_MACOS_DISPLAY_ID=5" "headset"; file_has "$T/fake-out" "XRT_MACOS_FLAT=1" "headset"
+file_has "$T/fake-out" "XRT_MACOS_DISPLAY_ID=5" "headset"; file_has "$T/fake-out" "XRT_MACOS_FLAT=0" "headset: VR unless told otherwise"
 
 run launch.sh --display-id 5 "$fake" exit 0; is_code 64 "a screen without --headset"
 
@@ -260,14 +262,14 @@ screen() { # <what> <mode now> <every set so far, one after another>
 for bad in PSVR2_MACOS_PANEL_SIZE=1920x1080 XRT_MACOS_METAL_CPU_WAIT=yes; do
 	echo "$bad" >"$conf"; run settings.sh; is_code 1 "$bad"; says "Not used" "$bad"
 done
-rm "$conf"; : >"$T/calls"
+echo 'XRT_MACOS_FLAT=1' >"$conf"; : >"$T/calls"
 printf '#!/bin/bash\necho "  head: PS VR2 HMD (X), view count: 2"\nexec "%s" "$@"\n' "$fake" >"$T/on the headset"; chmod +x "$T/on the headset" # launch.sh waits for that line
 hs=(launch.sh --headset --display-id 5 "$T/on the headset")
 run "${hs[@]}" term; is_code 0 "flat"; says "1920x1080@60. Its earlier mode, 1920x1080@50, comes back" "flat"; says_not "Note:" "flat"
 screen "flat" 1920x1080@60 "5 1920x1080@60;"
 file_has "$T/fake-out" "PSVR2_REFRESH_HZ=60" "flat"; file_has "$T/fake-out" "PSVR2_MACOS_PANEL_SIZE=(unset)" "flat"
 run stop.sh --wait 1; is_code 0 "flat, stopped"; says "back in its earlier mode, 1920x1080@50" "flat, stopped"; screen "flat, stopped" 1920x1080@50 "5 1920x1080@50;"
-printf 'PSVR2_MACOS_PANEL_SIZE=3200x1632\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
+printf 'XRT_MACOS_FLAT=1\nPSVR2_MACOS_PANEL_SIZE=3200x1632\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
 run "${hs[@]}" term; says "you chose don't count" "flat, with choices"; run stop.sh --wait 1; : >"$T/calls"
 printf 'XRT_MACOS_FLAT=0\nXRT_MACOS_METAL_CPU_WAIT=0\nPSVR2_MACOS_PANEL_SIZE=3200x1632\n' >"$conf"
 run settings.sh; is_code 0 "size and Metal"
@@ -309,6 +311,38 @@ rm "$T/refuse"; check "none of these started it" [ ! -e "$T/fake-out" ]; run sta
 run "${hs[@]}" term; kill -9 "$(cat "$(run_dir)/parent")"; run stop.sh --wait 1; is_code 0 "no watcher"; screen "no watcher" 1920x1080@50 "5 4000x2040@89.91;5 1920x1080@50;"
 run "${hs[@]}" term; kill -9 "$(cat "$(run_dir)/parent")" "$(cat "$(run_dir)/pid")"; sleep 0.2
 run launch.sh "$fake" exit 0; is_code 0 "no watcher, the next start"; screen "no watcher, the next start" 1920x1080@50 "5 4000x2040@89.91;5 1920x1080@50;"
+# macOS shows the Mac's own picture on it: ended before anything else
+: >"$T/mirrored"; run "${hs[@]}" term; is_code 0 "mirrored"; check "mirrored: no more" [ ! -e "$T/mirrored" ]
+screen "mirrored" 4000x2040@89.91 "extend 5;5 4000x2040@89.91;"; run stop.sh --wait 1; : >"$T/calls"
+# monado-service (macos/service.sh), with a stand-in for launchctl: the same for the headset's screen
+cp "$real_root/macos/service.sh" "$repo/macos/"
+cat >"$bin/launchctl" <<'EOF'
+#!/bin/bash
+f="$HOME/launchd"
+case $1 in
+print) [ -e "$f" ] || exit 113; [ -e "$f-dies" ] || echo "	pid = 4242" ;;
+bootstrap) cp "$3" "$f" ;;
+bootout) rm "$f" ;;
+esac
+EOF
+chmod +x "$bin/launchctl"
+svc="$repo/build-macos-service/src/xrt/targets/service"; mkdir -p "$svc"; printf '#!/bin/bash\n' >"$svc/monado-service"; chmod +x "$svc/monado-service"
+has() { check "$2: $1" [ "$(plutil -extract "EnvironmentVariables.${1%%=*}" raw "$home/launchd" 2>/dev/null)" = "${1#*=}" ]; }
+serve() { run ../service.sh start XRT_MACOS_DISPLAY_ID=5 "$@"; }
+serve; is_code 0 "service"; says "4000x2040@89.91. Its earlier mode, 1920x1080@50, comes back at stop" "service"; screen "service" 4000x2040@89.91 "5 4000x2040@89.91;"
+has SIMULATED_ENABLE=0 service; has PSVR2_REFRESH_HZ=89.91 service; has PSVR2_MACOS_PANEL_SIZE=4000x2040 service; has XRT_MACOS_DISPLAY_ID=5 service
+run ../service.sh stop; is_code 0 "service, stopped"; says "back in its earlier mode, 1920x1080@50" "service, stopped"; screen "service, stopped" 1920x1080@50 "5 1920x1080@50;"
+serve PSVR2_REFRESH_HZ=119.88 XRT_MACOS_FLAT=0; screen "service, 120" 4000x2040@119.88 "5 4000x2040@119.88;"; has PSVR2_REFRESH_HZ=119.88 "service, 120"; run ../service.sh stop; : >"$T/calls"
+serve PSVR2_MACOS_PANEL_SIZE=3200x1632; screen "service, 3200" 3200x1632@90 "5 3200x1632@90;"; has PSVR2_REFRESH_HZ=90 "service, 3200"; run ../service.sh stop; : >"$T/calls"
+serve XRT_MACOS_FLAT=1; screen "service, flat" 1920x1080@60 "5 1920x1080@60;"; has XRT_MACOS_FLAT=1 "service, flat"; run ../service.sh stop; : >"$T/calls"
+: >"$T/mirrored"; serve; screen "service, mirrored" 4000x2040@89.91 "extend 5;5 4000x2040@89.91;"; run ../service.sh stop; : >"$T/calls"
+serve PSVR2_MACOS_PANEL_SIZE=2000x1020; is_code 9 "service, not offered"; says "nothing was changed: macOS doesn't offer 2000x1020" "service, not offered"; screen "service, not offered" 1920x1080@50 ""
+check "service, not offered: not started" [ ! -e "$home/launchd" ]
+echo 7 >"$T/refuse"; serve; is_code 9 "service, refused"; check "service, refused: put back" [ "$(cat "$T/mode")" = 1920x1080@50 ]; rm "$T/refuse"; : >"$T/calls"
+: >"$home/launchd-dies"; serve; is_code 1 "service, ends at once"; screen "service, ends at once" 1920x1080@50 "5 4000x2040@89.91;5 1920x1080@50;"; rm "$home/launchd-dies"
+run ../service.sh start XRT_MACOS_DISPLAY_ID=6; is_code 7 "service, the main screen"; run ../service.sh start XRT_MACOS_DISPLAY_ID=9; is_code 7 "service, no such screen"
+serve; rm "$home/launchd"; : >"$T/calls"; run ../service.sh stop; screen "service, gone with the login" 1920x1080@50 "5 1920x1080@50;"
+run ../service.sh start SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1; is_code 0 "service, simulated"; screen "service, simulated" 1920x1080@50 ""; run ../service.sh stop
 # Unplugged while it runs
 run "${hs[@]}" term; : >"$T/unplugged"; run stop.sh --wait 1; is_code 0 "unplugged"; says "isn't there any more" "unplugged"
 run status.sh; says "Screen: The headset's screen isn't there" "unplugged"; rm "$T/unplugged"; echo 1920x1080@50 >"$T/mode"
