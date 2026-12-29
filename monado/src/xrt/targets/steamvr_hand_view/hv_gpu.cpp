@@ -213,11 +213,25 @@ Gpu::init(const Wants &wants)
 	VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
 	app.pApplicationName = "psvr2-hand-view";
 	app.apiVersion = VK_API_VERSION_1_1;
+#if defined(__APPLE__) && defined(VK_KHR_portability_enumeration)
+	// WP-29: MoltenVK is a portability driver; the loader hides it unless the app asks for it —
+	// both the extension and this flag are needed, or vkCreateInstance fails with
+	// VK_ERROR_INCOMPATIBLE_DRIVER. As the runtime's own vk_bundle_init and comp_vulkan do.
+	std::vector<std::string> exts = wants.instance_extensions;
+	exts.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+	const std::vector<const char *> ie = names(exts);
+	VkInstanceCreateInfo ic = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+	ic.pApplicationInfo = &app;
+	ic.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+	ic.enabledExtensionCount = (uint32_t)ie.size();
+	ic.ppEnabledExtensionNames = ie.data();
+#else
 	VkInstanceCreateInfo ic = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
 	ic.pApplicationInfo = &app;
 	const std::vector<const char *> ie = names(wants.instance_extensions);
 	ic.enabledExtensionCount = (uint32_t)ie.size();
 	ic.ppEnabledExtensionNames = ie.data();
+#endif
 	VK(vkCreateInstance(&ic, nullptr, &instance));
 
 	physical = wants.device ? wants.device(instance) : VK_NULL_HANDLE;
