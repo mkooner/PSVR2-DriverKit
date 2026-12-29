@@ -56,6 +56,12 @@ endif()
 if(XRT_FEATURE_STEAMVR_PLUGIN)
 	add_subdirectory(steamvr_psvr2)
 	add_subdirectory(steamvr_hand_view)
+elseif(APPLE AND XRT_FEATURE_OPENXR)
+	# WP-29: macOS gets the models program (psvr2-xr-models) from this folder alone — the SteamVR
+	# plugin and psvr2-hand-view need SteamVR and OpenVR, which macOS has none of. The folder's own
+	# CMakeLists.txt leaves those two out on Apple; what is built here is the OpenXR client that
+	# shows the Sense controllers and the hands, over the sky once the sky is on (WP-27).
+	add_subdirectory(steamvr_hand_view)
 endif()
 
 # Windows OpenXR games in any Proton on monado-service (DriverKit's Proton VR setup).
