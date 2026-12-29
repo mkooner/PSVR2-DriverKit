@@ -24,6 +24,39 @@ fn root_from(program: &Path) -> Option<PathBuf> {
 /// The driver's OpenXR runtime file, in its folder.
 pub const MANIFEST: &str = "openxr_monado-dev.json";
 
+/// macos/service.sh, the monado-service of WP-26: it lives beside macos/app/, not in it.
+pub const SERVICE_SCRIPT: &str = "../service.sh";
+
+/// The service's build folder, as macos/service.sh looks for it by default.
+pub fn service_build(root: &Path) -> PathBuf {
+    root.join("build-macos-service")
+}
+
+/// Whether the service's build is there to start and to launch apps through: its program and its runtime file.
+pub fn service_built(root: &Path) -> bool {
+    let build = service_build(root);
+    use std::os::unix::fs::PermissionsExt;
+    build.join("src/xrt/targets/service/monado-service").metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0) && build.join(MANIFEST).is_file()
+}
+
+/// What macos/service.sh says of the service: `status` exits 0 only when it runs.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct ServiceStatus {
+    pub running: bool,
+    /// Its own words: "running, pid 5", "not started", "not running; it starts when an app needs it".
+    pub says: String,
+}
+
+pub fn read_service_status(code: i32, text: &str) -> ServiceStatus {
+    let first = text.lines().next().unwrap_or("").trim().to_string();
+    ServiceStatus { running: code == 0 && first.starts_with("running"), says: first }
+}
+
+/// A call to macos/service.sh: start, stop, status or log. Its arguments go as they are; nothing is put in a shell string.
+pub fn service_call(root: PathBuf, args: &[&str]) -> Call {
+    Call { root, script: SERVICE_SCRIPT, args: args.iter().map(|a| a.to_string()).collect(), build_dir: String::new(), folder: None, size: None }
+}
+
 /// The driver this program came with, in Contents/Resources of its bundle. Empty: none; the scripts then take
 /// DRIVERKIT_BUILD_DIR or the project's build folder.
 pub fn own_driver() -> String {
@@ -306,6 +339,43 @@ mod tests {
         }
         assert!(include_str!("../../../macos/app/headset.sh").contains("\"Headset: connected and on"));
         assert!(include_str!("../../../macos/tools/displays/Sources/main.swift").contains("external"));
+    }
+
+    /// The words the window reads from macos/service.sh are its own, and so is the build command it shows.
+    #[test]
+    fn the_service_script_says_these_words() {
+        let service = include_str!("../../../macos/service.sh");
+        for w in ["running, pid ", "not started", "not running; it starts when an app needs it", "started, pid ", "stopped", "SIMULATED_ENABLE=",
+            "-DXRT_MODULE_IPC=ON -DXRT_FEATURE_SERVICE=ON", "-DXRT_MACOS_METAL_HANDLES=ON"] {
+            assert!(service.contains(w), "{w}");
+        }
+        // KI-25: without SIMULATED_ENABLE the service waits for a real headset instead of keeping a simulated one.
+        assert!(service.contains("settings+=(SIMULATED_ENABLE=0)"));
+    }
+
+    #[test]
+    fn the_service_status_is_read() {
+        assert_eq!(read_service_status(0, "running, pid 5\n"), ServiceStatus { running: true, says: "running, pid 5".into() });
+        assert_eq!(read_service_status(1, "not started\n"), ServiceStatus { running: false, says: "not started".into() });
+        let idle = read_service_status(1, "not running; it starts when an app needs it");
+        assert!(!idle.running && idle.says == "not running; it starts when an app needs it");
+        assert!(!read_service_status(127, "bash: no such file").running);
+    }
+
+    #[test]
+    fn the_service_build_is_seen() {
+        let d = folder("svcbuild");
+        assert!(!service_built(&d));
+        let program = d.join("build-macos-service/src/xrt/targets/service/monado-service");
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::write(&program, "").unwrap();
+        assert!(!service_built(&d), "no runtime file yet");
+        fs::write(d.join("build-macos-service").join(MANIFEST), "{}").unwrap();
+        assert!(!service_built(&d), "not a program yet");
+        fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(service_built(&d));
+        assert_eq!(service_build(&d), d.join("build-macos-service"));
+        fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

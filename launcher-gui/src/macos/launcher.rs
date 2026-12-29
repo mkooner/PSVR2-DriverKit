@@ -4,7 +4,7 @@
 
 use super::checks::{self, Check};
 use super::day::{Day, Said};
-use super::scripts::{self, Call, Screen, Status};
+use super::scripts::{self, Call, Screen, ServiceStatus, Status};
 use super::store;
 use crate::{app_settings, save_config, theme, Config, Launcher};
 use eframe::egui;
@@ -26,6 +26,9 @@ pub enum Job {
     Logs,
     /// The mode a screen had before a headset day run.
     PutBack,
+    /// macos/service.sh: monado-service started or stopped.
+    ServiceStart,
+    ServiceStop,
 }
 
 pub enum News {
@@ -37,6 +40,8 @@ pub enum News {
     /// Whether the driver in use takes Metal apps.
     Metal(Option<bool>),
     Day(Said),
+    /// What macos/service.sh says of monado-service.
+    Service(ServiceStatus),
 }
 
 /// What the thread that asks for the status needs to know.
@@ -69,6 +74,9 @@ pub struct State {
     pub checked: Option<Check>,
     pub checking: bool,
     pub metal: Option<bool>,
+    /// What macos/service.sh says of monado-service, and whether it was started asking for the simulated headset.
+    pub service: ServiceStatus,
+    pub service_simulated: bool,
     pub day: Day,
     close_asked: bool,
     pub to: Sender<News>,
@@ -99,6 +107,8 @@ impl Default for State {
             checked: None,
             checking: false,
             metal: None,
+            service: Default::default(),
+            service_simulated: false,
             day: Day::default(),
             close_asked: false,
             to,
@@ -130,6 +140,7 @@ impl Launcher {
         }
         let Some(root) = self.mac.root.clone() else { return };
         let (ask, now, to, ctx) = (self.mac.ask.clone(), self.mac.ask_now.clone(), self.mac.to.clone(), ctx.clone());
+        let service = scripts::service_call(root.clone(), &["status"]);
         let mut looked = None;
         thread::spawn(move || loop {
             let (call, focused) = {
@@ -145,7 +156,10 @@ impl Launcher {
                     let _ = to.send(News::Metal(checks::metal(Path::new(&status.build))));
                     looked = Some(driver);
                 }
-                let sent = to.send(News::Status(status)).and_then(|_| to.send(News::Screens(scripts::screens(&root))));
+                let (scode, stext) = service.run();
+                let sent = to.send(News::Status(status))
+                    .and_then(|_| to.send(News::Service(scripts::read_service_status(scode, &stext))))
+                    .and_then(|_| to.send(News::Screens(scripts::screens(&root))));
                 if sent.is_err() {
                     return;
                 }
@@ -206,6 +220,7 @@ impl Launcher {
                 }
                 News::Checked(c) => (self.mac.checking, self.mac.checked) = (false, Some(c)),
                 News::Metal(m) => self.mac.metal = m,
+                News::Service(s) => self.mac.service = s,
                 News::Day(said) => self.day_says(said),
                 News::Done(job, code, text) => self.done(job, code, &text),
             }
@@ -264,6 +279,8 @@ impl Launcher {
             Job::Stop => "Stopping the app...",
             Job::Logs => "Collecting the logs...",
             Job::PutBack => "Putting the screen's earlier mode back...",
+            Job::ServiceStart => "Starting the service...",
+            Job::ServiceStop => "Stopping the service...",
         }
         .into();
         let (to, ctx) = (self.mac.to.clone(), self.mac.ctx.clone());
@@ -297,6 +314,12 @@ impl Launcher {
             }
         };
         let Some(mut call) = self.call("launch.sh", &how) else { return };
+        // Through the service, when it runs: the app is a client of it, so the runtime is the service's build.
+        if self.running_service() {
+            if let Some(root) = self.mac.root.clone() {
+                call.build_dir = scripts::service_build(&root).display().to_string();
+            }
+        }
         call.args.push(app.display().to_string());
         call.args.extend(args);
         // As on Linux: an app finds what lies beside it.
@@ -309,6 +332,43 @@ impl Launcher {
     pub fn stop_launched(&mut self, force: bool) {
         let c = self.call("stop.sh", if force { &["--force", "--wait", "2"] } else { &[] });
         self.run_script(Job::Stop, c);
+    }
+
+    /// Whether monado-service runs, as macos/service.sh says.
+    pub fn running_service(&self) -> bool {
+        self.mac.service.running
+    }
+
+    /// Whether the service's build is there; its buttons work only then, and the reason shown has the build command.
+    pub fn service_built(&self) -> bool {
+        self.mac.root.as_ref().is_some_and(|r| scripts::service_built(r))
+    }
+
+    /// The settings a start gets: the headset's screen when it is there, so the service draws on it and waits for the
+    /// headset's USB; else a window on this Mac with the simulated headset, as the Launcher tab's default is.
+    fn service_settings(&self) -> Vec<String> {
+        self.mac
+            .screens
+            .iter()
+            .find(|s| s.is_sony())
+            .map_or_else(|| vec!["XRT_MACOS_WINDOWED=1".to_string(), "SIMULATED_ENABLE=1".to_string()], |s| vec![format!("XRT_MACOS_DISPLAY_ID={}", s.number)])
+    }
+
+    /// macos/service.sh start: the service takes the headset and keeps it between apps.
+    pub fn start_service(&mut self) {
+        let Some(root) = self.mac.root.clone() else { return };
+        let settings = self.service_settings();
+        self.mac.service_simulated = settings.iter().any(|s| s == "SIMULATED_ENABLE=1");
+        let mut args: Vec<&str> = vec!["start"];
+        args.extend(settings.iter().map(String::as_str));
+        self.run_script(Job::ServiceStart, Some(scripts::service_call(root, &args)));
+    }
+
+    /// macos/service.sh stop.
+    pub fn stop_service(&mut self) {
+        let Some(root) = self.mac.root.clone() else { return };
+        self.mac.service_simulated = false;
+        self.run_script(Job::ServiceStop, Some(scripts::service_call(root, &["stop"])));
     }
 
     pub fn collect_logs(&mut self) {

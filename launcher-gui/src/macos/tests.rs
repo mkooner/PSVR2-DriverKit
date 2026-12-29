@@ -196,6 +196,13 @@ impl Try {
         self.frames(vec![]);
     }
 
+    /// As the watching thread does after a job: ask macos/service.sh again.
+    fn service_status(&mut self) {
+        let (code, text) = scripts::service_call(self.l.mac.root.clone().unwrap(), &["status"]).run();
+        self.l.mac.to.send(News::Service(scripts::read_service_status(code, &text))).unwrap();
+        self.frames(vec![]);
+    }
+
     fn finish(&mut self) {
         for _ in 0..600 {
             self.frame(vec![]);
@@ -227,6 +234,31 @@ fn stand_ins(root: &Path) -> impl Fn() -> String + use<> {
         fs::write(app.join(name), format!("{note}{text}\n")).unwrap();
     }
     move || fs::read_to_string(app.join("calls")).unwrap_or_default()
+}
+
+/// A stand-in for macos/service.sh: it notes how it was called, as the app scripts' stand-ins do, and answers like
+/// the real one: `status` exits 0 only when the service "runs", and start/stop say what the real script says.
+fn service_stand_in(root: &Path) {
+    program(
+        &root.join("macos/service.sh"),
+        r#"cd "$(dirname "$0")"
+[ "${1:-}" = status ] || { printf '%s' "${0##*/}"; printf ' [%s]' "$@"; echo " ${DRIVERKIT_BUILD_DIR:-}"; } >>app/calls
+case ${1:-} in
+status) if [ -e service-running ]; then echo "running, pid 42"; else echo "not started"; exit 1; fi ;;
+start) touch service-running; echo "started, pid 42; log: $HOME/Library/Logs/PSVR2-DriverKit/monado-service.log" ;;
+stop) rm -f service-running; echo "stopped" ;;
+*) echo "unknown: ${1:-}" >&2; exit 64 ;;
+esac"#,
+    );
+}
+
+/// The service's build in a test's own folder: the program and its runtime file, as macos/service.sh looks for them.
+fn service_build_stand_in(root: &Path) {
+    let bin = root.join("build-macos-service/src/xrt/targets/service/monado-service");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, "#!/bin/bash\nexit 0\n").unwrap();
+    fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    fs::write(root.join("build-macos-service").join(scripts::MANIFEST), "{}").unwrap();
 }
 
 const APP: &str = "Path to an OpenXR app, or drop one here";
@@ -294,6 +326,61 @@ fn every_button_does_its_work() {
     t.click("Default");
     t.status();
     assert!(t.sees("In use: /b d") && load_config().install_dir.is_empty());
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// Start, stop and the state of monado-service in the window, a launch through it, and the KI-25 note.
+#[test]
+fn service_start_stop_from_the_window() {
+    let d = folder("service").canonicalize().unwrap();
+    let calls = stand_ins(&d);
+    service_stand_in(&d);
+    let mut t = Try::new(&d, &d);
+    t.status();
+    // Without the service's build: greyed with the reason and the build command, and clicking does nothing.
+    assert!(t.sees("Start Monado OpenXR") && t.sees("Stop Monado OpenXR") && t.sees("Stopped"));
+    assert!(t.sees("The service isn't built yet") && t.sees("with-build-lock.sh") && t.sees("-DXRT_FEATURE_SERVICE=ON"));
+    t.click("Start Monado OpenXR");
+    t.frames(vec![]);
+    assert!(t.l.mac.job.is_none() && calls().is_empty(), "{}", t.l.message);
+    // Its build there: the buttons work, and the reason goes.
+    service_build_stand_in(&d);
+    t.frames(vec![]);
+    assert!(!t.sees("The service isn't built yet"));
+    // Start without a headset's screen: a window on this Mac with the simulated headset, as the tab's default is.
+    t.click("Start Monado OpenXR");
+    t.finish();
+    t.service_status();
+    assert!(t.sees("started, pid 42") && t.sees("Running") && t.sees("Open its log"), "{}", t.l.message);
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] ");
+    assert!(t.l.mac.service_simulated);
+    // A launch goes through the service: the app gets the service's runtime.
+    t.write(APP, "/usr/bin/true");
+    t.click("Launch app");
+    t.finish();
+    let last = calls().lines().last().unwrap().to_string();
+    assert!(last.starts_with("launch.sh ") && last.contains(&format!("{}/build-macos-service", d.display())), "{last}");
+    // Stop, and the state goes with it.
+    t.click("Stop Monado OpenXR");
+    t.finish();
+    t.service_status();
+    assert!(t.sees("stopped") && t.sees("Stopped") && !t.sees("Open its log"));
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [stop] ");
+    // KI-25: started with the simulated headset, and the headset's screen turns up: said, with the way back.
+    t.click("Start Monado OpenXR");
+    t.finish();
+    t.service_status();
+    t.l.mac.to.send(News::Screens(Some(vec![scripts::Screen { number: 3, about: "vendor 0x4DD9, model 1".into(), now: None, modes: vec![] }]))).unwrap();
+    t.frames(vec![]);
+    assert!(t.sees("The service is using the simulated headset") && t.sees("Stop the service and Start it again"));
+    // A start with the headset's screen: the service draws on it, and no simulated headset is asked for.
+    t.click("Stop Monado OpenXR");
+    t.finish();
+    t.service_status();
+    t.click("Start Monado OpenXR");
+    t.finish();
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] ");
+    assert!(!t.l.mac.service_simulated);
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -834,7 +921,8 @@ fn options() {
 }
 
 /// With the real scripts, driver and app: DRIVERKIT_TEST_PROGRAM=/path/to/hello_xr [DRIVERKIT_TEST_ARGUMENTS="-g Metal"] cargo test real_run -- --ignored
-/// A window with the simulated headset's picture shows for a few seconds. Uses the real state folder, so nothing may be running.
+/// A window with the simulated headset's picture shows for a few seconds. Uses the real state folder, so nothing may be
+/// running, nor the service: a running one takes the launch through it.
 #[test]
 #[ignore]
 fn real_run() {

@@ -12,6 +12,13 @@ use std::path::Path;
 
 pub const UPDATES: &str = "Updates come here once a Mac version is published.";
 
+/// Why the service's buttons are greyed when its build isn't there: the reason and the command that makes it, the
+/// service script's own. Never silent, never removed.
+const SERVICE_NOT_BUILT: &str = "The service isn't built yet. Build it with: macos/tools/with-build-lock.sh macos/build-macos.sh --build-dir \"$PWD/build-macos-service\" -- -DBUILD_TESTING=OFF -DXRT_MACOS_METAL_HANDLES=ON -DXRT_MODULE_IPC=ON -DXRT_FEATURE_SERVICE=ON";
+
+/// KI-25: a service started with the simulated headset keeps it. Said when the headset's screen turns up after that.
+const SERVICE_SIMULATED: &str = "The service is using the simulated headset. The PS VR2's screen is there now: Stop the service and Start it again to use the headset.";
+
 fn strong(text: &str, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(theme::bold(14.0)).color(color)
 }
@@ -33,10 +40,9 @@ impl Launcher {
         let (running, free) = (self.running(), self.free());
         theme::section(ui, "OpenXR with Monado", |ui| {
             theme::note(ui, "Starts an OpenXR app with the PS VR2 driver in it. It goes on when this window is closed.");
-            for p in [Place::Service, Place::Xrizer] {
-                grey::controls(ui, p);
-                ui.add_space(6.0);
-            }
+            self.service_controls(ui);
+            grey::controls(ui, Place::Xrizer);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label("App");
                 let w = (ui.available_width() - 110.0).max(200.0);
@@ -100,11 +106,17 @@ impl Launcher {
             self.metal_note(ui);
             self.state_lines(ui, running);
             ui.add_space(6.0);
-            theme::note(ui, "OpenXR apps started elsewhere: put this in front of the app's name in a terminal. It gives that app our driver with the simulated headset.");
-            let line = self.mac.status.as_ref().filter(|s| s.built).map(|s| {
-                format!("XR_RUNTIME_JSON={} SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1", store::quoted(&format!("{}/{}", s.build, scripts::MANIFEST)))
-            });
-            copy_row(ui, &line.unwrap_or_default());
+            if self.running_service() {
+                theme::note(ui, "Apps you launch go through monado-service, which keeps the headset between them. OpenXR apps started elsewhere: put this in front of the app's name in a terminal.");
+                let line = self.mac.root.as_ref().map(|r| format!("XR_RUNTIME_JSON={}", store::quoted(&format!("{}/{}", scripts::service_build(r).display(), scripts::MANIFEST))));
+                copy_row(ui, &line.unwrap_or_default());
+            } else {
+                theme::note(ui, "OpenXR apps started elsewhere: put this in front of the app's name in a terminal. It gives that app our driver with the simulated headset.");
+                let line = self.mac.status.as_ref().filter(|s| s.built).map(|s| {
+                    format!("XR_RUNTIME_JSON={} SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1", store::quoted(&format!("{}/{}", s.build, scripts::MANIFEST)))
+                });
+                copy_row(ui, &line.unwrap_or_default());
+            }
             ui.add_space(6.0);
             grey::controls(ui, Place::SteamGames);
         });
@@ -226,6 +238,34 @@ impl Launcher {
     fn metal_note(&self, ui: &mut egui::Ui) {
         if self.mac.metal == Some(false) {
             theme::note(ui, checks::NO_METAL);
+        }
+    }
+
+    /// Start, stop and the state of monado-service, through macos/service.sh. Greyed with the reason when its build
+    /// isn't there; the buttons work only when it is.
+    fn service_controls(&mut self, ui: &mut egui::Ui) {
+        let (built, running, free) = (self.service_built(), self.running_service(), self.free());
+        ui.horizontal(|ui| {
+            let why = if built { "The service is running.".to_string() } else { SERVICE_NOT_BUILT.into() };
+            let start = ui.add_enabled(built && !running && free, theme::primary("Start Monado OpenXR")).on_disabled_hover_text(why);
+            if start.clicked() {
+                self.start_service();
+            }
+            let stop = ui.add_enabled(built && running && free, egui::Button::new("Stop Monado OpenXR"))
+                .on_disabled_hover_text(if built { "The service isn't running." } else { SERVICE_NOT_BUILT });
+            if stop.clicked() {
+                self.stop_service();
+            }
+            let (state, color) = if running { ("Running", theme::LIT) } else { ("Stopped", theme::SLATE) };
+            ui.label(strong(state, color));
+            if running && ui.link("Open its log").on_hover_text("What the service did with the headset, and why.").clicked() {
+                self.open(&store::log_dir().join("monado-service.log"));
+            }
+        });
+        if !built {
+            theme::note(ui, SERVICE_NOT_BUILT);
+        } else if running && self.mac.service_simulated && self.mac.screens.iter().any(|s| s.is_sony()) {
+            theme::note(ui, SERVICE_SIMULATED);
         }
     }
 

@@ -25,7 +25,6 @@ impl Why {
 use Why::{LinuxOnly, NotBuilt, WaitsForHeadset};
 
 const STEAMVR: Why = NotBuilt("Not on macOS: Valve ended SteamVR for the Mac in 2020.");
-const SERVICE: Why = NotBuilt("Not on macOS: there is no service to start. The driver is loaded into the app you launch.");
 const NOT_YET: Why = NotBuilt("Not built for macOS yet.");
 const PASSTHROUGH: Why = NotBuilt("Not on macOS yet: only monado-service uses it, which isn't built for the Mac.");
 const LATER: Why = WaitsForHeadset("Not on macOS yet: it comes after the first picture in the headset.");
@@ -40,7 +39,6 @@ pub const CONTROLLERS: &str = "Not on macOS yet";
 pub enum Place {
     SteamVr,
     PlayArea,
-    Service,
     Xrizer,
     SteamGames,
     Window,
@@ -69,8 +67,6 @@ pub const CONTROLS: &[(Place, What, &str, Why)] = &[
     (Place::PlayArea, Button, "Set Default Play Area", STEAMVR),
     (Place::PlayArea, Button, "Set Custom Play Area", STEAMVR),
     (Place::PlayArea, Button, "Set Custom Play Area (legacy)", STEAMVR),
-    (Place::Service, Button, "Start Monado OpenXR", SERVICE),
-    (Place::Service, Button, "Stop Monado OpenXR", SERVICE),
     (Place::Xrizer, Button, "Detect Xrizer", NOT_YET),
     (Place::Xrizer, Check, "Use Xrizer", NOT_YET),
     (Place::SteamGames, Button, "Copy the line for Steam games (Proton)", NOT_YET),

@@ -1,7 +1,8 @@
 // Copyright 2026, PSVR2-DriverKit contributors
 // SPDX-License-Identifier: BSL-1.0
 //! What DriverKit does on macOS, where the rest of the app asks Linux (as src/win/ is for Windows). The scripts in macos/app/
-//! do the work; there is no monado-service: the driver is loaded into the program that is launched.
+//! and macos/service.sh do the work: the driver is loaded into the program that is launched, or monado-service keeps it
+//! between apps, which connect to it from their own process.
 
 pub mod checks;
 pub mod day;
