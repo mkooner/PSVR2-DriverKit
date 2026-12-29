@@ -49,6 +49,10 @@
 #endif
 #include <limits.h>
 
+#ifdef XRT_OS_OSX
+#include "shared/ipc_textures_macos.h"
+#endif
+
 #ifdef XRT_GRAPHICS_BUFFER_HANDLE_IS_AHARDWAREBUFFER
 #include "android/android_ahardwarebuffer_allocator.h"
 #endif
@@ -281,6 +285,12 @@ ipc_client_socket_connect(struct ipc_connection *ipc_c, const struct ipc_client_
 			errno = file_errno;
 		}
 	}
+#endif
+#ifdef XRT_OS_OSX
+	if (ret < 0) {
+		ret = ipc_macos_wake_and_connect(&socket, &addr);
+	}
+	ipc_macos_socket_setup(socket);
 #endif
 	if (ret < 0) {
 		IPC_ERROR(ipc_c, "Failed to connect to socket %s: %s!", sock_file, strerror(errno));

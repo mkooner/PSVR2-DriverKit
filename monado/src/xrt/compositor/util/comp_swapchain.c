@@ -24,6 +24,9 @@
 #include "vk/vk_mini_helpers.h"
 
 #include "util/comp_swapchain.h"
+#if defined(XRT_OS_OSX) && defined(XRT_MACOS_SERVICE)
+#include "util/comp_shareable_macos.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -603,6 +606,11 @@ comp_swapchain_create_init(struct comp_swapchain *sc,
 
 	// Use the image helper to allocate the images.
 	ret = vk_ic_allocate(vk, info, xsccp->image_count, &sc->vkic);
+#if defined(XRT_OS_OSX) && defined(XRT_MACOS_SERVICE)
+	if (ret == VK_SUCCESS) {
+		ret = comp_make_shareable_macos(vk, info, &sc->vkic);
+	}
+#endif
 	if (ret == VK_ERROR_FEATURE_NOT_PRESENT) {
 		return XRT_ERROR_SWAPCHAIN_FLAG_VALID_BUT_UNSUPPORTED;
 	}

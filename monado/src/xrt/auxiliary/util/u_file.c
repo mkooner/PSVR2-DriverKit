@@ -22,6 +22,8 @@
 #ifdef XRT_OS_OSX
 // For PATH_MAX
 #include <sys/syslimits.h>
+// For confstr
+#include <unistd.h>
 #endif
 
 #if defined(XRT_OS_WINDOWS) && !defined(XRT_ENV_MINGW)
@@ -269,6 +271,12 @@ u_file_get_hand_tracking_models_dir(char *out_path, size_t out_path_size)
 int
 u_file_get_runtime_dir(char *out_path, size_t out_path_size)
 {
+#ifdef XRT_OS_OSX
+	// The user's own temporary folder. Not from the environment: launchd's differs from a terminal's, and an app and the
+	// service have to agree.
+	const size_t len = confstr(_CS_DARWIN_USER_TEMP_DIR, out_path, out_path_size);
+	return len == 0 || len > out_path_size ? -1 : (int)len - 1;
+#endif
 	const char *xdg_rt = getenv("XDG_RUNTIME_DIR");
 	if (xdg_rt != NULL) {
 		return snprintf(out_path, out_path_size, "%s", xdg_rt);

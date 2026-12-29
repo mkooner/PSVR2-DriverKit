@@ -78,6 +78,12 @@ endif()
 
 target_link_libraries(ipc_shared PRIVATE aux_util)
 
+if(APPLE)
+	target_sources(ipc_shared PRIVATE shared/ipc_textures_macos.h shared/ipc_textures_macos.m)
+	set_source_files_properties(shared/ipc_textures_macos.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+	target_link_libraries(ipc_shared PUBLIC "-framework Foundation" "-framework Metal")
+endif()
+
 if(RT_LIBRARY)
 	target_link_libraries(ipc_shared PUBLIC ${RT_LIBRARY})
 endif()
@@ -193,4 +199,14 @@ elseif(WIN32)
 		)
 
 	target_link_libraries(ipc_server PRIVATE winmm)
+endif()
+
+if(APPLE)
+	set_source_files_properties(
+		client/ipc_client_future.c
+		PROPERTIES COMPILE_OPTIONS "-include;${CMAKE_CURRENT_SOURCE_DIR}/client/ipc_client_future_macos.h"
+		)
+	target_sources(ipc_server PRIVATE server/ipc_server_mainloop_macos.m server/ipc_server_epoll_macos.h)
+	set_source_files_properties(server/ipc_server_mainloop_macos.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+	target_link_libraries(ipc_server PRIVATE "-framework AppKit")
 endif()

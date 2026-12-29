@@ -240,7 +240,7 @@ xrt_graphics_buffer_is_valid(xrt_graphics_buffer_handle_t handle)
 
 /*!
  * Retained id<MTLTexture>, shared between Vulkan devices in the same process.
- * This handle cannot be sent over Unix IPC. macOS service support is separate.
+ * To another process it goes over XPC, see ipc_textures_macos.h.
  */
 typedef void *xrt_graphics_buffer_handle_t;
 #define XRT_GRAPHICS_BUFFER_HANDLE_IS_METAL_TEXTURE 1

@@ -276,15 +276,19 @@ option_with_deps(XRT_HAVE_SYSTEM_CJSON "Enable cJSON from system, instead of bun
 # Hand tracking deps
 option_with_deps(XRT_HAVE_ONNXRUNTIME "Enable ONNX runtime support" DEPENDS ONNXRUNTIME_FOUND)
 
-# macOS has the in-process runtime only. Set first, so that the option() below keeps this value.
+# macOS builds the in-process runtime unless told otherwise. Set first, so that the option() below keeps this value.
 if(APPLE)
 	option(XRT_MACOS_METAL_HANDLES "Share graphics buffers as Metal textures instead of file descriptors" OFF)
 	if(XRT_MACOS_METAL_HANDLES)
 		add_compile_definitions(XRT_MACOS_METAL_HANDLES)
 	endif()
+	# monado-service (WP-26): the service's pictures reach the apps as shareable Metal textures.
 	option(XRT_MODULE_IPC "Enable the build of the IPC layer" OFF)
 	if(XRT_MODULE_IPC)
-		message(FATAL_ERROR "macOS supports the in-process runtime only; configure XRT_MODULE_IPC=OFF")
+		if(NOT XRT_MACOS_METAL_HANDLES)
+			message(FATAL_ERROR "The service on macOS needs XRT_MACOS_METAL_HANDLES=ON")
+		endif()
+		add_compile_definitions(XRT_MACOS_SERVICE)
 	endif()
 endif()
 option(XRT_MODULE_IPC "Enable the build of the IPC layer" ON)

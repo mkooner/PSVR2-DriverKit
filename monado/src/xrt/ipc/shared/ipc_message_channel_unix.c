@@ -22,6 +22,10 @@
 #include "shared/ipc_protocol.h"
 #include "shared/ipc_message_channel.h"
 
+#ifdef XRT_OS_OSX
+#include "shared/ipc_textures_macos.h"
+#endif
+
 #include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -29,6 +33,9 @@
 #include <string.h>
 #include <stdint.h>
 #include <assert.h>
+#ifdef XRT_OS_OSX
+#include <sys/un.h>
+#endif
 
 
 /*
@@ -456,6 +463,61 @@ ipc_send_handles_graphics_buffer(struct ipc_message_channel *imc,
                                  uint32_t handle_count)
 {
 	return ipc_send_fds(imc, data, size, handles, handle_count);
+}
+
+#elif defined(XRT_OS_OSX)
+
+//! Follows the message: what the app gets the textures with, see ipc_textures_macos.h.
+struct macos_textures
+{
+	uint64_t token;
+	uint64_t count; //!< The receiver only knows how many there can be at most.
+};
+
+xrt_result_t
+ipc_receive_handles_graphics_buffer(struct ipc_message_channel *imc,
+                                    void *out_data,
+                                    size_t size,
+                                    xrt_graphics_buffer_handle_t *out_handles,
+                                    uint32_t handle_count)
+{
+	struct macos_textures textures = {0};
+	xrt_result_t result = ipc_receive(imc, out_data, size);
+	if (result == XRT_SUCCESS) {
+		result = ipc_receive(imc, &textures, sizeof(textures));
+	}
+	if (result != XRT_SUCCESS || textures.count == 0) {
+		return result;
+	}
+	if (textures.count > handle_count) {
+		IPC_ERROR(imc, "Offered %u pictures, room for %u", (uint32_t)textures.count, handle_count);
+		return XRT_ERROR_IPC_FAILURE;
+	}
+	return ipc_macos_textures_fetch(textures.token, (uint32_t)textures.count, out_handles);
+}
+
+xrt_result_t
+ipc_send_handles_graphics_buffer(struct ipc_message_channel *imc,
+                                 const void *data,
+                                 size_t size,
+                                 const xrt_graphics_buffer_handle_t *handles,
+                                 uint32_t handle_count)
+{
+	struct macos_textures textures = {.count = handle_count};
+	if (handle_count > 0) {
+		pid_t pid = 0;
+		socklen_t len = sizeof(pid);
+		if (getsockopt(imc->ipc_handle, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) < 0) {
+			IPC_ERROR(imc, "getsockopt(LOCAL_PEERPID): %s", strerror(errno));
+			return XRT_ERROR_IPC_FAILURE;
+		}
+		xrt_result_t result = ipc_macos_textures_offer(handles, handle_count, pid, &textures.token);
+		if (result != XRT_SUCCESS) {
+			return result;
+		}
+	}
+	xrt_result_t result = ipc_send(imc, data, size);
+	return result != XRT_SUCCESS ? result : ipc_send(imc, &textures, sizeof(textures));
 }
 
 #else

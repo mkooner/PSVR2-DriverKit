@@ -172,6 +172,13 @@ ipc_compositor_swapchain_destroy(struct xrt_swapchain *xsc)
 	// Can't return anything here, just continue.
 	IPC_CHK_ONLY_PRINT(icc->ipc_c, xret, "ipc_call_swapchain_destroy");
 
+#ifdef XRT_OS_OSX
+	// Metal apps only borrow the textures; a Vulkan import has taken them and left nothing here.
+	for (uint32_t i = 0; i < xsc->image_count; i++) {
+		u_graphics_buffer_unref(&ics->base.images[i].handle);
+	}
+#endif
+
 	free(xsc);
 }
 

@@ -2,6 +2,11 @@
 # Copyright 2026, NVIDIA CORPORATION.
 # SPDX-License-Identifier: BSL-1.0
 
+# A test program that needs file descriptors for its pictures.
+if(APPLE)
+	return()
+endif()
+
 add_executable(
 	sdl-test
 	sdl_compositor.c

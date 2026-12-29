@@ -31,7 +31,11 @@
 #include <stdio.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#ifdef XRT_OS_OSX
+#include "server/ipc_server_epoll_macos.h"
+#else
 #include <sys/epoll.h>
+#endif
 #include <sys/socket.h>
 
 #endif // XRT_OS_WINDOWS
@@ -317,7 +321,12 @@ client_loop(volatile struct ipc_client_state *ics)
 		// Read the whole command now that we know its size
 		uint8_t buf[IPC_BUF_SIZE] = {0};
 
+#ifdef XRT_OS_OSX
+		// A Mac's socket may hand over a command in parts.
+		len = recv(ics->imc.ipc_handle, &buf, cmd_size, MSG_WAITALL);
+#else
 		len = recv(ics->imc.ipc_handle, &buf, cmd_size, 0);
+#endif
 		if (len != (ssize_t)cmd_size) {
 			IPC_ERROR(ics->server, "Invalid packet received, disconnecting client.");
 			break;
@@ -326,9 +335,15 @@ client_loop(volatile struct ipc_client_state *ics)
 		// Check the first 4 bytes of the message and dispatch.
 		ipc_command_t *ipc_command = (ipc_command_t *)buf;
 
+#ifdef XRT_OS_OSX
+		void *pool = objc_autoreleasePoolPush();
+#endif
 		IPC_TRACE_BEGIN(ipc_dispatch);
 		xrt_result_t result = ipc_dispatch(ics, ipc_command);
 		IPC_TRACE_END(ipc_dispatch);
+#ifdef XRT_OS_OSX
+		objc_autoreleasePoolPop(pool);
+#endif
 
 		if (result != XRT_SUCCESS) {
 			IPC_ERROR(ics->server, "During packet handling, disconnecting client.");

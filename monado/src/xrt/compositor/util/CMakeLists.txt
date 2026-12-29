@@ -41,3 +41,9 @@ target_link_libraries(
 		aux_render
 		aux_shaders
 	)
+
+if(APPLE AND XRT_MODULE_IPC)
+	target_sources(comp_util PRIVATE comp_shareable_macos.h comp_shareable_macos.m)
+	set_source_files_properties(comp_shareable_macos.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+	target_link_libraries(comp_util PRIVATE "-framework Foundation" "-framework Metal")
+endif()

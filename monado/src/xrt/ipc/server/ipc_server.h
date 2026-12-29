@@ -359,6 +359,25 @@ struct ipc_server_mainloop
 #define XRT_IPC_GOT_IMPL
 #endif
 
+#if defined(XRT_OS_OSX)
+	//! Socket that we accept connections on.
+	int listen_socket;
+
+	//! Held for as long as we run: one service at a time.
+	int lock_fd;
+
+	//! The socket filename we bound to, if any.
+	char *socket_filename;
+
+	bool no_stdin;
+
+	//! An app asked for the headset and there was none; the main thread has to start it. Behind global_state.lock.
+	volatile bool system_wanted;
+	int64_t next_try_ns;
+
+#define XRT_IPC_GOT_IMPL
+#endif
+
 #ifndef XRT_IPC_GOT_IMPL
 #error "Need port"
 #endif

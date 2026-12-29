@@ -531,7 +531,12 @@ xrt_gfx_metal_provider_create(struct xrt_compositor_native *xcn, void *command_q
 	c->xcn = xcn;
 	c->command_queue = [(id<MTLCommandQueue>)command_queue retain];
 
-	if (debug_get_bool_option_macos_metal_cpu_wait() || xcn->base.layer_commit_with_semaphore == NULL ||
+#ifdef XRT_MACOS_SERVICE
+	const bool in_service = true; // the driver can't see an event of this process
+#else
+	const bool in_service = false;
+#endif
+	if (in_service || debug_get_bool_option_macos_metal_cpu_wait() || xcn->base.layer_commit_with_semaphore == NULL ||
 	    comp_metal_sync_create([(id<MTLCommandQueue>)command_queue device], &c->frames_done) != XRT_SUCCESS) {
 		U_LOG_I("Metal: the app's thread waits for the GPU in xrReleaseSwapchainImage");
 	} else {

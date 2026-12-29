@@ -861,6 +861,17 @@ ipc_server_init_system_if_available_locked(struct ipc_server *s,
 
 	bool available = false;
 
+#ifdef XRT_OS_OSX
+	// The headset's window can only be made on the main thread, which does it soon after this; the app asks again.
+	if (s->xsys == NULL && pthread_main_np() == 0) {
+		s->ml.system_wanted = true;
+		if (out_available) {
+			*out_available = false;
+		}
+		return XRT_SUCCESS;
+	}
+#endif
+
 	if (s->xsys) {
 		available = true;
 	} else {
