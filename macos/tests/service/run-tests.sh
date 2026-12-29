@@ -5,10 +5,11 @@
 # monado-service on the Mac (WP-26), in about three minutes. SIMULATED: the real PS VR2 driver with the fake USB headset, drawn
 # off-screen; the apps are programs of their own and get everything from the service. No USB device is used and no window opens.
 #
-#   macos/tests/service/run-tests.sh [pictures] [life] [speed]     all three if none is named
+#   macos/tests/service/run-tests.sh [pictures] [late] [life] [speed]     all of them if none is named
 #
 #   pictures  known colours in each eye with Metal, a wrong one noticed; hello_xr with Vulkan and Metal gives the same picture
 #             as without the service
+#   late      a headset plugged in after the start is found by the app that asks for it (KI-25)
 #   life      apps one after another, two at once, one that is killed, 100 of them started and ended, 100 sessions in one, no headset, and a service that is killed: macOS starts
 #             it again when the next app comes; a second service is refused; it stops when told to
 #   speed     display turns missed at 89.91 Hz, with the service and without, three rounds in turn
@@ -25,9 +26,14 @@ out="$here/build" fake="$root/macos/tests/fake_headset" metal="$root/macos/tests
 with="$root/build-macos-service" without="$root/build-macos-metal"
 lib=src/xrt/targets/openxr/libopenxr_monado.dylib
 service="$root/macos/service.sh"
-[ -f "$with/$lib" ] && [ -f "$without/$lib" ] && [ -x "$hello" ] || { echo "a build or hello_xr is missing" >&2; exit 2; }
+parts=${*:-pictures late life speed}
+# Only the builds the parts asked for: late and life need the service's; pictures and speed both of them.
+missing=""
+[ -f "$with/$lib" ] || missing="$missing build-macos-service"
+if [[ " $parts " == *" pictures "* || " $parts " == *" speed "* ]]; then [ -f "$without/$lib" ] || missing="$missing build-macos-metal"; fi
+[ -x "$hello" ] || missing="$missing hello_xr"
+[ -z "$missing" ] || { echo "missing:${missing# }; see the top of macos/service.sh and macos/tools/build-hello-xr.sh" >&2; exit 2; }
 [ "$(bash "$service" status)" = "not started" ] || { echo "a service is running; stop it first: macos/service.sh stop" >&2; exit 2; }
-parts=${*:-pictures life speed}
 
 # The service can't read Documents, and what it writes has to be outside too.
 box=$(mktemp -d "$(getconf DARWIN_USER_TEMP_DIR)psvr2-service-test.XXXXXX")
@@ -98,6 +104,22 @@ if [[ " $parts " == *" pictures "* ]]; then
 		wait $alone || fail "hello_xr -g $g without the service"
 		"$out/compare" same "$out/hello-$g/picture.rgba" "$box/without-$g/picture.rgba" && ok "$g" || fail "$g: the pictures differ"
 	done
+fi
+
+if [[ " $parts " == *" late "* ]]; then
+	echo "== a headset plugged in after the start is found (KI-25)"
+	# The service starts with none on the bus: it waits instead of taking the simulated one. The fake appears 6 s in;
+	# the app below asks from 8 s on, so it is there by the time the app asks.
+	if start late PSVR2_FAKE_HEADSET=appear_at=6000; then
+		sleep 8
+		(sleep 8; echo q) | app "$hello" -g Vulkan2 > "$box/late/app.log" 2>&1 || fail "the app didn't run"
+		grep -q "Simulated HMD" "$box/late/app.log" && fail "the app got the simulated headset"
+		grep -q "PS VR2 HMD" "$box/late/app.log" && ok "the app that asked got the headset that was plugged in later" ||
+			fail "the app did not get the headset; its log ends: $(tail -1 "$box/late/app.log")"
+		finish late
+		grep -q "Using builder psvr2" "$out/late/service.log" && ok "the service built its system on the real driver" || fail "the service did not use the real driver"
+		runs && fail "it still runs" || ok "stopped"
+	fi
 fi
 
 if [[ " $parts " == *" life "* ]] && start life PSVR2_LOG=info; then

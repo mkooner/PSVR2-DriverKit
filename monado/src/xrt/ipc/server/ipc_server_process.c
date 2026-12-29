@@ -865,10 +865,23 @@ ipc_server_init_system_if_available_locked(struct ipc_server *s,
 	// The headset's window can only be made on the main thread, which does it soon after this; the app asks again.
 	if (s->xsys == NULL && pthread_main_np() == 0) {
 		s->ml.system_wanted = true;
-		if (out_available) {
-			*out_available = false;
+		// KI-25: a headset plugged in after the start is found by the main thread's next try, every 2 s while apps
+		// ask. Wait briefly for it, the lock let go while waiting and the wish kept armed, so the app that asked
+		// gets the system when it arrives instead of failing while the service looks again. Only the main thread
+		// may create the system; this one only waits for it.
+		for (int waited_ms = 0; waited_ms < 2500 && s->xsys == NULL; waited_ms += 50) {
+			s->ml.system_wanted = true;
+			os_mutex_unlock(&s->global_state.lock);
+			os_nanosleep(50 * U_TIME_1MS_IN_NS);
+			os_mutex_lock(&s->global_state.lock);
 		}
-		return XRT_SUCCESS;
+		if (s->xsys == NULL) {
+			if (out_available) {
+				*out_available = false;
+			}
+			return XRT_SUCCESS;
+		}
+		// The main thread made it while this app waited: below, the app is told so and its state is set up.
 	}
 #endif
 

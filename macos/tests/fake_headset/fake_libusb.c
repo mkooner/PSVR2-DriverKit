@@ -20,6 +20,8 @@
  *
  * Settings, in PSVR2_FAKE_HEADSET as "name=value,name=value" (times in ms from the driver's first status transfer):
  *   absent=1             no headset on the bus
+ *   appear_at=MS         the headset appears on the bus this long after the bus was first looked at, as one plugged
+ *                        in later does (for the service that started without one: KI-25)
  *   open_error=N         opening it fails with this libusb error
  *   claim_error=N        claiming interface claim_no fails with this libusb error
  *   submit_error_at=N    the n-th transfer submitted fails, 1 = first
@@ -82,7 +84,7 @@ struct flying
 
 static struct
 {
-	int absent, open_error, claim_error, claim_no, submit_error_at, unplug_at, slam_from, slam_until, silent_until, damage,
+	int absent, appear_at, open_error, claim_error, claim_no, submit_error_at, unplug_at, slam_from, slam_until, silent_until, damage,
 	    calib, loop, alt_error, usb2, slam_delay, slam_off, slam_on, old_slam, wrap_at, worn_at;
 } set = {.claim_no = 7, .slam_until = 0x7fffffff, .calib = 1, .loop = 1};
 
@@ -170,6 +172,7 @@ setting(const char *name, int value)
 		int *to;
 	} all[] = {
 	    {"absent", &set.absent},
+	    {"appear_at", &set.appear_at},
 	    {"open_error", &set.open_error},
 	    {"claim_error", &set.claim_error},
 	    {"claim_no", &set.claim_no},
@@ -701,12 +704,30 @@ libusb_error_name(int code)
 	}
 }
 
+static int64_t list_first_ns; //!< the first time the bus was looked at; appear_at is counted from it
+
+//! Once appear_at has passed since the bus was first looked at, a headset that was absent is there to be seen.
+static bool
+appeared(void)
+{
+	if (set.appear_at <= 0) {
+		return true;
+	}
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	const int64_t ns = (int64_t)now.tv_sec * 1000000000LL + now.tv_nsec;
+	if (list_first_ns == 0) {
+		list_first_ns = ns;
+	}
+	return ns - list_first_ns >= (int64_t)set.appear_at * MS;
+}
+
 ssize_t LIBUSB_CALL
 libusb_get_device_list(libusb_context *ctx, libusb_device ***list)
 {
 	(void)ctx;
 	*list = calloc(2, sizeof(**list));
-	const bool there = !set.absent && !gone;
+	const bool there = !set.absent && !gone && appeared();
 	(*list)[0] = there ? &the_device : NULL;
 	note("list\tdevices=%d", there);
 	return there ? 1 : 0;
@@ -813,7 +834,7 @@ libusb_open_device_with_vid_pid(libusb_context *ctx, uint16_t vid, uint16_t pid)
 {
 	(void)ctx;
 	libusb_device_handle *h = NULL;
-	if (vid != 0x054c || pid != 0x0cde || set.absent || libusb_open(&the_device, &h) != 0) {
+	if (vid != 0x054c || pid != 0x0cde || set.absent || !appeared() || libusb_open(&the_device, &h) != 0) {
 		return NULL;
 	}
 	return h;
