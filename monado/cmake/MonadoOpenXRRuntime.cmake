@@ -68,10 +68,13 @@ function(monado_add_openxr_runtime target)
 	endif()
 
 	# Note: Order may matter in these lists!
-	# TODO: aux_vk is linked even when Monado is built without Vulkan, where the target doesn't exist.
+	# aux_vk only when it exists: a Vulkan-free build (XRT_HAVE_VULKAN=OFF) has no such target.
+	if(TARGET aux_vk)
+		set(_oxr_aux_vk_link aux_vk)
+	endif()
 	target_link_libraries(
 		${target}
-		PUBLIC aux_vk aux_os aux_util aux_math st_oxr ${_oxr_LINK_LIBRARIES} comp_client
+		PUBLIC ${_oxr_aux_vk_link} aux_os aux_util aux_math st_oxr ${_oxr_LINK_LIBRARIES} comp_client
 		)
 
 	if(APPLE)
