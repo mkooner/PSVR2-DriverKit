@@ -53,6 +53,17 @@ psvr2_get_bottom_cameras(xrt_device *, t_camera_calibration *cams, xrt_pose *pos
 	return true;
 }
 
+#ifdef XRT_OS_OSX
+static std::atomic<bool> g_usb2{false};
+// Stand-in for the headset driver: whether the headset is on a USB 2 port (WP-27). The cases above are not on one;
+// the refusal case below turns it on.
+extern "C" bool
+psvr2_is_usb2()
+{
+	return g_usb2;
+}
+#endif
+
 static xrt_result_t
 get_pose(xrt_device *, xrt_input_name, int64_t, xrt_space_relation *out)
 {
@@ -158,6 +169,30 @@ TEST_CASE("Passthrough source: cameras where SteamVR's picture has them, on only
 	CHECK(pt == nullptr);
 	g_requests = 0;
 }
+
+#ifdef XRT_OS_OSX
+TEST_CASE("Passthrough source: on a USB 2 port the room is refused, the cameras never asked for")
+{
+	// WP-27: USB 2 has no cameras (WP-22). The sky needs none; whatever keeps the cameras alive is refused, once said.
+	g_usb2 = true;
+	xrt_device head = {};
+	head.get_tracked_pose = get_pose;
+	psvr2_passthrough *pt = psvr2_passthrough_create(&head);
+	REQUIRE(pt != nullptr);
+	xrt_passthrough_source *src = psvr2_passthrough_source(pt);
+	g_requests = 0;
+	// Wanted for 2.5 s, past the 2 s the worker lingers: had the refusal not been there, the worker would have
+	// asked for the cameras within 250 ms of the first keep_alive.
+	for (int i = 0; i < 25; i++) {
+		src->keep_alive(src);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		CHECK(g_requests == 0);
+	}
+	src->set_sink(src, nullptr, nullptr);
+	psvr2_passthrough_destroy(&pt);
+	g_usb2 = false;
+}
+#endif
 
 TEST_CASE("Passthrough source: a press counts once, a bounce doesn't")
 {
