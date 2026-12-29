@@ -4083,6 +4083,18 @@ psvr2_set_camera_image_callback(struct xrt_device *xdev, psvr2_camera_image_cb c
 	os_mutex_unlock(&hmd->data_lock);
 }
 
+#ifdef XRT_OS_OSX
+/*!
+ * True when the headset is on a USB 2 port (WP-22): there are no cameras there. The passthrough's room is refused there
+ * (WP-27); its sky needs no cameras. One headset per process (usb2).
+ */
+bool
+psvr2_is_usb2(void)
+{
+	return usb2.on;
+}
+#endif
+
 /*!
  * What one user wants of the cameras (psvr2_camera_users.h). Decided and sent under one lock: with two users changing
  * their minds at once, the headset gets the modes in the order they were decided.

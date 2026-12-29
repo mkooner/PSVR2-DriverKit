@@ -74,6 +74,11 @@ struct psvr2_passthrough
 	int64_t button_ns;
 
 	uint32_t presses; //!< Atomic.
+
+#ifdef XRT_OS_OSX
+	//! USB 2: the room was asked for and refused, said once (psvr2_is_usb2). The sky needs no cameras.
+	bool usb2_refused;
+#endif
 };
 
 static struct psvr2_passthrough *
@@ -97,6 +102,20 @@ pt_keep_alive(struct xrt_passthrough_source *src)
 {
 	struct psvr2_passthrough *pt = pt_from_base(src);
 	pthread_mutex_lock(&pt->lock);
+#ifdef XRT_OS_OSX
+	// WP-27: on a USB 2 port there are no cameras (WP-22): the room is refused, said once, and no camera mode is
+	// ever asked for. The sky needs no cameras and carries on.
+	if (pt->usb2_refused) {
+		pthread_mutex_unlock(&pt->lock);
+		return;
+	}
+	if (psvr2_is_usb2()) {
+		pt->usb2_refused = true;
+		U_LOG_W("Passthrough: the room needs the headset's cameras, and a USB 2 port has none: the sky stays");
+		pthread_mutex_unlock(&pt->lock);
+		return;
+	}
+#endif
 	pt->keep_alive_ns = os_monotonic_get_ns();
 	if (!pt->active) {
 		pthread_cond_signal(&pt->cond);

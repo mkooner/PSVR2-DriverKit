@@ -1031,6 +1031,24 @@ def cameras_stop():
             "the cameras stay on and the app comes back (the switch's rule, unit-tested)")
 
 
+@case()
+def usb2_sky():
+    """WP-27: USB 2, the passthrough up (the test seam): the sky's source comes up without cameras and no camera
+    request goes out -- only the shutdown's cameras-off on report 0x0B. The room is refused if ever kept alive
+    (tests_psvr2_passthrough_source: the refusal, once said); nothing here keeps it alive, and on USB 2 there is
+    no function button to ask with (WP-22). The sky itself with no app is the service's, off-screen: the service
+    suite's sky part. XRT_LOG=info: the seam's line is info-level."""
+    r = Run("usb2_sky", "usb2=1", env={"XRT_MACOS_TEST_PASSTHROUGH": "1", "XRT_LOG": "info"}).app(6).wait(20)
+    r.used_driver()
+    r.has("XRT_MACOS_TEST_PASSTHROUGH: passthrough on")
+    modes = [f["data"] for f in r.usb.of("control") if f["report"] == "0b"]
+    need(modes == ["0100000000000000"], "camera modes on USB 2, not only the shutdown's off: %s" % (modes,))
+    need("Passthrough cameras on" not in r.log, "the worker turned the cameras on: %s" % r.log.count("Passthrough cameras on"))
+    r.ended_clean()
+    r.told_to_stop()
+    return "the passthrough source up without cameras on USB 2; no camera mode but the shutdown's off"
+
+
 # ---- with a window
 
 

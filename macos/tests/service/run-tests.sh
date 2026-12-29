@@ -5,13 +5,15 @@
 # monado-service on the Mac (WP-26), in about three minutes. SIMULATED: the real PS VR2 driver with the fake USB headset, drawn
 # off-screen; the apps are programs of their own and get everything from the service. No USB device is used and no window opens.
 #
-#   macos/tests/service/run-tests.sh [pictures] [late] [life] [speed]     all of them if none is named
+#   macos/tests/service/run-tests.sh [pictures] [late] [life] [sky] [speed]     all of them if none is named
 #
 #   pictures  known colours in each eye with Metal, a wrong one noticed; hello_xr with Vulkan and Metal gives the same picture
 #             as without the service
 #   late      a headset plugged in after the start is found by the app that asks for it (KI-25)
 #   life      apps one after another, two at once, one that is killed, 100 of them started and ended, 100 sessions in one, no headset, and a service that is killed: macOS starts
 #             it again when the next app comes; a second service is refused; it stops when told to
+#   sky       the sky with no app, off-screen (WP-27): each of the four skies and none as a saved picture; an app takes
+#             the sky's place and the sky comes back; the sky's cost at both picture sizes
 #   speed     display turns missed at 89.91 Hz, with the service and without, three rounds in turn
 #
 # Needs build-macos-service (macos/service.sh says how) and build-macos-metal, and hello_xr from macos/tools/build-hello-xr.sh.
@@ -26,8 +28,8 @@ out="$here/build" fake="$root/macos/tests/fake_headset" metal="$root/macos/tests
 with="$root/build-macos-service" without="$root/build-macos-metal"
 lib=src/xrt/targets/openxr/libopenxr_monado.dylib
 service="$root/macos/service.sh"
-parts=${*:-pictures late life speed}
-# Only the builds the parts asked for: late and life need the service's; pictures and speed both of them.
+parts=${*:-pictures late life sky speed}
+# Only the builds the parts asked for: late, life and sky need the service's; pictures and speed both of them.
 missing=""
 [ -f "$with/$lib" ] || missing="$missing build-macos-service"
 if [[ " $parts " == *" pictures "* || " $parts " == *" speed "* ]]; then [ -f "$without/$lib" ] || missing="$missing build-macos-metal"; fi
@@ -178,6 +180,118 @@ if [[ " $parts " == *" life "* ]] && start absent PSVR2_FAKE_HEADSET=absent=1; t
 	cp "$HOME/Library/Logs/PSVR2-DriverKit/monado-service.log" "$box/absent/service.log"
 	rm -rf "${out:?}/absent"
 	cp -R "$box/absent" "$out/absent"
+fi
+
+if [[ " $parts " == *" sky "* ]]; then
+	echo "== the sky with no app, off-screen (WP-27)"
+	# WP-27: the service has the passthrough by default and takes the button without WayVR, so with no app running
+	# it draws the sky itself. The picture it saves (XRT_MACOS_PICTURE_AT) is the sky. loop=0: the head moves once
+	# and rests, so two runs' pictures are the same sky. XRT_LOG=info: the passthrough's lines are in the log, read
+	# after the stop, when it is complete.
+	pic_id() { # PICTURE: the mean of its RGB (0-255, every 4th pixel) and a fingerprint of those pixels
+		python3 - "$1" <<'EOF'
+import sys, hashlib
+data = open(sys.argv[1], "rb").read()
+samp = bytearray()
+tot = cnt = 0
+for p in range(0, len(data) // 4, 4):
+	r, g, b = data[4 * p], data[4 * p + 1], data[4 * p + 2]
+	samp += bytes((r, g, b))
+	tot += r + g + b
+	cnt += 3
+print("%d %s" % (tot // cnt, hashlib.md5(samp).hexdigest()))
+EOF
+	}
+	wait_pic() { # NAME: the picture the service saved, or fail and let the caller stop the service
+		local name=$1 waited=0
+		while [ ! -f "$box/$name/picture.rgba" ] && [ $waited -lt 45 ]; do sleep 1; waited=$((waited + 1)); done
+		if [ ! -f "$box/$name/picture.rgba" ]; then
+			fail "$name: no picture after 45 s"
+			bash "$service" stop > /dev/null
+			return 1
+		fi
+	}
+	no_room_mode() { # NAME: no camera mode went out but the start's 0xa and the stop's off (rule 5)
+		local bad
+		bad=$(grep "report=0b" "$out/$1/usb.log" | sed 's/.*data=\([^ ]*\).*/\1/' | sort -u \
+			| grep -v -e '^010000000a000000$' -e '^0100000000000000$') || true
+		[ -z "$bad" ] || fail "$1: a camera mode that is not the start's 0xa nor the stop's off: $bad"
+	}
+	: >"$box/sky-ids"
+	for sky in lake ridgeline clouds giant none; do
+		name="sky-$sky"
+		start "$name" XRT_LOG=info PSVR2_FAKE_HEADSET=loop=0 "PSVR2_SKYBOX=$sky" XRT_MACOS_PICTURE_AT=1350 || continue
+		wait_pic "$name" || continue
+		finish "$name"
+		grep -q "Passthrough: ready" "$out/$name/service.log" || fail "$name: the passthrough source was not set up"
+		grep -q "Doing warm start, 0 active app session" "$out/$name/service.log" || fail "$name: no session with no app"
+		case $sky in
+		none) grep -q "Passthrough: no sky" "$out/$name/service.log" || fail "$name: it didn't say no sky" ;;
+		*) grep -q "Passthrough: sky '$sky' (6144x3072)" "$out/$name/service.log" || fail "$name: the sky '$sky' was not made" ;;
+		esac
+		no_room_mode "$name"
+		read -r mean id <<<"$(pic_id "$out/$name/picture.rgba")"
+		if [ "$sky" = none ]; then
+			[ "$mean" = 0 ] || fail "$name: not black, mean $mean"
+		else
+			[ "$mean" -gt 5 ] || fail "$name: black or nearly, mean $mean"
+		fi
+		echo "$sky $id" >>"$box/sky-ids"
+	done
+	# The four skies are four different pictures, and none is not one of them.
+	n_diff=$(grep -v '^none ' "$box/sky-ids" | awk '{print $2}' | sort -u | wc -l | tr -d ' ')
+	[ "$n_diff" = 4 ] && ok "the four skies and none: each drawn off-screen with no app (the pictures differ; none is black)" ||
+		fail "the four skies are not four different pictures: $n_diff fingerprints"
+
+	echo "== an app takes the sky's place, and the sky comes back"
+	# The app runs 12 s; the picture at frame 450 (~6 s in) is while it runs: its picture, not the sky's.
+	name=sky-app
+	if start "$name" XRT_LOG=info PSVR2_FAKE_HEADSET=loop=0 XRT_MACOS_PICTURE_AT=450; then
+		(sleep 12; echo q) | app "$hello" -g Vulkan2 >"$box/$name/app.log" 2>&1 &
+		app_pid=$!
+		if wait_pic "$name"; then
+			wait $app_pid
+			runs && ok "the service stays with the app gone" || fail "$name: the service went with the app"
+			finish "$name"
+			grep -q "PS VR2 HMD" "$box/$name/app.log" || fail "$name: the app didn't get the headset"
+			read -r mean _ <<<"$(pic_id "$out/$name/picture.rgba")"
+			[ "$mean" -gt 5 ] || fail "$name: the app's picture is black"
+			if "$out/compare" same "$out/$name/picture.rgba" "$out/sky-lake/picture.rgba" > /dev/null 2>&1; then
+				fail "$name: the app's picture is the sky's"
+			else
+				ok "the app took the sky's place (its picture is not the sky's)"
+			fi
+		else
+			wait $app_pid
+		fi
+	fi
+	# The app ran and ended; the picture at frame 1350 (~16 s in, the head at rest) is the sky again, the same sky.
+	name=sky-back
+	if start "$name" XRT_LOG=info PSVR2_FAKE_HEADSET=loop=0 XRT_MACOS_PICTURE_AT=1350; then
+		(sleep 6; echo q) | app "$hello" -g Vulkan2 >"$box/$name/app.log" 2>&1 || fail "$name: the app didn't run"
+		runs && ok "the service stays with the app gone (it keeps the headset between apps)" || fail "$name: the service went with the app"
+		if wait_pic "$name"; then
+			finish "$name"
+			grep -q "PS VR2 HMD" "$box/$name/app.log" || fail "$name: the app didn't get the headset"
+			if "$out/compare" same "$out/$name/picture.rgba" "$out/sky-lake/picture.rgba" > /dev/null 2>&1; then
+				ok "the sky comes back, the same sky (within 2 of 255); no picture of the ended app stays"
+			else
+				fail "$name: the sky did not come back"
+			fi
+		fi
+	fi
+
+	echo "== the sky's cost at both picture sizes (WP-27)"
+	for size in 4000x2040 3200x1632; do
+		name="sky-cost-$size"
+		start "$name" XRT_LOG=info PSVR2_FAKE_HEADSET=loop=0 "PSVR2_MACOS_PANEL_SIZE=$size" \
+			XRT_COMPOSITOR_FRAME_LOG="$box/$name/frames.csv" || continue
+		sleep 63
+		finish "$name"
+		echo "$name ($size), the sky with no app for a minute:"
+		python3 -I "$root/macos/tests/vr_picture/speed.py" 89.91 "$out/$name/frames.csv" "$out/$name/gpu.csv" ||
+			fail "$name: too many turns missed"
+	done
 fi
 
 if [[ " $parts " == *" speed "* ]]; then

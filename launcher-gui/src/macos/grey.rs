@@ -26,7 +26,6 @@ use Why::{LinuxOnly, NotBuilt, WaitsForHeadset};
 
 const STEAMVR: Why = NotBuilt("Not on macOS: Valve ended SteamVR for the Mac in 2020.");
 const NOT_YET: Why = NotBuilt("Not built for macOS yet.");
-const PASSTHROUGH: Why = NotBuilt("Not on macOS yet: only monado-service uses it, which isn't built for the Mac.");
 const LATER: Why = WaitsForHeadset("Not on macOS yet: it comes after the first picture in the headset.");
 const LINUX: Why = LinuxOnly("Not on macOS: it is a part of Linux.");
 const WAYVR: Why = LinuxOnly("Not on macOS: WayVR is a program for Linux.");
@@ -104,8 +103,6 @@ pub const SETTINGS: &[(&str, Why)] = &[
     ("PSVR2_HAND_CAMERAS", LATER),
     ("RECOLOR_CAMERA", LATER),
     ("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", LATER),
-    ("PSVR2_PASSTHROUGH", PASSTHROUGH),
-    ("PSVR2_SKYBOX", PASSTHROUGH),
     ("PSVR2_CONTROLLER_MODELS", NotBuilt("Not on macOS: it is a part of monado-service, for WayVR.")),
 ];
 

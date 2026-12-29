@@ -86,7 +86,7 @@ DEBUG_GET_ONCE_LOG_OPTION(psvr2_log, "PSVR2_LOG", U_LOGGING_WARN)
 DEBUG_GET_ONCE_BOOL_OPTION(simulated_not_forbidden, "SIMULATED_ENABLE", true)
 #endif
 //! monado-service: the headset's cameras as OpenXR apps' background. Off: nothing of it is made, no alpha blending.
-#ifdef XRT_OS_WINDOWS
+#if defined(XRT_OS_WINDOWS) || defined(XRT_OS_OSX)
 #define PASSTHROUGH_DEFAULT true
 #else
 #define PASSTHROUGH_DEFAULT false
@@ -332,6 +332,12 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 		}
 #ifdef XRT_OS_WINDOWS
 		// No WayVR on Windows: monado-service shows the sky and takes the button by itself.
+		if (service_hotplug && head_xdev->hmd->passthrough != NULL) {
+			head_xdev->hmd->passthrough->without_wayvr = true;
+		}
+#endif
+#ifdef XRT_OS_OSX
+		// WP-27, as Windows: the service shows the sky while no app runs and takes the headset's button by itself.
 		if (service_hotplug && head_xdev->hmd->passthrough != NULL) {
 			head_xdev->hmd->passthrough->without_wayvr = true;
 		}

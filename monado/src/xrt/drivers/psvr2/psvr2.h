@@ -591,6 +591,12 @@ psvr2_get_face_tracking(struct xrt_device *xdev,
 bool
 psvr2_set_camera_mode(struct psvr2_hmd *hmd, enum psvr2_camera_mode mode);
 
+#ifdef XRT_OS_OSX
+//! True when the headset is on a USB 2 port (WP-22): there are no cameras there, so the passthrough's room is refused (WP-27).
+bool
+psvr2_is_usb2(void);
+#endif
+
 
 #ifdef __cplusplus
 }

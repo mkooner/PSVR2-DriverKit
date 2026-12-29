@@ -193,9 +193,6 @@ fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], targe
         let passthrough = settings.iter().any(|s| s.key == "PSVR2_PASSTHROUGH" && s.enabled);
         let (mut modes, rows): (Vec<_>, Vec<_>) =
             settings.iter_mut().filter(|s| s.target == target).partition(|s| HAND_MODES.contains(&s.key.as_str()));
-        #[cfg(target_os = "macos")]
-        // Only the sky waits for it, and that is greyed out.
-        let passthrough = passthrough | true;
         for s in rows {
             #[cfg(target_os = "macos")]
             if let Some(why) = macos::grey::setting(&s.key) {
@@ -1751,7 +1748,8 @@ mod compile_tests {
         let all = default_settings();
         let found: Vec<_> = all.iter().filter(|s| s.key == "PSVR2_PASSTHROUGH").collect();
         assert_eq!(found.len(), 1);
-        assert!(found[0].target == Target::Monado && found[0].enabled == cfg!(windows));
+        // On by default on Windows and macOS (the service makes the sky with no app there), off on Linux until turned on.
+        assert!(found[0].target == Target::Monado && found[0].enabled == cfg!(any(windows, target_os = "macos")));
         let mut c = Config { settings: all.clone(), ..Config::default() };
         let env = |c: &Config, t| c.env(t).into_iter().find(|(k, _)| k == "PSVR2_PASSTHROUGH").map(|(_, v)| v);
         for s in c.settings.iter_mut().filter(|s| s.key == "PSVR2_PASSTHROUGH") {
