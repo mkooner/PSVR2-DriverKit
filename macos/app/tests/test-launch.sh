@@ -259,7 +259,7 @@ screen() { # <what> <mode now> <every set so far, one after another>
 	check "$1: set was $(tr '\n' ';' <"$T/calls")" [ "$(tr '\n' ';' <"$T/calls")" = "$3" ]
 	: >"$T/calls"
 }
-for bad in PSVR2_MACOS_PANEL_SIZE=1920x1080 XRT_MACOS_METAL_CPU_WAIT=yes; do
+for bad in PSVR2_MACOS_PANEL_SIZE=3200x1632 XRT_MACOS_METAL_CPU_WAIT=yes; do
 	echo "$bad" >"$conf"; run settings.sh; is_code 1 "$bad"; says "Not used" "$bad"
 done
 echo 'XRT_MACOS_FLAT=1' >"$conf"; : >"$T/calls"
@@ -269,14 +269,16 @@ run "${hs[@]}" term; is_code 0 "flat"; says "1920x1080@60. Its earlier mode, 192
 screen "flat" 1920x1080@60 "5 1920x1080@60;"
 file_has "$T/fake-out" "PSVR2_REFRESH_HZ=60" "flat"; file_has "$T/fake-out" "PSVR2_MACOS_PANEL_SIZE=(unset)" "flat"
 run stop.sh --wait 1; is_code 0 "flat, stopped"; says "back in its earlier mode, 1920x1080@50" "flat, stopped"; screen "flat, stopped" 1920x1080@50 "5 1920x1080@50;"
-printf 'XRT_MACOS_FLAT=1\nPSVR2_MACOS_PANEL_SIZE=3200x1632\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
-run "${hs[@]}" term; says "you chose don't count" "flat, with choices"; run stop.sh --wait 1; : >"$T/calls"
-printf 'XRT_MACOS_FLAT=0\nXRT_MACOS_METAL_CPU_WAIT=0\nPSVR2_MACOS_PANEL_SIZE=3200x1632\n' >"$conf"
-run settings.sh; is_code 0 "size and Metal"
+printf 'XRT_MACOS_FLAT=1\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
+run "${hs[@]}" term; says "you chose doesn't count" "flat, with choices"; run stop.sh --wait 1; : >"$T/calls"
+printf 'XRT_MACOS_FLAT=0\nXRT_MACOS_METAL_CPU_WAIT=0\n' >"$conf"
+usual_env=("${extra_env[@]}"); extra_env+=(PSVR2_MACOS_PANEL_SIZE=3200x1632) # from the terminal only
+run settings.sh; is_code 0 "Metal"
 run "${hs[@]}" term; is_code 0 "3200"; says_not "Note:" "3200"; screen "3200" 3200x1632@90 "5 3200x1632@90;"
 file_has "$T/fake-out" "PSVR2_MACOS_PANEL_SIZE=3200x1632" "3200"; file_has "$T/fake-out" "PSVR2_REFRESH_HZ=90" "3200: the list's own rate"
 file_has "$T/fake-out" "XRT_MACOS_METAL_CPU_WAIT=0" "Metal's setting"
 run "${hs[@]}" term; is_code 4 "a second one"; screen "a second one" 3200x1632@90 ""
+extra_env=("${usual_env[@]}")
 # It ends by itself: nobody stops it
 kill "$(cat "$(run_dir)/pid")"; for _ in $(seq 50); do [ ! -e "$(run_dir)/exit" ] || break; sleep 0.1; done
 screen "ended by itself" 1920x1080@50 "5 1920x1080@50;"
@@ -294,16 +296,20 @@ for rate in 89.91 119.88; do
 	file_has "$T/fake-out" "PSVR2_REFRESH_HZ=$rate" "$rate"; file_has "$T/fake-out" "PSVR2_MACOS_PANEL_SIZE=4000x2040" "$rate"
 	run stop.sh --wait 1; is_code 0 "$rate, stopped"; screen "$rate, stopped" 1920x1080@50 "5 1920x1080@50;"
 	echo "${offers/4000x2040@$rate /}" >"$T/offers"; rm "$T/fake-out"
+	other=119.88; [ $rate = 89.91 ] || other=89.91
+	run "${hs[@]}" term; is_code 0 "only $other"; says "doesn't offer 4000x2040 at $rate Hz for the headset's screen, so $other Hz is used" "only $other"
+	file_has "$T/fake-out" "PSVR2_REFRESH_HZ=$other" "only $other"; run stop.sh --wait 1; screen "only $other" 1920x1080@50 "5 4000x2040@$other;5 1920x1080@50;"
+	echo 1920x1080@50 1920x1080@60 >"$T/offers"; rm "$T/fake-out"
 	run "${hs[@]}" term; is_code 9 "$rate not offered"; says "nothing was changed: macOS doesn't offer 4000x2040 at $rate Hz" "$rate not offered"
 	screen "$rate not offered" 1920x1080@50 ""; check "$rate not offered: not started" [ ! -e "$T/fake-out" ]
 	echo "$offers" >"$T/offers"
 done
 # Not offered, refused, or another mode than asked for
-printf 'XRT_MACOS_FLAT=0\nPSVR2_MACOS_PANEL_SIZE=2000x1020\n' >"$conf"; rm -f "$T/fake-out"
+echo XRT_MACOS_FLAT=0 >"$conf"; extra_env+=(PSVR2_MACOS_PANEL_SIZE=2000x1020); rm -f "$T/fake-out"
 run "${hs[@]}" term; is_code 9 "not offered"; says "doesn't offer 2000x1020 at 89.91 Hz" "not offered"; says "1920x1080 at 50, 60 Hz; 4000x2040 at 89.91, 119.88 Hz; 3200x1632 at 90 Hz." "not offered"
-printf 'XRT_MACOS_FLAT=0\nPSVR2_MACOS_PANEL_SIZE=3200x1632\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
+extra_env=("${usual_env[@]}" PSVR2_MACOS_PANEL_SIZE=3200x1632); printf 'XRT_MACOS_FLAT=0\nPSVR2_REFRESH_HZ=119.88\n' >"$conf"
 run "${hs[@]}" term; is_code 9 "the size, but not at that rate"; screen "not offered" 1920x1080@50 ""
-echo 'XRT_MACOS_FLAT=0' >"$conf"
+extra_env=("${usual_env[@]}"); echo 'XRT_MACOS_FLAT=0' >"$conf"
 echo 5 >"$T/refuse"; run "${hs[@]}" term; is_code 9 "refused"; check "refused: it stays" [ "$(cat "$T/mode")" = 1920x1080@50 ]
 echo 7 >"$T/refuse"; run "${hs[@]}" term; is_code 9 "another mode"; says "back in its earlier mode" "another mode"; check "another mode: put back" [ "$(cat "$T/mode")" = 1920x1080@50 ]
 rm "$T/refuse"; check "none of these started it" [ ! -e "$T/fake-out" ]; run status.sh; is_code 1 "none of these started it"; : >"$T/calls"
@@ -336,9 +342,13 @@ serve PSVR2_REFRESH_HZ=119.88 XRT_MACOS_FLAT=0; screen "service, 120" 4000x2040@
 serve PSVR2_MACOS_PANEL_SIZE=3200x1632; screen "service, 3200" 3200x1632@90 "5 3200x1632@90;"; has PSVR2_REFRESH_HZ=90 "service, 3200"; run ../service.sh stop; : >"$T/calls"
 serve XRT_MACOS_FLAT=1; screen "service, flat" 1920x1080@60 "5 1920x1080@60;"; has XRT_MACOS_FLAT=1 "service, flat"; run ../service.sh stop; : >"$T/calls"
 : >"$T/mirrored"; serve; screen "service, mirrored" 4000x2040@89.91 "extend 5;5 4000x2040@89.91;"; run ../service.sh stop; : >"$T/calls"
-serve PSVR2_MACOS_PANEL_SIZE=2000x1020; is_code 9 "service, not offered"; says "nothing was changed: macOS doesn't offer 2000x1020" "service, not offered"; screen "service, not offered" 1920x1080@50 ""
-check "service, not offered: not started" [ ! -e "$home/launchd" ]
-echo 7 >"$T/refuse"; serve; is_code 9 "service, refused"; check "service, refused: put back" [ "$(cat "$T/mode")" = 1920x1080@50 ]; rm "$T/refuse"; : >"$T/calls"
+# It runs whatever the screen offers, and says when there will be no VR
+echo 1920x1080@50 1920x1080@60 4000x2040@120 >"$T/offers"; serve PSVR2_REFRESH_HZ=89.91; is_code 0 "service, only 120"; says "so 120 Hz is used" "service, only 120"; says_not "WARNING" "service, only 120"
+screen "service, only 120" 4000x2040@120 "5 4000x2040@120;"; has PSVR2_REFRESH_HZ=120 "service, only 120"; run ../service.sh stop; : >"$T/calls"
+echo 1920x1080@50 1920x1080@60 >"$T/offers"; serve PSVR2_REFRESH_HZ=89.91; is_code 0 "service, not offered"; says "won't show VR: its screen stays at 1920x1080@50. macOS doesn't offer 4000x2040 at 89.91 Hz" "service, not offered"
+screen "service, not offered" 1920x1080@50 ""; has PSVR2_REFRESH_HZ=50 "service, not offered"; has XRT_MACOS_DISPLAY_ID=5 "service, not offered"; run ../service.sh stop; : >"$T/calls"
+echo "$offers" >"$T/offers"
+echo 7 >"$T/refuse"; serve; is_code 0 "service, refused"; says "It didn't take 4000x2040@89.91" "service, refused"; check "service, refused: put back" [ "$(cat "$T/mode")" = 1920x1080@50 ]; rm "$T/refuse"; run ../service.sh stop; : >"$T/calls"
 : >"$home/launchd-dies"; serve; is_code 1 "service, ends at once"; screen "service, ends at once" 1920x1080@50 "5 4000x2040@89.91;5 1920x1080@50;"; rm "$home/launchd-dies"
 run ../service.sh start XRT_MACOS_DISPLAY_ID=6; is_code 7 "service, the main screen"; run ../service.sh start XRT_MACOS_DISPLAY_ID=9; is_code 7 "service, no such screen"
 serve; rm "$home/launchd"; : >"$T/calls"; run ../service.sh stop; screen "service, gone with the login" 1920x1080@50 "5 1920x1080@50;"
@@ -346,6 +356,6 @@ run ../service.sh start SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1; is_code 0 "serv
 # Unplugged while it runs
 run "${hs[@]}" term; : >"$T/unplugged"; run stop.sh --wait 1; is_code 0 "unplugged"; says "isn't there any more" "unplugged"
 run status.sh; says "Screen: The headset's screen isn't there" "unplugged"; rm "$T/unplugged"; echo 1920x1080@50 >"$T/mode"
-echo 'PSVR2_MACOS_PANEL_SIZE=3200x1632' >"$conf"; : >"$T/calls"
+rm -f "$conf"; extra_env+=(PSVR2_MACOS_PANEL_SIZE=3200x1632); : >"$T/calls"
 run launch.sh "$fake" exit 0; says "does nothing with the simulated headset" "a size, simulated"; screen "simulated" 1920x1080@50 ""
 done_testing

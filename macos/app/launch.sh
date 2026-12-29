@@ -120,18 +120,20 @@ if [ "$mode" = headset ]; then
 	unset OXR_NO_PRINTING OXR_NO_PRINTING_STDERR # the log has to say which headset is used
 	export SIMULATED_ENABLE=0 XRT_MACOS_WINDOWED=0 XRT_MACOS_DISPLAY_ID="$display" XRT_MACOS_FLAT="${XRT_MACOS_FLAT:-0}"
 	# The screen's own mode decides what the headset shows, so it has to be the one the driver draws for.
+	# (The size can only be changed from the terminal, for tests.)
 	size=${PSVR2_MACOS_PANEL_SIZE:-4000x2040} rate=${PSVR2_REFRESH_HZ:-89.91}
 	if [ "$XRT_MACOS_FLAT" != 0 ]; then
 		if [ "$size" != 4000x2040 ] || [ -n "${PSVR2_REFRESH_HZ:-}" ]; then
-			echo "Note: Flat screen is on (XRT_MACOS_FLAT=1), so the picture size and the refresh rate you chose don't count."
+			echo "Note: Flat screen is on (XRT_MACOS_FLAT=1), so the refresh rate you chose doesn't count."
 		fi
 		size=1920x1080 rate=60
 		unset PSVR2_MACOS_PANEL_SIZE
 	fi
 	offered=$(screen_offers "$displays" "$display")
-	exact=$(printf '%s\n' "$offered" | offered_rate "$size" "$rate")
+	exact=$(printf '%s\n' "$offered" | usable_rate "$size" "$rate")
 	[ -n "$exact" ] || die 9 "Not started, and nothing was changed: macOS doesn't offer $size at $rate Hz for the headset's screen. It offers: $(
 		printf '%s\n' "$offered" | offers_text)."
+	other_rate "$rate" "$exact"
 	mode_wanted="$size@$exact"
 	mode_before=$(screen_now "$displays" "$display")
 	[ -n "$mode_before" ] || die 9 "Not started, and nothing was changed: the mode of the headset's screen can't be read, so it couldn't be put back."

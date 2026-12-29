@@ -16,9 +16,6 @@ pub struct Typed {
     pub app: String,
     /// Arguments of the apps that aren't in App Settings.
     pub args: BTreeMap<String, String>,
-    /// The picture's size, for both eyes. Kept in macos.conf only.
-    #[serde(skip)]
-    pub panel_size: String,
 }
 
 pub fn home() -> PathBuf {
@@ -50,9 +47,8 @@ pub fn log_dir() -> PathBuf {
 
 pub const LEVELS: &[(&str, &str)] = &[("info", "Normal"), ("error", "Errors only"), ("warn", "Warnings"), ("debug", "More"), ("trace", "Everything")];
 
-const PANEL_SIZE: &str = "PSVR2_MACOS_PANEL_SIZE";
-/// The first is the driver's own.
-pub const PANEL_SIZES: [(&str, &str); 3] = [("4000x2040", "4000 x 2040, the headset's own"), ("3200x1632", "3200 x 1632"), ("2000x1020", "2000 x 1020")];
+/// The size of the picture for both eyes: the headset's own.
+pub const PICTURE: &str = "4000x2040";
 
 pub const FLAT: &str = "XRT_MACOS_FLAT";
 pub const METAL_WAIT: &str = "XRT_MACOS_METAL_CPU_WAIT";
@@ -61,7 +57,7 @@ pub const METAL: &[(&str, &str)] = &[("1", "The app waits"), ("0", "The driver w
 const RENDER_SCALE: &str = "XRT_COMPOSITOR_SCALE_PERCENTAGE";
 
 /// Each key with its normal value (the driver's own, but for the render size: a new user's on every system), as in macos/app/settings-list.sh (there is a test).
-pub const NORMAL: [(&str, &str); 7] = [(RENDER_SCALE, "100"), ("PSVR2_REFRESH_HZ", "89.91"), (PANEL_SIZE, "4000x2040"), (FLAT, "0"), (METAL_WAIT, "1"), ("XRT_LOG", "info"), ("PSVR2_LOG", "info")];
+pub const NORMAL: [(&str, &str); 6] = [(RENDER_SCALE, "100"), ("PSVR2_REFRESH_HZ", "89.91"), (FLAT, "0"), (METAL_WAIT, "1"), ("XRT_LOG", "info"), ("PSVR2_LOG", "info")];
 
 const RECALIBRATE: &str = "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE";
 
@@ -112,7 +108,6 @@ fn allowed(key: &str, value: &str) -> bool {
     match key {
         RENDER_SCALE => value.parse().is_ok_and(|n: u32| crate::RENDER_SCALE.contains(&n) && n.to_string() == value),
         "PSVR2_REFRESH_HZ" => crate::REFRESH_RATES.iter().any(|r| r.0 == value),
-        PANEL_SIZE => PANEL_SIZES.iter().any(|s| s.0 == value),
         FLAT | METAL_WAIT => ["0", "1"].contains(&value),
         "XRT_LOG" | "PSVR2_LOG" => LEVELS.iter().any(|l| l.0 == value),
         _ => false,
@@ -153,7 +148,6 @@ pub fn write_conf(file: &Path, key: &str, value: &str) -> io::Result<()> {
 pub fn show(cfg: &mut Config, conf: &BTreeMap<String, String>) {
     let get = |key: &str| conf.get(key).map(String::as_str).or(NORMAL.iter().find(|n| n.0 == key).map(|n| n.1)).unwrap_or_default().to_string();
     cfg.refresh_hz = get("PSVR2_REFRESH_HZ");
-    cfg.mac.panel_size = get(PANEL_SIZE);
     cfg.render_scale = get(RENDER_SCALE).parse::<u32>().map_or(crate::DEFAULT_RENDER_SCALE, |n| (n + 2) / 5 * 5);
     for s in cfg.settings.iter_mut().filter(|s| works(&s.key)) {
         let now = get(&s.key);
@@ -166,8 +160,7 @@ pub fn show(cfg: &mut Config, conf: &BTreeMap<String, String>) {
 
 /// The settings as the window shows them, as the driver reads them. What is greyed out isn't among them.
 pub fn shown(cfg: &Config) -> Vec<(String, String)> {
-    let size = Some(cfg.mac.panel_size.clone()).filter(|s| !s.is_empty()).map(|s| (PANEL_SIZE.to_string(), s));
-    cfg.env(Target::Monado).into_iter().filter(|(k, _)| works(k)).chain(size).collect()
+    cfg.env(Target::Monado).into_iter().filter(|(k, _)| works(k)).collect()
 }
 
 /// "~/x" as typed, with the home folder in it.
@@ -228,7 +221,7 @@ pub mod tests {
         assert_eq!(a, b);
         // What the window offers, the scripts take
         let offered = LEVELS.iter().map(|l| ("XRT_LOG", l.0)).chain(LEVELS.iter().map(|l| ("PSVR2_LOG", l.0))).chain(crate::REFRESH_RATES.iter().map(|r| ("PSVR2_REFRESH_HZ", r.0)));
-        let offered = offered.chain(PANEL_SIZES.iter().map(|s| (PANEL_SIZE, s.0))).chain(METAL.iter().map(|m| (METAL_WAIT, m.0)));
+        let offered = offered.chain(METAL.iter().map(|m| (METAL_WAIT, m.0)));
         for (key, value) in offered.chain([("XRT_MACOS_FLAT", "0"), ("XRT_MACOS_FLAT", "1"), (RENDER_SCALE, "50"), (RENDER_SCALE, "200")]) {
             let check = format!(". '{}/../macos/app/settings-list.sh'; allowed {key} {value}", env!("CARGO_MANIFEST_DIR"));
             assert!(allowed(key, value) && std::process::Command::new("/bin/bash").args(["-c", &check]).status().unwrap().success(), "{key}={value}");

@@ -34,7 +34,7 @@ const HELP: &str = "PSVR2-DriverKit for macOS
                                                TAB: launcher (normal), settings, day or driver";
 
 /// In Headset Modes.
-pub const MODES: &str = "From the next app you launch. The refresh rate and the picture size are what the PS VR2 is sent: its screen is set to them while the app runs. The render size is only how sharp apps draw, not the size that is sent.";
+pub const MODES: &str = "From the next app you launch. The PS VR2 is sent its full picture, 4000 x 2040, at this refresh rate: its screen is set to that while the app runs. The render size is only how sharp apps draw, not the size that is sent.";
 
 /// main's first step. Some: that was all, end with that code.
 pub fn start(args: &[String]) -> Option<i32> {

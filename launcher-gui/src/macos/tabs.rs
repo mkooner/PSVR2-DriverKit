@@ -170,20 +170,26 @@ impl Launcher {
     }
 
     /// The mode that launch.sh sets the headset's screen to: size and rate.
-    fn wanted(&self) -> (&str, &str) {
-        if self.is_flat() { ("1920x1080", "60") } else { (&self.cfg.mac.panel_size, &self.cfg.refresh_hz) }
+    /// The chosen rate, or the headset's other one if the screen has the picture only at that, as launch.sh does it.
+    fn wanted(&self, s: &Screen) -> (&str, &str) {
+        if self.is_flat() {
+            return ("1920x1080", "60");
+        }
+        let chosen = self.cfg.refresh_hz.as_str();
+        let other = crate::REFRESH_RATES.iter().map(|r| r.0).find(|r| s.offers(store::PICTURE, r));
+        (store::PICTURE, if s.offers(store::PICTURE, chosen) { chosen } else { other.unwrap_or(chosen) })
     }
 
     /// Why nothing can start on this screen. A screen whose modes aren't known is left to launch.sh.
     pub fn not_offered(&self, s: &Screen) -> Option<String> {
-        let (size, hz) = self.wanted();
-        let other = if self.is_flat() { "Turn Flat screen off (Settings tab) for VR." } else { "Choose another picture size or refresh rate, or turn Flat screen on (Settings tab)." };
+        let (size, hz) = self.wanted(s);
+        let other = if self.is_flat() { "Turn Flat screen off (Settings tab) for VR." } else { "This Mac, or the cable or adapter, doesn't give the headset its VR picture. Flat screen (Settings tab) may work." };
         (!s.modes.is_empty() && !s.offers(size, hz)).then(|| format!("macOS doesn't offer {size} at {hz} Hz for the headset's screen, so nothing was started. {other}"))
     }
 
     /// For the question before a launch with the PS VR2.
     pub fn what_is_set(&self, s: &Screen) -> String {
-        let (size, hz) = self.wanted();
+        let (size, hz) = self.wanted(s);
         let what = if self.is_flat() { "Flat screen is on, so this isn't VR." } else { "VR, with the lens correction." };
         match &s.now {
             Some(m) if m.is(size, hz) => format!("It is at {size}, {hz} Hz already and stays so. {what}"),
@@ -191,50 +197,38 @@ impl Launcher {
         }
     }
 
-    /// In Headset Modes: the size of the picture that goes to the headset, and which sizes and rates its screen offers.
-    pub fn picture_size(&mut self, ui: &mut egui::Ui) {
-        let before = (self.cfg.mac.panel_size.clone(), self.is_flat());
-        // As wide as the first column under it.
-        let w = ui.painter().layout_no_wrap("Render size per eye".into(), egui::TextStyle::Body.resolve(ui.style()), theme::GRAPHITE).size().x;
-        egui::Grid::new("picture_size").num_columns(2).min_col_width(w).spacing([14.0, 10.0]).show(ui, |ui| {
-            ui.label("Picture size");
-            let size = &mut self.cfg.mac.panel_size;
-            let name = store::PANEL_SIZES.iter().find(|s| s.0 == size).map_or("", |s| s.1);
-            egui::ComboBox::from_id_salt("panel_size").selected_text(name).width(240.0).show_ui(ui, |ui| {
-                for (value, name) in store::PANEL_SIZES {
-                    ui.selectable_value(size, value.into(), name);
-                }
-            }).response.on_hover_text("Both eyes side by side. A smaller one is for a Mac that can't send the full one.");
-            ui.end_row();
-        });
-        let mut notes = vec![];
-        if !self.mac.real {
-            if self.cfg.mac.panel_size != store::PANEL_SIZES[0].0 {
-                notes.push("The picture size does nothing now: the simulated headset is chosen below.".to_string());
+    /// In Headset Modes: what the headset's screen offers, and why nothing can start on it. The picture is always the headset's
+    /// own size, as on Linux and Windows.
+    pub fn screen_notes(&mut self, ui: &mut egui::Ui) {
+        let mut note = None;
+        if self.mac.real && self.is_flat() {
+            note = Some("Flat screen is on (Settings tab): the headset's screen is set to 1920 x 1080 at 60 Hz. The refresh rate doesn't count.".to_string());
+        } else if let Some(s) = self.chosen_screen().filter(|_| self.mac.real) {
+            let (size, hz) = self.wanted(s);
+            if self.not_offered(s).is_some() {
+                note = Some(format!("The headset's screen doesn't offer {size} at {hz} Hz: no app can be launched on it like this."));
+            } else if hz != self.cfg.refresh_hz && !s.modes.is_empty() {
+                let name = |hz: &str| crate::REFRESH_RATES.iter().find(|r| r.0 == hz).map_or("", |r| r.1);
+                note = Some(format!("The headset's screen doesn't offer {}: {} is used.", name(&self.cfg.refresh_hz), name(hz)));
             }
-        } else if self.is_flat() {
-            notes.push("Flat screen is on (Settings tab): the headset's screen is set to 1920 x 1080 at 60 Hz. The picture size and the refresh rate don't count.".into());
-        } else if let Some(s) = self.chosen_screen() {
-            notes.extend(self.not_offered(s).map(|_| format!("The headset's screen doesn't offer {} at {} Hz: nothing can be launched on it like this.", self.wanted().0, self.wanted().1)));
         }
-        for n in notes {
+        if let Some(n) = note {
             ui.label(egui::RichText::new(n).color(theme::FAULT).size(13.0));
         }
         if self.mac.real && self.is_flat() && ui.button("Turn Flat screen off").clicked() {
             self.cfg.settings.iter_mut().filter(|s| s.key == store::FLAT).for_each(|s| s.enabled = false);
-        }
-        // The chosen screen, or the one that looks like the headset's.
-        if let Some(s) = self.chosen_screen().or_else(|| self.mac.screens.iter().find(|s| s.is_sony())).filter(|s| !s.modes.is_empty()) {
-            let offers = store::PANEL_SIZES.iter().map(|(size, name)| {
-                let rates: Vec<&str> = crate::REFRESH_RATES.iter().filter(|r| s.offers(size, r.0)).map(|r| r.1).collect();
-                format!("{}: {}", name.split(',').next().unwrap_or(name), if rates.is_empty() { "no".into() } else { rates.join(" and ") })
-            });
-            theme::note(ui, &format!("Screen {} offers {}.", s.number, offers.collect::<Vec<_>>().join("; ")));
-        }
-        if (self.cfg.mac.panel_size.clone(), self.is_flat()) != before {
             self.keep_settings();
         }
+        if let Some(s) = self.headset_screen().filter(|s| !s.modes.is_empty()) {
+            let rates: Vec<&str> = crate::REFRESH_RATES.iter().filter(|r| s.offers(store::PICTURE, r.0)).map(|r| r.1).collect();
+            theme::note(ui, &format!("Screen {} offers 4000 x 2040: {}.", s.number, if rates.is_empty() { "no".into() } else { rates.join(" and ") }));
+        }
         ui.add_space(6.0);
+    }
+
+    /// The chosen screen, or the one that looks like the headset's.
+    pub fn headset_screen(&self) -> Option<&Screen> {
+        self.chosen_screen().or_else(|| self.mac.screens.iter().find(|s| s.is_sony()))
     }
 
     /// Only when it is so: nothing to say about a driver that has Metal.
@@ -267,6 +261,8 @@ impl Launcher {
         });
         if !built {
             theme::note(ui, SERVICE_NOT_BUILT);
+        } else if let Some(why) = self.headset_screen().filter(|_| !running).and_then(|s| self.not_offered(s)) {
+            ui.label(egui::RichText::new(why.replace("so nothing was started", "so the service can run, but the headset won't show VR")).color(theme::FAULT).size(13.0));
         } else if running && self.mac.service_simulated && self.mac.screens.iter().any(|s| s.is_sony()) {
             theme::note(ui, SERVICE_SIMULATED);
         }

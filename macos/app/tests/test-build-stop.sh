@@ -5,6 +5,7 @@
 have_packages
 cp "$real_root/macos/tools/with-build-lock.sh" "$repo/macos/tools/"
 cp "$real_root/macos/build-macos.sh" "$repo/macos/"
+cp "$real_root/macos/tools/driver-version.sh" "$repo/macos/tools/"
 git init -q "$repo" || exit 1
 for t in ninja glslangValidator pkg-config; do printf '#!/bin/sh\nexit 0\n' >"$brew/bin/$t"; done
 printf '#!/bin/sh\nexec sleep 60\n' >"$bin/fake-compiler"

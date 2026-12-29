@@ -24,7 +24,7 @@ impl Why {
 
 use Why::{LinuxOnly, NotBuilt, WaitsForHeadset};
 
-const STEAMVR: Why = NotBuilt("Not on macOS: Valve ended SteamVR for the Mac in 2020.");
+const STEAMVR: Why = NotBuilt("Our SteamVR plugin isn't built for macOS yet.");
 const NOT_YET: Why = NotBuilt("Not built for macOS yet.");
 const LATER: Why = WaitsForHeadset("Not on macOS yet: it comes after the first picture in the headset.");
 const LINUX: Why = LinuxOnly("Not on macOS: it is a part of Linux.");

@@ -140,6 +140,10 @@ EOF
 fi
 options+=(-DPython3_EXECUTABLE="$python")
 
+# What monado-service and an app's driver compare, so that two of different builds don't work together. Monado looks for .git in
+# its own folder, and ours is above it. The last commit of the driver's source: a change elsewhere needs no new build.
+options+=(-DGIT_DESC="$("$root/macos/tools/driver-version.sh")")
+
 cmake -S "$root/monado" -B "$build" -G Ninja "${options[@]}" "$@"
 [ "$configure_only" = 0 ] || exit 0
 cmake --build "$build" --parallel "$jobs"

@@ -48,6 +48,12 @@ needed=("$service/$targets/service/monado-service" "$service/$targets/openxr/lib
 	"$brew/lib/libMoltenVK.dylib" "$root/launcher-gui/assets/icon/512.png")
 missing=0
 for f in "${needed[@]}"; do [ -e "$f" ] || { echo "missing: $f" >&2; missing=1; }; done
+# A driver and a service of different builds refuse each other: none of the parts may be left from an earlier one.
+version_now=$("$here/tools/driver-version.sh")
+for f in "${needed[@]}"; do
+	case $f in */libopenxr_monado.dylib | */monado-service) ;; *) continue ;; esac
+	[ ! -e "$f" ] || LC_ALL=C grep -qaF "$version_now" "$f" || { echo "not of the driver's source as it is now ($version_now), build it again: $f" >&2; missing=1; }
+done
 [ $missing = 0 ] || { echo "No package was made: the parts above aren't there." >&2; exit 3; }
 [ $check = 0 ] || { echo "All parts are there; the window would be built."; exit 0; }
 

@@ -62,16 +62,27 @@ set_screen() {
 	esac
 	[ "$flat" = 0 ] || { size=1920x1080 rate=60; }
 	offered=$(screen_offers "$tool" "$display")
-	exact=$(printf '%s\n' "$offered" | offered_rate "$size" "$rate")
-	[ -n "$exact" ] || { echo "Not started, and nothing was changed: macOS doesn't offer $size at $rate Hz for the headset's screen. It offers: $(printf '%s\n' "$offered" | offers_text)." >&2; return 9; }
+	exact=$(printf '%s\n' "$offered" | usable_rate "$size" "$rate")
 	before=$(screen_now "$tool" "$display")
-	[ -n "$before" ] || { echo "Not started, and nothing was changed: the mode of the headset's screen can't be read, so it couldn't be put back." >&2; return 9; }
-	settings+=(PSVR2_REFRESH_HZ="$exact" XRT_MACOS_WINDOWED=0)
+	[ -n "$before" ] || { echo "Not started, and nothing was changed: the mode of the headset's screen can't be read, so nothing can be drawn on it." >&2; return 9; }
+	settings+=(XRT_MACOS_WINDOWED=0)
+	if [ -z "$exact" ]; then
+		as_it_is "macOS doesn't offer $size at $rate Hz for it. It offers: $(printf '%s\n' "$offered" | offers_text)."
+		return 0
+	fi
+	other_rate "$rate" "$exact"
+	if [ "$before" != "$size@$exact" ]; then
+		printf '%s\n' "$display" "$before" >"$screen_file"
+		"$tool" set "$display" "$size@$exact" >/dev/null 2>&1 || { screen_back; as_it_is "It didn't take $size@$exact."; return 0; }
+		echo "The headset's screen: $size@$exact. Its earlier mode, $before, comes back at stop."
+	fi
+	settings+=(PSVR2_REFRESH_HZ="$exact")
 	[ "$flat" != 0 ] || settings+=(PSVR2_MACOS_PANEL_SIZE="$size")
-	[ "$before" != "$size@$exact" ] || return 0
-	printf '%s\n' "$display" "$before" >"$screen_file"
-	"$tool" set "$display" "$size@$exact" >/dev/null 2>&1 || { screen_back; echo "Not started: the headset's screen didn't take $size@$exact." >&2; return 9; }
-	echo "The headset's screen: $size@$exact. Its earlier mode, $before, comes back at stop."
+}
+# The service runs all the same (owner, 2026-12-29): it has the headset's tracking and controllers, and apps can use it.
+as_it_is() { # <why>
+	settings+=(PSVR2_REFRESH_HZ="${before#*@}")
+	echo "WARNING: the service starts, but the headset won't show VR: its screen stays at $before. $1"
 }
 screen_back() {
 	local tool display before now

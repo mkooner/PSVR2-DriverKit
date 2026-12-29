@@ -5,12 +5,13 @@
 # monado-service on the Mac (WP-26), in about three minutes. SIMULATED: the real PS VR2 driver with the fake USB headset, drawn
 # off-screen; the apps are programs of their own and get everything from the service. No USB device is used and no window opens.
 #
-#   macos/tests/service/run-tests.sh [pictures] [late] [controllers] [life] [sky] [models] [speed]     all of them if none is named
+#   macos/tests/service/run-tests.sh [pictures] [late] [controllers] [life] [version] [sky] [models] [speed]     all of them if none is named
 #
 #   pictures  known colours in each eye with Metal, a wrong one noticed; hello_xr with Vulkan and Metal gives the same picture
 #             as without the service
 #   late      a headset plugged in after the start is found by the app that asks for it (KI-25)
 #   controllers  pretend Sense controllers that are turned on 10 s after the headset: an app gets both, in the right place
+#   version   a driver of another build is refused
 #   life      apps one after another, two at once, one that is killed, 100 of them started and ended, 100 sessions in one, no headset, and a service that is killed: macOS starts
 #             it again when the next app comes; a second service is refused; it stops when told to
 #   sky       the sky with no app, off-screen (WP-27): each of the four skies and none as a saved picture; an app takes
@@ -32,7 +33,7 @@ out="$here/build" fake="$root/macos/tests/fake_headset" metal="$root/macos/tests
 with="$root/build-macos-service" without="$root/build-macos-metal"
 lib=src/xrt/targets/openxr/libopenxr_monado.dylib
 service="$root/macos/service.sh"
-parts=${*:-pictures late controllers life sky models speed}
+parts=${*:-pictures late controllers life version sky models speed}
 # Only the builds the parts asked for: late, life and sky need the service's; pictures and speed both of them.
 missing=""
 [ -f "$with/$lib" ] || missing="$missing build-macos-service"
@@ -181,6 +182,19 @@ if [[ " $parts " == *" life "* ]] && start life PSVR2_LOG=info; then
 	grep -q "USB shutdown: every interface released" "$out/life/service.log" && ok "the headset was shut down in order" || fail "the headset wasn't shut down in order"
 	app "$hello" -g Vulkan2 < /dev/null > "$out/life/app-8.log" 2>&1 && fail "an app ran without a service" ||
 		{ grep -q "Please make sure that the service process is running" "$out/life/app-8.log" && ok "an app without a service is told so"; }
+fi
+
+if [[ " $parts " == *" version "* ]] && start version; then
+	echo "== a driver of another build"
+	mine=$("$root/macos/tools/driver-version.sh")
+	# The same driver with another version of the same length written into it.
+	LC_ALL=C perl -pe "s/\\Q$mine\\E/'0' x length(\"$mine\")/ge" "$with/$lib" > "$box/version/other.dylib"
+	codesign --force --sign - "$box/version/other.dylib" 2> /dev/null
+	LC_ALL=C grep -qaF "$mine" "$with/$lib" && ok "the driver has its version, $mine" || fail "the driver isn't of $mine: build it again"
+	app "$out/metal_picture" "$with/$lib" sessions 1 > "$box/version/same.log" 2>&1 && ok "the service takes a driver of its own build" || fail "its own build"
+	app "$out/metal_picture" "$box/version/other.dylib" sessions 1 > "$box/version/other.log" 2>&1 && fail "another build was taken" ||
+		{ grep -q "does not match service version $mine" "$box/version/other.log" && ok "another build is refused, and told why" || fail "another build: no message"; }
+	finish version
 fi
 
 if [[ " $parts " == *" life "* ]] && start absent PSVR2_FAKE_HEADSET=absent=1; then

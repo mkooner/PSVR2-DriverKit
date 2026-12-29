@@ -352,7 +352,7 @@ fn service_start_stop_from_the_window() {
     t.finish();
     t.service_status();
     assert!(t.sees("started, pid 42") && t.sees("Running") && t.sees("Open its log"), "{}", t.l.message);
-    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] [PSVR2_REFRESH_HZ=89.91] [XRT_COMPOSITOR_SCALE_PERCENTAGE=100] [XRT_MACOS_FLAT=0] [XRT_MACOS_METAL_CPU_WAIT=1] [XRT_LOG=info] [PSVR2_LOG=info] [PSVR2_MACOS_PANEL_SIZE=4000x2040] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] [PSVR2_HAND_TRACKING=0] [PSVR2_HAND_RATE=60] [PSVR2_HAND_CAMERAS=4] [T_CONSTELLATION_HEAD_CALIB_RECALIBRATE=0] ");
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] [PSVR2_REFRESH_HZ=89.91] [XRT_COMPOSITOR_SCALE_PERCENTAGE=100] [XRT_MACOS_FLAT=0] [XRT_MACOS_METAL_CPU_WAIT=1] [XRT_LOG=info] [PSVR2_LOG=info] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] [PSVR2_HAND_TRACKING=0] [PSVR2_HAND_RATE=60] [PSVR2_HAND_CAMERAS=4] [T_CONSTELLATION_HEAD_CALIB_RECALIBRATE=0] ");
     assert!(t.l.mac.service_simulated);
     // A launch goes through the service: the app gets the service's runtime.
     t.write(APP, "/usr/bin/true");
@@ -379,7 +379,7 @@ fn service_start_stop_from_the_window() {
     t.service_status();
     t.click("Start Monado OpenXR");
     t.finish();
-    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] [PSVR2_REFRESH_HZ=89.91] [XRT_COMPOSITOR_SCALE_PERCENTAGE=100] [XRT_MACOS_FLAT=0] [XRT_MACOS_METAL_CPU_WAIT=1] [XRT_LOG=info] [PSVR2_LOG=info] [PSVR2_MACOS_PANEL_SIZE=4000x2040] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] [PSVR2_HAND_TRACKING=0] [PSVR2_HAND_RATE=60] [PSVR2_HAND_CAMERAS=4] [T_CONSTELLATION_HEAD_CALIB_RECALIBRATE=0] ");
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] [PSVR2_REFRESH_HZ=89.91] [XRT_COMPOSITOR_SCALE_PERCENTAGE=100] [XRT_MACOS_FLAT=0] [XRT_MACOS_METAL_CPU_WAIT=1] [XRT_LOG=info] [PSVR2_LOG=info] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] [PSVR2_HAND_TRACKING=0] [PSVR2_HAND_RATE=60] [PSVR2_HAND_CAMERAS=4] [T_CONSTELLATION_HEAD_CALIB_RECALIBRATE=0] ");
     assert!(!t.l.mac.service_simulated);
     fs::remove_dir_all(d).unwrap();
 }
@@ -477,7 +477,7 @@ fn each_refresh_rate_reaches_the_screen_and_the_driver() {
         t.screens();
         t.frames(vec![]);
         // The connected headset is chosen by itself, and it is VR.
-        assert!(t.l.mac.real && t.l.mac.screen == Some(3) && !t.sees("set to 1920 x 1080 at 60 Hz") && t.sees(&format!("Screen 3 offers 4000 x 2040: {name}; 3200 x 1632: no; 2000 x 1020: no.")));
+        assert!(t.l.mac.real && t.l.mac.screen == Some(3) && !t.sees("set to 1920 x 1080 at 60 Hz") && t.sees(&format!("Screen 3 offers 4000 x 2040: {name}.")));
         if name == "120 Hz" {
             t.click("90 Hz");
             t.click(name);
@@ -494,14 +494,35 @@ fn each_refresh_rate_reaches_the_screen_and_the_driver() {
         assert!(t.l.message.contains("back in its earlier mode"), "{}", t.l.message);
         assert_eq!((read("mode").trim(), read("set").trim()), ("1920x1080@60", format!("3 4000x2040@{hz}\n3 1920x1080@60").as_str()));
 
-        // The same choice on a screen without it: said, not started, nothing changed. The window says it, and so does launch.sh.
+        // A screen that has the picture only at the other rate gets that one.
         real_scripts(&d, &format!("1920x1080@60 4000x2040@{other}"));
         fs::remove_file(d.join("got")).unwrap();
         fs::remove_file(d.join("set")).unwrap();
         t.screens();
-        assert!(t.sees(&format!("doesn't offer 4000x2040 at {hz} Hz: nothing can be launched")));
+        let other_name = if name == "90 Hz" { "120 Hz" } else { "90 Hz" };
+        assert!(t.sees(&format!("doesn't offer {name}: {other_name} is used.")) && !t.sees("won't show VR"));
+        t.click("Launch app");
+        assert!(t.sees(&format!("It is set to 4000x2040 at {other} Hz for this app.")));
+        t.click("Launch");
+        t.finish();
+        assert_eq!((read("mode").trim(), read("got").trim()), (format!("4000x2040@{other}").as_str(), format!("{other} 4000x2040 0").as_str()));
+        t.click("Stop app");
+        t.finish();
+
+        // A screen without the picture: said, no app started, nothing changed. The window says it, and so does launch.sh.
+        real_scripts(&d, "1920x1080@60");
+        fs::remove_file(d.join("got")).unwrap();
+        fs::remove_file(d.join("set")).unwrap();
+        let service = d.join("build-macos-service/src/xrt/targets/service");
+        fs::create_dir_all(&service).unwrap();
+        program(&service.join("monado-service"), "");
+        fs::write(d.join("build-macos-service").join(scripts::MANIFEST), "{}").unwrap();
+        t.screens();
+        assert!(t.sees(&format!("doesn't offer 4000x2040 at {hz} Hz: no app can be launched")));
+        assert!(t.sees("so the service can run, but the headset won't show VR"));
         t.click("Launch app");
         assert!(!t.l.mac.ask_real && t.l.message.contains(&format!("macOS doesn't offer 4000x2040 at {hz} Hz")));
+        fs::remove_dir_all(d.join("build-macos-service")).unwrap();
         t.l.launch_app();
         t.finish();
         assert!(t.l.message.contains(&format!("nothing was changed: macOS doesn't offer 4000x2040 at {hz} Hz")), "{}", t.l.message);

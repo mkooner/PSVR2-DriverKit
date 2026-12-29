@@ -187,6 +187,18 @@ screen_list() { "$1" list 2>/dev/null | awk -v id="$2" '$1 == "Display" { p = $2
 no_mirror() { ! screen_list "$1" "$2" | grep -q 'is mirroring another display' || "$1" extend "$2"; } # <tool> <number>
 screen_offers() { screen_list "$1" "$2" | sed -nE 's/^ +\*? *([0-9]+x[0-9]+) @ ([0-9.]+) Hz.*/\1 \2/p'; } # "1920x1080 60", one to a line
 offered_rate() { awk -v size="$1" -v want="$2" '$1 == size && $2 - want <= 0.5 && want - $2 <= 0.5 { print $2; exit }'; } # <size> <rate>, of those
+# The same, but if the headset's own size isn't offered at that rate, at the other one that the headset has: a Mac may list only
+# 120 Hz for it.
+usable_rate() { # <size> <rate>, of those
+	local all rate found
+	all=$(cat)
+	for rate in "$2" 89.91 119.88; do
+		found=$(printf '%s\n' "$all" | offered_rate "$1" "$rate")
+		[ -z "$found" ] || { echo "$found"; return 0; }
+		[ "$1" = 4000x2040 ] || return 0
+	done
+}
+other_rate() { [ -z "$(echo "x $2" | offered_rate x "$1")" ] || return 0; echo "Note: macOS doesn't offer 4000x2040 at $1 Hz for the headset's screen, so $2 Hz is used."; } # <wanted> <used>
 offers_text() {
 	awk 'NF { if (!($1 in r)) { o[++n] = $1; r[$1] = $2 } else r[$1] = r[$1] ", " $2 }
 		END { for (i = 1; i <= n; i++) printf "%s%s at %s Hz", (i > 1 ? "; " : ""), o[i], r[o[i]]; if (!n) printf "nothing that can be read" }'
