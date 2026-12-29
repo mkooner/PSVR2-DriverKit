@@ -1,0 +1,231 @@
+{
+  "components": {
+    "body": {
+      "filename": "metalvr_sense_left_body.obj"
+    },
+    "button_menu": {
+      "filename": "metalvr_sense_left_button_menu.obj"
+    },
+    "trigger": {
+      "filename": "metalvr_sense_left_trigger.obj",
+      "motion": {
+        "type": "rotate",
+        "controller_axis": 1,
+        "controller_axis_component": 0,
+        "trigger_path": "/input/trigger",
+        "value_mapping": [
+          0.0,
+          -9.0
+        ],
+        "pivot": [
+          0.0,
+          0.0035,
+          0.0515
+        ],
+        "axis": [
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "button_x": {
+      "filename": "metalvr_sense_left_button_x.obj",
+      "motion": {
+        "type": "translate",
+        "pressed_path": "/input/x/click",
+        "controller_button": 2,
+        "value_mapping": [
+          0.0,
+          0.0014
+        ],
+        "axis": [
+          0.0,
+          -0.979,
+          0.206
+        ]
+      }
+    },
+    "button_y": {
+      "filename": "metalvr_sense_left_button_y.obj",
+      "motion": {
+        "type": "translate",
+        "pressed_path": "/input/y/click",
+        "controller_button": 1,
+        "value_mapping": [
+          0.0,
+          0.0014
+        ],
+        "axis": [
+          0.0,
+          -0.979,
+          0.206
+        ]
+      }
+    },
+    "thumbstick": {
+      "filename": "metalvr_sense_left_thumbstick.obj",
+      "motion": {
+        "type": "joystick",
+        "controller_axis": 0,
+        "center": [
+          -0.0039,
+          0.0208,
+          0.0653
+        ],
+        "rotate_xyz": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "joystick_rotation_x": [
+          18,
+          -18
+        ],
+        "joystick_rotation_y": [
+          18,
+          -18
+        ],
+        "component_path": "/input/joystick",
+        "press_translate": [
+          0.0,
+          -0.00098,
+          0.00021
+        ]
+      }
+    },
+    "button_grip": {
+      "filename": "metalvr_sense_left_grip.obj",
+      "motion": {
+        "type": "translate",
+        "controller_axis": 2,
+        "controller_axis_component": 0,
+        "trigger_path": "/input/grip",
+        "value_mapping": [
+          0.0,
+          0.001
+        ],
+        "axis": [
+          -1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "button_enter": {
+      "filename": "metalvr_sense_left_button_system.obj",
+      "motion": {
+        "type": "translate",
+        "pressed_path": "/input/system/click",
+        "controller_button": 0,
+        "value_mapping": [
+          0.0,
+          0.0005
+        ],
+        "axis": [
+          0.0,
+          -0.979,
+          0.206
+        ]
+      }
+    },
+    "base": {
+      "component_local": {
+        "origin": [
+          -0.0034,
+          -0.0034,
+          0.1491
+        ],
+        "rotate_xyz": [
+          -0.4,
+          180.0,
+          0.0
+        ]
+      }
+    },
+    "tip": {
+      "component_local": {
+        "origin": [
+          0.016694,
+          -0.02522,
+          0.024687
+        ],
+        "rotate_xyz": [
+          -37.4,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "openxr_aim": {
+      "component_local": {
+        "origin": [
+          0.007,
+          -0.03894766,
+          0.00949694
+        ],
+        "rotate_xyz": [
+          -39.4,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "openxr_grip": {
+      "component_local": {
+        "origin": [
+          0.007,
+          -0.00182941,
+          0.1019482
+        ],
+        "rotate_xyz": [
+          20.6,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "openxr_handmodel": {
+      "component_local": {
+        "origin": [
+          -0.01125,
+          -0.00182941,
+          0.1019482
+        ],
+        "rotate_xyz": [
+          -39.4,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "handgrip": {
+      "component_local": {
+        "origin": [
+          0.0,
+          0.003,
+          0.097
+        ],
+        "rotate_xyz": [
+          5.037,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    "grip": {
+      "component_local": {
+        "origin": [
+          0.0,
+          0.003,
+          0.097
+        ],
+        "rotate_xyz": [
+          5.037,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  }
+}
