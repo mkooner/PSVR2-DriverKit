@@ -352,7 +352,7 @@ fn service_start_stop_from_the_window() {
     t.finish();
     t.service_status();
     assert!(t.sees("started, pid 42") && t.sees("Running") && t.sees("Open its log"), "{}", t.l.message);
-    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] ");
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] ");
     assert!(t.l.mac.service_simulated);
     // A launch goes through the service: the app gets the service's runtime.
     t.write(APP, "/usr/bin/true");
@@ -379,7 +379,7 @@ fn service_start_stop_from_the_window() {
     t.service_status();
     t.click("Start Monado OpenXR");
     t.finish();
-    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] ");
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] ");
     assert!(!t.l.mac.service_simulated);
     fs::remove_dir_all(d).unwrap();
 }
@@ -399,7 +399,7 @@ fn the_sky_settings_reach_the_service() {
     t.finish();
     t.service_status();
     let start = calls().lines().last().unwrap().to_string();
-    assert!(start.contains("[PSVR2_PASSTHROUGH=1]") && start.contains("[PSVR2_SKYBOX=lake]"), "{start}");
+    assert!(start.contains("[PSVR2_PASSTHROUGH=1]") && start.contains("[PSVR2_SKYBOX=lake]") && start.contains("[PSVR2_CONTROLLER_MODELS=1]"), "{start}");
     // Another sky and off, in the Settings tab: the next start carries them. The sky is picked while the passthrough is
     // on, as its dropdown waits for that switch.
     t.click("Stop Monado OpenXR");
@@ -410,6 +410,8 @@ fn the_sky_settings_reach_the_service() {
     t.frames(vec![]);
     t.click("Above the weather");
     t.frames(vec![]);
+    t.click("Controller Models");
+    t.frames(vec![]);
     t.click("Camera passthrough");
     t.frames(vec![]);
     assert!(!t.conf().contains("PSVR2_"), "{}", t.conf());
@@ -418,7 +420,7 @@ fn the_sky_settings_reach_the_service() {
     t.finish();
     t.service_status();
     let start = calls().lines().last().unwrap().to_string();
-    assert!(start.contains("[PSVR2_PASSTHROUGH=0]") && start.contains("[PSVR2_SKYBOX=clouds]"), "{start}");
+    assert!(start.contains("[PSVR2_PASSTHROUGH=0]") && start.contains("[PSVR2_SKYBOX=clouds]") && start.contains("[PSVR2_CONTROLLER_MODELS=0]"), "{start}");
     fs::remove_dir_all(d).unwrap();
 }
 

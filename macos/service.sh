@@ -64,6 +64,16 @@ start)
 	mkdir -p "$home" "$(dirname "$log")"
 	rm -f "$program" # a new file: macOS remembers the signature of the old one
 	cp "$built" "$program"
+	# The controllers and hands over the sky: the service starts this program from beside itself. It needs our runtime and
+	# the models, and like the service it can't read Documents.
+	models="$build/src/xrt/targets/steamvr_hand_view/psvr2-xr-models" runtime="$build/src/xrt/targets/openxr/libopenxr_monado.dylib"
+	rm -f "$home/psvr2-xr-models" "$home/libopenxr_monado.dylib"
+	rm -rf "$home/resources"
+	if [ -x "$models" ]; then
+		cp "$models" "$runtime" "$home/"
+		mkdir "$home/resources"
+		cp -R "$root/monado/src/xrt/targets/steamvr_hand_view/resources/rendermodels" "$home/resources/"
+	fi
 	: > "$log"
 	rm -f "$plist"
 	plutil -create xml1 "$plist"

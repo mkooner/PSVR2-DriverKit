@@ -5,7 +5,7 @@
 # monado-service on the Mac (WP-26), in about three minutes. SIMULATED: the real PS VR2 driver with the fake USB headset, drawn
 # off-screen; the apps are programs of their own and get everything from the service. No USB device is used and no window opens.
 #
-#   macos/tests/service/run-tests.sh [pictures] [late] [life] [sky] [speed]     all of them if none is named
+#   macos/tests/service/run-tests.sh [pictures] [late] [life] [sky] [models] [speed]     all of them if none is named
 #
 #   pictures  known colours in each eye with Metal, a wrong one noticed; hello_xr with Vulkan and Metal gives the same picture
 #             as without the service
@@ -14,6 +14,9 @@
 #             it again when the next app comes; a second service is refused; it stops when told to
 #   sky       the sky with no app, off-screen (WP-27): each of the four skies and none as a saved picture; an app takes
 #             the sky's place and the sky comes back; the sky's cost at both picture sizes
+#   models    the controllers and the hands over the sky (WP-29), with pretend ones (XRT_MACOS_TEST_HANDS): there in each eye,
+#             moving, controllers giving way to hands, gone in an app, over the room's place and when turned off; the program ends
+#             with the service, also when that is killed; their cost
 #   speed     display turns missed at 89.91 Hz, with the service and without, three rounds in turn
 #
 # Needs build-macos-service (macos/service.sh says how) and build-macos-metal, and hello_xr from macos/tools/build-hello-xr.sh.
@@ -28,7 +31,7 @@ out="$here/build" fake="$root/macos/tests/fake_headset" metal="$root/macos/tests
 with="$root/build-macos-service" without="$root/build-macos-metal"
 lib=src/xrt/targets/openxr/libopenxr_monado.dylib
 service="$root/macos/service.sh"
-parts=${*:-pictures late life sky speed}
+parts=${*:-pictures late life sky models speed}
 # Only the builds the parts asked for: late, life and sky need the service's; pictures and speed both of them.
 missing=""
 [ -f "$with/$lib" ] || missing="$missing build-macos-service"
@@ -292,6 +295,118 @@ EOF
 		python3 -I "$root/macos/tests/vr_picture/speed.py" 89.91 "$out/$name/frames.csv" "$out/$name/gpu.csv" ||
 			fail "$name: too many turns missed"
 	done
+fi
+
+if [[ " $parts " == *" models "* ]]; then
+	echo "== the controllers and hands over the sky, off-screen (WP-29)"
+	drawn() { # PICTURE: for each eye how many pixels aren't black and the box around them, as parts of a thousand
+		python3 -I - "$1" <<'EOF'
+import sys
+W, H, S = 4000, 2040, 4
+d = open(sys.argv[1], "rb").read()
+out = []
+for eye in (0, 1):
+	n, x0, y0, x1, y1 = 0, W, H, 0, 0
+	for y in range(0, H, S):
+		row = d[(y * W + eye * W // 2) * 4 : (y * W + (eye + 1) * W // 2) * 4]
+		for x in range(0, W // 2, S):
+			if max(row[4 * x : 4 * x + 3]) > 12:
+				n += 1
+				x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
+	out += [n] + ([x0 * 1000 // 2000, y0 * 1000 // H, x1 * 1000 // 2000, y1 * 1000 // H] if n else [0, 0, 0, 0])
+print(*out)
+EOF
+	}
+	saved() { # NAME
+		local n=0
+		while [ ! -f "$box/$1/picture.png" ] && [ $n -lt 45 ]; do sleep 1; n=$((n + 1)); done
+		[ -f "$box/$1/picture.png" ] || { fail "$1: no picture after 45 s"; bash "$service" stop > /dev/null; return 1; }
+	}
+	# The controllers' thin bright edges aren't the same to the pixel in two runs, app or not (measured: 52 pixels off by more
+	# than 2 of 255 without an app, 61 after one). Up to 1 pixel in 10000 may be; the controllers themselves are over 100000.
+	nearly() { # PICTURE PICTURE
+		{ "$out/compare" same "$1" "$2" 2> /dev/null || true; } | # its own answer is for pictures equal to the pixel
+			sed -nE 's/.*off by more than 2: ([0-9]+) on an edge, ([0-9]+) elsewhere.*/\1 \2/p' | awk '{ n = 1; bad = $1 + $2 > 816 } END { exit !n || bad }'
+	}
+	model() { pgrep -f "PSVR2-DriverKit/psvr2-xr-models" > /dev/null; }
+	# On black, so that everything in the picture is theirs. They move for 10 s and rest after that, as the head does.
+	for spec in "moving controllers 400" "controllers controllers 1500" "hands hands 1500" "turns turns 1900" "off controllers 1500 PSVR2_CONTROLLER_MODELS=0"; do
+		read -r what mode at more <<< "$spec"
+		name="models-$what"
+		start "$name" XRT_LOG=info PSVR2_FAKE_HEADSET=loop=0 PSVR2_SKYBOX=none "XRT_MACOS_TEST_HANDS=$mode" "XRT_MACOS_PICTURE_AT=$at" $more || continue
+		saved "$name" || continue
+		model && there=1 || there=0
+		finish "$name"
+		model && fail "$name: the program stays after the service"
+		read -r n0 l0 t0 r0 b0 n1 l1 t1 r1 b1 <<< "$(drawn "$out/$name/picture.rgba")"
+		echo "$name: $n0 and $n1 points drawn; left eye $l0-$r0 across, $t0-$b0 down; right eye $l1-$r1, $t1-$b1 (thousandths)"
+		if [ "$what" = off ]; then
+			[ "$n0$n1$there" = 000 ] && ok "turned off: no program, nothing drawn" || fail "$name: something is there"
+			continue
+		fi
+		[ $there = 1 ] && [ "$n0" -gt 500 ] && [ "$n1" -gt 500 ] && ok "$what: there in each eye" || fail "$name: not in both eyes"
+		eval "box_$what='$l0 $t0 $r0 $b0'"
+	done
+	[ "${box_moving:-}" != "${box_controllers:-}" ] && ok "they move" || fail "the controllers don't move"
+	for side in left right; do
+		grep -q "$side side: the controller" "$out/models-turns/service.log" && grep -q "$side side: the hand" "$out/models-turns/service.log" ||
+			fail "the $side side didn't go from controller to hand"
+	done
+	nearly "$out/models-turns/picture.rgba" "$out/models-hands/picture.rgba" && ok "controllers put down: the hands take their place, the same picture as with hands from the start" ||
+		fail "turns: not the picture of the hands"
+
+	echo "== in an app they are gone, after it they are back"
+	name=models-app
+	if start "$name" XRT_LOG=info PSVR2_FAKE_HEADSET=loop=0 PSVR2_SKYBOX=none XRT_MACOS_TEST_HANDS=controllers XRT_MACOS_PICTURE_AT=2300; then
+		sleep 3
+		(sleep 8; echo q) | app "$hello" -g Vulkan2 > "$box/$name/app.log" 2>&1 || fail "$name: the app"
+		saved "$name" && finish "$name" && nearly "$out/$name/picture.rgba" "$out/models-controllers/picture.rgba" &&
+			ok "back after the app, the same picture" || fail "$name: not back after the app"
+		grep -q "an app runs: waiting" "$out/$name/service.log" && ok "they wait while the app runs" || fail "$name: they didn't wait"
+	fi
+	for way in controllers off; do
+		name="models-in-app-$way" more=""
+		[ $way = controllers ] || more="PSVR2_CONTROLLER_MODELS=0"
+		start "$name" XRT_LOG=info PSVR2_FAKE_HEADSET=loop=0 PSVR2_SKYBOX=none XRT_MACOS_TEST_HANDS=controllers XRT_MACOS_PICTURE_AT=1500 $more || continue
+		(sleep 20; echo q) | app "$hello" -g Vulkan2 > "$box/$name/app.log" 2>&1 & a=$!
+		saved "$name"
+		wait $a
+		finish "$name"
+	done
+	"$out/compare" same "$out/models-in-app-controllers/picture.rgba" "$out/models-in-app-off/picture.rgba" > /dev/null && ok "nothing of them in the app's picture" ||
+		fail "the app's picture isn't the one without them"
+
+	echo "== the service is killed"
+	name=models-killed
+	if start "$name" XRT_MACOS_TEST_HANDS=controllers; then
+		sleep 3
+		model && had=1 || had=0
+		first=$(bash "$service" status | sed -n 's/running, pid //p')
+		kill -9 "$first"
+		sleep 3
+		[ $had = 1 ] && ! model && ok "the program ends with it" || fail "$name: the program before: $had, and it's still there or never was"
+		bash "$service" stop > /dev/null
+	fi
+
+	echo "== what they cost: the lake without them and with them, half a minute each, twice"
+	# The sky's own turns missed are the sky part's matter (WP-27, still open). Here: they may not add more than 1 in 100.
+	missed_without=0 missed_with=0 turns=0
+	for round in 1 2; do
+		for way in off on; do
+			name="models-cost-$way-$round" more="PSVR2_CONTROLLER_MODELS=0"
+			[ $way = off ] || more="PSVR2_CONTROLLER_MODELS=1"
+			start "$name" XRT_LOG=info PSVR2_FAKE_HEADSET=loop=0 XRT_MACOS_TEST_HANDS=controllers $more XRT_MACOS_PICTURE_AT=1500 XRT_COMPOSITOR_FRAME_LOG="$box/$name/frames.csv" || continue
+			sleep 33
+			finish "$name"
+			line=$(python3 -I "$root/macos/tests/vr_picture/speed.py" 89.91 "$out/$name/frames.csv" "$out/$name/gpu.csv") || true
+			echo "controllers $way:$line"
+			read -r missed of <<< "$(sed -nE 's/.* ([0-9]+) of ([0-9]+) display turns missed.*/\1 \2/p' <<< "$line")"
+			[ -n "${of:-}" ] || { fail "$name: no numbers"; continue; }
+			if [ $way = off ]; then missed_without=$((missed_without + missed)); else missed_with=$((missed_with + missed)) turns=$((turns + of)); fi
+		done
+	done
+	[ $turns -gt 4000 ] && [ $((100 * (missed_with - missed_without))) -le $turns ] && ok "turns missed: $missed_without without them, $missed_with with them, of $turns" ||
+		fail "they cost display turns: $missed_without without them, $missed_with with them, of $turns"
 fi
 
 if [[ " $parts " == *" speed "* ]]; then

@@ -30,6 +30,9 @@
 
 #include "target_builder_helpers.h"
 #include "target_builder_psvr2.h"
+#ifdef XRT_OS_OSX
+#include "macos_test_hands.h"
+#endif
 
 #include "psvr2/psvr2_interface.h"
 
@@ -451,6 +454,18 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 	((struct psvr2_hmd *)head_xdev)->pssense_right = right_xdev;
 	if (left_xdev != NULL || right_xdev != NULL) {
 		psvr2_hmd_controllers_attached(head_xdev);
+	}
+#endif
+
+#ifdef XRT_OS_OSX
+	// Tests: something for psvr2-xr-models to show without controllers and hand tracking.
+	struct xrt_device *test_hands[2];
+	if (macos_test_hands_create(head_xdev->tracking_origin, test_hands)) {
+		for (int i = 0; i < 2; i++) {
+			xsysd->static_xdevs[xsysd->static_xdev_count++] = test_hands[i];
+		}
+		tbo->left = tbo->hand_tracking.unobstructed.left = test_hands[0];
+		tbo->right = tbo->hand_tracking.unobstructed.right = test_hands[1];
 	}
 #endif
 

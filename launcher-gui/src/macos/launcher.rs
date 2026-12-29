@@ -346,7 +346,7 @@ impl Launcher {
 
     /// The settings a start gets: the headset's screen when it is there, so the service draws on it and waits for the
     /// headset's USB; else a window on this Mac with the simulated headset, as the Launcher tab's default is.
-    /// And the sky's (WP-27): the sky is monado-service's, and it reads these when it starts.
+    /// And the sky's and the controller models' (WP-27, WP-29): both are monado-service's, and it reads these when it starts.
     fn service_settings(&self) -> Vec<String> {
         let mut v = self
             .mac
@@ -358,7 +358,7 @@ impl Launcher {
             self.cfg
                 .env(Target::Monado)
                 .into_iter()
-                .filter(|(k, _)| k == "PSVR2_PASSTHROUGH" || k == "PSVR2_SKYBOX")
+                .filter(|(k, _)| super::store::SERVICE_ONLY.contains(&k.as_str()))
                 .map(|(k, v)| format!("{k}={v}")),
         );
         v

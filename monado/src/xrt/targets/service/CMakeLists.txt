@@ -8,6 +8,8 @@ if(XRT_HAVE_LINUX)
 	target_sources(monado-service PRIVATE models_program.c models_program.h)
 elseif(WIN32 AND XRT_BUILD_DRIVER_PSVR2)
 	target_sources(monado-service PRIVATE models_program_windows.c models_program.h)
+elseif(APPLE AND XRT_BUILD_DRIVER_PSVR2)
+	target_sources(monado-service PRIVATE models_program_macos.c models_program.h)
 endif()
 
 target_link_libraries(

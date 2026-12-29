@@ -37,6 +37,10 @@
 #define HAVE_MODELS_PROGRAM
 #include "models_program.h"
 #endif
+#if defined(XRT_OS_OSX) && defined(XRT_BUILD_DRIVER_PSVR2)
+#define HAVE_MODELS_PROGRAM
+#include "models_program.h"
+#endif
 
 DEBUG_GET_ONCE_BOOL_OPTION(exit_on_disconnect, "IPC_EXIT_ON_DISCONNECT", false)
 

@@ -66,7 +66,7 @@ pub const NORMAL: [(&str, &str); 7] = [(RENDER_SCALE, "140"), ("PSVR2_REFRESH_HZ
 /// WP-27: working settings that are not in macos.conf and so not in NORMAL. The sky is monado-service's: it reads these
 /// from the environment the window's Start gives it, not from the file the launch scripts read (an app started in-process
 /// has no sky). They are kept in settings.json like the rest.
-pub const SERVICE_ONLY: &[&str] = &["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX"];
+pub const SERVICE_ONLY: &[&str] = &["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_CONTROLLER_MODELS"];
 
 /// The settings on a Mac: those that its driver reads, then Linux's, which are greyed out (grey.rs has each with its reason).
 /// The render size, the picture's size and the refresh rate are in Headset Modes.
@@ -80,6 +80,8 @@ pub fn settings(linux: Vec<Setting>) -> Vec<Setting> {
         // count from the service's next start. They are not in NORMAL: an app started in-process has no sky.
         toggle("PSVR2_PASSTHROUGH", "Camera passthrough", "On (the default): the service shows the sky while no app runs, and apps that ask for it see through the headset. The room needs the headset's cameras (a USB 3 port); a USB 2 port has none, and the sky stays. Off: none of it is made. Counts from the service's next start.", true).monado(),
         value("PSVR2_SKYBOX", "Passthrough sky", "The sky the service shows while no app runs. Counts from the service's next start.", "lake", true).monado(),
+        // WP-29, as on Windows: over the sky, which is on here too.
+        toggle("PSVR2_CONTROLLER_MODELS", "Controller Models", "On (the default): the service shows your controllers in 3D while no app runs. Needs Camera passthrough on, as they are shown in front of its sky. Your hands come with hand tracking, which isn't on macOS yet. Counts from the service's next start.", true).monado(),
     ];
     all.extend(linux.into_iter().filter(|s| super::grey::setting(&s.key).is_some()).map(|mut s| {
         // Nothing is compiled in this app, so no text sends anyone there.

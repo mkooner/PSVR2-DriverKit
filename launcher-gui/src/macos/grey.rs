@@ -103,7 +103,6 @@ pub const SETTINGS: &[(&str, Why)] = &[
     ("PSVR2_HAND_CAMERAS", LATER),
     ("RECOLOR_CAMERA", LATER),
     ("T_CONSTELLATION_HEAD_CALIB_RECALIBRATE", LATER),
-    ("PSVR2_CONTROLLER_MODELS", NotBuilt("Not on macOS: it is a part of monado-service, for WayVR.")),
 ];
 
 /// Why this setting is greyed out; None: it isn't.

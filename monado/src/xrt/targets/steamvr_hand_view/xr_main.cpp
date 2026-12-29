@@ -41,6 +41,7 @@
 #endif
 #ifdef __APPLE__
 #include <mach-o/dyld.h> // WP-29: _NSGetExecutablePath, macOS has no /proc
+#include <poll.h>
 #endif
 #include <dlfcn.h>
 #include <limits.h>
@@ -62,8 +63,7 @@ std::atomic<bool> g_stop{false};
 #ifdef _WIN32
 constexpr const char *kShown = "no app runs: shown over the sky";
 #elif defined(__APPLE__)
-// WP-29, stage 1: the sky is not on macOS yet (WP-27), so there is nothing to be shown over yet.
-constexpr const char *kShown = "no app runs: the sky comes with WP-27";
+constexpr const char *kShown = "no app runs: shown over the sky";
 #else
 constexpr const char *kShown = "no app runs: shown over WayVR";
 #endif
@@ -153,6 +153,39 @@ exeDir()
 	const size_t cut = s.find_last_of('/');
 	return cut == std::string::npos ? "." : s.substr(0, cut);
 }
+
+/*!
+ * There's no WayVR to wait for. monado-service starts us before it takes programs; connecting then waits until it does
+ * (ipc_macos_wake_and_connect), so there's nothing to look at here.
+ */
+bool
+serviceRuns()
+{
+	return true;
+}
+
+//! monado-service holds the other end of our stdin: it closes when we're to end, and when the service is gone.
+void
+endWithStdin()
+{
+	struct stat st = {};
+	if (fstat(STDIN_FILENO, &st) != 0 || !S_ISFIFO(st.st_mode)) {
+		return; // started by hand: Ctrl+C
+	}
+	std::thread([] {
+		while (true) {
+			// Looked at, not read. Nothing is ever written to it; macOS only says that it closed when asked for data too.
+			pollfd p = {STDIN_FILENO, POLLIN, 0};
+			if (poll(&p, 1, 1000) > 0) {
+				break;
+			}
+		}
+		g_stop = true;
+		// Connecting may be waiting for the service that has just gone (15 s); it ends us by force after 2 s.
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+		_exit(0);
+	}).detach();
+}
 #else
 std::string
 exeDir()
@@ -223,9 +256,12 @@ findControllers(Controller out[2])
 	const std::string ours = exeDir() + "/../steamvr-monado-psvr2/resources";
 	roots.push_back(steamRoot());
 #elif defined(__APPLE__)
-	// WP-29: the Sense models this tree ships (XR_MODELS_RESOURCES, set by CMake); PSVR2_MODELS_DIR overrides.
-	const std::string dir = env("PSVR2_MODELS_DIR");
-	const std::string ours = dir.empty() ? std::string(XR_MODELS_RESOURCES) : dir;
+	// WP-29: the Sense models this tree ships, beside us (macos/service.sh) or in the tree; PSVR2_MODELS_DIR overrides.
+	std::string ours = env("PSVR2_MODELS_DIR");
+	if (ours.empty()) {
+		ours = exeDir() + "/resources";
+		ours = access(ours.c_str(), R_OK) == 0 ? ours : std::string(XR_MODELS_RESOURCES);
+	}
 #else
 	const std::string ours = exeDir() + "/../../../../steamvr-monado-psvr2/resources";
 	if (!env("STEAM_ROOT").empty()) {
@@ -1062,8 +1098,11 @@ runtime()
 		lib = exeDir() + "/../openxr/openxr_monado.dll";
 	}
 #elif defined(__APPLE__)
-	// WP-29: the build's dylib, next door as on Linux (build/src/xrt/targets/openxr/).
-	const std::string lib = exeDir() + "/../openxr/libopenxr_monado.dylib";
+	// WP-29: beside us (macos/service.sh), else the build's, next door as on Linux (build/src/xrt/targets/openxr/).
+	std::string lib = exeDir() + "/libopenxr_monado.dylib";
+	if (access(lib.c_str(), R_OK) != 0) {
+		lib = exeDir() + "/../openxr/libopenxr_monado.dylib";
+	}
 #else
 	const std::string lib = exeDir() + "/../openxr/libopenxr_monado.so";
 #endif
@@ -1107,14 +1146,12 @@ main(int argc, char **argv)
 	for (int s : {SIGINT, SIGTERM}) {
 		signal(s, [](int) { g_stop = true; });
 	}
-#if defined(__APPLE__)
-	// WP-29, stage 1: the snapshot above is what works on macOS so far. The live overlay needs the
-	// sky (WP-27) and the service's layer compositing, which macOS has not; until then this says so.
-	LOG("macOS: --snapshot F.ppm draws the controllers and the hands; the live view over the sky comes with WP-27");
-	return 0;
-#else
 #ifdef _WIN32
 	timeBeginPeriod(1); // sleeps of a few ms (until the process ends)
+	endWithStdin();
+	const auto wanted = serviceRuns;
+	LOG("waiting for monado-service");
+#elif defined(__APPLE__)
 	endWithStdin();
 	const auto wanted = serviceRuns;
 	LOG("waiting for monado-service");
@@ -1153,5 +1190,4 @@ main(int argc, char **argv)
 		nap(2000);
 	}
 	return 0;
-#endif
 }

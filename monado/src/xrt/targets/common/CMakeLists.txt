@@ -37,6 +37,9 @@ endif()
 
 if(XRT_BUILD_DRIVER_PSVR2)
 	target_sources(target_lists PRIVATE target_builder_psvr2.c)
+	if(APPLE)
+		target_sources(target_lists PRIVATE macos_test_hands.c macos_test_hands.h)
+	endif()
 endif()
 
 if(XRT_BUILD_DRIVER_RIFT)
