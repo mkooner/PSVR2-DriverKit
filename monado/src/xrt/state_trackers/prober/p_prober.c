@@ -948,7 +948,7 @@ p_probe(struct xrt_prober *xp)
 	}
 #endif
 
-#if defined(XRT_OS_WINDOWS) && defined(XRT_HAVE_HIDAPI)
+#if (defined(XRT_OS_WINDOWS) || defined(XRT_OS_OSX)) && defined(XRT_HAVE_HIDAPI)
 	p_hidapi_windows_probe(p);
 #endif
 

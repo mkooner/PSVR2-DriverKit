@@ -52,8 +52,9 @@ if(XRT_HAVE_HIDAPI
 	target_link_libraries(st_prober PRIVATE HIDAPI::hidapi)
 endif()
 
-if(WIN32 AND XRT_HAVE_HIDAPI)
-	# Bluetooth HID devices, which udev lists on Linux
+if((WIN32 OR APPLE) AND XRT_HAVE_HIDAPI)
+	# Bluetooth HID devices, which udev lists on Linux. The same hidapi listing serves macOS (WP-28): the file is
+	# portable hidapi, and homebrew's hidapi 0.16 has the bus_type and serial_number fields it uses.
 	target_sources(st_prober PRIVATE p_hidapi_windows.c)
 endif()
 

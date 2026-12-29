@@ -314,8 +314,12 @@ psvr2_open_system_impl(struct xrt_builder *xb,
 			goto unlock_and_fail;
 		}
 #ifdef XRT_OS_OSX
-		// macOS builds no PS Sense, so the PSSENSE-only timing_event_source member is not there, and the
-		// HMD's timing source has no sink. (WP-07; the PSVR2-without-PSSENSE config gap is reported, not fixed.)
+#ifdef XRT_BUILD_DRIVER_PSSENSE
+		// WP-28: PS Sense is built on macOS now, so the HMD's timing source gets the controllers' timing sinks
+		// like elsewhere. Without PS Sense the member is not there and the source has no sink (WP-07's gap,
+		// the PSVR2-without-PSSENSE config, still reported not fixed where it applies).
+		pb->timing_event_source = psvr2_hmd_get_timing_event_source((struct psvr2_hmd *)head_xdev);
+#endif
 #else
 		pb->timing_event_source = psvr2_hmd_get_timing_event_source((struct psvr2_hmd *)head_xdev);
 #endif
