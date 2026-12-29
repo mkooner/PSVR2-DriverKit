@@ -27,6 +27,11 @@
 #include <thread>
 #endif
 
+#if defined(__APPLE__) && defined(OVRN_BLUETOOTH_MACOS) // monado-service
+extern "C" bool
+ovrn_bluetooth_macos_disconnect(const char *address, char *why, size_t why_size);
+#endif
+
 namespace ovrn {
 
 bool
@@ -280,6 +285,12 @@ bluetooth_disconnect_and_wait(const std::string &address, std::string *why)
 		*why = "not a Bluetooth address";
 		return false;
 	}
+#if defined(__APPLE__) && defined(OVRN_BLUETOOTH_MACOS)
+	char reason[128] = "";
+	const bool done = ovrn_bluetooth_macos_disconnect(address.c_str(), reason, sizeof(reason));
+	*why = reason;
+	return done;
+#endif
 #ifndef XRT_HAVE_DBUS
 #ifdef _WIN32
 	return disconnect_and_wait(address, why);

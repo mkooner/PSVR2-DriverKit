@@ -4095,10 +4095,6 @@ impl Launcher {
             #[cfg(target_os = "macos")]
             // There is none.
             let _ = steamvr;
-            #[cfg(target_os = "macos")]
-            theme::note(ui, macos::MODES);
-            #[cfg(target_os = "macos")]
-            self.screen_notes(ui);
             mode_controls(ui, &mut self.cfg.refresh_hz, &mut self.cfg.render_scale).picked
         });
         if picked {

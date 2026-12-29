@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Built into monado-service: macOS ends a program that uses Bluetooth without saying what for. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>org.psvr2-driverkit.monado-service</string>
+	<key>CFBundleName</key>
+	<string>monado-service</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>To turn off the PS VR2 controllers when the headset's service stops.</string>
+</dict>
+</plist>

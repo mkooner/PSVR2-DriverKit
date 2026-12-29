@@ -477,7 +477,7 @@ fn each_refresh_rate_reaches_the_screen_and_the_driver() {
         t.screens();
         t.frames(vec![]);
         // The connected headset is chosen by itself, and it is VR.
-        assert!(t.l.mac.real && t.l.mac.screen == Some(3) && !t.sees("set to 1920 x 1080 at 60 Hz") && t.sees(&format!("Screen 3 offers 4000 x 2040: {name}.")));
+        assert!(t.l.mac.real && t.l.mac.screen == Some(3));
         if name == "120 Hz" {
             t.click("90 Hz");
             t.click(name);
@@ -499,8 +499,6 @@ fn each_refresh_rate_reaches_the_screen_and_the_driver() {
         fs::remove_file(d.join("got")).unwrap();
         fs::remove_file(d.join("set")).unwrap();
         t.screens();
-        let other_name = if name == "90 Hz" { "120 Hz" } else { "90 Hz" };
-        assert!(t.sees(&format!("doesn't offer {name}: {other_name} is used.")) && !t.sees("won't show VR"));
         t.click("Launch app");
         assert!(t.sees(&format!("It is set to 4000x2040 at {other} Hz for this app.")));
         t.click("Launch");
@@ -513,16 +511,9 @@ fn each_refresh_rate_reaches_the_screen_and_the_driver() {
         real_scripts(&d, "1920x1080@60");
         fs::remove_file(d.join("got")).unwrap();
         fs::remove_file(d.join("set")).unwrap();
-        let service = d.join("build-macos-service/src/xrt/targets/service");
-        fs::create_dir_all(&service).unwrap();
-        program(&service.join("monado-service"), "");
-        fs::write(d.join("build-macos-service").join(scripts::MANIFEST), "{}").unwrap();
         t.screens();
-        assert!(t.sees(&format!("doesn't offer 4000x2040 at {hz} Hz: no app can be launched")));
-        assert!(t.sees("so the service can run, but the headset won't show VR"));
         t.click("Launch app");
         assert!(!t.l.mac.ask_real && t.l.message.contains(&format!("macOS doesn't offer 4000x2040 at {hz} Hz")));
-        fs::remove_dir_all(d.join("build-macos-service")).unwrap();
         t.l.launch_app();
         t.finish();
         assert!(t.l.message.contains(&format!("nothing was changed: macOS doesn't offer 4000x2040 at {hz} Hz")), "{}", t.l.message);
@@ -834,7 +825,7 @@ fn the_real_headset_only_when_it_is_there_and_after_a_question() {
     t.l.mac.to.send(News::Screens(Some(scripts::read_screens("Display 3 (external), vendor 0x4DD9, model 1\n")))).unwrap();
     t.frames(vec![]);
     assert!(t.l.mac.real && t.l.mac.screen == Some(3));
-    t.click("Simulated, in a window on this Mac");
+    t.click("Simulated");
     t.frames(vec![]);
     assert!(!t.l.mac.real);
     fs::remove_dir_all(d).unwrap();

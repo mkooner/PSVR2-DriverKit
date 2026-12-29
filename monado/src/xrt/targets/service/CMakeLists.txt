@@ -32,6 +32,15 @@ if(XRT_BUILD_DRIVER_PSVR2)
 		)
 	target_include_directories(monado-service PRIVATE "${OVRN_DIR}")
 	target_link_libraries(monado-service PRIVATE Threads::Threads)
+	if(APPLE)
+		target_sources(monado-service PRIVATE bluetooth_macos.m)
+		target_compile_definitions(monado-service PRIVATE OVRN_BLUETOOTH_MACOS)
+		target_link_libraries(monado-service PRIVATE "-framework IOBluetooth" "-framework Foundation")
+		target_link_options(
+			monado-service PRIVATE
+			"LINKER:-sectcreate,__TEXT,__info_plist,${CMAKE_CURRENT_SOURCE_DIR}/service_macos.plist"
+			)
+	endif()
 	if(WIN32)
 		target_link_libraries(monado-service PRIVATE bthprops)
 		# The floor from SteamVR's Room Setup, as our SteamVR driver saved it.
