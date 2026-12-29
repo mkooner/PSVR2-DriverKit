@@ -68,9 +68,24 @@ to_native_compositor(struct xrt_compositor *xc)
 	return &client_metal_compositor(xc)->xcn->base;
 }
 
+#ifndef XRT_HAVE_VULKAN
+// The client-only build (PLAN_PCVR §3.4 Route A2) compiles this file without Vulkan: the format
+// codes on the wire are the Vulkan spec's fixed enum values — the service at the other end of the
+// IPC always has Vulkan, and the spec never renumbers an enum. The few this file uses, verified
+// against <vulkan/vulkan_core.h> (the headers on this Mac) on 2026-12-28. With Vulkan on — every
+// build before this one — the real header provides them and this block is not compiled.
+#define VK_FORMAT_UNDEFINED            0
+#define VK_FORMAT_R8G8B8A8_UNORM       37
+#define VK_FORMAT_R8G8B8A8_SRGB        43
+#define VK_FORMAT_B8G8R8A8_UNORM       44
+#define VK_FORMAT_B8G8R8A8_SRGB        50
+#define VK_FORMAT_R16G16B16A16_SFLOAT  97
+#define VK_FORMAT_D32_SFLOAT           126
+#endif
+
 static const struct
 {
-	VkFormat vk;
+	uint32_t vk; // The format code as it crosses the wire; the VkFormat enum values are fixed.
 	MTLPixelFormat metal;
 } formats[] = {
     {VK_FORMAT_R8G8B8A8_UNORM, MTLPixelFormatRGBA8Unorm},       //
@@ -93,8 +108,8 @@ vk_format_to_metal(int64_t format)
 	return MTLPixelFormatInvalid;
 }
 
-//! VK_FORMAT_UNDEFINED if we don't offer it.
-static VkFormat
+//! VK_FORMAT_UNDEFINED if we don't offer it. Returned as the wire's uint32_t format code.
+static uint32_t
 metal_format_to_vk(int64_t format)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(formats); i++) {

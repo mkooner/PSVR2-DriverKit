@@ -37,6 +37,13 @@ else()
 	endif()
 
 	target_compile_options(xrt-optimized-math INTERFACE $<IF:$<CONFIG:Debug>,-O2,-O3>)
+	# Apple clang 21.0.0's x86_64 optimizer segfaults on this tree's Eigen-heavy C++ at -O2/-O3
+	# (finding of the PCVR x86_64 ladder, docs/macos-port/reports/PCVR-X86-64.md); at -O1 every
+	# Eigen file compiles. macOS x86_64 builds take -O1 here, appended after the line above so it
+	# wins (clang takes the last -O). Every other platform and architecture keeps -O2/-O3.
+	if(APPLE AND CMAKE_OSX_ARCHITECTURES MATCHES "x86_64")
+		target_compile_options(xrt-optimized-math INTERFACE -O1)
+	endif()
 endif()
 
 if(NOT WIN32 AND NOT APPLE)

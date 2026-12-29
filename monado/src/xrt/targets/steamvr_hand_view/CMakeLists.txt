@@ -32,7 +32,9 @@ endif()
 # The same hands and the controllers on monado-service: over WayVR, on Windows (which has none) over the sky.
 # WP-29: macOS builds this too (targets/CMakeLists.txt opens the folder for it) — it finds the runtime
 # and the models there, and shows them over the sky once the sky is on (WP-27); until then --snapshot.
-if(NOT WIN32 OR XRT_BUILD_DRIVER_PSVR2)
+# It draws with Vulkan, so a macOS build without Vulkan (the PCVR client-only shape, PLAN_PCVR §3.4
+# Route A2) has nothing to draw it: not built there. Linux and Windows see the same condition as before.
+if((NOT WIN32 AND (NOT APPLE OR XRT_HAVE_VULKAN)) OR XRT_BUILD_DRIVER_PSVR2)
 add_executable(
 	psvr2-xr-models xr_main.cpp xr_side.hpp hv_gpu.cpp hv_gpu.hpp hv_model_file.hpp ${HV_SHADERS}
 	)

@@ -233,14 +233,6 @@ oxr_xrGetVulkanGraphicsRequirements2KHR(XrInstance instance,
                                         XrSystemId systemId,
                                         XrGraphicsRequirementsVulkan2KHR *graphicsRequirements);
 
-#if defined(XRT_OS_OSX) && defined(XR_USE_GRAPHICS_API_METAL)
-//! OpenXR API function @ep{xrGetMetalGraphicsRequirementsKHR}
-XRAPI_ATTR XrResult XRAPI_CALL
-oxr_xrGetMetalGraphicsRequirementsKHR(XrInstance instance,
-                                      XrSystemId systemId,
-                                      XrGraphicsRequirementsMetalKHR *graphicsRequirements);
-#endif // XRT_OS_OSX && XR_USE_GRAPHICS_API_METAL
-
 //! OpenXR API function @ep{xrCreateVulkanInstanceKHR}
 XRAPI_ATTR XrResult XRAPI_CALL
 oxr_xrCreateVulkanInstanceKHR(XrInstance instance,
@@ -255,6 +247,14 @@ oxr_xrCreateVulkanDeviceKHR(XrInstance instance,
                             VkDevice *vulkanDevice,
                             VkResult *vulkanResult);
 #endif
+
+#if defined(XRT_OS_OSX) && defined(XR_USE_GRAPHICS_API_METAL)
+//! OpenXR API function @ep{xrGetMetalGraphicsRequirementsKHR}
+XRAPI_ATTR XrResult XRAPI_CALL
+oxr_xrGetMetalGraphicsRequirementsKHR(XrInstance instance,
+                                      XrSystemId systemId,
+                                      XrGraphicsRequirementsMetalKHR *graphicsRequirements);
+#endif // XRT_OS_OSX && XR_USE_GRAPHICS_API_METAL
 
 #ifdef XR_USE_GRAPHICS_API_D3D11
 
