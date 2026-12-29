@@ -63,6 +63,11 @@ const RENDER_SCALE: &str = "XRT_COMPOSITOR_SCALE_PERCENTAGE";
 /// Each key with the driver's own value, as in macos/app/settings-list.sh (there is a test).
 pub const NORMAL: [(&str, &str); 7] = [(RENDER_SCALE, "140"), ("PSVR2_REFRESH_HZ", "89.91"), (PANEL_SIZE, "4000x2040"), (FLAT, "1"), (METAL_WAIT, "1"), ("XRT_LOG", "info"), ("PSVR2_LOG", "info")];
 
+/// WP-27: working settings that are not in macos.conf and so not in NORMAL. The sky is monado-service's: it reads these
+/// from the environment the window's Start gives it, not from the file the launch scripts read (an app started in-process
+/// has no sky). They are kept in settings.json like the rest.
+pub const SERVICE_ONLY: &[&str] = &["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX"];
+
 /// The settings on a Mac: those that its driver reads, then Linux's, which are greyed out (grey.rs has each with its reason).
 /// The render size, the picture's size and the refresh rate are in Headset Modes.
 pub fn settings(linux: Vec<Setting>) -> Vec<Setting> {
@@ -71,6 +76,10 @@ pub fn settings(linux: Vec<Setting>) -> Vec<Setting> {
         value(METAL_WAIT, "Metal apps", "Only for apps that draw with Metal. The app waits (default): until its picture is ready; steady. The driver waits: faster for heavy apps, but the picture may skip the correction for head movement.", "1", true).monado(),
         value("XRT_LOG", "Driver's log", "How much the driver writes into the log.", "info", true).monado(),
         value("PSVR2_LOG", "Headset's log", "The same for the headset's part of the driver. Only with the real headset.", "info", true).monado(),
+        // WP-27: the sky is monado-service's. These two are its settings: the window's Start passes them, and they
+        // count from the service's next start. They are not in NORMAL: an app started in-process has no sky.
+        toggle("PSVR2_PASSTHROUGH", "Camera passthrough", "On (the default): the service shows the sky while no app runs, and apps that ask for it see through the headset. The room needs the headset's cameras (a USB 3 port); a USB 2 port has none, and the sky stays. Off: none of it is made. Counts from the service's next start.", true).monado(),
+        value("PSVR2_SKYBOX", "Passthrough sky", "The sky the service shows while no app runs. Counts from the service's next start.", "lake", true).monado(),
     ];
     all.extend(linux.into_iter().filter(|s| super::grey::setting(&s.key).is_some()).map(|mut s| {
         // Nothing is compiled in this app, so no text sends anyone there.
@@ -213,13 +222,17 @@ pub mod tests {
         }
     }
 
-    /// Every setting of Linux's either works or is greyed out with a reason; none sends anyone to compile, and what was saved for
-    /// one that is greyed out stays.
+    /// Every setting of Linux's either works, is greyed out with a reason, or is one of the sky's two (WP-27: working, but
+    /// the service's, not in macos.conf); none sends anyone to compile, and what was saved for one that is greyed out stays.
     #[test]
     fn the_settings_a_mac_has() {
         let mut cfg = Config::default();
         assert_eq!(cfg.settings.iter().filter(|s| works(&s.key)).map(|s| s.key.as_str()).collect::<Vec<_>>(), [FLAT, METAL_WAIT, "XRT_LOG", "PSVR2_LOG"]);
-        assert!(cfg.settings.iter().all(|s| works(&s.key) != super::super::grey::setting(&s.key).is_some()));
+        assert!(cfg.settings.iter().all(|s| works(&s.key) != super::super::grey::setting(&s.key).is_some() || SERVICE_ONLY.contains(&s.key.as_str())));
+        // The sky's two are there, working and not greyed.
+        for key in SERVICE_ONLY {
+            assert!(cfg.settings.iter().any(|s| s.key == *key) && !works(key) && super::super::grey::setting(key).is_none(), "{key}");
+        }
         assert!(cfg.settings.iter().all(|s| !s.help.is_empty() && !s.help.to_lowercase().contains("compile")));
         cfg.settings.iter_mut().filter(|s| !works(&s.key)).for_each(|s| s.enabled = !s.enabled);
         let before = cfg.settings.clone();

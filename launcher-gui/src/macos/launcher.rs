@@ -6,7 +6,7 @@ use super::checks::{self, Check};
 use super::day::{Day, Said};
 use super::scripts::{self, Call, Screen, ServiceStatus, Status};
 use super::store;
-use crate::{app_settings, save_config, theme, Config, Launcher};
+use crate::{app_settings, save_config, theme, Config, Launcher, Target};
 use eframe::egui;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -346,12 +346,22 @@ impl Launcher {
 
     /// The settings a start gets: the headset's screen when it is there, so the service draws on it and waits for the
     /// headset's USB; else a window on this Mac with the simulated headset, as the Launcher tab's default is.
+    /// And the sky's (WP-27): the sky is monado-service's, and it reads these when it starts.
     fn service_settings(&self) -> Vec<String> {
-        self.mac
+        let mut v = self
+            .mac
             .screens
             .iter()
             .find(|s| s.is_sony())
-            .map_or_else(|| vec!["XRT_MACOS_WINDOWED=1".to_string(), "SIMULATED_ENABLE=1".to_string()], |s| vec![format!("XRT_MACOS_DISPLAY_ID={}", s.number)])
+            .map_or_else(|| vec!["XRT_MACOS_WINDOWED=1".to_string(), "SIMULATED_ENABLE=1".to_string()], |s| vec![format!("XRT_MACOS_DISPLAY_ID={}", s.number)]);
+        v.extend(
+            self.cfg
+                .env(Target::Monado)
+                .into_iter()
+                .filter(|(k, _)| k == "PSVR2_PASSTHROUGH" || k == "PSVR2_SKYBOX")
+                .map(|(k, v)| format!("{k}={v}")),
+        );
+        v
     }
 
     /// macos/service.sh start: the service takes the headset and keeps it between apps.

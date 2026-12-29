@@ -352,7 +352,7 @@ fn service_start_stop_from_the_window() {
     t.finish();
     t.service_status();
     assert!(t.sees("started, pid 42") && t.sees("Running") && t.sees("Open its log"), "{}", t.l.message);
-    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] ");
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] ");
     assert!(t.l.mac.service_simulated);
     // A launch goes through the service: the app gets the service's runtime.
     t.write(APP, "/usr/bin/true");
@@ -379,8 +379,46 @@ fn service_start_stop_from_the_window() {
     t.service_status();
     t.click("Start Monado OpenXR");
     t.finish();
-    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] ");
+    assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] ");
     assert!(!t.l.mac.service_simulated);
+    fs::remove_dir_all(d).unwrap();
+}
+
+/// WP-27: the sky's settings are monado-service's: its Start passes them, and the next start counts them. They are
+/// not in macos.conf: an app started in-process has no sky.
+#[test]
+fn the_sky_settings_reach_the_service() {
+    let d = folder("sky-settings").canonicalize().unwrap();
+    let calls = stand_ins(&d);
+    service_stand_in(&d);
+    service_build_stand_in(&d);
+    let mut t = Try::new(&d, &d);
+    t.status();
+    // The defaults go with the start: passthrough on, the lake.
+    t.click("Start Monado OpenXR");
+    t.finish();
+    t.service_status();
+    let start = calls().lines().last().unwrap().to_string();
+    assert!(start.contains("[PSVR2_PASSTHROUGH=1]") && start.contains("[PSVR2_SKYBOX=lake]"), "{start}");
+    // Another sky and off, in the Settings tab: the next start carries them. The sky is picked while the passthrough is
+    // on, as its dropdown waits for that switch.
+    t.click("Stop Monado OpenXR");
+    t.finish();
+    t.service_status();
+    t.click("Settings");
+    t.click("Still lake");
+    t.frames(vec![]);
+    t.click("Above the weather");
+    t.frames(vec![]);
+    t.click("Camera passthrough");
+    t.frames(vec![]);
+    assert!(!t.conf().contains("PSVR2_"), "{}", t.conf());
+    t.click("Launcher");
+    t.click("Start Monado OpenXR");
+    t.finish();
+    t.service_status();
+    let start = calls().lines().last().unwrap().to_string();
+    assert!(start.contains("[PSVR2_PASSTHROUGH=0]") && start.contains("[PSVR2_SKYBOX=clouds]"), "{start}");
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -665,7 +703,7 @@ fn greyed_out_does_nothing() {
     // Something saved for them, also a value that no list has: it stays.
     for s in &mut t.l.cfg.settings {
         match (&mut s.kind, s.key.as_str()) {
-            (crate::Kind::Value { value }, "PSVR2_HAND_RATE" | "PSVR2_SKYBOX") => *value = "mine".into(),
+            (crate::Kind::Value { value }, "PSVR2_HAND_RATE") => *value = "mine".into(),
             (_, "WAYVR" | "ASYNC") => s.enabled = true,
             _ => {}
         }
@@ -675,10 +713,10 @@ fn greyed_out_does_nothing() {
     t.status();
     let kept = |t: &Try| (serde_json::to_string(&t.l.cfg).unwrap(), fs::read_to_string(store::config_path()).unwrap(), t.conf(), t.l.message.clone());
     let before = kept(&t);
-    assert!(before.1.matches("mine").count() == 3 && before.1 == serde_json::to_string_pretty(&t.l.cfg).unwrap());
+    assert!(before.1.matches("mine").count() == 2 && before.1 == serde_json::to_string_pretty(&t.l.cfg).unwrap());
 
     let labels: Vec<String> = t.l.cfg.settings.iter().filter(|s| grey::setting(&s.key).is_some()).map(|s| s.label.clone()).collect();
-    let names: Vec<&str> = CONTROLS.iter().map(|c| c.2).chain(labels.iter().map(String::as_str)).chain(["2", "Still lake", "60 fps tracking", "4 cameras", "Left controller", "Right controller"]).collect();
+    let names: Vec<&str> = CONTROLS.iter().map(|c| c.2).chain(labels.iter().map(String::as_str)).chain(["2", "60 fps tracking", "4 cameras", "Left controller", "Right controller"]).collect();
     let mut found = vec![];
     for tab in [Tab::Launcher, Tab::Settings, Tab::Compile] {
         t.l.tab = tab;
