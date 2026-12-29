@@ -336,7 +336,7 @@ p_udev_probe(struct prober *p);
  */
 #endif
 
-#if defined(XRT_OS_WINDOWS) && defined(XRT_HAVE_HIDAPI)
+#if (defined(XRT_OS_WINDOWS) || defined(XRT_OS_OSX)) && defined(XRT_HAVE_HIDAPI)
 struct hid_device_info;
 
 /*!
