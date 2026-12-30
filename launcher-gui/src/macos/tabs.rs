@@ -103,9 +103,6 @@ impl Launcher {
                     ui.spinner();
                 }
             });
-            if self.mac.day.running() {
-                theme::note(ui, "A headset day run is going on. Apps can be launched when it has ended.");
-            }
             self.metal_note(ui);
             if !running || ours {
                 self.state_lines(ui, running);

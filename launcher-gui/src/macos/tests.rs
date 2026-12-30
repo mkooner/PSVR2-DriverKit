@@ -522,119 +522,20 @@ fn each_refresh_rate_reaches_the_screen_and_the_driver() {
     fs::remove_dir_all(d).unwrap();
 }
 
-/// A stand-in for macos/headset-day.sh: it asks like the real one, and leaves the screen in another mode, as the flat steps do.
-const KIT: &str = r#"echo "[$*] metal=$XRT_MACOS_METAL_CPU_WAIT runtime=$XR_RUNTIME_JSON" >>"$(dirname "$0")/../kit"
-r="$(dirname "$0")/../.refs/headset-day/run-$$"; mkdir -p "$r"; echo 'step 1: OK      — found' >"$r/status.txt"
-trap 'echo stopped >>"$r/../../../kit"; exit 143' TERM
-echo "QUESTION: did you see the cubes in the headset? Type y or n"
-read -r a; echo "What did you see? One line, or just Enter."; read -r b; echo "$a|$b" >>"$r/../../../kit"
-echo 4000x2040@89.91 >"$(dirname "$0")/../mode"
-[ "$a" = y ] || exit 19
-echo "DONE: a picture in the headset, seen by its wearer. Report it as 'VR at 90 Hz'.""#;
-
-#[test]
-fn headset_day_from_the_window() {
-    let d = folder("day").canonicalize().unwrap();
-    real_scripts(&d, "1920x1080@60 4000x2040@89.91");
-    assert!(std::process::Command::new("/usr/bin/git").args(["init", "-q"]).arg(&d).status().unwrap().success());
-    program(&d.join("macos/headset-day.sh"), KIT);
-    let kit = || fs::read_to_string(d.join("kit")).unwrap_or_default();
-    let mut t = Try::new(&d, &d);
-    t.status();
-    t.screens();
-    t.click("Headset day");
-    for b in ["The Mac is charged", "nearest the hinge", "in the front port", "own power supply is on", "on your head"] {
-        assert!(t.sees(b), "{b}");
-    }
-    // The driver is off until it is chosen, and then there is a question, every time
-    t.click("With the PS VR2 driver: it sends the headset settings, and you are asked first");
-    t.click("Start the run");
-    assert!(t.sees("Send settings to the headset?"));
-    t.click("Cancel");
-    thread::sleep(Duration::from_millis(300));
-    assert!(!t.l.mac.day.running() && kit().is_empty());
-    t.click("At the end, the same picture once more with Metal");
-    t.click("Start the run");
-    t.click("Send them and start");
-    // Nothing else starts meanwhile
-    t.l.app_path = "/usr/bin/true".into();
-    t.l.launch_app();
-    assert!(t.l.mac.job.is_none() && t.l.message.contains("Not while"));
-    t.wait_for("Yes, I saw them");
-    t.click("Launcher");
-    assert!(t.sees("Apps can be launched when it has ended"));
-    t.click("Launch app");
-    assert!(t.l.mac.job.is_none());
-    t.click("Headset day");
-    t.click("Yes, I saw them");
-    t.wait_for("What did you see? In your own words");
-    t.write("What you saw", "it's $(all) fine");
-    t.click("Send");
-    t.wait_for("You saw a picture in the headset: VR at 90 Hz.");
-    let runtime = format!("metal=1 runtime={}/build-macos-metal/{}", d.display(), scripts::MANIFEST);
-    assert_eq!(kit(), format!("[--graphics metal --real-driver --display-id 3] {runtime}\ny|it's $(all) fine\n"));
-    assert!(t.sees("step 1: OK — found") && t.sees("Open the run's logs"));
-    // It left the screen in another mode: put back on request
-    assert!(t.sees("is at 4000x2040 at 89.91 Hz now. Before the run it was at 1920x1080 at 60 Hz."));
-    t.click("Put the earlier mode back");
-    t.finish();
-    assert_eq!(fs::read_to_string(d.join("set")).unwrap(), "3 1920x1080@60\n");
-    assert!(!t.sees("Put the earlier mode back"));
-    // Asked again the next time. No picture, and Stop
-    fs::remove_file(d.join("kit")).unwrap();
-    t.click("Start the run");
-    assert!(t.sees("Send settings to the headset?"));
-    t.click("Cancel");
-    t.click("With the PS VR2 driver: it sends the headset settings, and you are asked first");
-    t.click("Start the run");
-    t.wait_for("No picture");
-    t.click("No picture");
-    t.wait_for("What did you see? In your own words");
-    t.click("Stop the run");
-    t.wait_for("Stopped, as you asked.");
-    assert_eq!(kit(), format!("[--graphics metal --display-id 3] {runtime}\nstopped\n"));
-    // The window closes: first the run ends
-    t.click("Start the run");
-    t.wait_for("No picture");
-    assert!(!t.l.closing(false) && !t.l.quit);
-    t.wait_for("Stopped, as you asked.");
-    assert!(kit().ends_with("stopped\n") && t.l.closing(false) && t.l.quit);
-    // An app that was started since the window last looked: no run
-    program(&d.join("an app"), "read -r -n 1 _");
-    let mut other = status_call(d.clone(), &t.l.cfg);
-    (other.script, other.args) = ("launch.sh", vec![d.join("an app").display().to_string()]);
-    assert_eq!(other.run().0, 0);
-    let before = kit();
-    t.click("Start the run");
-    t.wait_for("An app may still be running on the driver.");
-    assert_eq!(kit(), before);
-    t.status();
-    assert!(t.sees("the two can't use the headset together"));
-    (other.script, other.args) = ("stop.sh", vec![]);
-    assert_eq!(other.run().0, 0);
-    // Without the project there is nothing to run
-    fs::remove_file(d.join("macos/headset-day.sh")).unwrap();
-    t.status();
-    assert!(t.sees("This copy of DriverKit can't do it"));
-    fs::remove_dir_all(d).unwrap();
-}
-
 /// At the normal and at the smallest width no text leaves the window or lies on another.
 #[test]
 fn everything_fits() {
     let d = folder("fits");
     real_scripts(&d, "1920x1080@60 4000x2040@89.91");
-    fs::write(d.join("macos/headset-day.sh"), "").unwrap();
     fs::create_dir(d.join(".git")).unwrap();
     let mut t = Try::new(&d, &d);
     t.status();
     t.screens();
     (t.l.mac.real, t.l.mac.screen, t.l.mac.metal) = (true, Some(3), Some(false));
     t.l.mac.tools = Some(super::tools::read(TOOLS));
-    t.l.day_says(super::day::Said::Lines(format!("{}\nQUESTION: did you see the cubes in the headset?\n", "/a/long/path".repeat(40))));
     for width in [980.0, 720.0] {
         t.width = width;
-        for tab in [Tab::Launcher, Tab::Settings, Tab::Day, Tab::Compile] {
+        for tab in [Tab::Launcher, Tab::Settings, Tab::Compile] {
             t.l.tab = tab;
             t.frames(vec![]);
             for (i, (text, at)) in t.lines.iter().enumerate() {
@@ -658,7 +559,6 @@ fn pictures() {
     let d = folder("pictures").canonicalize().unwrap();
     real_scripts(&d, "1920x1080@60 4000x2040@89.91 4000x2040@119.88");
     assert!(std::process::Command::new("/usr/bin/git").args(["init", "-q"]).arg(&d).status().unwrap().success());
-    program(&d.join("macos/headset-day.sh"), &format!("for n in 1 2 3 4 5 6 7 8; do echo \"step $n: a line that the run says, long enough for more than one line in the window, as most of them are, and some are longer\"; done\n{KIT}"));
     let mut t = Try::new(&d, &d);
     let ctx = t.ctx.clone();
     t.l.pictures = [
@@ -690,19 +590,6 @@ fn pictures() {
     t.wait_for("Driver on this Mac");
     t.l.mac.tools = Some(super::tools::read(TOOLS));
     shoot(&mut t, "driver");
-    t.click("Headset day");
-    shoot(&mut t, "day");
-    t.click("With the PS VR2 driver: it sends the headset settings, and you are asked first");
-    t.click("Start the run");
-    shoot(&mut t, "day-before");
-    t.click("Send them and start");
-    t.wait_for("Yes, I saw them");
-    shoot(&mut t, "day-question");
-    t.click("Yes, I saw them");
-    t.wait_for("What did you see? In your own words");
-    t.click("Send");
-    t.wait_for("You saw a picture in the headset");
-    shoot(&mut t, "day-result");
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -976,7 +863,7 @@ fn what_can_be_an_app() {
 fn options() {
     let run = |a: &[&str]| super::start(&[&["x"], a].concat().iter().map(|a| a.to_string()).collect::<Vec<_>>());
     assert_eq!((run(&[]), run(&["-psn_0_1"]), run(&["--help"]), run(&["--check"])), (None, None, Some(0), Some(1)));
-    for no in [&["--background"][..], &["--status", "x"], &["--screenshot"], &["--screenshot", "f", "compile"], &["--screenshot", "f", "day", "1x1", "x"], &["x"]] {
+    for no in [&["--background"][..], &["--status", "x"], &["--screenshot"], &["--screenshot", "f", "compile"], &["--screenshot", "f", "day"], &["--screenshot", "f", "driver", "1x1", "x"], &["x"]] {
         assert_eq!(run(no), Some(64), "{no:?}");
     }
 }

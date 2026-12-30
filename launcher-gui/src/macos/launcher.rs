@@ -3,7 +3,6 @@
 //! Starting and stopping an app through the scripts, what they say, and keeping what was typed.
 
 use super::checks::{self, Check};
-use super::day::{Day, Said};
 use super::scripts::{self, Call, Screen, ServiceStatus, Status};
 use super::store;
 use super::tools::{self, Tools};
@@ -25,8 +24,6 @@ pub enum Job {
     Launch,
     Stop,
     Logs,
-    /// The mode a screen had before a headset day run.
-    PutBack,
     /// macos/service.sh: monado-service started or stopped.
     ServiceStart,
     ServiceStop,
@@ -42,7 +39,6 @@ pub enum News {
     Checked(Check),
     /// Whether the driver in use takes Metal apps.
     Metal(Option<bool>),
-    Day(Said),
     /// What macos/service.sh says of monado-service.
     Service(ServiceStatus),
     Tools(Tools),
@@ -91,7 +87,6 @@ pub struct State {
     pub tools: Option<Tools>,
     /// By tool: a version picked that isn't downloaded yet.
     pub picks: BTreeMap<String, String>,
-    pub day: Day,
     close_asked: bool,
     pub to: Sender<News>,
     from: Receiver<News>,
@@ -127,7 +122,6 @@ impl Default for State {
             service_simulated: false,
             tools: None,
             picks: BTreeMap::new(),
-            day: Day::default(),
             close_asked: false,
             to,
             from,
@@ -250,7 +244,6 @@ impl Launcher {
                 News::Metal(m) => self.mac.metal = m,
                 News::Service(s) => self.mac.service = s,
                 News::Tools(t) => self.mac.tools = Some(t),
-                News::Day(said) => self.day_says(said),
                 News::Done(job, code, text) => self.done(job, code, &text),
             }
         }
@@ -276,9 +269,6 @@ impl Launcher {
         self.mac.ask_now.store(true, Ordering::Relaxed);
         self.mac.stubborn = job == Job::Stop && code == 1 && said.contains("--force");
         let text = store::short(&scripts::for_window(said));
-        if (job, code) == (Job::PutBack, 0) {
-            self.mode_is_back();
-        }
         if (job, code) == (Job::Tools, 0) {
             self.mac.picks.clear();
         }
@@ -298,7 +288,7 @@ impl Launcher {
 
     /// Nothing else is being done, and the scripts are there.
     pub fn free(&self) -> bool {
-        self.mac.job.is_none() && self.mac.root.is_some() && !self.mac.day.running()
+        self.mac.job.is_none() && self.mac.root.is_some()
     }
 
     pub fn call(&self, script: &'static str, args: &[&str]) -> Option<Call> {
@@ -307,17 +297,12 @@ impl Launcher {
 
     /// Runs a script to its end, beside the window.
     pub fn run_script(&mut self, job: Job, call: Option<Call>) {
-        if self.mac.day.running() {
-            self.message = "Not while the headset day run is going on.".into();
-            return;
-        }
         let (Some(call), None) = (call, self.mac.job) else { return };
         self.mac.job = Some(job);
         self.message = match job {
             Job::Launch => "Starting the app...",
             Job::Stop => "Stopping the app...",
             Job::Logs => "Collecting the logs...",
-            Job::PutBack => "Putting the screen's earlier mode back...",
             Job::ServiceStart => "Starting the service...",
             Job::ServiceStop => "Stopping the service...",
             Job::Tools => "Working on the tools...",
@@ -541,9 +526,6 @@ impl Launcher {
     /// The window was asked to close, also by Quit in the menu: DriverKit ends with it, an app that was launched goes on.
     pub fn closing(&mut self, _tray_shown: bool) -> bool {
         self.settle();
-        if self.day_ends_first() {
-            return false;
-        }
         if let Some(d) = self.app_settings.as_mut().filter(|d| d.changed() && !self.mac.close_asked) {
             d.note = Some(("Not saved yet: Save, or close the window again to leave it.".into(), true));
             self.mac.close_asked = true;
@@ -555,7 +537,6 @@ impl Launcher {
 
     /// The real headset hasn't been tried with this driver on a Mac: it is asked for every time.
     pub fn real_prompt(&mut self, ctx: &egui::Context) {
-        self.day_prompt(ctx);
         if !self.mac.ask_real {
             return;
         }

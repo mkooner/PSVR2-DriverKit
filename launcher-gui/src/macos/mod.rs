@@ -5,7 +5,6 @@
 //! between apps, which connect to it from their own process.
 
 pub mod checks;
-pub mod day;
 pub mod grey;
 pub mod launcher;
 pub mod scripts;
@@ -33,7 +32,7 @@ const HELP: &str = "PSVR2-DriverKit for macOS
   PSVR2-DriverKit --status                     print what the window shows: the program, the driver, the headset
   PSVR2-DriverKit --screenshot FILE.png [TAB [WIDTHxHEIGHT]]
                                                open it, save a picture of it, close it
-                                               TAB: launcher (normal), settings, day or driver";
+                                               TAB: launcher (normal), settings or driver";
 
 /// main's first step. Some: that was all, end with that code.
 pub fn start(args: &[String]) -> Option<i32> {
@@ -47,7 +46,7 @@ pub fn start(args: &[String]) -> Option<i32> {
         [] => None,
         // Finder adds one of its own on some versions
         [a] if a.starts_with("-psn_") => None,
-        ["--screenshot", file] | ["--screenshot", file, "launcher" | "settings" | "driver" | "day"] | ["--screenshot", file, "launcher" | "settings" | "driver" | "day", _] => {
+        ["--screenshot", file] | ["--screenshot", file, "launcher" | "settings" | "driver"] | ["--screenshot", file, "launcher" | "settings" | "driver", _] => {
             // A picture can't be made while the screen sleeps.
             let file = file.to_string();
             thread::spawn(move || {
