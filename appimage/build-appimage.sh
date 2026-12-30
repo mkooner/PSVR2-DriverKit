@@ -2,11 +2,14 @@
 # Copyright 2026, Mehrab Kooner
 # SPDX-License-Identifier: BSL-1.0
 #
-# Builds PSVR2-DriverKit-x86_64.AppImage: the DriverKit app (it carries build-driver.sh, so it can compile and install
+# Builds the AppImage: the DriverKit app (it carries build-driver.sh, so it can compile and install
 # the driver, Monado and a local DriverKit by itself) with AppRun, which starts the player's locally compiled DriverKit
 # once there is one (see AppRun).
 #
-#   appimage/build-appimage.sh            -> dist/PSVR2-DriverKit-x86_64.AppImage
+#   appimage/build-appimage.sh [VERSION]   -> dist/PSVR2-DriverKit-x86_64-vVERSION.AppImage
+#
+# Without a version: dist/PSVR2-DriverKit-x86_64.AppImage. The release and nightly recipes pass their version, so
+# the file carries it the way the Linux portable, Windows and Mac files do.
 #
 # The app is linked with zig against an old glibc (GLIBC below), so it starts on distributions older than the one it is
 # built on, and the paths of the PC it is built on are kept out of it. Both are checked before packing.
@@ -20,6 +23,9 @@ OUT="$ROOT/dist"
 APPDIR="$(mktemp -d)/PSVR2-DriverKit.AppDir"
 trap 'rm -rf "$(dirname "$APPDIR")"' EXIT
 GLIBC=2.31
+version=${1:-}
+name="PSVR2-DriverKit-x86_64.AppImage"
+[ -z "$version" ] || name="PSVR2-DriverKit-x86_64-v$version.AppImage"
 
 for tool in cargo zig objdump; do
 	command -v "$tool" >/dev/null || { echo "$tool is missing" >&2; exit 1; }
@@ -87,5 +93,5 @@ fi
 echo "== Packing"
 mkdir -p "$OUT"
 # APPIMAGE_EXTRACT_AND_RUN: appimagetool runs without FUSE
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream "$APPDIR" "$OUT/PSVR2-DriverKit-x86_64.AppImage"
-echo "== $OUT/PSVR2-DriverKit-x86_64.AppImage"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --no-appstream "$APPDIR" "$OUT/$name"
+echo "== $OUT/$name"
