@@ -28,7 +28,70 @@ struct comp_window_macos_wsi
 	//! The swapchain target's check_ready, wrapped by window_check_ready.
 	bool (*saved_check_ready)(struct comp_target *ct);
 	bool gone_handled;
+	//! Windowed only: keeps the window above a full-screen game (watch_for_cover).
+	dispatch_source_t cover_timer;
 };
+
+/*!
+ * The level of the highest window of another program that covers the whole main screen from above the Dock's level, as a
+ * full-screen game under Wine does, or 0. The Dock itself has such a window all the time, on its own level.
+ */
+static NSInteger
+covering_level(void)
+{
+	NSInteger top = 0;
+	CGRect screen = CGDisplayBounds(CGMainDisplayID());
+	CFArrayRef list = CGWindowListCopyWindowInfo(
+	    kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+	for (NSDictionary *info in (NSArray *)list) {
+		NSInteger level = [[info objectForKey:(id)kCGWindowLayer] integerValue];
+		CGRect rect;
+		if (level <= CGWindowLevelForKey(kCGDockWindowLevelKey) ||
+		    level >= CGWindowLevelForKey(kCGPopUpMenuWindowLevelKey) ||
+		    [[info objectForKey:(id)kCGWindowOwnerPID] intValue] == getpid() ||
+		    !CGRectMakeWithDictionaryRepresentation(
+		        (CFDictionaryRef)[info objectForKey:(id)kCGWindowBounds], &rect)) {
+			continue;
+		}
+		// A screen with a camera notch: such a window may begin below it.
+		if (rect.size.width >= screen.size.width && rect.size.height >= screen.size.height * 0.95) {
+			top = MAX(top, level);
+		}
+	}
+	if (list != NULL) {
+		CFRelease(list);
+	}
+	return top;
+}
+
+/*!
+ * The simulated headset's window goes above a game that covers the whole screen, and back among the other windows when
+ * the game is gone or no longer in front. Looks once a second, not on the thread that draws.
+ */
+static dispatch_source_t
+watch_for_cover(NSWindow *window)
+{
+	dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+	                                                 dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+	if (timer == NULL) {
+		return NULL;
+	}
+	dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), NSEC_PER_SEC, NSEC_PER_SEC / 10);
+	dispatch_source_set_event_handler(timer, ^{
+	  @autoreleasepool {
+		  NSInteger cover = covering_level();
+		  NSInteger level = cover == 0 ? NSNormalWindowLevel : cover + 1;
+		  dispatch_async(dispatch_get_main_queue(), ^{
+			if ([window isVisible] && [window level] != level) {
+				[window setLevel:level];
+				[window orderFrontRegardless];
+			}
+		  });
+	  }
+	});
+	dispatch_resume(timer);
+	return timer;
+}
 
 static bool
 window_init(struct comp_target *ct)
@@ -109,6 +172,9 @@ window_init(struct comp_target *ct)
 		w->base.override.compositor_extent = true;
 		w->base.override.extent = (VkExtent2D){(uint32_t)size.width, (uint32_t)size.height};
 		[w->window makeKeyAndOrderFront:nil];
+		if (windowed) {
+			w->cover_timer = watch_for_cover(w->window);
+		}
 		// A command-line OpenXR client may not enter an AppKit run loop.
 		// Commit the window's layer tree before Vulkan starts presenting to it.
 		[w->window displayIfNeeded];
@@ -236,6 +302,10 @@ window_destroy(struct comp_target *ct)
 {
 	struct comp_window_macos_wsi *w = (struct comp_window_macos_wsi *)ct;
 	comp_macos_display_watch_stop(&w->display_watch);
+	if (w->cover_timer != NULL) {
+		dispatch_source_cancel(w->cover_timer);
+		dispatch_release(w->cover_timer);
+	}
 	comp_target_swapchain_cleanup(&w->base);
 	NSWindow *window = w->window;
 	CAMetalLayer *layer = w->layer;
