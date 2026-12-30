@@ -1,5 +1,6 @@
 # Check the documentation and website on pull requests: Markdown links and anchors, the website's internal links,
-# metadata, headings, structured data, sitemap and robots.txt. Lightweight: Python standard library, no driver build.
+# metadata, headings, structured data, sitemap and robots.txt; and whether the documentation keeps up with the project: the app's settings,
+# the names of the downloads and the feature tables (site/check.py). Lightweight: Python standard library, no driver build.
 name: Docs check
 
 on:
@@ -8,6 +9,8 @@ on:
       - "site/**"
       - "docs/**"
       - "*.md"
+      - "launcher-gui/src/**" # a new setting needs its line on the settings page
+      - ".github/workflows/release.yml" # the names of the downloads
       - ".github/workflows/docs-check.yml"
   workflow_dispatch:
 

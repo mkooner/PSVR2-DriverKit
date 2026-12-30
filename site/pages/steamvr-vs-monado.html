@@ -1,0 +1,53 @@
+<!--
+{"path": "steamvr-vs-monado/", "title": "SteamVR or Monado for PSVR2? OpenVR, OpenXR and Xrizer Explained", "description": "SteamVR or Monado with the PSVR2 on Linux, macOS and Windows: which games each one runs, what you lose without SteamVR, and what Xrizer and Proton do.", "breadcrumb": "SteamVR or Monado", "link": "SteamVR or Monado?", "related": ["steamvr/", "openxr/", "macos-pcvr-games/", "features/", "settings/"]}
+-->
+<h1>SteamVR or Monado?</h1>
+<p class="lead">A VR game doesn't talk to your headset. It talks to a runtime, and the runtime talks to the headset. PSVR2-DriverKit works
+  with two of them: Valve's SteamVR and the open-source Monado, which comes with the driver.</p>
+
+<h2>The short answer</h2>
+<ul>
+  <li><strong>On Linux and Windows, start with SteamVR.</strong> It runs almost every PC VR game, and has the dashboard, room setup and Room
+    View.</li>
+  <li><strong>Use Monado</strong> for OpenXR apps when you'd rather not run SteamVR.</li>
+  <li><strong>On a Mac, it's always Monado.</strong> There's no SteamVR with this driver on macOS.</li>
+</ul>
+
+<h2>Side by side</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col"></th><th scope="col">SteamVR</th><th scope="col">Monado</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Systems</th><td>Linux, Windows 11</td><td>Linux, macOS, Windows 11</td></tr>
+    <tr><th scope="row">OpenVR games</th><td>Yes</td><td>Only through Xrizer, on Linux and macOS</td></tr>
+    <tr><th scope="row">OpenXR games</th><td>Yes</td><td>Yes</td></tr>
+    <tr><th scope="row">Dashboard and room setup</th><td>Yes</td><td>No</td></tr>
+    <tr><th scope="row">See your room</th><td>Room View, and near your walls</td><td>With the button under the visor</td></tr>
+    <tr><th scope="row">Controller layouts you can change</th><td>Yes, for each game</td><td>No</td></tr>
+    <tr><th scope="row">Hand tracking</th><td>On by default</td><td>Off by default</td></tr>
+    <tr><th scope="row">Eye tracking</th><td>SteamVR's eye-tracking input</td><td><code>XR_EXT_eye_gaze_interaction</code></td></tr>
+    <tr><th scope="row">Render size for one app</th><td>In SteamVR's video settings</td><td>In our App Settings, on Linux and macOS</td></tr>
+    <tr><th scope="row">Your Linux desktop in VR</th><td>With WayVR</td><td>With WayVR</td></tr>
+  </tbody>
+</table></div>
+<p>The headset, controllers and hands are tracked by the same code in both.</p>
+
+<h2>OpenVR and OpenXR</h2>
+<p>These are the two languages PC VR games use. <strong>OpenVR</strong> is Valve's, and older SteamVR games only know that one.
+  <strong>OpenXR</strong> is the open standard most newer games use. SteamVR understands both. Monado understands OpenXR.</p>
+
+<h2>What Xrizer does</h2>
+<p><a href="https://github.com/Supreeeme/xrizer">Xrizer</a> is a separate open-source program that turns OpenVR into OpenXR, so a
+  SteamVR game can run on Monado. It's experimental, and not every game works.</p>
+<ul>
+  <li><strong>On Linux</strong> you install it yourself. Then press Detect Xrizer on the Launcher tab and tick Use Xrizer.</li>
+  <li><strong>On macOS</strong> the app downloads it with the other <a href="{{root}}macos-pcvr-games/">tools for PC VR games</a>.</li>
+  <li><strong>On Windows</strong> it isn't available. Use SteamVR.</li>
+</ul>
+
+<h2>What Proton and Wine do</h2>
+<p>They run Windows games on another system. That's a different job from the runtime's: Proton or Wine runs the game, and SteamVR or Monado
+  shows it in the headset. On Linux, Steam brings Proton. On macOS, our app downloads Wine.</p>
+
+<h2>Switch from one to the other</h2>
+<p>Only one can use the headset at a time. Close SteamVR before you press Start Monado OpenXR, and press Stop Monado OpenXR before you start
+  SteamVR. If the headset then stays dark, turn it off and on.</p>

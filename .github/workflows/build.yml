@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       build:
-        description: everything, Linux portable, Linux AppImage, Windows or macOS
+        description: everything, Linux portable, Linux AppImage, macOS or Windows
         type: string
         default: everything
       version:

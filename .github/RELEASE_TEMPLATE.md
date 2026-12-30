@@ -7,11 +7,12 @@ been tested on a headset.
 
 Released YYYY-MM-DD.
 
-PlayStation VR2 on Linux: native SteamVR driver and OpenXR through Monado, with 6DoF headset and Sense controller
-tracking, eye tracking, Room View passthrough and haptics.
+Open-source PlayStation VR2 (PSVR2) driver for Linux, macOS and Windows 11, based on Monado: SteamVR on Linux and Windows, OpenXR on all
+three, with 6DoF headset and Sense controller tracking, hand and eye tracking, passthrough and haptics.
 
 ## New features
-- **Feature** (stable / experimental): what it does and how to turn it on.
+- **Feature** (Linux / macOS / Windows; fully supported, with limitations, experimental or untested): what it does and how to turn it on.
+  Its row in `site/features.json` says the same.
 
 ## Fixes
 - What was wrong, what changed. Link the issue: #NN.
@@ -19,9 +20,11 @@ tracking, eye tracking, Room View passthrough and haptics.
 ## Known limitations
 - Carry over the ones still true from the README's Known limitations.
 
-## Supported distributions
-- Automatic package install: Arch-based (pacman), Debian-based (apt), Fedora-based (dnf).
-- Tested for this release: <distribution, desktop, session type>.
+## Supported systems
+- **Linux:** automatic package install: Arch-based (pacman), Debian-based (apt), Fedora-based (dnf).
+  Tested for this release: <distribution, desktop, session type>.
+- **macOS** (preview build): M4 chip or newer, macOS 15 or newer.
+- **Windows 11:** NVIDIA; AMD and Intel are untested.
 
 ## Tested hardware
 | GPU / driver | Desktop | Result |
@@ -29,17 +32,23 @@ tracking, eye tracking, Room View passthrough and haptics.
 | <GPU, driver version> | <desktop, Wayland/X11> | <what was tested and how it went> |
 
 ## Install
-1. Download `PSVR2-DriverKit-x86_64-vX.Y.AppImage` below, `chmod +x` it and run it.
-2. Compile Driver tab: **Install dependencies**, then **Compile Driver**, **Register our driver**, **Turn on PS VR2
-   features**.
-
-Full guide: https://github.com/mkooner/PSVR2-DriverKit/blob/main/docs/psvr2-installation.md
+- **Linux:** https://mkooner.github.io/PSVR2-DriverKit/installation/
+- **macOS:** https://mkooner.github.io/PSVR2-DriverKit/macos/
+- **Windows 11:** https://mkooner.github.io/PSVR2-DriverKit/windows/
 
 ## Upgrade
-- From a previous version: run **Compile Driver** again in your DriverKit (`<install folder>/kit`). It updates and
-  rebuilds in place. A new AppImage is only needed for changes to the app's first-run flow.
+- **Linux, ready-made:** unpack the new download, open it and press **Register our driver**.
+- **Linux, compiled:** run **Compile Driver** again in your DriverKit (`<install folder>/kit`). It updates and rebuilds in place.
+- **macOS:** quit the app and replace it with the new one.
+- **Windows 11:** run the new setup program, or unpack the new zip.
 
 ## Downloads
-| File | SHA-256 |
+The Release workflow puts these files, and a table like this one, in the draft. GitHub shows each file's SHA-256 beside it.
+
+| Your computer | File |
 |---|---|
-| `PSVR2-DriverKit-x86_64-vX.Y.AppImage` | `sha256sum` output |
+| Linux, nothing to compile | `PSVR2-DriverKit-X.Y-Linux-Portable-x64.tar.gz` |
+| Linux, compiles the driver on your PC | `PSVR2-DriverKit-x86_64-vX.Y.AppImage` |
+| Mac with an M4 chip or newer, macOS 15 or newer | `PSVR2-DriverKit-X.Y-macOS-arm64.zip` |
+| Windows 11, setup program | `PSVR2-DriverKit-X.Y-Windows-Setup.exe` |
+| Windows 11, without installing | `PSVR2-DriverKit-X.Y-Windows-Portable-x64.zip` |

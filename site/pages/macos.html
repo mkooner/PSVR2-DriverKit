@@ -1,20 +1,32 @@
 <!--
-{"path": "macos/", "title": "PSVR2 on Mac: Play PC VR Games on macOS with Apple Silicon", "description": "Use the PlayStation VR2 on an Apple Silicon Mac with PSVR2-DriverKit: what you need, how to install it, and how to start PC VR games on macOS, step by step.", "breadcrumb": "macOS", "link": "PSVR2-DriverKit on macOS", "related": ["downloads/", "controllers/", "hand-tracking/", "compatibility/", "windows/"]}
+{"path": "macos/", "title": "PSVR2 Mac Driver: PlayStation VR2 on macOS, Apple Silicon", "description": "The open-source PSVR2 driver for macOS on Apple Silicon: which Macs work, how to connect and install it, native OpenXR apps, and Windows PC VR games on a Mac.", "breadcrumb": "macOS", "link": "PSVR2 driver for macOS", "software": {"system": "macOS 15 or newer", "needs": "A Mac with an M4 chip or newer, USB-C with DisplayPort 1.4 output, a USB 3 port, and a PlayStation VR2 with Sony's PS VR2 PC adapter"}, "related": ["macos-pcvr-games/", "connect/", "downloads/", "settings/", "compatibility/"]}
 -->
-<h1>PSVR2-DriverKit on macOS</h1>
-<p class="lead">Since version 0.7 the same PlayStation VR2 driver also runs natively on Apple Silicon Macs. One app has everything in it:
-  the driver, OpenXR, hand tracking and eye calibration. You can start PC VR games from it, without SteamVR.</p>
+<h1>PSVR2 driver for macOS</h1>
+<p class="lead">PSVR2-DriverKit runs the PlayStation VR2 natively on Apple Silicon Macs, since version 0.7. One app has everything in it:
+  the driver, OpenXR through <a href="https://monado.freedesktop.org/">Monado</a>, hand tracking and eye calibration. You can start PC VR
+  games from it, without SteamVR.</p>
 <p class="note"><strong>This is a preview build:</strong> early access, so expect changes and rough edges. Macs with an M4 chip or newer are
   supported.</p>
 <p>On Linux? <a href="{{root}}installation/">Follow the Linux guide</a> instead.</p>
 
-<h2>What you need</h2>
+<h2>What runs on the Mac, and how</h2>
 <ul>
-  <li><strong>A Mac with an M4 chip or newer</strong>, on macOS 15 or newer.</li>
-  <li><strong>A USB-C port with DisplayPort 1.4 output</strong> for the picture, and a USB-C to DisplayPort cable.</li>
-  <li><strong>Another port with USB 3</strong> for the headset's cameras. They follow the controllers and your hands.</li>
-  <li><strong>Sony's PS VR2 PC adapter</strong> with its power supply, and both Sense controllers.</li>
+  <li><strong>Native:</strong> the PS VR2 driver, Monado, hand tracking, the app, and Mac apps that use OpenXR with Metal or Vulkan.</li>
+  <li><strong>Through a compatibility layer:</strong> Windows PC VR games. They run in Wine, which the app downloads.</li>
+  <li><strong>Not on macOS:</strong> SteamVR. Some SteamVR games run without it, through Xrizer, which is experimental.</li>
 </ul>
+
+<h2>Which Macs work</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Part</th><th scope="col">What you need</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Mac</th><td>An M4 chip or newer.</td></tr>
+    <tr><th scope="row">macOS</th><td>15 or newer.</td></tr>
+    <tr><th scope="row">Picture</th><td>A USB-C port with DisplayPort 1.4 output, and a USB-C to DisplayPort cable.</td></tr>
+    <tr><th scope="row">Cameras</th><td>Another port with USB 3. The cameras follow the controllers and your hands.</td></tr>
+    <tr><th scope="row">Headset</th><td>PlayStation VR2, both Sense controllers, and Sony's PS VR2 PC adapter with its power supply.</td></tr>
+  </tbody>
+</table></div>
 <p>For VR, the Mac has to send the headset 4000 × 2040 at 90 Hz. The headset doesn't switch to VR with a smaller picture. A Mac that
   can't send that, such as the MacBook Neo, can still run the app with the simulated headset, which shows the picture in a window.</p>
 
@@ -31,50 +43,33 @@
 <p class="note">macOS may warn you the first time, because the app isn't signed with an Apple Developer ID. If it doesn't open, go to
   System Settings, Privacy &amp; Security, and choose Open Anyway. Download it only from our releases page.</p>
 
-<h2>Get the tools for PC VR games</h2>
-<p>PC VR games are Windows programs. The app downloads the tools that run them on a Mac, once.</p>
+<h2>Start VR</h2>
+<p>On the <strong>Launcher</strong> tab, choose <strong>PS VR2</strong> beside Headset and press <strong>Start Monado OpenXR</strong>. The app sets
+  the headset's screen to its VR size, and puts the old mode back when you stop. Choose Simulated to try it without a headset.</p>
+<p>With no game running you see a sky. The button under the visor switches to your room.</p>
+
+<h2>Play Windows PC VR games</h2>
 <ol class="steps">
-  <li>Open the <strong>Driver</strong> tab. <strong>Windows PCVR Tools</strong> is at the top.</li>
-  <li>If the app says that Rosetta isn't installed, paste the line it shows into Terminal. Rosetta is Apple's add-on for Intel
-    programs, and the tools need it.</li>
-  <li>Press <strong>Download all</strong>. It gets the recommended version of each tool, about 220 MB together.</li>
+  <li>Once, on the <strong>Driver</strong> tab under Windows PCVR Tools, press <strong>Download all</strong>. It's about 220 MB. If Rosetta is
+    missing, the app shows the line that installs it.</li>
+  <li>On the <strong>Launcher</strong> tab, press <strong>Start Monado OpenXR</strong>.</li>
+  <li>Under <strong>Direct Windows Executable</strong>, pick the game's <code>.exe</code>, and choose <strong>DirectX</strong> or
+    <strong>Vulkan</strong>.</li>
+  <li>Press <strong>Launch Windows app</strong>.</li>
 </ol>
-<p><strong>On macOS 15</strong>, choose another version of DXMT first, the tool for DirectX games. The recommended one needs macOS 26. Pick
-  <strong>2026-12-10 (9e55a0d)</strong> in its list, press Download beside it, then press Download all for the rest. We haven't tried
-  games with that version.</p>
+<p>DirectX 10, DirectX 11 and Vulkan games are supported. DirectX 12, OpenGL and anti-cheat games don't work in VR. On macOS 15,
+  <a href="{{root}}macos-pcvr-games/#get-the-tools-once">choose another DXMT first</a>.</p>
+<p>You can also open <strong>Alloy</strong> or <strong>CrossOver</strong> from the app and start games there. The guide to
+  <a href="{{root}}macos-pcvr-games/">Windows VR games on a Mac</a> has all of it: Alloy, CrossOver, Xrizer for SteamVR games, and what to
+  try when a game doesn't start.</p>
 
-<h2>Play PC VR games</h2>
-<ol class="steps">
-  <li>On the <strong>Launcher</strong> tab, choose <strong>PS VR2</strong> beside Headset. Choose Simulated to try it without one.</li>
-  <li>Press <strong>Start Monado OpenXR</strong>.</li>
-  <li>Under <strong>Direct Windows Executable</strong>, pick the game's <code>.exe</code>, or drop it on the window.</li>
-  <li>Choose <strong>DirectX</strong> or <strong>Vulkan</strong>, whichever the game uses.</li>
-  <li>Press <strong>Launch Windows app</strong>. The first start after a download takes about 20 seconds longer.</li>
-</ol>
-<p>If a game prefers another version of Wine, DXMT, MoltenVK or the OpenXR bridge, choose it on the Driver tab. Your games and saves
-  stay.</p>
+<h2>Run native OpenXR apps</h2>
+<p>Start Monado, choose the app under <strong>Native macOS App</strong> and press <strong>Launch app</strong>. Apps that draw with Metal or Vulkan
+  work.</p>
 
-<h2>Use Alloy or CrossOver</h2>
-<p>You can also start games from a launcher you already have. Download the tools and press Start Monado OpenXR as above. Then choose the
-  launcher under <strong>Native macOS App</strong> and press <strong>Launch app</strong>.</p>
-<ul>
-  <li><strong>Alloy:</strong> add your game and press Play as usual. VR games go to our driver by themselves, and nothing in Alloy or
-    your games is changed. Open Alloy from our app each time.</li>
-  <li><strong>CrossOver:</strong> open it from our app. If a game doesn't reach the headset, start its
-    <code>.exe</code> under Direct Windows Executable.</li>
-</ul>
-
-<h2>Which games work</h2>
-<div class="table-wrap"><table>
-  <thead><tr><th>Games</th><th>Status</th><th>Good to know</th></tr></thead>
-  <tbody>
-    <tr><th scope="row">DirectX 10, DirectX 11 and Vulkan</th><td><span class="status stable">Supported</span></td><td>Choose which of them the game uses before you start it.</td></tr>
-    <tr><th scope="row">SteamVR games, without SteamVR</th><td><span class="status exp">Experimental</span></td><td>Press Detect Xrizer on the Launcher tab and tick Use Xrizer. Then start the game's <code>.exe</code>.</td></tr>
-    <tr><th scope="row">Mac apps that use OpenXR</th><td><span class="status stable">Supported</span></td><td>Start them under Native macOS App.</td></tr>
-    <tr><th scope="row">DirectX 12 and OpenGL</th><td><span class="status no">Not yet</span></td><td>They don't work in VR.</td></tr>
-    <tr><th scope="row">Games with anti-cheat</th><td><span class="status no">Not yet</span></td><td>They don't work in VR.</td></tr>
-  </tbody>
-</table></div>
+<h2>What works on macOS</h2>
+{{features_macos}}
+<p>The <a href="{{root}}features/">feature comparison</a> says what each status means, and has Linux and Windows beside it.</p>
 
 <h2>What isn't there yet</h2>
 <ul>
@@ -90,6 +85,19 @@
   <code>~/Library/Application Support/PSVR2-DriverKit</code>. The games you installed with them and their saves are in there too, so copy
   what you want to keep before you delete that folder.</p>
 
-<h2>If something doesn't work</h2>
+<h2>If the headset stays black or isn't found</h2>
+<ul>
+  <li><strong>The app says the headset has no power:</strong> it needs Sony's adapter with its power supply. Plugged straight into the Mac it
+    doesn't start.</li>
+  <li><strong>The app says that macOS doesn't offer 4000 × 2040:</strong> the Mac, its port or the cable can't carry the VR picture. Use a USB-C
+    port with DisplayPort 1.4 output and another cable.</li>
+  <li><strong>The app says it's the main screen:</strong> in System Settings, under Displays, make another screen the main one.</li>
+  <li><strong>The picture is flat:</strong> check that Flat screen is off in Settings.</li>
+  <li><strong>Your controllers or hands aren't tracked:</strong> the cameras need USB 3. Move the adapter's USB cable to another port.</li>
+  <li><strong>A controller doesn't connect:</strong> remove it in System Settings, under Bluetooth, and pair it again.</li>
+</ul>
+<p>More about cables and ports is in <a href="{{root}}connect/">how to connect the headset</a>.</p>
+
+<h2>Something else doesn't work?</h2>
 <p>Send us the logs, so we can fix it. Press <strong>Collect logs for a report</strong> on the Settings tab, and attach the file to a
   <a href="{{repo}}/issues/new/choose">report on GitHub</a>. You can also ask on <a href="{{discord}}">our Discord server</a>.</p>

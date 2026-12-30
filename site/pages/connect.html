@@ -1,0 +1,58 @@
+<!--
+{"path": "connect/", "title": "How to Connect PSVR2 to a PC or Mac: Adapter, DisplayPort, USB", "description": "Connect the PlayStation VR2 to a Linux PC, a Mac or a Windows PC: Sony's PC adapter, DisplayPort, USB, Bluetooth for the Sense controllers, and a black screen.", "breadcrumb": "Connect the headset", "link": "Connect PSVR2 to a PC or Mac", "related": ["linux/", "macos/", "windows/", "controllers/", "compatibility/", "troubleshooting/"]}
+-->
+<h1>How to connect PSVR2 to a PC or Mac</h1>
+<p class="lead">The PlayStation VR2 has one USB-C cable, made for the PS5. On a computer you need Sony's PS VR2 PC adapter, which splits it
+  into DisplayPort for the picture and USB for the sensors and cameras. The controllers connect over Bluetooth.</p>
+
+<h2>What you need</h2>
+<div class="table-wrap three"><table>
+  <thead><tr><th scope="col">Part</th><th scope="col">Linux</th><th scope="col">macOS</th><th scope="col">Windows 11</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Adapter</th><td>Sony's PS VR2 PC adapter</td><td>Sony's PS VR2 PC adapter</td><td>Sony's PS VR2 PC adapter</td></tr>
+    <tr><th scope="row">Picture</th><td>DisplayPort on the graphics card</td><td>USB-C with DisplayPort 1.4 output, and a USB-C to DisplayPort cable</td><td>DisplayPort on the graphics card</td></tr>
+    <tr><th scope="row">Sensors and cameras</th><td>A USB 3 port</td><td>Another port with USB 3</td><td>A USB 3 port</td></tr>
+    <tr><th scope="row">Controllers</th><td>Bluetooth</td><td>Bluetooth</td><td>Bluetooth</td></tr>
+    <tr><th scope="row">Other software</th><td>Steam and SteamVR, for SteamVR games</td><td>None to start. The app downloads the tools for PC VR games.</td><td>Sony's PlayStation VR2 App, and SteamVR for SteamVR games</td></tr>
+  </tbody>
+</table></div>
+<p>The adapter doesn't come with a DisplayPort cable. Use one made for DisplayPort 1.4.</p>
+
+<h2>Connect it</h2>
+<ol class="steps">
+  <li><strong>Give the adapter power.</strong> Plug in its power supply. The headset doesn't start without it.</li>
+  <li><strong>Connect DisplayPort.</strong> On a desktop PC, use a port on the graphics card, not one on the mainboard.</li>
+  <li><strong>Connect USB,</strong> to a USB 3 port, straight on the computer if you can.</li>
+  <li><strong>Plug the headset into the adapter</strong> and turn it on.</li>
+  <li><strong>Pair the controllers.</strong> Hold PS and Create on the left one until its light flashes, and pair it in your Bluetooth
+    settings. On the right one, hold PS and Options.</li>
+</ol>
+<p>The top of the PSVR2-DriverKit app shows whether the headset and both controllers are connected.</p>
+
+<h2>Laptops and USB-C</h2>
+<p>A laptop needs a DisplayPort or Mini DisplayPort output, or a USB-C port that carries DisplayPort. Many USB-C ports only carry data. On
+  a laptop with two graphics chips, the port should belong to the one that runs your games. The adapter has no HDMI.</p>
+
+<h2>The picture the headset needs</h2>
+<p>The PS VR2 takes one picture for both eyes, 4000 × 2040, at 90 or 120 Hz. With anything smaller it stays a flat screen and doesn't
+  switch to VR. That's why an older cable or port can leave it black, or flat, although the computer sees it.</p>
+<p>On Linux and Windows, PSVR2-DriverKit chooses this mode by itself. On a Mac it does too, and puts the old mode back when you stop
+  Monado. Not every Mac can send it: see <a href="{{root}}macos/#which-macs-work">which Macs work</a>.</p>
+
+<h2>If the headset stays black</h2>
+<ol class="steps">
+  <li>Check the adapter's power and both cables. Unplug the DisplayPort cable and plug it in firmly again.</li>
+  <li>Turn the headset off and on.</li>
+  <li>Try another DisplayPort output, then another cable.</li>
+  <li>Close other programs that use the headset. SteamVR, Monado and Sony's app can't share it.</li>
+  <li><strong>On a Mac,</strong> make sure the headset isn't the main screen in System Settings, under Displays.</li>
+</ol>
+
+<h2>If the picture is there but tracking isn't</h2>
+<p>The headset's cameras find the controllers and your hands, and they need USB 3. Move the USB cable to a USB 3 port. If only a controller
+  is missing, press PS on it, then see <a href="{{root}}troubleshooting/#if-a-controller-doesn-t-appear">a controller that doesn't
+  appear</a>.</p>
+
+<h2>Next</h2>
+<p>Install the driver on <a href="{{root}}installation/">Linux</a>, <a href="{{root}}macos/">macOS</a> or
+  <a href="{{root}}windows/">Windows 11</a>.</p>

@@ -1,5 +1,5 @@
 <!--
-{"path": "compatibility/", "title": "PSVR2 Compatibility on Linux, macOS and Windows 11: GPUs, Macs", "description": "Which computers work with the PSVR2 and PSVR2-DriverKit: NVIDIA, AMD and Intel Arc on Linux, desktops and distributions, Macs, and Windows 11.", "breadcrumb": "Compatibility", "related": ["installation/", "macos/", "windows/", "features/", "wayland/", "troubleshooting/"]}
+{"path": "compatibility/", "title": "PSVR2 Compatibility on Linux, macOS and Windows 11: GPUs, Macs", "description": "Which computers work with the PSVR2 and PSVR2-DriverKit: NVIDIA, AMD and Intel Arc on Linux, desktops and distributions, Macs, and Windows 11.", "breadcrumb": "Compatibility", "related": ["linux/", "macos/", "windows/", "connect/", "features/", "wayland/"]}
 -->
 <h1>PSVR2 compatibility on Linux, macOS and Windows</h1>
 <p class="lead">What you need to use the PlayStation VR2 with PSVR2-DriverKit, and which graphics cards, Linux
@@ -11,7 +11,7 @@
   <li>A PlayStation VR2 headset with its two Sense controllers.</li>
   <li>Sony's PS VR2 PC adapter.</li>
   <li>A 64-bit (x86_64) PC with Linux or Windows 11, a free DisplayPort output on the graphics card, and a free USB port. Or a
-    <a href="#macos">Mac with an M4 chip or newer</a>.</li>
+    <a href="#macos">Mac with an M4 chip or newer</a>. <a href="{{root}}connect/">How to connect the headset</a>.</li>
   <li>Bluetooth, built in or from a USB adapter.</li>
   <li>Steam with SteamVR, on Linux and Windows. On Linux, use your distribution's own Steam package. OpenXR apps can also run without
     SteamVR, and on the Mac everything does.</li>
@@ -76,10 +76,10 @@
 <div class="table-wrap"><table>
   <thead><tr><th>On the Mac</th><th>Status</th><th>Good to know</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Macs with an M4 chip or newer</th><td><span class="status stable">Supported</span></td><td>macOS 15 or newer, a USB-C port with DisplayPort 1.4 output, and another port with USB 3.</td></tr>
-    <tr><th scope="row">PC VR games</th><td><span class="status stable">Supported</span></td><td>DirectX 10, DirectX 11 and Vulkan.</td></tr>
+    <tr><th scope="row">Macs with an M4 chip or newer</th><td><span class="status part">Supported in the preview</span></td><td>macOS 15 or newer, a USB-C port with DisplayPort 1.4 output, and another port with USB 3.</td></tr>
+    <tr><th scope="row">Windows PC VR games</th><td><span class="status part">Supported in the preview</span></td><td>DirectX 10, DirectX 11 and Vulkan. <a href="{{root}}macos-pcvr-games/">How to start them</a>.</td></tr>
     <tr><th scope="row">MacBook Neo</th><td><span class="status exp">Simulated headset only</span></td><td>It can't send the headset 4000 × 2040 at 90 Hz, which VR needs.</td></tr>
-    <tr><th scope="row">SteamVR</th><td><span class="status no">Not yet</span></td><td>Some SteamVR games can run without it, through Xrizer. Experimental.</td></tr>
+    <tr><th scope="row">SteamVR</th><td><span class="status no">Not supported</span></td><td>Some SteamVR games can run without it, through Xrizer. Experimental.</td></tr>
   </tbody>
 </table></div>
 <p>See <a href="{{root}}macos/">PSVR2-DriverKit on macOS</a> for the steps, also for Alloy and CrossOver.</p>

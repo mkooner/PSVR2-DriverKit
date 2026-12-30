@@ -11,7 +11,7 @@ on:
         description: What to build
         type: choice
         default: everything
-        options: [everything, Linux portable, Linux AppImage, Windows, macOS]
+        options: [everything, Linux portable, Linux AppImage, macOS, Windows]
 
 permissions:
   contents: read
@@ -62,9 +62,9 @@ jobs:
           |---|---|
           | Linux, nothing to compile | \`$portable\`: unpack all of it into your home folder and open \`PSVR2-DriverKit\` in it |
           | Linux, compiles the driver on your PC | \`$image\` |
+          | Mac with an M4 chip or newer, macOS 15 or newer | \`$mac\`: unpack it and open \`PSVR2-DriverKit\` |
           | Windows 11, with a setup program | \`$setup\` |
           | Windows 11, without installing | \`$zip\`: unpack all of it and open \`PSVR2-DriverKit.exe\` in it |
-          | Mac with an M4 chip, macOS 15 or newer | \`$mac\`: unpack it and open \`PSVR2-DriverKit\` |
 
           If the ready-made Linux driver doesn't work on your system, build one with **Compile Driver** in the same app.
 

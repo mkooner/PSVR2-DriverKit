@@ -1,10 +1,11 @@
 <!--
-{"path": "troubleshooting/", "title": "PSVR2 Linux Troubleshooting: First Start and Controller Tracking", "description": "Get started with the PSVR2 on Linux: connect the headset, let the Sense controllers lock on and settle, set up your play area and keep tracking steady.", "breadcrumb": "Troubleshooting", "related": ["installation/", "macos/", "windows/", "controllers/", "steamvr/", "faq/"]}
+{"path": "troubleshooting/", "title": "PSVR2 Linux Troubleshooting: First Start and Controller Tracking", "description": "Get started with the PSVR2 on Linux: connect the headset, let the Sense controllers lock on and settle, set up your play area and keep tracking steady.", "breadcrumb": "Troubleshooting", "related": ["connect/", "linux/", "macos/", "windows/", "controllers/", "settings/", "faq/"]}
 -->
 <h1>Get your PSVR2 going on Linux</h1>
 <p class="lead">The first minute matters most: connect everything, then give the Sense controllers a moment to lock on. After
-  that you're ready to play. See also the guides for <a href="{{root}}macos/">macOS</a> and
-  <a href="{{root}}windows/">Windows 11</a>.</p>
+  that you're ready to play. On another system, see the help for
+  <a href="{{root}}macos/#if-the-headset-stays-black-or-isn-t-found">macOS</a> and
+  <a href="{{root}}windows/#if-something-doesn-t-work">Windows 11</a>.</p>
 
 <h2>Start in this order</h2>
 <ol class="steps">
@@ -16,6 +17,20 @@
   <li><strong>Put the headset on</strong> and look around slowly for a few seconds, so it can learn your room.</li>
   <li><strong>Let the controllers lock on</strong> before you start a game.</li>
 </ol>
+
+<h2>If the headset isn't found or stays black</h2>
+<ul>
+  <li>Check the adapter's power, the DisplayPort cable and the USB cable. See <a href="{{root}}connect/">how to connect the headset</a>.</li>
+  <li>Press <strong>Set XR Hardware Rules</strong> on the Compile Driver tab, if you haven't yet. Without them only root can open the
+    headset.</li>
+  <li>Close other programs that use the headset. SteamVR and Monado can't share it.</li>
+  <li>Use your distribution's own Steam package, not Flatpak or Snap.</li>
+  <li>On Wayland, check that your desktop <a href="{{root}}wayland/#what-drm-leasing-is">can lease the display</a>.</li>
+</ul>
+
+<h2>If a game opens on the desktop instead</h2>
+<p>Start SteamVR first and wait for its home, then start the game. For a Windows game, choose UMU-Proton in its Compatibility settings, and
+  check that the game supports VR.</p>
 
 <h2>Let the controllers lock on</h2>
 <p>The headset's cameras find each controller by the lights on its ring. The driver first has to match its timing to those

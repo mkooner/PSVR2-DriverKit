@@ -1,11 +1,11 @@
 <!--
-{"path": "comparison/", "title": "PSVR2 Linux Drivers Compared: DriverKit, Toolkit and Monado", "description": "Compare the ways to use a PSVR2 on Linux: PSVR2-DriverKit, PSVR2Toolkit with Ignition, psvr2-linux-adapter and Monado, with features and setup side by side.", "breadcrumb": "Comparison", "link": "Compare PSVR2 Linux drivers", "related": ["features/", "compatibility/", "installation/", "about/"]}
+{"path": "comparison/", "title": "PSVR2 Drivers for Linux and Mac Compared: DriverKit, Toolkit, Monado", "description": "Compare open-source ways to use a PSVR2 on Linux and macOS: PSVR2-DriverKit, PSVR2Toolkit, psvr2-linux-adapter, Monado, Halliday and MacVapoR.", "breadcrumb": "Comparison", "link": "Compare PSVR2 drivers", "related": ["linux/", "macos/", "features/", "compatibility/", "about/"]}
 -->
-<h1>PSVR2 Linux drivers compared</h1>
-<p class="lead">Four open-source projects bring the PlayStation VR2 to Linux, each in its own way. This page helps you pick
-  the one that suits you.</p>
+<h1>PSVR2 drivers for Linux and Mac compared</h1>
+<p class="lead">Several open-source projects bring the PlayStation VR2 to Linux and to the Mac, each in its own way. This page helps you
+  pick the one that suits you.</p>
 
-<h2>Which one should you use?</h2>
+<h2>Which one should you use on Linux?</h2>
 <ul>
   <li><strong>PSVR2-DriverKit</strong> if you want a native Linux driver for SteamVR and OpenXR that an app sets up for you.</li>
   <li><strong>PSVR2Toolkit with Ignition</strong> if you want what Sony's own driver adds, such as adaptive triggers, and
@@ -15,7 +15,7 @@
   <li><strong>Monado</strong> if you only need OpenXR and already use Monado from your distribution.</li>
 </ul>
 
-<h2>Side by side</h2>
+<h2>On Linux, side by side</h2>
 <p>This table lists what each project's own documentation said on 12 December 2026. "Not stated" means it doesn't say,
   which isn't the same as no.</p>
 <div class="table-wrap wide"><table>
@@ -36,6 +36,25 @@
   </tbody>
 </table></div>
 
+<h2>On a Mac</h2>
+<p>These projects also use the PS VR2 on Apple Silicon Macs. The table lists what their own pages said on 30 December 2026.</p>
+<div class="table-wrap wide"><table>
+  <thead><tr><th scope="col"></th><th scope="col">PSVR2-DriverKit</th><th scope="col">Halliday</th><th scope="col">MacVapoR (PS VR2 test build)</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">What it's for</th><td>A PS VR2 driver with an OpenXR runtime, for PC VR games and OpenXR apps</td><td>A VR home for the Mac, with Mac windows, a browser, videos and games</td><td>Windows Steam VR games</td></tr>
+    <tr><th scope="row">Macs</th><td>M4 or newer, macOS 15 or newer</td><td>Apple Silicon, macOS 14 or newer</td><td>Apple Silicon, macOS 15 or newer</td></tr>
+    <tr><th scope="row">SteamVR (OpenVR) games</th><td>Experimental, through Xrizer</td><td>Yes, OpenGL and Direct3D 11</td><td>Yes, 64-bit games from Steam</td></tr>
+    <tr><th scope="row">OpenXR games for Windows</th><td>Yes, DirectX 10, DirectX 11 and Vulkan</td><td>Partial, not in its release yet</td><td>Not stated</td></tr>
+    <tr><th scope="row">Sense controllers</th><td>6DoF, all inputs, vibration</td><td>Yes</td><td>6DoF</td></tr>
+    <tr><th scope="row">Hand tracking without controllers</th><td>Yes</td><td>Not stated</td><td>Not stated</td></tr>
+    <tr><th scope="row">Eye tracking</th><td>Yes</td><td>Not stated</td><td>Yes</td></tr>
+    <tr><th scope="row">Status</th><td>Preview build</td><td>Early development</td><td>Test build</td></tr>
+    <tr><th scope="row">Also on</th><td>Linux and Windows 11</td><td>macOS only</td><td>macOS only</td></tr>
+  </tbody>
+</table></div>
+<p>If you want your Mac's windows, a browser or 360° videos in the headset, look at Halliday. For PC VR games with OpenXR, or for the same
+  driver on more than one system, use ours.</p>
+
 <h2>What PSVR2-DriverKit does differently</h2>
 <p>One set of native drivers serves both SteamVR and OpenXR, so the headset and controllers behave the same in both. The app
   takes care of packages, permissions, compiling and registering, and checks your setup each time you start SteamVR.</p>
@@ -50,4 +69,6 @@
   <li><a href="https://github.com/BnuuySolutions/PSVR2Toolkit">PSVR2Toolkit</a></li>
   <li><a href="https://github.com/unterschall/psvr2-linux-adapter">psvr2-linux-adapter</a></li>
   <li><a href="https://monado.freedesktop.org/">Monado</a></li>
+  <li><a href="https://github.com/ThiagoTelho/halliday">Halliday</a></li>
+  <li><a href="https://github.com/wbrooks88/macvapor">MacVapoR</a></li>
 </ul>

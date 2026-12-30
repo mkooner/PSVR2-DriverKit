@@ -5,8 +5,8 @@ registered, Steam starts SteamVR with the PS VR2 like any other headset, from th
 SteamVR driver is built from Monado's PS VR2 and Sense drivers, and runs inside Steam's runtime container: the
 libraries that container lacks are bundled with it.
 
-On Windows 11 the same driver runs in SteamVR too: see [installing it there](psvr2-installation.md#windows-11). This page is
-about Linux.
+On Windows 11 the same driver runs in SteamVR too: see [installing it there](psvr2-installation.md#windows-11). There's no
+SteamVR on macOS: [games run on Monado there](psvr2-installation.md#macos). This page is about Linux.
 
 Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 

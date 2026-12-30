@@ -1,0 +1,99 @@
+<!--
+{"path": "macos-pcvr-games/", "title": "Play Windows VR Games on a Mac with PSVR2: Step by Step", "description": "Run Windows PC VR games on an Apple Silicon Mac with the PSVR2: Wine, DirectX and Vulkan, Alloy, CrossOver and Xrizer, which games work, and what to try.", "breadcrumb": "PC VR games on a Mac", "link": "Windows VR games on a Mac", "parent": "macos/", "related": ["macos/", "connect/", "settings/", "steamvr-vs-monado/", "compatibility/"]}
+-->
+<h1>Play Windows VR games on a Mac with PSVR2</h1>
+<p class="lead">PC VR games are Windows programs, and SteamVR doesn't run on macOS with this driver. PSVR2-DriverKit starts them another
+  way: it runs the game through Wine and hands its picture to the PlayStation VR2. This works on Macs with an M4 chip or newer.</p>
+<p class="note">The macOS version is a <strong>preview build</strong> (early access). First
+  <a href="{{root}}macos/">install the app and connect the headset</a>.</p>
+
+<h2>What is native and what isn't</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Part</th><th scope="col">How it runs</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">The PS VR2 driver, hand tracking and the app</th><td>Native on Apple Silicon.</td></tr>
+    <tr><th scope="row">Monado, the OpenXR service</th><td>Native on Apple Silicon.</td></tr>
+    <tr><th scope="row">Mac apps that use OpenXR</th><td>Native, with Metal or Vulkan.</td></tr>
+    <tr><th scope="row">Windows VR games</th><td>Through Wine, a compatibility layer, with Apple's Rosetta for the Intel code.</td></tr>
+    <tr><th scope="row">SteamVR games</th><td>Through Wine and Xrizer, without SteamVR. Experimental.</td></tr>
+  </tbody>
+</table></div>
+<p>A game that goes through a compatibility layer has more to do than on a Windows PC, so expect to lower its settings.</p>
+
+<h2>Get the tools once</h2>
+<ol class="steps">
+  <li>Open the <strong>Driver</strong> tab. <strong>Windows PCVR Tools</strong> is at the top.</li>
+  <li>If the app says that Rosetta isn't installed, paste the line it shows into Terminal.</li>
+  <li>Press <strong>Download all</strong>. It gets the recommended version of each tool, about 220 MB together.</li>
+</ol>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Wine</th><td>Runs Windows programs on macOS.</td></tr>
+    <tr><th scope="row">OpenXR bridge</th><td>Connects a Windows VR game to our driver.</td></tr>
+    <tr><th scope="row">DXMT</th><td>Turns DirectX 10 and 11 into Apple's Metal.</td></tr>
+    <tr><th scope="row">MoltenVK</th><td>Turns Vulkan into Metal. It comes with Wine.</td></tr>
+    <tr><th scope="row">Xrizer</th><td>Lets SteamVR games run on OpenXR.</td></tr>
+  </tbody>
+</table></div>
+<h3>On macOS 15, choose another DXMT first</h3>
+<p>The recommended DXMT needs macOS 26, so Download all stops there on macOS 15. In the DXMT list, pick
+  <strong>2026-12-10 (9e55a0d)</strong>, which is made for macOS 14 and newer. Press Download beside it, then press Download all for
+  the rest. We haven't tried games with that version.</p>
+
+<h2>Start a game from its .exe file</h2>
+<ol class="steps">
+  <li>On the <strong>Launcher</strong> tab, choose <strong>PS VR2</strong> beside Headset and press <strong>Start Monado OpenXR</strong>.</li>
+  <li>Under <strong>Direct Windows Executable</strong>, pick the game's <code>.exe</code>, or drop it on the window.</li>
+  <li>Beside Graphics, choose <strong>DirectX</strong> or <strong>Vulkan</strong>.</li>
+  <li>Press <strong>Launch Windows app</strong>. The first start after a download takes about 20 seconds longer.</li>
+</ol>
+<p><strong>Stop Windows app</strong> closes the game. <strong>Open the Windows drive</strong> on the Driver tab shows where installed games
+  and saves are.</p>
+<h3>DirectX or Vulkan?</h3>
+<p>Choose what the game itself uses. Most Windows VR games use DirectX 11, so start with DirectX. Choose Vulkan if the store page or the
+  game's own settings name it. With the wrong one the game may not start, and nothing breaks: stop it and try the other.</p>
+
+<h2>Start a game from Alloy or CrossOver</h2>
+<p>Get the tools and press Start Monado OpenXR as above. Then choose the launcher under <strong>Native macOS App</strong> and press
+  <strong>Launch app</strong>.</p>
+<ul>
+  <li><strong>Alloy:</strong> add your game and press Play as usual. VR games go to our driver by themselves, and nothing in Alloy or your
+    games is changed. This only works when you open Alloy from our app.</li>
+  <li><strong>CrossOver:</strong> open it from our app. If a game doesn't reach the headset, start its <code>.exe</code> under Direct
+    Windows Executable.</li>
+</ul>
+
+<h2>Start SteamVR games with Xrizer <span class="status exp">Experimental</span></h2>
+<p>Games made only for SteamVR use OpenVR, not OpenXR. Xrizer translates between them, so SteamVR isn't needed.</p>
+<ol class="steps">
+  <li>Get the tools. Xrizer is one of them.</li>
+  <li>On the Launcher tab, press <strong>Detect Xrizer</strong> and tick <strong>Use Xrizer</strong>.</li>
+  <li>Start the game's <code>.exe</code> as above.</li>
+</ol>
+
+<h2>Which games work</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Games</th><th scope="col">Status</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">OpenXR games with DirectX 10, DirectX 11 or Vulkan</th><td><span class="status part">Supported in the preview</span></td></tr>
+    <tr><th scope="row">SteamVR games, through Xrizer</th><td><span class="status exp">Experimental</span></td></tr>
+    <tr><th scope="row">DirectX 12 games</th><td><span class="status no">Not supported</span></td></tr>
+    <tr><th scope="row">OpenGL games</th><td><span class="status no">Not supported</span></td></tr>
+    <tr><th scope="row">Games with anti-cheat</th><td><span class="status no">Not supported</span></td></tr>
+  </tbody>
+</table></div>
+
+<h2>If a game doesn't start in the headset</h2>
+<ul>
+  <li>Check that Monado runs: the button says Stop Monado OpenXR.</li>
+  <li>Try the other choice beside Graphics.</li>
+  <li><strong>The game opens on the Mac's screen:</strong> open Alloy or CrossOver from our app, or start the <code>.exe</code> directly.</li>
+  <li><strong>It starts and then closes, or looks wrong:</strong> choose another version of Wine, DXMT or MoltenVK on the Driver tab. Your
+    games and saves stay.</li>
+  <li><strong>A tool can't be changed:</strong> close every Windows program first.</li>
+  <li><strong>It stutters:</strong> lower Render size per eye under Headset Modes, or for that game alone in
+    <a href="{{root}}settings/#settings-for-one-app">App Settings</a>.</li>
+</ul>
+<p>Still stuck? Press <strong>Collect logs for a report</strong> on the Settings tab and attach the file to a
+  <a href="{{repo}}/issues/new/choose">report on GitHub</a>, with the game's name.</p>

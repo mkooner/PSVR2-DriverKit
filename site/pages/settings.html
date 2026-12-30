@@ -1,0 +1,98 @@
+<!--
+{"path": "settings/", "title": "PSVR2-DriverKit Settings: 120 Hz, Render Size, Hands and Cameras", "description": "Every setting of the PSVR2-DriverKit app on Linux, macOS and Windows: refresh rate, render size, hand tracking, passthrough, controller layouts and logs.", "breadcrumb": "Settings", "link": "Settings of the app", "related": ["steamvr/", "openxr/", "hand-tracking/", "passthrough/", "troubleshooting/"]}
+-->
+<h1>PSVR2-DriverKit settings</h1>
+<p class="lead">What each setting in the app does, on which system you have it, and when to change it. The defaults suit most
+  computers, so you can play first and come back later.</p>
+<p>A change counts from the next time SteamVR or Monado starts.</p>
+
+<h2>Headset Modes</h2>
+<p>On the Launcher tab. They're the same for SteamVR and Monado.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Refresh rate</th><td>90 Hz</td><td>120 Hz makes motion smoother and needs a faster graphics card.</td></tr>
+    <tr><th scope="row">Render size per eye</th><td>100%</td><td>From 50% to 200% of the headset's 2000 × 2040 per eye. Lower it if games stutter, raise it for a sharper picture.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Settings for one app</h2>
+<p>On Linux and macOS, <strong>App Settings</strong> on the Launcher tab gives an app on Monado a render size of its own, and the options it
+  starts with. Drop the app in or browse to it, set them and press Save. SteamVR has its own resolution for each game.</p>
+
+<h2>Hand tracking</h2>
+<p>For SteamVR and for Monado separately. See <a href="{{root}}hand-tracking/">hand tracking</a>.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Hand tracking</th><td>On in SteamVR, off on Monado</td><td>Tracks a bare hand while its controller is off. Turn it off to save processor time.</td></tr>
+    <tr><th scope="row">Hand tracking rate</th><td>60 fps</td><td>30 fps is lighter, and follows fast hands less exactly.</td></tr>
+    <tr><th scope="row">Hand tracking cameras</th><td>4 cameras</td><td>2 cameras are lighter, and lose raised hands sooner.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Cameras and passthrough</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Setting</th><th scope="col">Where</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Camera passthrough</th><td>Monado, all systems</td><td>Shows your room with the button under the visor. Off by default on Linux, where it's used with WayVR, and on by default on macOS and Windows.</td></tr>
+    <tr><th scope="row">Passthrough sky</th><td>Monado, all systems</td><td>What you see until you switch to your room: Still lake, Ridgeline, Above the weather, Ringed giant or None.</td></tr>
+    <tr><th scope="row">Controller Models</th><td>Monado, all systems</td><td>Shows your controllers, or your hands, in WayVR on Linux and over the sky on macOS and Windows.</td></tr>
+    <tr><th scope="row">Headset cameras in SteamVR</th><td>Linux, Windows</td><td><code>on</code> gives you Room View. On Intel Arc, set it to <code>off</code>.</td></tr>
+    <tr><th scope="row">Lighter camera picture (slower PCs)</th><td>Linux, Windows</td><td>Off by default. Turn it on if Room View stutters.</td></tr>
+    <tr><th scope="row">Recolor camera (experimental)</th><td>Linux</td><td>Off by default. Colours the cameras in mixed reality games. See <a href="{{root}}passthrough/">colour passthrough</a>.</td></tr>
+    <tr><th scope="row">Recalibrate cameras</th><td>All systems</td><td>The driver measures the headset's cameras once by itself. Turn this on to measure again, for example after a fall: play about 10 minutes, then turn it off.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Controllers and play area</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Setting</th><th scope="col">Where</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Legacy games' controllers</th><td>Linux, Windows</td><td>What older SteamVR games see: <code>touch</code> (the default), <code>vive</code>, <code>knuckles</code> for Index, or <code>native</code>. Change it if an older game's buttons feel wrong.</td></tr>
+    <tr><th scope="row">Sense controllers as a gamepad for flat games</th><td>Linux</td><td>Off by default. Play non-VR games on Steam's theater screen.</td></tr>
+    <tr><th scope="row">Default play area (m)</th><td>Linux, Windows</td><td>2 metres. The square SteamVR uses until you draw your own room.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Eye tracking</h2>
+<p><strong>Calibrate eyes</strong> fits eye tracking to your own eyes. It's optional and takes about 30 seconds in the headset. See
+  <a href="{{root}}eye-tracking/">eye tracking</a>.</p>
+
+<h2>SteamVR on Linux</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Direct mode</th><td>Off</td><td>Monado draws to the headset instead of SteamVR. Mixed reality games need it. Room View isn't available with it.</td></tr>
+    <tr><th scope="row">SteamVR async reprojection</th><td>Off</td><td>Asks SteamVR to move a late frame to your new head position. Off leaves SteamVR's own setting alone.</td></tr>
+    <tr><th scope="row">SteamVRLinuxFixes layer</th><td>Off</td><td>Keeps that separate add-on, if you have it. Leave it off if games judder.</td></tr>
+    <tr><th scope="row">Start WayVR with SteamVR (desktop in VR)</th><td>Off</td><td>Opens <a href="{{root}}wayland/">your desktop in VR</a> as well. WayVR is a separate program.</td></tr>
+    <tr><th scope="row">Start WayVR with monado-service (desktop in VR)</th><td>Off</td><td>The same for Monado.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Only on macOS</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Setting</th><th scope="col">Default</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Flat screen</th><td>Off</td><td>Uses the headset as a flat screen, 1920 × 1080 at 60 Hz, without VR. For a Mac that can't send the VR picture.</td></tr>
+    <tr><th scope="row">Metal apps</th><td>The app waits</td><td>Steady. The driver waits is faster for heavy apps, but the picture may skip the correction for head movement.</td></tr>
+  </tbody>
+</table></div>
+
+<h2>Only on Windows</h2>
+<p><strong>Picture through Windows</strong> is off by default. Turn it on if Monado OpenXR runs but the headset stays dark.</p>
+
+<h2>Logs and recordings</h2>
+<p>These help us find a problem. They're all off by default, and nothing is sent by itself.</p>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Setting</th><th scope="col">Where</th><th scope="col">What it does</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Driver's log, Headset's log</th><td>macOS</td><td>How much is written into the log. Normal is enough for most reports.</td></tr>
+    <tr><th scope="row">Record controller dataset</th><td>Linux, Windows</td><td>The lights the cameras see and the controllers' motion. No pictures.</td></tr>
+    <tr><th scope="row">Record headset SLAM</th><td>Linux, Windows</td><td>The headset's own tracking data.</td></tr>
+    <tr><th scope="row">Record camera images</th><td>Linux, Windows</td><td>About 2 GB a minute. The pictures show your room.</td></tr>
+    <tr><th scope="row">Record hands</th><td>Windows</td><td>Up to 2.5 minutes of camera pictures, 4 to 6 GB a minute. The pictures show your room.</td></tr>
+  </tbody>
+</table></div>
+<p class="note">Camera recordings are private. Turn them off afterwards, and don't put them on GitHub or Discord.</p>

@@ -5,8 +5,14 @@
 
 Website checks: every internal link and image resolves to a built file; each page has a unique title and meta
 description (description 70-170 characters), a canonical URL equal to its own URL, Open Graph and Twitter tags,
-html lang, a viewport, exactly one h1 and no skipped heading levels, alt text on every image, parseable JSON-LD,
-balanced HTML tags; sitemap.xml parses and lists exactly the indexable pages; robots.txt names the sitemap.
+html lang, a viewport, exactly one h1 and no skipped heading levels, alt text, width and height on every image, parseable JSON-LD
+with the three systems on the home page, balanced HTML tags; #anchors exist; every page is in the menu or the footer, and Linux, macOS and
+Windows are in the menu; sitemap.xml parses and lists exactly the indexable pages; robots.txt names the sitemap.
+
+Checks that the documentation keeps up with the project: every setting of the app (launcher-gui/src) is on the settings page; the files that
+release.yml puts in a release are named on the downloads page, on their system's page, in README.md and in docs/psvr2-installation.md; the
+feature tables in README.md and docs/compatibility.md are as site/features.json has them; README.md names Monado and the three systems at its
+top; and the systems are always named in the order Linux, macOS, Windows.
 
 A link to one of this repository's files counts as good only if git has the file, spelled exactly like that. That a file is on
 this disk proves nothing about GitHub: it may not be added yet, and Windows finds it in upper and lower case.
@@ -20,6 +26,7 @@ Exit status 1 on any problem. Python standard library only.
 """
 import argparse
 import glob
+import html
 import json
 import os
 import re
@@ -29,6 +36,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.parse import urljoin, urlparse, unquote
+
+import build
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
@@ -150,6 +159,7 @@ def check_site(out, external):
 
     files = sorted(glob.glob(os.path.join(out, "**", "*.html"), recursive=True))
     titles, descs, indexable = {}, {}, []
+    ids, anchors = {}, []
     ext_links = set()
     for path in files:
         rel = os.path.relpath(path, out).replace(os.sep, "/")
@@ -174,6 +184,9 @@ def check_site(out, external):
             problem(rel, f"title duplicates {titles[p.title]}")
         else:
             titles[p.title] = rel
+            if len(p.title) > 70:
+                problem(rel, f"title is {len(p.title)} characters: search results cut it off (want 70 or fewer)")
+        ids[root + url_path] = p.ids
         d = p.meta.get("description", "")
         if not (70 <= len(d) <= 170):
             problem(rel, f"meta description is {len(d)} characters (want 70-170)")
@@ -199,16 +212,27 @@ def check_site(out, external):
         for img in p.imgs:
             if "alt" not in img:
                 problem(rel, f"image {img.get('src')} has no alt")
+            if not (img.get("width") and img.get("height")):
+                problem(rel, f"image {img.get('src')} has no width and height: the page jumps while it loads")
         for block in p.jsonld:
             try:
                 data = json.loads(block.replace("<\\/", "</"))
                 if data.get("@context") != "https://schema.org":
                     problem(rel, "JSON-LD without schema.org context")
+                for thing in data.get("@graph", []):
+                    if rel == "index.html" and thing.get("@type") == "SoftwareApplication":
+                        for _, system in build.SYSTEMS:
+                            if system not in thing.get("operatingSystem", ""):
+                                problem(rel, f"the software's structured data doesn't name {system}")
             except json.JSONDecodeError as e:
                 problem(rel, f"JSON-LD doesn't parse: {e}")
         if not p.jsonld:
             problem(rel, "no JSON-LD")
         for href in p.links:
+            if href and "#" in href and not href.startswith("mailto:"):
+                page, _, anchor = urljoin(base + url_path, href).partition("#")
+                if page.startswith(base):
+                    anchors.append((rel, root + page[len(base):], anchor))
             if not href or href.startswith(("mailto:", "#")):
                 continue
             u = urlparse(href)
@@ -235,6 +259,18 @@ def check_site(out, external):
             if not os.path.exists(local):
                 problem(rel, f"broken internal link {href}")
 
+    for rel, page, anchor in anchors:
+        if page in ids and anchor not in ids[page]:
+            problem(rel, f"anchor #{anchor} isn't on {page}")
+    menu = [href for _, href in cfg["nav"]]
+    for needed in ("linux/", "macos/", "windows/"):
+        if needed not in menu:
+            problem("site.json", f"{needed} isn't in the menu")
+    shown = {""} | set(menu) | {href for _, hrefs in cfg["footer"] for href in hrefs}
+    for url in indexable:
+        if url[len(base):] not in shown:
+            problem("site.json", f"{url[len(base):]} is neither in the menu nor in the footer")
+
     try:
         tree = ET.parse(os.path.join(out, "sitemap.xml"))
     except ET.ParseError as e:
@@ -252,6 +288,64 @@ def check_site(out, external):
     print(f"site: {len(files)} pages, {len(locs)} in the sitemap, {len(ext_links)} external links")
     if external:
         check_external(ext_links, "site")
+
+
+def read(*path):
+    with open(os.path.join(REPO_ROOT, *path), encoding="utf-8") as f:
+        return f.read()
+
+
+def check_kept_up():
+    """What the project has and its documentation should have too."""
+    # The app's settings: toggle(KEY, "Label", ...) and value(KEY, "Label", ...).
+    labels = {}
+    for source in ("main.rs", os.path.join("macos", "store.rs"), os.path.join("win", "texts.rs")):
+        code = read("launcher-gui", "src", source)
+        found = re.findall(r'\b(?:toggle|value)\(\s*[\w":]+,\s*"([^"]+)",', code)
+        if not found:
+            problem(f"launcher-gui/src/{source}", "no settings found: has the code changed? (site/check.py, check_kept_up)")
+        labels.update((label, source) for label in found)
+    page = html.unescape(re.sub(r"<[^>]+>", " ", read("site", "pages", "settings.html")))
+    for label, source in labels.items():
+        if label not in page:
+            problem("site/pages/settings.html", f"doesn't have the setting \"{label}\" (launcher-gui/src/{source})")
+
+    # The files of a release.
+    files = re.findall(r'\[ -f "(PSVR2-DriverKit-[^"]+)" \]', read(".github", "workflows", "release.yml"))
+    if not files:
+        problem(".github/workflows/release.yml", "no file names found: has it changed? (site/check.py, check_kept_up)")
+    pages = {"Linux": "installation.html", "AppImage": "installation.html", "macOS": "macos.html", "Windows": "windows.html"}
+    for name in files:
+        parts = [re.escape(x) for x in re.split(r"v?\$VERSION", name)]
+        wanted = re.compile(r"(?:v?<version>|\*)".join(parts))
+        own = next((p for key, p in pages.items() if key in name), None)
+        if own is None:
+            problem("site/check.py", f"{name}: a file for a system that has no page here")
+            continue
+        for doc in (("site", "pages", "downloads.html"), ("site", "pages", own), ("README.md",), ("docs", "psvr2-installation.md")):
+            if not wanted.search(html.unescape(read(*doc))):
+                problem("/".join(doc), f"doesn't name the download {name}")
+
+    # The feature tables, and the README's top.
+    features = build.load_features()
+    for name, docs in build.GENERATED:
+        text = read(name)
+        if build.with_tables(text, features, docs) != text:
+            problem(name, "the feature table isn't as in site/features.json. Run: python3 site/build.py --docs")
+    top = read("README.md").split("\n\n", 2)[1]
+    for word in ("Monado", "Linux", "macOS", "Windows"):
+        if word not in top:
+            problem("README.md", f"the first paragraph doesn't name {word}")
+
+    # The order of the systems.
+    wrong = re.compile(r"\b(?:Windows(?: 11)?|macOS|Macs?)(?:,| and| or| /)(?: and| or)?(?: on)?(?: the)? Linux\b|\bWindows(?: 11)?(?:,| and| or| /)(?: and| or)?(?: on)?(?: the| a)? (?:macOS|Macs?)\b")
+    texts = ["README.md", "CONTRIBUTING.md", os.path.join(".github", "RELEASE_TEMPLATE.md")]
+    texts += [os.path.relpath(f, REPO_ROOT) for d, end in (("docs", "md"), (os.path.join("site", "pages"), "html"))
+              for f in sorted(glob.glob(os.path.join(REPO_ROOT, d, "*." + end)))]
+    for name in texts:
+        for m in wrong.finditer(re.sub(r"\s+", " ", re.sub(r"<[^>]+>|\]\([^)]*\)|[\[\]*]", "", read(name)))):
+            problem(name, f'"{m.group(0)}": the order is Linux, macOS, Windows')
+    print(f"kept up: {len(labels)} settings, {len(files)} downloads, {sum(len(g['rows']) for g in features['groups'])} features")
 
 
 def github_slug(heading):
@@ -336,6 +430,7 @@ def main():
         check_site(args.out, args.external)
     if args.markdown or args.markdown_only:
         check_markdown(args.external)
+        check_kept_up()
     for p in problems:
         print("PROBLEM", p)
         if args.warn:

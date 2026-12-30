@@ -64,7 +64,7 @@
   <!-- Text -->
   <g font-family="Noto Sans, Adwaita Sans, DejaVu Sans, sans-serif">
     <text x="80" y="232" font-size="74" font-weight="800" fill="#ffffff" letter-spacing="-1">PSVR2-DriverKit</text>
-    <text x="82" y="290" font-size="34" font-weight="500" fill="#b8c4ea">Native PlayStation VR2 for Linux</text>
+    <text x="82" y="290" font-size="34" font-weight="500" fill="#b8c4ea">PSVR2 on Linux, macOS and Windows</text>
     <g font-size="22" font-weight="600" fill="#e9eeff">
       <rect x="80" y="338" width="200" height="46" rx="23" fill="#1c2a5c" stroke="#3d6bff"/>
       <text x="180" y="368" text-anchor="middle">SteamVR driver</text>
@@ -74,7 +74,7 @@
       <text x="622" y="368" text-anchor="middle">Open source</text>
     </g>
     <text x="82" y="440" font-size="24" fill="#c9d3f2">6DoF headset · 6DoF Sense controllers</text>
-    <text x="82" y="474" font-size="24" fill="#c9d3f2">eye tracking · Room View · haptics</text>
+    <text x="82" y="474" font-size="24" fill="#c9d3f2">hand tracking · eye tracking · passthrough</text>
     <text x="82" y="566" font-size="22" fill="#8696c8" font-family="JetBrainsMono NF, monospace">github.com/mkooner/PSVR2-DriverKit</text>
   </g>
 </svg>

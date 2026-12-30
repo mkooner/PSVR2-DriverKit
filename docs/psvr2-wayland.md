@@ -3,6 +3,9 @@
 Does the PS VR2 work on a Wayland desktop? Yes, as long as your compositor lets SteamVR or Monado **lease** the
 headset's display: the `wp_drm_lease_device_v1` protocol.
 
+This page is about Linux. On [macOS](psvr2-installation.md#macos) and [Windows 11](psvr2-installation.md#windows-11) the app takes care of
+the headset's display.
+
 Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
 ## Display leasing

@@ -1,25 +1,25 @@
 <!--
-{"path": "windows/", "title": "PSVR2 on Windows 11: Open-Source Driver for SteamVR and OpenXR", "description": "Use the PlayStation VR2 on Windows 11 with PSVR2-DriverKit: what works, what you need, how to install it, and SteamVR or OpenXR games without SteamVR.", "breadcrumb": "Windows", "link": "PSVR2-DriverKit on Windows", "related": ["macos/", "controllers/", "hand-tracking/", "compatibility/", "downloads/"]}
+{"path": "windows/", "title": "PSVR2 Windows 11 Driver: Open Source, for SteamVR and OpenXR", "description": "An open-source PSVR2 driver for Windows 11 with hand tracking: what works, what you need, how to install it, SteamVR games, and OpenXR games without SteamVR.", "breadcrumb": "Windows", "link": "PSVR2 driver for Windows 11", "software": {"system": "Windows 11", "needs": "An NVIDIA graphics card with DisplayPort, Bluetooth, Sony's PlayStation VR2 App from Steam, and a PlayStation VR2 with Sony's PS VR2 PC adapter"}, "related": ["connect/", "controllers/", "hand-tracking/", "settings/", "compatibility/", "downloads/"]}
 -->
-<h1>PSVR2-DriverKit on Windows 11</h1>
-<p class="lead">PSVR2-DriverKit began on Linux. Since version 0.6 the same driver also runs on Windows 11, with SteamVR or without
-  it, and nothing has to be compiled. It's new there: it has been used on one PC so far, with an NVIDIA RTX 5080.</p>
-<p>On Linux? <a href="{{root}}installation/">Follow the Linux guide</a> instead. On a Mac? <a href="{{root}}macos/">Follow the
+<h1>PSVR2 driver for Windows 11</h1>
+<p class="lead">PSVR2-DriverKit is an open-source alternative to Sony's PC driver for the PlayStation VR2. Since version 0.6 it also runs on
+  Windows 11, with SteamVR or without it, and nothing has to be compiled. It's new there: it has been used on one PC so far, with an NVIDIA
+  RTX 5080.</p>
+<p>On Linux? <a href="{{root}}linux/">Follow the Linux guide</a> instead. On a Mac? <a href="{{root}}macos/">Follow the
   macOS guide</a>.</p>
 
-<h2>What works</h2>
-<div class="table-wrap"><table>
-  <thead><tr><th>Feature</th><th>Status</th><th>Good to know</th></tr></thead>
-  <tbody>
-    <tr><th scope="row">SteamVR games</th><td><span class="status stable">Works</span></td><td>With both Sense controllers and Room View.</td></tr>
-    <tr><th scope="row">OpenXR games without SteamVR</th><td><span class="status stable">Works</span></td><td>On our own service, Monado. One game so far. Going back to SteamVR afterwards has worked, but was tried only once.</td></tr>
-    <tr><th scope="row"><a href="{{root}}hand-tracking/">Hand tracking</a></th><td><span class="status stable">Works</span></td><td>Best in a clear, well-lit space. A hand can slide off for a moment and jump.</td></tr>
-    <tr><th scope="row"><a href="{{root}}passthrough/">Passthrough without SteamVR</a></th><td><span class="status part">New</span></td><td>Little tested so far. Monado shows a sky while no game runs, and the button under the visor shows your room. Your controllers and hands show over the sky. On by default.</td></tr>
-    <tr><th scope="row"><a href="{{root}}eye-tracking/">Eye tracking</a></th><td><span class="status part">Unconfirmed</span></td><td>It's the same code as on Linux. Tell us if it works for you.</td></tr>
-    <tr><th scope="row">Calibrate eyes</th><td><span class="status part">Not tried yet</span></td><td>Included, but not tried with a headset.</td></tr>
-    <tr><th scope="row">AMD and Intel cards</th><td><span class="status part">Not tried yet</span></td><td><a href="{{repo}}/blob/main/windows/testing-amd-intel.md">Testers are welcome</a>.</td></tr>
-  </tbody>
-</table></div>
+<h2>Why use it instead of Sony's driver?</h2>
+<ul>
+  <li><strong>Hand tracking.</strong> Put a controller down and play with your bare hands.</li>
+  <li><strong>OpenXR without SteamVR,</strong> through <a href="https://monado.freedesktop.org/">Monado</a>.</li>
+  <li><strong>Open source.</strong> You can read and change all of it.</li>
+</ul>
+<p>Sony's driver has been used on many more PCs, so go back to it if ours doesn't suit you. Uninstalling ours restores it.</p>
+
+<h2>What works on Windows 11</h2>
+<p>"Supported with limitations" means it works, but has been used on that one PC only.</p>
+{{features_windows}}
+<p>The <a href="{{root}}features/">feature comparison</a> says what each status means, and has Linux and macOS beside it.</p>
 
 <h2>What you need</h2>
 <ul>
@@ -76,6 +76,17 @@
   use Installed apps in Windows' settings. It puts SteamVR's driver and settings back as they were.</p>
 <p>If you only unpacked the zip, press Unregister on the Driver tab if you registered our driver, then delete the folder. Unregister
   takes only our driver away, so it doesn't put Sony's back on SteamVR's list.</p>
+
+<h2>If something doesn't work</h2>
+<ul>
+  <li><strong>The Driver tab says that something isn't ready:</strong> it says what to do beside it. The headset's USB driver comes with Sony's
+    PlayStation VR2 App.</li>
+  <li><strong>A file isn't in the folder:</strong> unpack the whole zip into one folder and open the app there.</li>
+  <li><strong>A controller is paired but doesn't connect:</strong> remove it in Windows' Bluetooth settings and pair it again. It was probably used
+    with a PS5 or another PC since.</li>
+  <li><strong>Start Monado OpenXR shows no picture:</strong> close SteamVR and Sony's app, press Stop Monado OpenXR, then start it again.</li>
+  <li><strong>The headset stays black:</strong> see <a href="{{root}}connect/#if-the-headset-stays-black">the cable and port checks</a>.</li>
+</ul>
 
 <h2>Tell us how it goes</h2>
 <p>Reports from other PCs help a lot, whether it works or not. Tell us on <a href="{{discord}}">our Discord server</a> or in a

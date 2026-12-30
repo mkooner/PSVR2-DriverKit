@@ -11,12 +11,18 @@ Each page is site/pages/<name>.html: a JSON front matter block in an HTML commen
     <h1>...</h1> ...
 
 Inside pages and the template, {{root}} is the site's root path (for example /PSVR2-DriverKit/), {{repo}} the
-repository URL and {{discord}} the Discord invite. Front matter may also have "related" (paths linked at the end of the page) and "faq": true (its h2
-questions and their answers become FAQPage data). Every h2 gets an id and, on guides, a line in the contents list.
+repository URL and {{discord}} the Discord invite. Front matter may also have "related" (paths linked at the end of the page),
+"parent" (the path of the page above it in the breadcrumb), "software" (the system and what it needs, for a page about one system) and
+"faq": true (its h2 questions and their answers become FAQPage data). Every h2 gets an id and, on guides, a line in the contents list.
+
+Feature tables come from site/features.json: {{features_GROUP}} is one group for Linux, macOS and Windows, {{features_linux}} (or _macos,
+_windows) everything for one system, and {{statuses}} what the statuses mean. --docs writes the same tables into README.md and docs/compatibility.md,
+between their "features" comments; site/check.py says when they are out of date.
 The build writes each page to <path>index.html, plus 404.html, sitemap.xml, robots.txt, .nojekyll,
 CNAME (when site.json or --cname names a custom domain) and the assets.
 
     python3 site/build.py [--base-url URL] [--cname DOMAIN] [--out DIR]
+    python3 site/build.py --docs
 """
 import argparse
 import datetime
@@ -31,6 +37,89 @@ from urllib.parse import urlparse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
+
+
+SYSTEMS = (("linux", "Linux"), ("macos", "macOS"), ("windows", "Windows"))
+# The Markdown files with feature tables, and the way from each to docs/.
+GENERATED = (("README.md", "docs/"), (os.path.join("docs", "compatibility.md"), ""))
+
+
+def load_features():
+    with open(os.path.join(HERE, "features.json"), encoding="utf-8") as f:
+        features = json.load(f)
+    for group in features["groups"]:
+        for row in group["rows"]:
+            for key, _ in SYSTEMS:
+                if key not in row:
+                    sys.exit(f"features.json: {row['id']} says nothing about {key}")
+                status, note = cell(row, key)
+                if status not in features["statuses"]:
+                    sys.exit(f"features.json: {row['id']} has the unknown status {status}")
+    return features
+
+
+def cell(row, system):
+    """A feature's status on a system, and the note beside it."""
+    found = row[system]
+    return (found, "") if isinstance(found, str) else tuple(found)
+
+
+def feature_tables(features, root):
+    """The feature tables as HTML, by the name of their placeholder."""
+    def name(row, small=True):
+        text = html.escape(row["name"])
+        if row.get("page"):
+            text = f'<a href="{root}{row["page"]}">{text}</a>'
+        return text + (f'<br><small>{html.escape(row["text"])}</small>' if small else "")
+
+    def status(row, system):
+        key, note = cell(row, system)
+        s = features["statuses"][key]
+        return f'<span class="status {s["class"]}">{html.escape(s["label"])}</span>' + (f" {html.escape(note)}" if note else "")
+
+    tables = {}
+    for group in features["groups"]:
+        rows = "\n".join(f'    <tr><th scope="row">{name(row)}</th>' + "".join(f"<td>{status(row, key)}</td>" for key, _ in SYSTEMS) + "</tr>"
+                         for row in group["rows"])
+        head = "".join(f'<th scope="col">{label}</th>' for _, label in SYSTEMS)
+        tables["features_" + group["id"]] = (f'<div class="table-wrap three"><table>\n  <thead><tr><th scope="col">Feature</th>{head}</tr></thead>\n'
+                                             f"  <tbody>\n{rows}\n  </tbody>\n</table></div>")
+    for key, _ in SYSTEMS:
+        rows = "\n".join(f'    <tr><th scope="row">{name(row)}</th><td>{status(row, key)}</td></tr>'
+                         for group in features["groups"] for row in group["rows"] if cell(row, key)[0] not in ("no", "na", "planned"))
+        tables["features_" + key] = (f'<div class="table-wrap one"><table>\n  <thead><tr><th scope="col">Feature</th><th scope="col">Status</th></tr></thead>\n'
+                                     f"  <tbody>\n{rows}\n  </tbody>\n</table></div>")
+    tables["statuses"] = '<dl class="statuses">\n' + "\n".join(
+        f'  <div><dt><span class="status {s["class"]}">{html.escape(s["label"])}</span></dt><dd>{html.escape(s["means"])}</dd></div>'
+        for s in features["statuses"].values()) + "\n</dl>"
+    return tables
+
+
+def feature_markdown(features, docs):
+    """The same table as Markdown, for a file from which docs/ is at `docs`."""
+    out = ["| Feature | Linux | macOS (preview) | Windows 11 |", "|---|---|---|---|"]
+    for group in features["groups"]:
+        out.append(f"| **{group['title']}** | | | |")
+        for row in group["rows"]:
+            name = row["name"]
+            if row.get("doc"):
+                name = f"[{name}]({os.path.normpath(os.path.join(docs, row['doc'])).replace(os.sep, '/')})"
+                name = name.replace("](README.md#", "](#")
+            cells = []
+            for key, _ in SYSTEMS:
+                status, note = cell(row, key)
+                cells.append(features["statuses"][status]["label"] + (f". {note}" if note else ""))
+            out.append(f"| {name} | " + " | ".join(cells) + " |")
+    return "\n".join(out)
+
+
+def with_tables(text, features, docs):
+    """A Markdown file's text with its feature table as features.json has it."""
+    new, n = re.subn(r"(<!-- features:.*?-->\n).*?(\n<!-- /features -->)", lambda m: m.group(1) + "\n" + feature_markdown(features, docs) + "\n" + m.group(2),
+                     text, flags=re.S)
+    if n != 1:
+        sys.exit("a Markdown file has no place, or more than one, for the feature table")
+    return new
 
 
 def load_pages():
@@ -89,12 +178,15 @@ def add_heading_ids(body):
     return re.sub(r"<h2([^>]*)>(.*?)</h2>", sub, body, flags=re.S), found
 
 
-def guide(page, body, headings, root, labels):
+def guide(page, body, headings, root, labels, crumb_names):
     """A guide's layout: breadcrumb, heading and lead, contents list, article, related guides."""
     m = re.match(r"\s*(<h1>.*?</h1>\s*(?:<p class=\"lead\">.*?</p>)?)", body, re.S)
     if not m:
         sys.exit(f"{page['source']}: a guide starts with its h1")
-    crumbs = (f'<nav class="crumbs" aria-label="Breadcrumb"><a href="{root}">Home</a> <span aria-hidden="true">/</span> '
+    above = ""
+    if page.get("parent"):
+        above = f'<a href="{root}{page["parent"]}">{html.escape(crumb_names[page["parent"]])}</a> <span aria-hidden="true">/</span> '
+    crumbs = (f'<nav class="crumbs" aria-label="Breadcrumb"><a href="{root}">Home</a> <span aria-hidden="true">/</span> {above}'
               f'<span>{html.escape(page.get("breadcrumb", page["title"]))}</span></nav>\n')
     contents = ""
     if len(headings) > 2:
@@ -108,8 +200,9 @@ def guide(page, body, headings, root, labels):
             f'<div class="article">\n{body[m.end():]}</div>\n' + related)
 
 
-def jsonld_for(page, cfg, canonical, home, modified):
+def jsonld_for(page, cfg, canonical, home, modified, features, crumb_names):
     graph = []
+    author = {"@id": home + "#project"}
     if page["path"] == "":
         app = {
             "@type": "SoftwareApplication",
@@ -118,10 +211,13 @@ def jsonld_for(page, cfg, canonical, home, modified):
             "description": page["description"],
             "url": home,
             "applicationCategory": "DriverApplication",
-            "operatingSystem": "Linux, macOS 15, Windows 11",
+            "operatingSystem": "Linux, macOS 15 or newer, Windows 11",
+            "featureList": [r["name"] for g in features["groups"] for r in g["rows"] if cell(r, "linux")[0] in ("full", "limits")],
             "softwareRequirements": "Sony PlayStation VR2 headset with Sony's PS VR2 PC adapter; Steam and SteamVR for SteamVR games; on macOS a Mac with an M4 chip or newer; on Windows an NVIDIA graphics card and Sony's PlayStation VR2 App",
             "license": cfg["license_url"],
             "isAccessibleForFree": True,
+            "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+            "author": author,
             "downloadUrl": cfg["repo"] + "/releases/latest",
             "codeRepository": cfg["repo"],
             "image": home + cfg["og_image"],
@@ -134,18 +230,28 @@ def jsonld_for(page, cfg, canonical, home, modified):
             "codeRepository": cfg["repo"],
             "programmingLanguage": ["C", "C++", "Rust", "Shell", "Python"],
             "runtimePlatform": ["Linux", "macOS", "Windows 11"],
+            "author": author,
             "license": cfg["license_url"],
             "targetProduct": {"@id": home + "#software"},
         }
-        site = {"@type": "WebSite", "@id": home + "#website", "name": cfg["name"], "url": home}
-        graph += [site, app, code]
+        site = {"@type": "WebSite", "@id": home + "#website", "name": cfg["name"], "url": home, "inLanguage": "en", "publisher": author}
+        project = {"@type": "Organization", "@id": home + "#project", "name": cfg["name"], "url": home,
+                   "logo": home + "assets/favicon.svg", "sameAs": [cfg["repo"], cfg["discord"]]}
+        graph += [site, project, app, code]
     else:
-        crumbs = [{"@type": "ListItem", "position": 1, "name": "Home", "item": home},
-                  {"@type": "ListItem", "position": 2, "name": page.get("breadcrumb", page["title"]),
-                   "item": canonical}]
+        way = [("Home", home)]
+        if page.get("parent"):
+            way.append((crumb_names[page["parent"]], home + page["parent"]))
+        way.append((page.get("breadcrumb", page["title"]), canonical))
+        crumbs = [{"@type": "ListItem", "position": i, "name": name, "item": url} for i, (name, url) in enumerate(way, 1)]
         graph.append({"@type": "BreadcrumbList", "itemListElement": crumbs})
         about = {"name": page["title"], "description": page["description"], "url": canonical, "inLanguage": "en",
                  "dateModified": modified, "isPartOf": {"@id": home + "#website"}}
+        if page.get("software"):
+            about["about"] = {"@type": "SoftwareApplication", "@id": home + "#software", "name": cfg["name"], "url": home,
+                              "applicationCategory": "DriverApplication", "operatingSystem": page["software"]["system"],
+                              "softwareRequirements": page["software"]["needs"], "license": cfg["license_url"], "isAccessibleForFree": True,
+                              "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}, "downloadUrl": cfg["repo"] + "/releases/latest"}
         if page.get("faq"):
             parts = re.split(r"<h2[^>]*>(.*?)</h2>", page["body"], flags=re.S)[1:]
             about["mainEntity"] = [{"@type": "Question", "name": plain(q),
@@ -169,7 +275,20 @@ def main():
     ap.add_argument("--base-url", help="site URL ending in / (default: site.json, or https://CNAME/ with a CNAME)")
     ap.add_argument("--cname", help="custom domain to write as CNAME (default: site.json's cname)")
     ap.add_argument("--out", default=os.path.join(HERE, "_site"))
+    ap.add_argument("--docs", action="store_true", help="only write the feature tables into README.md and docs/compatibility.md")
     args = ap.parse_args()
+    features = load_features()
+    if args.docs:
+        for name, docs in GENERATED:
+            path = os.path.join(REPO_ROOT, name)
+            with open(path, encoding="utf-8", newline="") as f:
+                old = f.read()
+            new = with_tables(old, features, docs)
+            if new != old:
+                with open(path, "w", encoding="utf-8", newline="") as f:
+                    f.write(new)
+            print(f"{name}: {'written' if new != old else 'up to date'}")
+        return
 
     with open(os.path.join(HERE, "site.json"), encoding="utf-8") as f:
         cfg = json.load(f)
@@ -192,6 +311,8 @@ def main():
     os.makedirs(out)
     shutil.copytree(os.path.join(HERE, "assets"), os.path.join(out, "assets"))
     labels = {p["path"]: p.get("link", p.get("breadcrumb", p["title"])) for p in pages}
+    crumb_names = {p["path"]: p.get("breadcrumb", p["title"]) for p in pages}
+    tables = feature_tables(features, root)
     footer = []
     for group, hrefs in cfg["footer"]:
         items = "\n".join(f'        <li><a href="{root}{h}">{html.escape(labels[h])}</a></li>' for h in hrefs)
@@ -217,8 +338,8 @@ def main():
             current = ' aria-current="page"' if href == page["path"] else ""
             nav.append(f'        <li><a href="{root}{href}"{current}>{html.escape(label)}</a></li>')
         is404 = page["path"] == "404/"
-        modified = last_modified([page["source"]])
-        body, headings = add_heading_ids(render(page["body"], {"root": root, "repo": cfg["repo"], "discord": cfg["discord"]}))
+        modified = last_modified([page["source"]] + (["site/features.json"] if "{{features_" in page["body"] else []))
+        body, headings = add_heading_ids(render(page["body"], {"root": root, "repo": cfg["repo"], "discord": cfg["discord"], **tables}))
         home_page = page["path"] == ""
         values = {
             "title": html.escape(page["title"]),
@@ -238,8 +359,8 @@ def main():
             "nav": "\n".join(nav),
             "footer": "\n".join(footer),
             "layout": "home" if home_page else "guide",
-            "jsonld": jsonld_for(page, cfg, canonical, base, modified).replace("</", "<\\/"),
-            "content": body if home_page else guide(page, body, headings, root, labels),
+            "jsonld": jsonld_for(page, cfg, canonical, base, modified, features, crumb_names).replace("</", "<\\/"),
+            "content": body if home_page else guide(page, body, headings, root, labels, crumb_names),
         }
         doc = render(template, values)
         if is404:

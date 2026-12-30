@@ -1,5 +1,5 @@
 <!--
-{"path": "faq/", "title": "Does PSVR2 Work on Linux? Questions on SteamVR, GPUs and Setup", "description": "Does PSVR2 work on Linux? Answers on SteamVR, Proton games, the PC adapter, NVIDIA, AMD and Intel GPUs, Wayland, controllers, eye tracking and passthrough.", "breadcrumb": "FAQ", "link": "Questions and answers", "faq": true, "related": ["installation/", "macos/", "windows/", "compatibility/", "comparison/", "troubleshooting/"]}
+{"path": "faq/", "title": "PSVR2 on Linux, Mac and PC: Questions and Answers", "description": "Does PSVR2 work on Linux, or on a Mac? Short answers on SteamVR, Windows VR games, the PC adapter, graphics cards, controllers, eye tracking and passthrough.", "breadcrumb": "FAQ", "link": "Questions and answers", "faq": true, "related": ["linux/", "macos/", "windows/", "compatibility/", "steamvr-vs-monado/", "troubleshooting/"]}
 -->
 <h1>PSVR2 on Linux, macOS and Windows: questions and answers</h1>
 <p class="lead">Short answers about using the PlayStation VR2 on a computer with PSVR2-DriverKit.</p>
@@ -7,10 +7,10 @@
 <h2>Does PSVR2 work on Linux?</h2>
 <p>Yes. PSVR2-DriverKit is a native Linux driver, based on Monado. It runs the headset and both Sense controllers with 6DoF
   tracking, in SteamVR and in OpenXR apps, and nothing goes through Wine or Sony's Windows driver. See <a href="{{root}}features/">everything
-  that works</a>.</p>
+  that works</a>, or the <a href="{{root}}linux/">PSVR2 Linux driver</a> page.</p>
 
 <h2>Do I need Sony's PS VR2 PC adapter?</h2>
-<p>Yes. The adapter connects the headset to your PC's DisplayPort and USB, and this driver is made for it.</p>
+<p>Yes. The adapter connects the headset to your PC's DisplayPort and USB, and this driver is made for it. See <a href="{{root}}connect/">how to connect it</a>.</p>
 
 <h2>Does PSVR2 work on a Mac?</h2>
 <p>Yes, as a preview build (early access) since version 0.7, on Macs with an M4 chip or newer and macOS 15 or newer. Games run on Monado, without SteamVR. See
@@ -19,7 +19,11 @@
 <h2>Can I play PC VR games on a Mac?</h2>
 <p>You can start them from the app. Download its Windows PCVR Tools, press Start Monado OpenXR, then pick the game's
   <code>.exe</code>. Games in Alloy work too when you open Alloy from our app. DirectX 10, DirectX 11 and Vulkan games are supported. See
-  <a href="{{root}}macos/">the steps</a>.</p>
+  <a href="{{root}}macos-pcvr-games/">the steps</a>.</p>
+
+<h2>Does SteamVR work on a Mac?</h2>
+<p>No, not with this driver. On macOS, games run on Monado instead. Some SteamVR games run there through Xrizer, which is experimental. See
+  <a href="{{root}}steamvr-vs-monado/">SteamVR or Monado</a>.</p>
 
 <h2>Is there a Windows version?</h2>
 <p>Yes, since version 0.6, for Windows 11 with an NVIDIA card. It's new and has been used on one PC so far. AMD and Intel cards

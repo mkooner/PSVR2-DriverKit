@@ -1,18 +1,23 @@
-# PSVR2-DriverKit: the native PlayStation VR2 (PSVR2) driver for Linux
+# PSVR2-DriverKit: the native PlayStation VR2 (PSVR2) driver for Linux, macOS and Windows
 
-**PSVR2-DriverKit is an open-source PSVR2 Linux driver, based on [Monado](https://monado.freedesktop.org/). It runs the Sony
-PlayStation VR2 headset and its Sense controllers natively on Linux, in SteamVR games and in OpenXR apps.** You get 6DoF head and
-controller tracking, hand tracking, eye tracking, passthrough and vibration, on NVIDIA and AMD cards, with no Windows, Wine or
+**PSVR2-DriverKit is an open-source PSVR2 driver for Linux, macOS and Windows 11, based on [Monado](https://monado.freedesktop.org/). It
+runs the Sony PlayStation VR2 headset and its Sense controllers natively on Linux, in SteamVR games and in OpenXR apps.** You get 6DoF
+head and controller tracking, hand tracking, eye tracking, passthrough and vibration, on NVIDIA and AMD cards, with no Windows, Wine or
 Sony driver underneath.
 
 One app, also called PSVR2-DriverKit, brings the driver, sets everything up and starts it. The same driver also runs on
 [macOS](#macos) (new, a preview build for Apple Silicon Macs) and on [Windows 11](#windows-11).
+
+[![Latest release](https://img.shields.io/github/v/release/mkooner/PSVR2-DriverKit?label=release)](https://github.com/mkooner/PSVR2-DriverKit/releases/latest)
+[![Linux, macOS and Windows 11](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows%2011-1b4de4)](#psvr2-features-on-linux-macos-and-windows)
+[![License: BSL-1.0](https://img.shields.io/badge/license-BSL--1.0-12764a)](LICENSE)
 
 **[Download](https://github.com/mkooner/PSVR2-DriverKit/releases/latest)** ·
 **[Install on Linux](#install-on-linux)** ·
 [macOS](#macos) ·
 [Windows 11](#windows-11) ·
 [Website](https://mkooner.github.io/PSVR2-DriverKit/) ·
+[Connect the headset](https://mkooner.github.io/PSVR2-DriverKit/connect/) ·
 [Troubleshooting](docs/troubleshooting.md) ·
 [Discord](https://discord.gg/hBH6unnwT)
 
@@ -39,36 +44,46 @@ On another system: [macOS](#macos), with the steps to start PC VR games on a Mac
 [releases page](https://github.com/mkooner/PSVR2-DriverKit/releases) with the same files for Linux, macOS and Windows. A nightly may
 not have been tried with a headset yet.
 
-## PSVR2 features on Linux
+## PSVR2 features on Linux, macOS and Windows
 
-Headset, controllers and cameras all work without Sony's software. This is how far along each part is:
+How far along each part is. macOS is a preview build, and on Windows 11 the driver has been used on one PC so far, so nothing there counts
+as fully supported yet. The website says [what each status means](https://mkooner.github.io/PSVR2-DriverKit/features/#what-the-statuses-mean).
 
-| Feature | On Linux |
-|---|---|
-| **Playing** | |
-| SteamVR games, with our own native SteamVR driver | Stable |
-| OpenXR apps and games without SteamVR, on Monado | Stable |
-| Windows VR games through Proton | Works in SteamVR; OpenXR games on Monado are untested |
-| SteamVR (OpenVR) games on Monado, with [Xrizer](https://github.com/Supreeeme/xrizer) | Off by default, you install Xrizer yourself |
-| **Headset** | |
-| 6DoF head tracking, lens correction | Stable |
-| 90 and 120 Hz | Stable |
-| Eye-distance dial, wear sensor | Stable |
-| [Eye tracking](docs/psvr2-eye-tracking.md) for SteamVR and OpenXR | Stable |
-| **Sense controllers** | |
-| [6DoF tracking](docs/psvr2-sense-controllers.md), all buttons, sticks and triggers | Stable |
-| Vibration | Stable |
-| Touch and finger sensors, moving fingers in games | Stable |
-| One gamepad for flat games in Steam's theater screen | New, off by default |
-| **Hands and room** | |
-| [Bare-hand tracking](#hand-tracking) | Works, on by default in SteamVR |
-| [Passthrough in SteamVR](docs/psvr2-passthrough.md): Room View, camera near your walls | Stable, not on Intel Arc |
-| [Passthrough on Monado](docs/psvr2-passthrough.md#monado) | Works, off by default |
-| [Colour passthrough](docs/psvr2-passthrough.md#recolor-camera-experimental-linux) for mixed reality games | Experimental, off by default |
-| Drawing your play area in the headset | Stable |
-| Finding your saved play area again | Experimental |
-| **Desktop** | |
-| [Your desktop in VR](docs/psvr2-wayland.md#your-desktop-inside-vr-wayvr), through WayVR | Stable, off by default |
+<!-- features: written by "python3 site/build.py --docs" from site/features.json. Change that file, not this table. -->
+
+| Feature | Linux | macOS (preview) | Windows 11 |
+|---|---|---|---|
+| **Games and apps** | | | |
+| [SteamVR, with our own driver](docs/psvr2-steamvr-linux.md) | Fully supported | Not supported | Supported with limitations. Used on one PC so far. |
+| [OpenXR on Monado](docs/psvr2-openxr-linux.md) | Fully supported | Supported in the preview | Supported with limitations. One game so far. |
+| Windows VR games | Supported with limitations. Through Proton in SteamVR. OpenXR games on Monado are untested. | Supported in the preview. Through Wine, with DirectX 10, DirectX 11 or Vulkan. | Not needed. They run by themselves. |
+| SteamVR games without SteamVR | Experimental. Off by default. You install Xrizer yourself. | Experimental. The app downloads Xrizer. | Not supported |
+| [Settings for one app](docs/per-app-render-size.md) | Fully supported | Supported in the preview | Not supported. Render size is the same for all apps. |
+| **Headset** | | | |
+| 6DoF head tracking | Fully supported | Supported in the preview | Supported with limitations |
+| Lens correction | Fully supported | Supported in the preview | Supported with limitations |
+| 90 and 120 Hz | Fully supported | Supported in the preview. If the Mac can send that rate. | Supported with limitations |
+| Eye-distance dial and wear sensor | Fully supported | Supported in the preview | Implemented but untested |
+| [Eye tracking](docs/psvr2-eye-tracking.md) | Fully supported | Supported in the preview | Implemented but untested |
+| Skipping what you can't see | Planned | Not supported | Not supported |
+| **Sense controllers** | | | |
+| [6DoF controller tracking](docs/psvr2-sense-controllers.md) | Fully supported. Bright sunlight interrupts it. | Supported in the preview. Needs a USB 3 port. | Supported with limitations |
+| Buttons, sticks and triggers | Fully supported | Supported in the preview | Supported with limitations |
+| Vibration | Fully supported | Supported in the preview | Supported with limitations |
+| Touch and finger sensors | Fully supported | Supported in the preview | Implemented but untested |
+| Adaptive triggers | Not supported. Only a simple on/off force for OpenXR apps that ask for it, untested. | Not supported | Not supported |
+| Layouts for older SteamVR games | Fully supported | Not supported | Implemented but untested |
+| Gamepad for flat games | Experimental. New, off by default. | Not supported | Not supported |
+| **Hands, room and desktop** | | | |
+| [Hand tracking](#hand-tracking) | Supported with limitations. Best in a clear, well-lit space. | Supported in the preview. Off by default. | Supported with limitations. Best in a clear, well-lit space. |
+| [Room View in SteamVR](docs/psvr2-passthrough.md) | Fully supported. Not on Intel Arc. | Not supported | Supported with limitations |
+| [Passthrough on Monado](docs/psvr2-passthrough.md#monado) | Fully supported. Off by default. Used with WayVR. | Supported in the preview. On by default. | Experimental. New, on by default. |
+| [Colour passthrough](docs/psvr2-passthrough.md#recolor-camera-experimental-linux) | Experimental. Off by default. | Not supported | Not supported |
+| Room setup in the headset | Fully supported | Not supported | Supported with limitations |
+| Finding your saved play area | Experimental | Not supported | Experimental |
+| [Desktop in VR](docs/psvr2-wayland.md#your-desktop-inside-vr-wayvr) | Fully supported. Off by default. | Not supported | Not supported |
+
+<!-- /features -->
 
 The sections below explain the main ones.
 
@@ -245,9 +260,11 @@ Or use a launcher you already have, under **Native macOS App**:
 
 | PC VR games on the Mac | |
 |---|---|
-| **Supported** | DirectX 10 and 11, Vulkan |
+| **Supported in the preview** | DirectX 10 and 11, Vulkan |
 | **Experimental** | SteamVR games without SteamVR, with **Use Xrizer** |
-| **Not yet** | DirectX 12, OpenGL, games with anti-cheat |
+| **Not supported** | DirectX 12, OpenGL, games with anti-cheat |
+
+The website has a [step-by-step guide to Windows VR games on a Mac](https://mkooner.github.io/PSVR2-DriverKit/macos-pcvr-games/), with what to try when a game doesn't start.
 
 On macOS 15, the recommended DXMT (the tool for DirectX games) doesn't run: it needs macOS 26. The
 [macOS part of the installation guide](docs/psvr2-installation.md#macos) says which one to pick instead, and covers updating and
@@ -264,10 +281,10 @@ setup program itself hasn't been tried with a headset yet; the unpacked zip has.
 
 | | On Windows 11 |
 |---|---|
-| **Works,** used with a real headset | SteamVR games; OpenXR on Monado (one game so far); 6DoF head and controller tracking, buttons and vibration; 90 and 120 Hz; bare-hand tracking; Room View; drawing your play area |
-| **Included,** the same code but not confirmed | Eye tracking; eye-distance dial and wear sensor; touch and finger sensors |
-| **New or experimental** | Passthrough on Monado, on by default; finding your saved play area again |
-| **Not yet** | Colour passthrough and Direct mode; desktop in VR through WayVR; Xrizer; the gamepad for flat games |
+| **Works,** used with a real headset on that PC | SteamVR games; OpenXR on Monado (one game so far); 6DoF head and controller tracking, buttons and vibration; 90 and 120 Hz; bare-hand tracking; Room View; drawing your play area |
+| **Implemented but untested** | Eye tracking; eye-distance dial and wear sensor; touch and finger sensors |
+| **Experimental** | Passthrough on Monado, on by default; finding your saved play area again |
+| **Not supported** | Colour passthrough and Direct mode; desktop in VR through WayVR; Xrizer; the gamepad for flat games |
 
 With Room View open, the controllers and dashboard can seem to move when you move your head.
 
@@ -301,6 +318,7 @@ The [installation guide](docs/psvr2-installation.md#windows-11) covers updating 
 | Report a bug (logs are required) | [Bug report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml) |
 | Ask for a feature | [Feature request](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=feature_request.yml) |
 | Guides | [Installation](docs/psvr2-installation.md), [SteamVR](docs/psvr2-steamvr-linux.md), [OpenXR](docs/psvr2-openxr-linux.md), [controllers](docs/psvr2-sense-controllers.md), [eye tracking](docs/psvr2-eye-tracking.md), [passthrough](docs/psvr2-passthrough.md), [Wayland and X11](docs/psvr2-wayland.md) |
+| On the website | [Linux](https://mkooner.github.io/PSVR2-DriverKit/linux/), [macOS](https://mkooner.github.io/PSVR2-DriverKit/macos/), [Windows 11](https://mkooner.github.io/PSVR2-DriverKit/windows/), [every setting](https://mkooner.github.io/PSVR2-DriverKit/settings/), [SteamVR or Monado?](https://mkooner.github.io/PSVR2-DriverKit/steamvr-vs-monado/) |
 | Background | [How the driver works](docs/psvr2-linux-driver.md), [PSVR2 on Linux: the projects compared](docs/PROJECT_COMPARISON.md) |
 
 ## Roadmap

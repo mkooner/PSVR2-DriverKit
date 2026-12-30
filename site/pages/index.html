@@ -1,20 +1,19 @@
 <!--
-{"path": "", "title": "PSVR2 Linux Driver: Native SteamVR and OpenXR | PSVR2-DriverKit", "description": "Play PSVR2 on Linux with a native, open-source driver for SteamVR and OpenXR: 6DoF Sense controllers, hand and eye tracking. Also for macOS and Windows 11.", "breadcrumb": "Home"}
+{"path": "", "title": "PSVR2 Driver for Linux, macOS and Windows | PSVR2-DriverKit", "description": "The open-source, cross-platform PlayStation VR2 PCVR driver for Linux, macOS and Windows: SteamVR, OpenXR, Sense controllers, hand tracking and eye tracking.", "breadcrumb": "Home"}
 -->
 <div class="visor">
   <div>
-    <h1>Play PSVR2 on Linux, natively</h1>
-    <p>PSVR2-DriverKit is a free, open-source PlayStation VR2 driver, based on
-      <a href="https://monado.freedesktop.org/">Monado</a>. It runs your headset and Sense controllers in SteamVR games and
-      OpenXR apps, with no Wine or Sony driver underneath. The same driver also runs on macOS, as a
-      preview build, and on Windows 11.</p>
+    <h1>The open-source PSVR2 driver for Linux, macOS and Windows</h1>
+    <p>PSVR2-DriverKit is a free, cross-platform PlayStation VR2 PCVR driver, based on
+      <a href="https://monado.freedesktop.org/">Monado</a>. It runs your headset and Sense controllers natively on Linux, in SteamVR
+      games and OpenXR apps, and also on Apple Silicon Macs and Windows 11.</p>
     <div class="buttons">
-      <a class="btn" href="{{root}}installation/">Install on Linux</a>
-      <a class="btn" href="{{root}}macos/">Install on macOS</a>
-      <a class="btn" href="{{root}}windows/">Install on Windows</a>
-      <a class="btn quiet" href="{{root}}compatibility/">Check your computer</a>
-      <a class="btn quiet" href="{{discord}}">Join our Discord</a>
+      <a class="btn" href="{{root}}linux/">Linux</a>
+      <a class="btn" href="{{root}}macos/">macOS</a>
+      <a class="btn" href="{{root}}windows/">Windows</a>
+      <a class="btn quiet" href="{{root}}downloads/">Download</a>
       <a class="btn quiet" href="{{repo}}">View on GitHub</a>
+      <a class="btn quiet" href="{{discord}}">Join our Discord</a>
     </div>
   </div>
   <div class="device">
@@ -25,65 +24,98 @@
 <p class="credit">Headset photo: <a href="https://commons.wikimedia.org/wiki/User:C.Suthorn">C.Suthorn</a>, <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>, <a href="https://commons.wikimedia.org/wiki/File:PSVR2_(Non-Stereoscopic).png">Wikimedia Commons</a>. Controller photo: <a href="https://commons.wikimedia.org/wiki/User:ArlindoPereira">ArlindoPereira</a>, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>, <a href="https://commons.wikimedia.org/wiki/File:PlayStation_VR2.jpg">Wikimedia Commons</a>.<br>Cut out, combined and recoloured. This picture is shared under CC BY-SA 4.0.</p>
 
 <section>
-  <h2>Will PSVR2 work on your PC?</h2>
-  <p>You need the headset, Sony's PS VR2 PC adapter, a free DisplayPort output on your graphics card, Bluetooth for the
-    controllers, and Steam. On Linux, use Steam from your distribution's own packages.</p>
-  <div class="table-wrap" style="margin-top:1.4rem"><table>
-    <tbody>
-      <tr><th scope="row">NVIDIA on Linux</th><td><span class="status stable">Works</span></td><td>RTX 40 and 50 series tested, with the open kernel module.</td></tr>
-      <tr><th scope="row">AMD Radeon on Linux</th><td><span class="status stable">Works</span></td><td>RX 6000 and 9000 series, with Mesa.</td></tr>
-      <tr><th scope="row">Intel Arc on Linux</th><td><span class="status exp">Works, with limits</span></td><td>No async reprojection, and SteamVR's camera view has to stay off.</td></tr>
-      <tr><th scope="row">Linux desktop</th><td><span class="status stable">Works</span></td><td>GNOME, KDE Plasma and niri on Wayland. Other desktops that can lease a display should work too.</td></tr>
-      <tr><th scope="row">Linux distribution</th><td><span class="status stable">Works</span></td><td>Packages install by themselves on Arch, Debian, Ubuntu, Fedora and systems based on them.</td></tr>
-      <tr><th scope="row">Mac with an M4 chip or newer</th><td><span class="status part">Preview build</span></td><td>macOS 15 or newer, without SteamVR. The app starts PC VR games. <a href="{{root}}macos/">See how</a>.</td></tr>
-      <tr><th scope="row">Windows 11</th><td><span class="status part">New, NVIDIA only</span></td><td>Used on one PC so far, with an RTX 5080. AMD and Intel cards are untested. <a href="{{root}}windows/">See what works on Windows</a>.</td></tr>
-    </tbody>
-  </table></div>
-  <p class="more"><a href="{{root}}compatibility/">See every GPU, desktop and distribution</a></p>
+  <h2>Choose your system</h2>
+  <p>It's the same driver and the same app everywhere. What you can play with it differs.</p>
+  <div class="systems">
+    <div>
+      <h3>PSVR2 on Linux</h3>
+      <ul>
+        <li>SteamVR, and OpenXR on Monado</li>
+        <li>Windows VR games through Proton</li>
+        <li>NVIDIA and AMD cards; Intel Arc with limits</li>
+        <li>Arch, Debian, Ubuntu, Fedora and systems based on them</li>
+      </ul>
+      <p>Where the project began, and where most of it works.</p>
+      <a class="btn" href="{{root}}linux/">PSVR2 on Linux</a>
+    </div>
+    <div>
+      <h3>PSVR2 on macOS</h3>
+      <ul>
+        <li>OpenXR on Monado, without SteamVR</li>
+        <li>Windows VR games through Wine, also from Alloy and CrossOver</li>
+        <li>Macs with an M4 chip or newer</li>
+        <li>macOS 15 or newer</li>
+      </ul>
+      <p>A preview build, for early access.</p>
+      <a class="btn" href="{{root}}macos/">PSVR2 on a Mac</a>
+    </div>
+    <div>
+      <h3>PSVR2 on Windows 11</h3>
+      <ul>
+        <li>SteamVR, and OpenXR on Monado</li>
+        <li>Hand tracking</li>
+        <li>NVIDIA cards; AMD and Intel are untested</li>
+        <li>Uses the USB driver from Sony's app</li>
+      </ul>
+      <p>New. Used on one PC so far.</p>
+      <a class="btn" href="{{root}}windows/">PSVR2 on Windows</a>
+    </div>
+  </div>
+  <p class="more">On every system you need Sony's PS VR2 PC adapter, DisplayPort and Bluetooth.
+    <a href="{{root}}connect/">See how to connect the headset</a>, or <a href="{{root}}compatibility/">check your computer</a>.</p>
+</section>
+
+<section>
+  <h2>What it does</h2>
+  <p>Not everything is on every system yet. The <a href="{{root}}features/">feature comparison</a> has all three side by side.</p>
+  <dl class="abilities">
+    <div><dt><a href="{{root}}steamvr/">SteamVR games</a></dt>
+      <dd>On Linux and Windows, Steam starts the PS VR2 like any other headset.</dd></div>
+    <div><dt><a href="{{root}}openxr/">OpenXR without SteamVR</a></dt>
+      <dd>On all three, OpenXR apps run straight on Monado.</dd></div>
+    <div><dt><a href="{{root}}controllers/">Sense controllers</a></dt>
+      <dd>6DoF tracking, every button, touch and finger sensor, and vibration.</dd></div>
+    <div><dt><a href="{{root}}hand-tracking/">Hand tracking</a></dt>
+      <dd>Put the controllers down and use your bare hands. A clear, well-lit space works best.</dd></div>
+    <div><dt><a href="{{root}}eye-tracking/">Eye tracking</a></dt>
+      <dd>Gaze for games and apps that use it, in SteamVR and OpenXR.</dd></div>
+    <div><dt><a href="{{root}}passthrough/">Passthrough</a></dt>
+      <dd>See your room with the button under the visor. On Linux, an experimental option adds colour.</dd></div>
+    <div><dt><a href="{{root}}macos-pcvr-games/">Windows VR games on a Mac</a></dt>
+      <dd>The app downloads what they need and starts them, with DirectX or Vulkan.</dd></div>
+    <div><dt><a href="{{root}}wayland/">Your Linux desktop in VR</a></dt>
+      <dd>Your Wayland or X11 screens in the headset, through WayVR, a separate free program.</dd></div>
+  </dl>
 </section>
 
 <section class="split">
   <div>
-    <h2>Install the PSVR2 driver on Linux from one app</h2>
-    <ol class="steps">
-      <li><strong>Unpack the Linux download</strong> into your home folder and open PSVR2-DriverKit. The driver is in it.</li>
+    <h2>One app sets it up</h2>
+    <p>The driver comes ready-made for all three systems, so there's nothing to compile. On Linux it takes four steps:</p>
+    <ol class="steps" style="margin-top:1.2rem">
+      <li><strong>Unpack the download</strong> into your home folder and open PSVR2-DriverKit.</li>
       <li><strong>Set XR Hardware Rules.</strong> Lets you use the headset without root.</li>
       <li><strong>Register our driver.</strong> From now on Steam starts SteamVR with your PS VR2.</li>
       <li><strong>Turn on PS VR2 features.</strong> Adds Room View and the camera near your play-area walls.</li>
     </ol>
-    <p class="more">There's nothing to compile. You can also have the driver built for your own PC, in about 15 minutes.
-      <a href="{{root}}installation/">Follow the installation guide</a></p>
-    <p class="more">On a Mac you open one app, and it starts PC VR games too.
-      <a href="{{root}}macos/">Follow the macOS guide</a></p>
-    <p class="more">On Windows 11 you run a setup program and press Start SteamVR; nothing has to be compiled.
-      <a href="{{root}}windows/">Follow the Windows guide</a></p>
+    <p class="more"><a href="{{root}}installation/">Install on Linux</a>, <a href="{{root}}macos/#install-it">on macOS</a> or
+      <a href="{{root}}windows/#install-it">on Windows</a></p>
   </div>
-  <img src="{{root}}assets/driverkit-app.webp" width="1225" height="572" alt="The PSVR2-DriverKit app: the headset and both controllers along the top, and the Compile Driver tab with its install location and Compile Driver button">
+  <img src="{{root}}assets/driverkit-app.webp" width="1225" height="572" loading="lazy" alt="The PSVR2-DriverKit app on Linux: the headset and both controllers along the top, and the Compile Driver tab with its install location and Compile Driver button">
 </section>
 
 <section>
-  <h2>What works on Linux today</h2>
-  <p>The same headset and controller drivers serve SteamVR and OpenXR. The statuses here are for Linux; the
-    <a href="{{root}}features/">feature list</a> has Linux, macOS and Windows side by side.</p>
+  <h2>What's different about it</h2>
   <dl class="abilities">
-    <div><dt><a href="{{root}}steamvr/">SteamVR games</a> <span class="status stable">Stable</span></dt>
-      <dd>Start SteamVR from your Library or from a game, like any other headset. On Linux, Windows VR games run through Proton.</dd></div>
-    <div><dt><a href="{{root}}openxr/">OpenXR without SteamVR</a> <span class="status stable">Stable</span></dt>
-      <dd>OpenXR apps run straight on Monado.</dd></div>
-    <div><dt><a href="{{root}}controllers/">Sense controllers</a> <span class="status stable">Stable</span></dt>
-      <dd>6DoF tracking, every button, touch and finger sensor, and vibration.</dd></div>
-    <div><dt><a href="{{root}}passthrough/">Passthrough</a> <span class="status stable">Stable</span></dt>
-      <dd>See your room with the button under the visor, in SteamVR and on Monado.</dd></div>
-    <div><dt><a href="{{root}}hand-tracking/">Hand tracking</a> <span class="status stable">Works</span></dt>
-      <dd>Put the controllers down and use your bare hands. A clear, well-lit space works best.</dd></div>
-    <div><dt><a href="{{root}}eye-tracking/">Eye tracking</a> <span class="status stable">Stable</span></dt>
-      <dd>Gaze for games and apps that use it, in SteamVR and OpenXR.</dd></div>
-    <div><dt><a href="{{root}}wayland/">Your desktop in VR</a> <span class="status stable">Stable</span></dt>
-      <dd>Use your Wayland or X11 screens in the headset through WayVR, a separate free program.</dd></div>
-    <div><dt><a href="{{root}}passthrough/">Colour passthrough</a> <span class="status exp">Experimental</span></dt>
-      <dd>An AI model on your graphics card colours the black-and-white cameras in mixed reality games.</dd></div>
+    <div><dt>A driver of its own</dt>
+      <dd>It doesn't run Sony's driver on any system. On Linux and macOS you need no Sony software.</dd></div>
+    <div><dt>One driver for SteamVR and OpenXR</dt>
+      <dd>The headset, controllers and hands behave the same in both. <a href="{{root}}steamvr-vs-monado/">Which should you use?</a></dd></div>
+    <div><dt>Bare hands</dt>
+      <dd>Hand tracking runs on your own computer, and no pictures leave it.</dd></div>
+    <div><dt>Open source</dt>
+      <dd>All of the code is on GitHub, and there's nothing to buy. <a href="{{root}}comparison/">Compare it with other projects</a>.</dd></div>
   </dl>
-  <p class="more"><a href="{{root}}features/">See every feature on Linux, macOS and Windows</a></p>
 </section>
 
 <section>
@@ -109,10 +141,9 @@
   <h2>Common questions</h2>
   <div class="asked">
     <div><h3>Does PSVR2 work on Linux?</h3><p>Yes, with this native driver. You don't need Windows, Wine or Sony's Windows driver to play.</p></div>
-    <div><h3>Do I need Sony's PC adapter?</h3><p>Yes. The headset connects to your PC through it.</p></div>
+    <div><h3>Does PSVR2 work on a Mac?</h3><p>Yes, on a Mac with an M4 chip or newer. It's a preview build, and it also starts Windows VR games.</p></div>
+    <div><h3>Do I need Sony's PC adapter?</h3><p>Yes, on every system. The headset connects to your computer through it.</p></div>
     <div><h3>Can I play Windows VR games on Linux?</h3><p>Yes, through Proton, if the game supports SteamVR or OpenXR.</p></div>
-    <div><h3>Can I play PC VR games on a Mac?</h3><p>Yes, on a Mac with an M4 chip or newer. The app starts them. <a href="{{root}}macos/">See how</a>.</p></div>
-    <div><h3>Is it free?</h3><p>Yes. The driver and the app are open source, and there's nothing to buy.</p></div>
   </div>
   <p class="more"><a href="{{root}}faq/">Read all questions and answers</a>, or
     <a href="{{discord}}">ask on our Discord server</a></p>

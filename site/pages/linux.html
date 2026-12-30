@@ -1,0 +1,69 @@
+<!--
+{"path": "linux/", "title": "PSVR2 Linux Driver: PlayStation VR2 for SteamVR and OpenXR", "description": "The open-source PSVR2 Linux driver: play SteamVR and OpenXR games with the PlayStation VR2 on Linux. What works, which PCs and distributions, and how to install it.", "breadcrumb": "Linux", "link": "PSVR2 Linux driver", "software": {"system": "Linux", "needs": "PlayStation VR2 with Sony's PS VR2 PC adapter, an NVIDIA, AMD or Intel graphics card with DisplayPort, Bluetooth; Steam and SteamVR for SteamVR games"}, "related": ["installation/", "steamvr/", "openxr/", "connect/", "compatibility/", "troubleshooting/"]}
+-->
+<h1>PSVR2 Linux driver</h1>
+<p class="lead">PSVR2-DriverKit is a native, open-source Linux driver for the PlayStation VR2, based on
+  <a href="https://monado.freedesktop.org/">Monado</a>. You play SteamVR games, Windows VR games through Proton and OpenXR apps
+  with the headset and both Sense controllers. No Wine and no Sony driver runs underneath.</p>
+<div class="buttons"><a class="btn" href="{{root}}installation/">Install it on Linux</a> <a class="btn quiet" href="{{root}}downloads/">Download</a> <a class="btn quiet" href="{{repo}}">View on GitHub</a></div>
+
+<h2>What native means here</h2>
+<p>Sony makes PC software for the PlayStation VR2 only for Windows. One way to use the headset on Linux is to run that Windows
+  driver through a compatibility layer. PSVR2-DriverKit doesn't: its driver is a Linux program that talks to the headset over USB
+  and to the controllers over Bluetooth.</p>
+<ul>
+  <li><strong>In SteamVR</strong> it's a SteamVR driver of its own. Steam starts the PS VR2 like any other headset.</li>
+  <li><strong>In OpenXR</strong> it's part of Monado, so apps run without SteamVR.</li>
+</ul>
+<p>Both use the same headset, controller and hand tracking code. <a href="{{root}}steamvr-vs-monado/">Which one should you use?</a></p>
+
+<h2>Will it work on your PC?</h2>
+<div class="table-wrap"><table>
+  <thead><tr><th scope="col">Part</th><th scope="col">What works</th></tr></thead>
+  <tbody>
+    <tr><th scope="row">Graphics card</th><td>NVIDIA and AMD. Intel Arc works with limits: SteamVR can't fill in missed frames, and its camera view has to stay off.</td></tr>
+    <tr><th scope="row">Connection</th><td>Sony's PS VR2 PC adapter, on a free DisplayPort output and a USB 3 port.</td></tr>
+    <tr><th scope="row">Bluetooth</th><td>For the Sense controllers. Built in, or a USB adapter.</td></tr>
+    <tr><th scope="row">Distribution</th><td>Arch, CachyOS, Manjaro, EndeavourOS, Fedora, Nobara, Debian, Ubuntu, Linux Mint and Pop!_OS get their packages by themselves.</td></tr>
+    <tr><th scope="row">Desktop</th><td>GNOME, KDE Plasma and niri on Wayland. X11 is new and not confirmed with a headset yet.</td></tr>
+    <tr><th scope="row">Steam</th><td>Your distribution's own package. Flatpak and Snap don't work.</td></tr>
+  </tbody>
+</table></div>
+<p>See <a href="{{root}}compatibility/">every card, desktop and distribution</a>, and
+  <a href="{{root}}connect/">how to connect the headset</a>.</p>
+
+<h2>Install it in four steps</h2>
+<ol class="steps">
+  <li><strong>Download the ready-made version</strong>, <code>PSVR2-DriverKit-&lt;version&gt;-Linux-Portable-x64.tar.gz</code>, from the
+    <a href="{{repo}}/releases/latest">latest release</a>. The driver is in it.</li>
+  <li><strong>Unpack it</strong> into your home folder and open <code>PSVR2-DriverKit</code>.</li>
+  <li><strong>On the Compile Driver tab,</strong> press Set XR Hardware Rules, Register our driver and Turn on PS VR2 features, in that
+    order.</li>
+  <li><strong>Start SteamVR</strong> from Steam.</li>
+</ol>
+<p>There's also an AppImage that compiles the driver for your own PC. The <a href="{{root}}installation/">installation guide</a> has
+  both, with the package commands for each distribution, updating and uninstalling.</p>
+
+<h2>What works on Linux</h2>
+{{features_linux}}
+<p>The <a href="{{root}}features/">feature comparison</a> says what each status means, and has macOS and Windows beside it.</p>
+
+<h2>Play Windows VR games on Linux</h2>
+<p>Most PC VR games are made for Windows. Steam runs them on Linux through Proton: start SteamVR, wait for its home, then start the
+  game from your Library. If one doesn't open in the headset, try UMU-Proton in the game's Compatibility settings. The headset driver stays
+  native, only the game goes through Proton. See <a href="{{root}}steamvr/#play-windows-vr-games-with-proton">Windows VR games with
+  Proton</a>.</p>
+
+<h2>What to know before you start</h2>
+<ul>
+  <li>PlayStation 5 games don't run on a PC. You play PC VR games.</li>
+  <li>Adaptive triggers and the headset's own vibration don't work.</li>
+  <li>Hand tracking can lose a hand, or let it slide off for a moment.</li>
+  <li>Bright sunlight interrupts the controllers' tracking.</li>
+</ul>
+<p>Other projects bring the PS VR2 to Linux too. See <a href="{{root}}comparison/">how they compare</a>.</p>
+
+<h2>If something doesn't work</h2>
+<p>Start with <a href="{{root}}troubleshooting/">troubleshooting</a>: it goes through the first start, the picture, the controllers and
+  smoother games. Then ask on <a href="{{discord}}">our Discord server</a>, or send a
+  <a href="{{repo}}/issues/new/choose">report on GitHub</a> with your logs.</p>
