@@ -36,6 +36,7 @@ libusb fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf https://
 jpeg-turbo 6d47c2b56790451c118a7a5d6a905c7a0f0ca51ba7adeaf5321f576d95ed385a https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz
 sdl2-compat 36494b2094f0db24abdc8881c00ac584dc2e2b610d32cb2ffcd6aeac61eea936 https://github.com/libsdl-org/sdl2-compat/releases/download/release-2.32.76/sdl2-compat-2.32.76.tar.gz
 sdl3 60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427 https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-3.4.22.tar.gz
+vulkan-headers e5c30210ffe513138552c12f5e3cc98224c9982df6ed93a4b7c76e7a8524ac1e https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz
 vulkan-loader 9cee8f35624609197e5d9893867bd49b6be2c527099925bf782c916883abaff3 https://github.com/KhronosGroup/Vulkan-Loader/archive/refs/tags/vulkan-sdk-1.4.370.0.tar.gz
 opencv 44c106d5bb47efec04e531fd93008b3fcd1d27138985c5baf4eafac0e1ec9e9d https://github.com/opencv/opencv/archive/refs/tags/4.12.0.tar.gz
 onnxruntime 8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043 https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-osx-arm64-1.32.0.tgz

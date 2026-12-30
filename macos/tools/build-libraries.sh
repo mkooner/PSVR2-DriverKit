@@ -8,11 +8,12 @@
 #   macos/tools/with-build-lock.sh macos/tools/build-libraries.sh [NAME ...]     default: all, in order
 #
 # Sources: build-macos-deps/src/<name>, from macos/tools/get-library-sources.sh: the releases below. Result: build-macos-deps/install. Nothing is
-# downloaded or installed elsewhere. Headers only, and so from Homebrew: eigen, vulkan-headers. MoltenVK: Homebrew's,
-# built for macOS 12. onnxruntime: Microsoft's own build, for macOS 14.
+# downloaded or installed elsewhere. Headers only, and so from Homebrew: eigen. The Vulkan headers come from their
+# pinned source like the rest: the loader asks for exactly its own version, and Homebrew's may be older — that is
+# what stopped the app's first build on GitHub. MoltenVK: Homebrew's, built for macOS 12. onnxruntime: Microsoft's own build, for macOS 14.
 #
 #   ceres-solver 2.2.0, glog 0.7.1, gflags 2.3.1, hidapi 0.16.0, libusb 1.0.30, jpeg-turbo 3.2.2, sdl2-compat 2.32.76,
-#   sdl3 3.4.22, vulkan-loader 1.4.370, opencv 4.12.0, onnxruntime 1.32.0 (osx-arm64)
+#   sdl3 3.4.22, vulkan-headers 1.4.370, vulkan-loader 1.4.370, opencv 4.12.0, onnxruntime 1.32.0 (osx-arm64)
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 deps="$root/build-macos-deps" brew=${HOMEBREW_PREFIX:-/opt/homebrew}
@@ -45,7 +46,8 @@ build() {
 	jpeg-turbo) with_cmake jpeg-turbo -DENABLE_STATIC=OFF -DWITH_JPEG8=1 -DWITH_TURBOJPEG=OFF ;;
 	sdl3) with_cmake sdl3 -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_STATIC=OFF ;;
 	sdl2-compat) with_cmake sdl2-compat -DSDL2COMPAT_TESTS=OFF -DSDL2COMPAT_STATIC=OFF ;;
-	vulkan-loader) with_cmake vulkan-loader -DBUILD_TESTS=OFF -DVulkanHeaders_DIR="$brew/opt/vulkan-headers/share/cmake/VulkanHeaders" ;;
+	vulkan-headers) with_cmake vulkan-headers -DBUILD_TESTS=OFF ;;
+	vulkan-loader) with_cmake vulkan-loader -DBUILD_TESTS=OFF -DVulkanHeaders_DIR="$to/share/cmake/VulkanHeaders" ;;
 	libusb)
 		mkdir -p "$deps/build/libusb"
 		(cd "$deps/build/libusb" && CFLAGS="-O2 -arch arm64" "$deps/src/libusb/configure" --prefix="$to" --disable-static &&
@@ -70,7 +72,7 @@ build() {
 	*) echo "unknown: $1" >&2; exit 64 ;;
 	esac
 }
-[ $# -gt 0 ] || set -- gflags glog ceres-solver hidapi libusb jpeg-turbo sdl3 sdl2-compat vulkan-loader opencv onnxruntime
+[ $# -gt 0 ] || set -- gflags glog ceres-solver hidapi libusb jpeg-turbo sdl3 sdl2-compat vulkan-headers vulkan-loader opencv onnxruntime
 for name in "$@"; do
 	[ -d "$deps/src/$name" ] || { echo "no source of $name in $deps/src" >&2; exit 3; }
 	echo "== $name"
