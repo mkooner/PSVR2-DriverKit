@@ -16,6 +16,7 @@ mod battery;
 mod eye_calibration;
 #[cfg(target_os = "macos")]
 mod macos;
+mod stick_calibration;
 mod theme;
 #[cfg(target_os = "linux")]
 mod wayland_drop;
@@ -165,6 +166,7 @@ fn choices(key: &str) -> Option<&'static [(&'static str, &'static str)]> {
         ]),
         "PSVR2_HAND_RATE" => Some(&[("60", "60 fps tracking"), ("30", "30 fps tracking")]),
         "PSVR2_HAND_CAMERAS" => Some(&[("4", "4 cameras"), ("2", "2 cameras")]),
+        "PSSENSE_STICK_CALIBRATION" => Some(&[("auto", "Auto — learned from rest"), ("manual", "Manual — the centre below"), ("off", "Off — as the controller sends it")]),
         #[cfg(target_os = "macos")]
         "XRT_LOG" | "PSVR2_LOG" => Some(macos::store::LEVELS),
         #[cfg(target_os = "macos")]
@@ -300,6 +302,17 @@ fn default_settings() -> Vec<Setting> {
         }
         s
     }));
+    // The controllers' joysticks (the pssense driver, both runtimes): the centre calibration and the deadzone.
+    // Target::Both — one value both runtimes read. They render in no settings section on purpose (the rows match a
+    // setting's own target); the Calibration Joystick pop-up — the section at this tab's top — is their only editor.
+    v.push(value("PSSENSE_STICK_CALIBRATION", "Stick centre calibration",
+                 "Fixes the joystick's rest point: every stick rests a little off zero (measured: up to about 0.05), and in some games that reads as drift. auto (the default): the driver learns each stick's rest while it isn't touched and reads 0 from there. manual: the centre below is used as it is (the Calibration Joystick pop-up can copy a learned centre there). off: the stick is read as the controller sends it. Applies the next time SteamVR or the OpenXR service starts.", "auto", true));
+    v.push(value("PSSENSE_STICK_CENTER_X", "Stick centre X (manual)",
+                 "The manual centre's X, in decoded units (rest offsets are within about ±0.05). Used only when Stick centre calibration is manual; the Calibration Joystick pop-up can copy a stick's learned centre here. Applies the next time SteamVR or the OpenXR service starts.", "0", true));
+    v.push(value("PSSENSE_STICK_CENTER_Y", "Stick centre Y (manual)",
+                 "The manual centre's Y, in decoded units (rest offsets are within about ±0.05). Used only when Stick centre calibration is manual; the Calibration Joystick pop-up can copy a stick's learned centre here. Applies the next time SteamVR or the OpenXR service starts.", "0", true));
+    v.push(value("PSSENSE_STICK_DEADZONE", "Stick deadzone",
+                 "Optional, 0 (the default) is off: how far around the centre the stick is ignored, so a resting stick reads exactly 0. Larger values make small, careful movements harder; the driver allows up to 0.5. The Calibration Joystick pop-up shows it on the sticks' pads. Applies the next time SteamVR or the OpenXR service starts.", "0", true));
     #[cfg(windows)]
     let v = win::texts::settings(v);
     #[cfg(target_os = "macos")]
@@ -689,7 +702,7 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nTHEATER_GAMEPAD={}\nPSVR2_HAND_RATE={}\nPSVR2_HAND_CAMERAS={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nTHEATER_GAMEPAD={}\nPSVR2_HAND_RATE={}\nPSVR2_HAND_CAMERAS={}\nPSSENSE_STICK_CALIBRATION={}\nPSSENSE_STICK_CENTER_X={}\nPSSENSE_STICK_CENTER_Y={}\nPSSENSE_STICK_DEADZONE={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
@@ -699,7 +712,13 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
         if on("RECOLOR_CAMERA") { 1 } else { 0 },
         if on("OVRN_THEATER_GAMEPAD") { 1 } else { 0 },
         value_of("PSVR2_HAND_RATE"),
-        value_of("PSVR2_HAND_CAMERAS")
+        value_of("PSVR2_HAND_CAMERAS"),
+        // The stick calibration, under the names ovrn_settings.hpp's apply_stick_calibration reads (the driver's env
+        // names): a start from Steam alone then has what the pop-up set.
+        value_of("PSSENSE_STICK_CALIBRATION"),
+        value_of("PSSENSE_STICK_CENTER_X"),
+        value_of("PSSENSE_STICK_CENTER_Y"),
+        value_of("PSSENSE_STICK_DEADZONE")
     );
     let path = config_dir().join("settings.conf");
     #[cfg(windows)]
@@ -2284,6 +2303,8 @@ struct Launcher {
     args_of: String,
     /// The App Settings pop-up, while it's open.
     app_settings: Option<app_settings::Dialog>,
+    /// The Calibration Joystick pop-up (Settings tab), while it's open.
+    stick_calibration: Option<stick_calibration::Dialog>,
     /// Files dropped on the window, and whether some are being dragged over it (Window): for App Settings while it's open, else
     /// for the App field.
     dropped: Vec<PathBuf>,
@@ -2505,6 +2526,7 @@ impl Launcher {
             app_args: String::new(),
             args_of: String::new(),
             app_settings: None,
+            stick_calibration: None,
             dropped: Vec::new(),
             drag_over: false,
             // From portable/start.sh: why the ready-made driver isn't used.
@@ -3879,6 +3901,7 @@ impl Window {
         app.drag_over = over && wanted;
         app.draw(ui);
         app.app_settings_ui(&ctx);
+        app.stick_calibration_ui(&ctx);
         app.close_prompt(&ctx);
         app.reload_prompt(&ctx);
         #[cfg(target_os = "macos")]
@@ -4199,6 +4222,40 @@ impl Launcher {
             #[cfg(windows)]
             Some((PickFor::Package, p)) => self.install_package(&p),
             None => {}
+        }
+    }
+
+    /// The Settings tab's own section at its very top (every platform's page): the Calibration Joystick, separate
+    /// from the two runtimes' settings — one centred stick for both, its settings edited in the pop-up alone.
+    fn stick_calibration_section(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Joystick Calibration", |ui| {
+            theme::note(
+                ui,
+                "Every stick rests a little off zero; the driver learns that rest point and reads 0 from it, for SteamVR and OpenXR alike. Calibrate the sticks and watch their centres and deadzones in the pop-up.",
+            );
+            ui.add_space(4.0);
+            if ui
+                .button("Calibration Joystick")
+                .on_hover_text("Calibrate the controllers' joysticks: watch each stick's rest centre and deadzone live, recalibrate, and set the mode and the deadzone.")
+                .clicked()
+            {
+                self.stick_calibration = Some(stick_calibration::Dialog::new(&self.cfg.settings));
+            }
+        });
+    }
+
+    /// The Calibration Joystick pop-up, over everything: the sticks' live state from the driver's files, and the
+    /// settings the driver reads at its start.
+    fn stick_calibration_ui(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &mut self.stick_calibration else { return };
+        let st = self.status.lock().unwrap().clone();
+        match dialog.ui(ctx, &mut self.cfg.settings, &st) {
+            stick_calibration::Action::None => {}
+            stick_calibration::Action::Close => self.stick_calibration = None,
+            stick_calibration::Action::Save => match save_config(&self.cfg) {
+                Ok(()) => dialog.note = Some(("Saved. SteamVR or monado-service reads the settings at its start: the new values apply from its next start.".into(), false)),
+                Err(e) => dialog.note = Some((format!("Couldn't save: {e}"), true)),
+            },
         }
     }
 
@@ -4987,6 +5044,7 @@ impl Launcher {
 
     #[cfg(target_os = "linux")]
     fn settings_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
+        self.stick_calibration_section(ui);
         if self.gamepad_rules_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             let dir = Path::new("/etc/udev/rules.d");
             self.gamepad_rules = gamepad_rules_installed(dir) && !gamepad_rules_old(dir);

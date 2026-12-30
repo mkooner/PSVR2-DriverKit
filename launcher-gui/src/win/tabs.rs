@@ -223,6 +223,7 @@ impl Launcher {
     }
 
     pub fn settings_tab(&mut self, ui: &mut egui::Ui, st: &Status) {
+        self.stick_calibration_section(ui);
         theme::section(ui, "Window", |ui| {
             ui.checkbox(&mut self.cfg.keep_running, "Keep running when the window is closed").on_hover_text(
                 "DriverKit stays in the taskbar's corner (maybe behind the arrow there). Starting it again brings the window back, too. monado-service ends with DriverKit.",

@@ -252,6 +252,7 @@ impl Launcher {
     }
 
     pub fn settings_tab(&mut self, ui: &mut egui::Ui, _st: &Status) {
+        self.stick_calibration_section(ui);
         grey::section(ui, "Window", &[Place::Window]);
         theme::section(ui, "Folders", |ui| {
             grey::controls(ui, Place::Folders);
