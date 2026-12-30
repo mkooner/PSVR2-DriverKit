@@ -179,6 +179,47 @@ apply_hand_modes()
 }
 
 /*!
+ * Thumbstick calibration, from the settings file (DriverKit's "Calibration Joystick" and the drift fix's settings):
+ * PSSENSE_STICK_CALIBRATION auto/manual/off, PSSENSE_STICK_CENTER_X/Y the manual centre, PSSENSE_STICK_DEADZONE
+ * 0..0.5. Into this process's environment as the switches above, and before the kept settings for the same reason.
+ * A value the driver would not understand is left out (the driver clamps the centre and deadzone again). Returns
+ * what was applied.
+ */
+inline std::string
+apply_stick_calibration()
+{
+	std::string applied;
+	const std::string calib = driverkit_setting("PSSENSE_STICK_CALIBRATION");
+	if ((calib == "auto" || calib == "manual" || calib == "off") && getenv("PSSENSE_STICK_CALIBRATION") == NULL &&
+	    setenv("PSSENSE_STICK_CALIBRATION", calib.c_str(), 0) == 0) {
+		applied += "PSSENSE_STICK_CALIBRATION=" + calib;
+	}
+	// A number the driver can read: digits, at most one dot, an optional sign.
+	auto numeric = [](const std::string &v) {
+		size_t i = (!v.empty() && (v[0] == '-' || v[0] == '+')) ? 1 : 0;
+		bool dot = false, digit = false;
+		for (; i < v.size(); i++) {
+			if (v[i] == '.' && !dot) {
+				dot = true;
+			} else if (v[i] >= '0' && v[i] <= '9') {
+				digit = true;
+			} else {
+				return false;
+			}
+		}
+		return digit;
+	};
+	for (const char *key : {"PSSENSE_STICK_CENTER_X", "PSSENSE_STICK_CENTER_Y", "PSSENSE_STICK_DEADZONE"}) {
+		const std::string v = driverkit_setting(key);
+		if (v.empty() || !numeric(v) || getenv(key) != NULL || setenv(key, v.c_str(), 0) != 0) {
+			continue;
+		}
+		applied += (applied.empty() ? "" : " ") + std::string(key) + "=" + v;
+	}
+	return applied;
+}
+
+/*!
  * What the headset's cameras do in SteamVR (DriverKit's "Headset cameras in SteamVR"):
  *  - on: as always: SteamVR's camera switched on for the session (see-through on the headset button, Room View)
  *    and the picture streamed while SteamVR reads it.

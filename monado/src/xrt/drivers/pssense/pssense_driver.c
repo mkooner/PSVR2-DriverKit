@@ -44,6 +44,7 @@
 #include "pssense_clock.h"
 #include "pssense_imu_rest.h"
 #include "pssense_optical_tilt.h"
+#include "pssense_stick_calib.h"
 #include "pssense_interface.h"
 #include "pssense_led_model.h"
 #include "pssense_hold.h"
@@ -118,6 +119,24 @@ DEBUG_GET_ONCE_NUM_OPTION(pssense_fusion_max_error_cm, "PSSENSE_FUSION_MAX_ERROR
  * 13 deg (left) a minute without it, 6 deg with it; the worst right-controller error 65 -> 44 deg.
  */
 DEBUG_GET_ONCE_BOOL_OPTION(pssense_imu_rest, "PSSENSE_IMU_REST", true)
+/*!
+ * Thumbstick rest-centre calibration (pssense_stick_calib.h): "auto" learns each stick's rest point
+ * from samples taken while it is untouched and subtracts it (the measured rest offset of up to 0.047
+ * is what Half-Life: Alyx's narrow deadzone reads as drift), "manual" uses PSSENSE_STICK_CENTER_X/Y
+ * as-is, "off" disables the centre correction.
+ */
+DEBUG_GET_ONCE_OPTION(pssense_stick_calibration, "PSSENSE_STICK_CALIBRATION", "auto")
+/*!
+ * Thumbstick deadzone applied after the centre, 0..0.5 (0 = off, the default: the calibration is
+ * the fix, the deadzone is a separate user setting, not a mask for it).
+ */
+DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_deadzone, "PSSENSE_STICK_DEADZONE", 0.0f)
+/*!
+ * The stick centre used in manual mode (decoded units), e.g. measured by DriverKit's Calibration
+ * Joystick UI.
+ */
+DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_center_x, "PSSENSE_STICK_CENTER_X", 0.0f)
+DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_center_y, "PSSENSE_STICK_CENTER_Y", 0.0f)
 /*!
  * Keep the 3DoF fusion's tilt in line with the optical poses while the controller is tracked (pssense_optical_tilt.h):
  * the fusion otherwise corrects its tilt only while the controller is still, and in play it drifted 13-47 deg and the
@@ -516,6 +535,9 @@ struct pssense_device
 
 	//! Input state parsed from most recent packet
 	struct pssense_input_state state;
+	//! Thumbstick rest centre and deadzone, see pssense_stick_calib.h. Written by the controller
+	//! thread in pssense_handle_packet; the debug view reads it like @ref state.
+	struct pssense_stick_calib stick_calib;
 	//! Pending output state to send to device
 	struct
 	{
@@ -1187,6 +1209,18 @@ pssense_handle_packet(struct pssense_device *pssense,
 		input.thumbstick_click = (data->buttons[1] & 8) != 0;
 	}
 
+	// Thumbstick rest centre + deadzone (pssense_stick_calib.h): the stick's rest is not the
+	// decoder's zero (measured up to +0.047), which a game with a narrow deadzone reads as drift.
+	// The rest is learned from untouched samples and subtracted so rest reads 0; the deadzone is a
+	// separate setting (PSSENSE_STICK_DEADZONE, default 0). Both are pure arithmetic on the value as
+	// it arrives: no filtering, no added latency.
+	if (pssense_stick_calib_push(&pssense->stick_calib, recv_time_ns, &input.thumbstick,
+	                             input.thumbstick_touch, input.thumbstick_click)) {
+		PSSENSE_INFO(pssense, "Thumbstick centre learned: %.4f %.4f", pssense->stick_calib.center.x,
+		             pssense->stick_calib.center.y);
+	}
+	pssense_stick_calib_apply(&pssense->stick_calib, &input.thumbstick);
+
 	// Update IMU data
 	uint32_t imu_ticks = __le32_to_cpu(data->imu_ticks);
 	if (pssense->timing.resume_ticks) {
@@ -1582,6 +1616,82 @@ pssense_set_pc_polling_rate(struct pssense_device *pssense)
 static bool
 pssense_get_calibration_data(struct pssense_device *pssense);
 
+/*!
+ * DriverKit's config directory, the same place as settings.conf (ovrn_settings.hpp's driverkit_config_dir):
+ * %LOCALAPPDATA%\PSVR2-DriverKit on Windows, $XDG_CONFIG_HOME/PSVR2-DriverKit or ~/.config/PSVR2-DriverKit
+ * elsewhere. False when there is none, so no file can be placed.
+ */
+static bool
+pssense_stick_calib_dir(char *out, size_t out_size)
+{
+#ifdef XRT_OS_WINDOWS
+	const char *base = getenv("LOCALAPPDATA"); // where the DriverKit app has them too
+	if (base == NULL || base[0] == '\0') {
+		return false;
+	}
+	return snprintf(out, out_size, "%s/PSVR2-DriverKit", base) < (int)out_size;
+#else
+	const char *base = getenv("XDG_CONFIG_HOME");
+	if (base != NULL && base[0] != '\0') {
+		return snprintf(out, out_size, "%s/PSVR2-DriverKit", base) < (int)out_size;
+	}
+	const char *home = getenv("HOME");
+	if (home == NULL || home[0] == '\0') {
+		return false;
+	}
+	return snprintf(out, out_size, "%s/.config/PSVR2-DriverKit", home) < (int)out_size;
+#endif
+}
+
+/*!
+ * DriverKit's Calibration Joystick UI: this controller's state file and its recalibrate marker
+ * (pssense_stick_calib.h). The controller thread calls this ten times a second while connected. The
+ * state file is written plainly -- a UI reading it half-written retries at its own tick -- and the
+ * marker is consumed once. Second-precision wall time is enough for the UI's staleness check.
+ */
+static void
+pssense_stick_calib_ui(struct pssense_device *pssense)
+{
+	if (pssense->disconnected) {
+		return;
+	}
+	char dir[1024];
+	if (!pssense_stick_calib_dir(dir, sizeof(dir))) {
+		return;
+	}
+	const char *side = pssense->hand == XRT_HAND_LEFT ? "L" : "R";
+
+	char marker[1152];
+	snprintf(marker, sizeof(marker), "%s/stick-calibration-recalibrate-%s", dir, side);
+	FILE *f = fopen(marker, "r");
+	if (f != NULL) {
+		fclose(f);
+		pssense_stick_calib_reset(&pssense->stick_calib);
+		remove(marker);
+		PSSENSE_INFO(pssense, "Thumbstick centre reset (the Calibration Joystick UI asked for it)");
+	}
+
+	char path[1152];
+	snprintf(path, sizeof(path), "%s/stick-calibration-%s.json", dir, side);
+	f = fopen(path, "w");
+	if (f == NULL) {
+		// No config directory to write to: the UI shows no data, the stick works as it always has.
+		return;
+	}
+	const char *mode = pssense->stick_calib.mode == PSSENSE_STICK_CALIB_MODE_MANUAL ? "manual"
+	                   : pssense->stick_calib.mode == PSSENSE_STICK_CALIB_MODE_OFF   ? "off"
+	                                                                                  : "auto";
+	// state.thumbstick and the calib belong to this thread (pssense_handle_packet wrote them above).
+	fprintf(f, "{\"updated_ms\":%lld,\"mode\":\"%s\",\"learned\":%s,\"center_x\":%.6f,\"center_y\":%.6f,"
+	           "\"deadzone\":%.6f,\"raw_x\":%.6f,\"raw_y\":%.6f,\"stick_x\":%.6f,\"stick_y\":%.6f,\"touch\":%s}\n",
+	        (long long)time(NULL) * 1000, mode, pssense->stick_calib.learned ? "true" : "false",
+	        pssense->stick_calib.center.x, pssense->stick_calib.center.y, pssense->stick_calib.deadzone,
+	        pssense->stick_calib.last_decoded.x, pssense->stick_calib.last_decoded.y,
+	        pssense->state.thumbstick.x, pssense->state.thumbstick.y,
+	        pssense->state.thumbstick_touch ? "true" : "false");
+	fclose(f);
+}
+
 static void *
 pssense_run_thread(void *ptr)
 {
@@ -1609,6 +1719,8 @@ pssense_run_thread(void *ptr)
 	const time_duration_ns pcm_haptics_period_ns = 10666666;
 
 	timepoint_ns next_output_ns = os_monotonic_get_ns();
+	// When the stick state file / recalibrate marker check is next due (pssense_stick_calib_ui).
+	timepoint_ns next_stick_state_ns = 0;
 
 	int result = 0;
 	// Consecutive failed output reports. A dropped Bluetooth write is transient (both controllers were seen failing
@@ -1682,6 +1794,13 @@ pssense_run_thread(void *ptr)
 
 		if (result >= 0) {
 			timepoint_ns now = os_monotonic_get_ns();
+
+			// DriverKit's Calibration Joystick UI reads the stick state from a file and asks for a
+			// fresh centre with a marker file; ten times a second, and only while connected.
+			if (now >= next_stick_state_ns) {
+				next_stick_state_ns = now + U_TIME_1MS_IN_NS * 100;
+				pssense_stick_calib_ui(pssense);
+			}
 
 			if (now >= next_output_ns) {
 				os_thread_helper_lock(&pssense->controller_thread);
@@ -3563,6 +3682,26 @@ pssense_create_device(struct xrt_prober *xp,
 		return NULL;
 	}
 
+	// Thumbstick rest centre: learned from untouched samples by default (pssense_stick_calib.h).
+	const char *stick_calib_mode_name = debug_get_option_pssense_stick_calibration();
+	enum pssense_stick_calib_mode stick_calib_mode = pssense_stick_calib_mode_from_string(stick_calib_mode_name);
+	if (strcmp(stick_calib_mode_name, "auto") != 0 && strcmp(stick_calib_mode_name, "manual") != 0 &&
+	    strcmp(stick_calib_mode_name, "off") != 0) {
+		PSSENSE_WARN(pssense, "PSSENSE_STICK_CALIBRATION=%s: use auto, manual or off; using auto",
+		             stick_calib_mode_name != NULL ? stick_calib_mode_name : "(null)");
+	}
+	struct xrt_vec2 stick_manual_center = {
+	    .x = debug_get_float_option_pssense_stick_center_x(),
+	    .y = debug_get_float_option_pssense_stick_center_y(),
+	};
+	pssense_stick_calib_init(&pssense->stick_calib, stick_calib_mode, stick_manual_center,
+	                         debug_get_float_option_pssense_stick_deadzone());
+	PSSENSE_INFO(pssense, "Thumbstick calibration %s, deadzone %.3f",
+	             stick_calib_mode == PSSENSE_STICK_CALIB_MODE_MANUAL ? "manual"
+	             : stick_calib_mode == PSSENSE_STICK_CALIB_MODE_OFF  ? "off"
+	                                                                : "auto (centre learned from rest)",
+	             pssense->stick_calib.deadzone);
+
 	const char *record = debug_get_option_pssense_record_file();
 	if (record != NULL) {
 		char path[1024];
@@ -3756,6 +3895,11 @@ pssense_create_device(struct xrt_prober *xp,
 	u_var_add_ro_f32(pssense, &pssense->state.thumbstick.y, "Thumbstick Y");
 	u_var_add_bool(pssense, &pssense->state.thumbstick_click, "Thumbstick Click");
 	u_var_add_bool(pssense, &pssense->state.thumbstick_touch, "Thumbstick Touch");
+	u_var_add_ro_f32(pssense, &pssense->stick_calib.last_decoded.x, "Thumbstick Raw X");
+	u_var_add_ro_f32(pssense, &pssense->stick_calib.last_decoded.y, "Thumbstick Raw Y");
+	u_var_add_ro_f32(pssense, &pssense->stick_calib.center.x, "Thumbstick Centre X");
+	u_var_add_ro_f32(pssense, &pssense->stick_calib.center.y, "Thumbstick Centre Y");
+	u_var_add_ro_f32(pssense, &pssense->stick_calib.deadzone, "Thumbstick Deadzone");
 
 	u_var_add_gui_header(pssense, &pssense->gui.timing, "Timing");
 	u_var_add_ro_i64_ns(pssense, &pssense->timing.latest_imu_time_ns, "Latest IMU Time (ns)");

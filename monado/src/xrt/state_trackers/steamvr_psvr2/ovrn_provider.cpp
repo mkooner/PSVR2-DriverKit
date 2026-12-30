@@ -624,6 +624,10 @@ private:
 		if (!hands.empty()) {
 			log("ovrn: hand tracking modes from DriverKit's settings: %s\n", hands.c_str());
 		}
+		const std::string stick = apply_stick_calibration();
+		if (!stick.empty()) {
+			log("ovrn: thumbstick calibration from DriverKit's settings: %s\n", stick.c_str());
+		}
 		const std::string path = driverkit_kept_settings_path();
 		std::string skipped;
 		const std::string applied = apply_kept_settings(path, &skipped);
