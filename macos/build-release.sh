@@ -49,6 +49,8 @@ echo "== The driver without the service"
 "$lock" "$here/build-macos.sh" --jobs "$jobs" --build-dir "$root/build-macos-metal" -- -DBUILD_TESTING=OFF -DXRT_MACOS_METAL_HANDLES=ON
 echo "== The driver for Windows games, which run as Intel programs"
 "$here/build-pcvr-client.sh" --jobs "$jobs"
+echo "== The tool that lists the screens"
+/bin/sh "$here/tools/displays/build.sh"
 "$here/package-app.sh" --version "$version" --out "$out"
 
 echo "== Look at the zip"
