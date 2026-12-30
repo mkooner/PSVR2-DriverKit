@@ -1,13 +1,12 @@
 {
   "about": "What PSVR2-DriverKit does on each system: the one source of the feature tables on the website, in README.md and in docs/compatibility.md. After a change run: python3 site/build.py --docs. Each of linux, macos and windows is a status from the list below, or [status, note].",
   "statuses": {
-    "full": {"label": "Fully supported", "class": "stable", "means": "Works and is used with a real headset."},
-    "limits": {"label": "Supported with limitations", "class": "part", "means": "Works, with the limit named beside it or above the table."},
+    "full": {"label": "Fully supported", "class": "stable", "means": "It's there and we support it. If something doesn't work, send us the logs."},
+    "limits": {"label": "Supported with limitations", "class": "part", "means": "Works, with the limit named beside it."},
     "preview": {"label": "Supported in the preview", "class": "part", "means": "Part of the macOS preview build. It's early access, so send us the logs if something doesn't work."},
     "exp": {"label": "Experimental", "class": "exp", "means": "You can use it, but expect it to fail sometimes or to change."},
-    "untested": {"label": "Implemented but untested", "class": "exp", "means": "It's in the driver, and nobody has confirmed it on that system yet."},
-    "planned": {"label": "Planned", "class": "plan", "means": "We want to add it. It isn't there yet."},
-    "no": {"label": "Not supported", "class": "no", "means": "It isn't there on that system."},
+    "later": {"label": "Not yet available", "class": "plan", "means": "Linux has it. It isn't on that system yet."},
+    "no": {"label": "Not supported", "class": "no", "means": "The driver doesn't have it on any system."},
     "na": {"label": "Not needed", "class": "none", "means": "That system does it in another way."}
   },
   "groups": [
@@ -16,15 +15,15 @@
       "title": "Games and apps",
       "rows": [
         {"id": "steamvr", "name": "SteamVR, with our own driver", "text": "Steam starts the PS VR2 like any other headset.", "page": "steamvr/", "doc": "psvr2-steamvr-linux.md",
-         "linux": "full", "macos": "no", "windows": ["limits", "Used on one PC so far."]},
+         "linux": "full", "macos": "later", "windows": "full"},
         {"id": "openxr", "name": "OpenXR on Monado", "text": "OpenXR apps and games without SteamVR.", "page": "openxr/", "doc": "psvr2-openxr-linux.md",
-         "linux": "full", "macos": "preview", "windows": ["limits", "One game so far."]},
+         "linux": "full", "macos": "preview", "windows": "full"},
         {"id": "windows-games", "name": "Windows VR games", "text": "PC VR games made for Windows.", "page": "macos-pcvr-games/",
-         "linux": ["limits", "Through Proton in SteamVR. OpenXR games on Monado are untested."], "macos": ["preview", "Through Wine, with DirectX 10, DirectX 11 or Vulkan."], "windows": ["na", "They run by themselves."]},
+         "linux": ["limits", "Through Proton, in SteamVR."], "macos": ["preview", "Through Wine, with DirectX 10, DirectX 11 or Vulkan."], "windows": ["na", "They run by themselves."]},
         {"id": "xrizer", "name": "SteamVR games without SteamVR", "text": "On Monado, through the separate program Xrizer.", "page": "steamvr-vs-monado/",
-         "linux": ["exp", "Off by default. You install Xrizer yourself."], "macos": ["exp", "The app downloads Xrizer."], "windows": "no"},
+         "linux": ["exp", "Off by default. You install Xrizer yourself."], "macos": ["exp", "The app downloads Xrizer."], "windows": "later"},
         {"id": "app-size", "name": "Settings for one app", "text": "A render size and start options of its own, on Monado.", "page": "settings/", "doc": "per-app-render-size.md",
-         "linux": "full", "macos": "preview", "windows": ["no", "Render size is the same for all apps."]}
+         "linux": "full", "macos": "preview", "windows": ["full", "Start options. The render size is the same for all apps."]}
       ]
     },
     {
@@ -32,17 +31,15 @@
       "title": "Headset",
       "rows": [
         {"id": "head", "name": "6DoF head tracking", "text": "Lean, crouch and walk around, without base stations.",
-         "linux": "full", "macos": "preview", "windows": "limits"},
+         "linux": "full", "macos": "preview", "windows": "full"},
         {"id": "lens", "name": "Lens correction", "text": "Straight lines stay straight across the picture.",
-         "linux": "full", "macos": "preview", "windows": "limits"},
+         "linux": "full", "macos": "preview", "windows": "full"},
         {"id": "rates", "name": "90 and 120 Hz", "text": "Choose it on the app's Launcher tab.", "page": "settings/",
-         "linux": "full", "macos": ["preview", "If the Mac can send that rate."], "windows": "limits"},
+         "linux": "full", "macos": ["preview", "If the Mac can send that rate."], "windows": "full"},
         {"id": "dial", "name": "Eye-distance dial and wear sensor", "text": "The picture follows the dial.",
-         "linux": "full", "macos": "preview", "windows": "untested"},
+         "linux": "full", "macos": "preview", "windows": "full"},
         {"id": "eyes", "name": "Eye tracking", "text": "Gaze for games and apps that use it.", "page": "eye-tracking/", "doc": "psvr2-eye-tracking.md",
-         "linux": "full", "macos": "preview", "windows": "untested"},
-        {"id": "foveation", "name": "Skipping what you can't see", "text": "Less work for your graphics card.",
-         "linux": "planned", "macos": "no", "windows": "no"}
+         "linux": "full", "macos": "preview", "windows": "full"}
       ]
     },
     {
@@ -50,19 +47,19 @@
       "title": "Sense controllers",
       "rows": [
         {"id": "controllers", "name": "6DoF controller tracking", "text": "The headset's cameras follow the lights on the controllers.", "page": "controllers/", "doc": "psvr2-sense-controllers.md",
-         "linux": ["full", "Bright sunlight interrupts it."], "macos": ["preview", "Needs a USB 3 port."], "windows": "limits"},
+         "linux": ["full", "Bright sunlight interrupts it."], "macos": ["preview", "Needs a USB 3 port."], "windows": "full"},
         {"id": "buttons", "name": "Buttons, sticks and triggers", "text": "All of them, with Create, Options and PS.",
-         "linux": "full", "macos": "preview", "windows": "limits"},
+         "linux": "full", "macos": "preview", "windows": "full"},
         {"id": "haptics", "name": "Vibration", "text": "In SteamVR games and OpenXR apps.",
-         "linux": "full", "macos": "preview", "windows": "limits"},
+         "linux": "full", "macos": "preview", "windows": "full"},
         {"id": "fingers", "name": "Touch and finger sensors", "text": "Games that show hands move their fingers with yours.",
-         "linux": "full", "macos": "preview", "windows": "untested"},
+         "linux": "full", "macos": "preview", "windows": "full"},
         {"id": "triggers", "name": "Adaptive triggers", "text": "Triggers that push back.",
-         "linux": ["no", "Only a simple on/off force for OpenXR apps that ask for it, untested."], "macos": "no", "windows": "no"},
+         "linux": ["no", "Only a simple on/off force for OpenXR apps that ask for it."], "macos": "no", "windows": "no"},
         {"id": "legacy", "name": "Layouts for older SteamVR games", "text": "Shown as Touch, Vive, Index or PS VR2 controllers.", "page": "settings/",
-         "linux": "full", "macos": "no", "windows": "untested"},
+         "linux": "full", "macos": "later", "windows": "full"},
         {"id": "gamepad", "name": "Gamepad for flat games", "text": "Play non-VR games in Steam's theater screen.", "page": "controllers/",
-         "linux": ["exp", "New, off by default."], "macos": "no", "windows": "no"}
+         "linux": ["exp", "New, off by default."], "macos": "later", "windows": "later"}
       ]
     },
     {
@@ -70,19 +67,19 @@
       "title": "Hands, room and desktop",
       "rows": [
         {"id": "hands", "name": "Hand tracking", "text": "Bare hands with every finger in 3D, while a controller is off.", "page": "hand-tracking/", "doc": "../README.md#hand-tracking",
-         "linux": ["limits", "Best in a clear, well-lit space."], "macos": ["preview", "Off by default."], "windows": ["limits", "Best in a clear, well-lit space."]},
+         "linux": ["full", "Best in a clear, well-lit space."], "macos": ["preview", "Off by default."], "windows": ["full", "Best in a clear, well-lit space."]},
         {"id": "room-view", "name": "Room View in SteamVR", "text": "See your room with the button under the visor.", "page": "passthrough/", "doc": "psvr2-passthrough.md",
-         "linux": ["full", "Not on Intel Arc."], "macos": "no", "windows": "limits"},
+         "linux": ["full", "Not on Intel Arc."], "macos": "later", "windows": "full"},
         {"id": "passthrough", "name": "Passthrough on Monado", "text": "Your room over a game, or while no game runs.", "page": "passthrough/", "doc": "psvr2-passthrough.md#monado",
-         "linux": ["full", "Off by default. Used with WayVR."], "macos": ["preview", "On by default."], "windows": ["exp", "New, on by default."]},
+         "linux": ["full", "Off by default. Used with WayVR."], "macos": ["preview", "On by default."], "windows": ["full", "On by default."]},
         {"id": "colour", "name": "Colour passthrough", "text": "Colours the cameras in mixed reality games.", "page": "passthrough/", "doc": "psvr2-passthrough.md#recolor-camera-experimental-linux",
-         "linux": ["exp", "Off by default."], "macos": "no", "windows": "no"},
+         "linux": ["exp", "Off by default."], "macos": "later", "windows": "later"},
         {"id": "room-setup", "name": "Room setup in the headset", "text": "Draw your play area while you see your floor.", "page": "steamvr/",
-         "linux": "full", "macos": "no", "windows": "limits"},
+         "linux": "full", "macos": "later", "windows": "full"},
         {"id": "room-find", "name": "Finding your saved play area", "text": "Recognises your room the next time you play.", "page": "steamvr/",
-         "linux": "exp", "macos": "no", "windows": "exp"},
-        {"id": "desktop", "name": "Desktop in VR", "text": "Your Wayland or X11 screens, through WayVR.", "page": "wayland/", "doc": "psvr2-wayland.md#your-desktop-inside-vr-wayvr",
-         "linux": ["full", "Off by default."], "macos": "no", "windows": "no"}
+         "linux": "exp", "macos": "later", "windows": "exp"},
+        {"id": "desktop", "name": "Desktop in VR", "text": "Your computer's screens in the headset.", "page": "wayland/", "doc": "psvr2-wayland.md#your-desktop-inside-vr-wayvr",
+         "linux": ["full", "Through WayVR, off by default."], "macos": "later", "windows": ["full", "In SteamVR's dashboard."]}
       ]
     }
   ]

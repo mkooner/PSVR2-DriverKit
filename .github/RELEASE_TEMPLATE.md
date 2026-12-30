@@ -11,7 +11,7 @@ Open-source PlayStation VR2 (PSVR2) driver for Linux, macOS and Windows 11, base
 three, with 6DoF headset and Sense controller tracking, hand and eye tracking, passthrough and haptics.
 
 ## New features
-- **Feature** (Linux / macOS / Windows; fully supported, with limitations, experimental or untested): what it does and how to turn it on.
+- **Feature** (Linux / macOS / Windows; fully supported, with limitations or experimental): what it does and how to turn it on.
   Its row in `site/features.json` says the same.
 
 ## Fixes

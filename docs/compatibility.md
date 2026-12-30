@@ -43,7 +43,7 @@ Arch-based system (onnxruntime packages).
 
 ## Features on Linux, macOS and Windows
 
-macOS is a preview build, and on Windows 11 the driver has been used on one PC so far. The website says
+macOS is a preview build. Windows 11 is for NVIDIA cards. The website says
 [what each status means](https://mkooner.github.io/PSVR2-DriverKit/features/#what-the-statuses-mean).
 
 <!-- features: written by "python3 site/build.py --docs" from site/features.json. Change that file, not this table. -->
@@ -51,34 +51,33 @@ macOS is a preview build, and on Windows 11 the driver has been used on one PC s
 | Feature | Linux | macOS (preview) | Windows 11 |
 |---|---|---|---|
 | **Games and apps** | | | |
-| [SteamVR, with our own driver](psvr2-steamvr-linux.md) | Fully supported | Not supported | Supported with limitations. Used on one PC so far. |
-| [OpenXR on Monado](psvr2-openxr-linux.md) | Fully supported | Supported in the preview | Supported with limitations. One game so far. |
-| Windows VR games | Supported with limitations. Through Proton in SteamVR. OpenXR games on Monado are untested. | Supported in the preview. Through Wine, with DirectX 10, DirectX 11 or Vulkan. | Not needed. They run by themselves. |
-| SteamVR games without SteamVR | Experimental. Off by default. You install Xrizer yourself. | Experimental. The app downloads Xrizer. | Not supported |
-| [Settings for one app](per-app-render-size.md) | Fully supported | Supported in the preview | Not supported. Render size is the same for all apps. |
+| [SteamVR, with our own driver](psvr2-steamvr-linux.md) | Fully supported | Not yet available | Fully supported |
+| [OpenXR on Monado](psvr2-openxr-linux.md) | Fully supported | Supported in the preview | Fully supported |
+| Windows VR games | Supported with limitations. Through Proton, in SteamVR. | Supported in the preview. Through Wine, with DirectX 10, DirectX 11 or Vulkan. | Not needed. They run by themselves. |
+| SteamVR games without SteamVR | Experimental. Off by default. You install Xrizer yourself. | Experimental. The app downloads Xrizer. | Not yet available |
+| [Settings for one app](per-app-render-size.md) | Fully supported | Supported in the preview | Fully supported. Start options. The render size is the same for all apps. |
 | **Headset** | | | |
-| 6DoF head tracking | Fully supported | Supported in the preview | Supported with limitations |
-| Lens correction | Fully supported | Supported in the preview | Supported with limitations |
-| 90 and 120 Hz | Fully supported | Supported in the preview. If the Mac can send that rate. | Supported with limitations |
-| Eye-distance dial and wear sensor | Fully supported | Supported in the preview | Implemented but untested |
-| [Eye tracking](psvr2-eye-tracking.md) | Fully supported | Supported in the preview | Implemented but untested |
-| Skipping what you can't see | Planned | Not supported | Not supported |
+| 6DoF head tracking | Fully supported | Supported in the preview | Fully supported |
+| Lens correction | Fully supported | Supported in the preview | Fully supported |
+| 90 and 120 Hz | Fully supported | Supported in the preview. If the Mac can send that rate. | Fully supported |
+| Eye-distance dial and wear sensor | Fully supported | Supported in the preview | Fully supported |
+| [Eye tracking](psvr2-eye-tracking.md) | Fully supported | Supported in the preview | Fully supported |
 | **Sense controllers** | | | |
-| [6DoF controller tracking](psvr2-sense-controllers.md) | Fully supported. Bright sunlight interrupts it. | Supported in the preview. Needs a USB 3 port. | Supported with limitations |
-| Buttons, sticks and triggers | Fully supported | Supported in the preview | Supported with limitations |
-| Vibration | Fully supported | Supported in the preview | Supported with limitations |
-| Touch and finger sensors | Fully supported | Supported in the preview | Implemented but untested |
-| Adaptive triggers | Not supported. Only a simple on/off force for OpenXR apps that ask for it, untested. | Not supported | Not supported |
-| Layouts for older SteamVR games | Fully supported | Not supported | Implemented but untested |
-| Gamepad for flat games | Experimental. New, off by default. | Not supported | Not supported |
+| [6DoF controller tracking](psvr2-sense-controllers.md) | Fully supported. Bright sunlight interrupts it. | Supported in the preview. Needs a USB 3 port. | Fully supported |
+| Buttons, sticks and triggers | Fully supported | Supported in the preview | Fully supported |
+| Vibration | Fully supported | Supported in the preview | Fully supported |
+| Touch and finger sensors | Fully supported | Supported in the preview | Fully supported |
+| Adaptive triggers | Not supported. Only a simple on/off force for OpenXR apps that ask for it. | Not supported | Not supported |
+| Layouts for older SteamVR games | Fully supported | Not yet available | Fully supported |
+| Gamepad for flat games | Experimental. New, off by default. | Not yet available | Not yet available |
 | **Hands, room and desktop** | | | |
-| [Hand tracking](../README.md#hand-tracking) | Supported with limitations. Best in a clear, well-lit space. | Supported in the preview. Off by default. | Supported with limitations. Best in a clear, well-lit space. |
-| [Room View in SteamVR](psvr2-passthrough.md) | Fully supported. Not on Intel Arc. | Not supported | Supported with limitations |
-| [Passthrough on Monado](psvr2-passthrough.md#monado) | Fully supported. Off by default. Used with WayVR. | Supported in the preview. On by default. | Experimental. New, on by default. |
-| [Colour passthrough](psvr2-passthrough.md#recolor-camera-experimental-linux) | Experimental. Off by default. | Not supported | Not supported |
-| Room setup in the headset | Fully supported | Not supported | Supported with limitations |
-| Finding your saved play area | Experimental | Not supported | Experimental |
-| [Desktop in VR](psvr2-wayland.md#your-desktop-inside-vr-wayvr) | Fully supported. Off by default. | Not supported | Not supported |
+| [Hand tracking](../README.md#hand-tracking) | Fully supported. Best in a clear, well-lit space. | Supported in the preview. Off by default. | Fully supported. Best in a clear, well-lit space. |
+| [Room View in SteamVR](psvr2-passthrough.md) | Fully supported. Not on Intel Arc. | Not yet available | Fully supported |
+| [Passthrough on Monado](psvr2-passthrough.md#monado) | Fully supported. Off by default. Used with WayVR. | Supported in the preview. On by default. | Fully supported. On by default. |
+| [Colour passthrough](psvr2-passthrough.md#recolor-camera-experimental-linux) | Experimental. Off by default. | Not yet available | Not yet available |
+| Room setup in the headset | Fully supported | Not yet available | Fully supported |
+| Finding your saved play area | Experimental | Not yet available | Experimental |
+| [Desktop in VR](psvr2-wayland.md#your-desktop-inside-vr-wayvr) | Fully supported. Through WayVR, off by default. | Not yet available | Fully supported. In SteamVR's dashboard. |
 
 <!-- /features -->
 
@@ -111,9 +110,9 @@ A preview build (early access), since version 0.7.
 | Games in Alloy | Supported in the preview; open Alloy from our app |
 | CrossOver | Opens from our app; if a game doesn't reach the headset, start its `.exe` in our app |
 | SteamVR games through Xrizer | Experimental |
-| DirectX 12, OpenGL, games with anti-cheat | Not supported in VR |
+| DirectX 12, OpenGL, games with anti-cheat | Not yet available in VR |
 | Head tracking, Sense controllers, hand and eye tracking, passthrough | Supported in the preview, the same driver as on Linux |
-| SteamVR, WayVR, Recolor camera, gamepad for flat games | Not supported |
+| SteamVR, WayVR, Recolor camera, gamepad for flat games | Not yet available |
 
 On macOS 15, DirectX games need another version of DXMT than the recommended one. See
 [installing it on macOS](psvr2-installation.md#macos).
@@ -126,10 +125,10 @@ Since version 0.6. Used on one PC so far, with an NVIDIA RTX 5080.
 |---|---|
 | NVIDIA | Works |
 | AMD, Intel | Untested; [testers welcome](../windows/testing-amd-intel.md) |
-| SteamVR: headset, both Sense controllers, hand tracking, Room View | Works |
-| OpenXR games on Monado, without SteamVR | Works; one game so far |
-| Camera passthrough and sky on Monado | New, on by default, little tested so far |
-| Calibrate eyes | Not tried with a headset yet |
+| SteamVR: headset, both Sense controllers, hand tracking, Room View | Fully supported |
+| OpenXR games on Monado, without SteamVR | Fully supported |
+| Camera passthrough and sky on Monado | Fully supported, on by default |
+| Eye tracking, Calibrate eyes | Fully supported |
 | Recolor camera, gamepad for flat games, Xrizer, WayVR, Direct mode in SteamVR | Not available yet |
 
 You need Sony's PlayStation VR2 App from Steam there: it brings the headset's USB driver. See

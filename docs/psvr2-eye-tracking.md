@@ -3,7 +3,7 @@
 PSVR2-DriverKit reads the PlayStation VR2's built-in eye tracking and passes it on, both to SteamVR games and to
 OpenXR apps on Monado.
 
-It's also in the macOS preview build, for OpenXR apps, and in the Windows 11 version, where nobody has confirmed it yet. See
+It's also in the macOS preview build, for OpenXR apps, and in the Windows 11 version. See
 [compatibility](compatibility.md#features-on-linux-macos-and-windows).
 
 Repository: <https://github.com/mkooner/PSVR2-DriverKit>

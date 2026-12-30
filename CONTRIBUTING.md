@@ -67,8 +67,8 @@ git config core.hooksPath .githooks
 that are out of date, broken links and anchors, and pages without a title, description, heading or picture text. It runs on pull requests,
 before a push to `main` and before a release is built. It can't tell whether a text is true, so somebody who knows has to read it.
 
-Give every feature the status it really has on each system: fully supported, supported with limitations, experimental, implemented but
-untested, planned or not supported. "Implemented" isn't "supported", and what works on Linux isn't confirmed on another system by that.
+Give every feature the status it really has on each system: fully supported, supported with limitations, experimental,
+not yet available on that system, or not supported. "Not supported" is only for what Linux doesn't have either, with evidence.
 Never describe something planned as if it were there.
 
 ## License

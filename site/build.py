@@ -86,7 +86,7 @@ def feature_tables(features, root):
                                              f"  <tbody>\n{rows}\n  </tbody>\n</table></div>")
     for key, _ in SYSTEMS:
         rows = "\n".join(f'    <tr><th scope="row">{name(row)}</th><td>{status(row, key)}</td></tr>'
-                         for group in features["groups"] for row in group["rows"] if cell(row, key)[0] not in ("no", "na", "planned"))
+                         for group in features["groups"] for row in group["rows"] if cell(row, key)[0] not in ("no", "na", "later"))
         tables["features_" + key] = (f'<div class="table-wrap one"><table>\n  <thead><tr><th scope="col">Feature</th><th scope="col">Status</th></tr></thead>\n'
                                      f"  <tbody>\n{rows}\n  </tbody>\n</table></div>")
     tables["statuses"] = '<dl class="statuses">\n' + "\n".join(

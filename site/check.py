@@ -328,6 +328,11 @@ def check_kept_up():
 
     # The feature tables, and the README's top.
     features = build.load_features()
+    for group in features["groups"]:
+        for row in group["rows"]:
+            here = {key: build.cell(row, key)[0] for key, _ in build.SYSTEMS}
+            if "no" in here.values() and here["linux"] != "no":
+                problem("site/features.json", f"{row['id']}: \"no\" is only for what Linux doesn't have either, else \"later\"")
     for name, docs in build.GENERATED:
         text = read(name)
         if build.with_tables(text, features, docs) != text:
