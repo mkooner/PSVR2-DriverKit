@@ -7,7 +7,7 @@
 #
 #   macos/tools/with-build-lock.sh macos/tools/build-libraries.sh [NAME ...]     default: all, in order
 #
-# Sources: build-macos-deps/src/<name>, unpacked from the releases below. Result: build-macos-deps/install. Nothing is
+# Sources: build-macos-deps/src/<name>, from macos/tools/get-library-sources.sh: the releases below. Result: build-macos-deps/install. Nothing is
 # downloaded or installed elsewhere. Headers only, and so from Homebrew: eigen, vulkan-headers. MoltenVK: Homebrew's,
 # built for macOS 12. onnxruntime: Microsoft's own build, for macOS 14.
 #

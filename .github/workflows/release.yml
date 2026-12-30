@@ -1,5 +1,5 @@
-# Makes the draft of a release: the ready-made Linux download, the Linux AppImage, the Windows zip and the Windows setup program,
-# built as the nightlies are (build.yml). Only when it's started by hand (Actions, Release, Run workflow) with the version's number.
+# Makes the draft of a release: the ready-made Linux download, the Linux AppImage, the Windows zip, the Windows setup program
+# and the Mac app, built as the nightlies are (build.yml). Only when it's started by hand (Actions, Release, Run workflow) with the version's number.
 # Only those who can write to the repository see the draft. Publishing it, once the notes are written, is what makes the tag and "Latest".
 #
 # "Use workflow from" says what is built: main, or the tag nightly for exactly what the nightly page has, once that was tried.
@@ -72,7 +72,7 @@ jobs:
         with:
           path: files
           merge-multiple: true
-          skip-decompress: true # the Windows zip stays a zip
+          skip-decompress: true # the zips stay zips
       - name: Put the files in the draft
         run: |
           cd files
@@ -82,7 +82,8 @@ jobs:
           [ -f "PSVR2-DriverKit-$VERSION-Linux-Portable-x64.tar.gz" ]
           [ -f "PSVR2-DriverKit-$VERSION-Windows-Setup.exe" ]
           [ -f "PSVR2-DriverKit-$VERSION-Windows-Portable-x64.zip" ]
-          [ "$(ls | wc -l)" = 4 ]
+          [ -f "PSVR2-DriverKit-$VERSION-macOS-arm64.zip" ]
+          [ "$(ls | wc -l)" = 5 ]
           cat > ../notes.md <<NOTES
           ## Downloads
 
@@ -92,6 +93,7 @@ jobs:
           | Linux, compiles the driver on your PC | \`PSVR2-DriverKit-x86_64-v$VERSION.AppImage\` |
           | Windows 11, with a setup program | \`PSVR2-DriverKit-$VERSION-Windows-Setup.exe\` |
           | Windows 11, without installing | \`PSVR2-DriverKit-$VERSION-Windows-Portable-x64.zip\`: unpack all of it and open \`PSVR2-DriverKit.exe\` in it |
+          | Mac with an M4 chip, macOS 15 or newer | \`PSVR2-DriverKit-$VERSION-macOS-arm64.zip\`: unpack it and open \`PSVR2-DriverKit\` |
           NOTES
           is_draft=$(gh release list --limit 100 --json tagName,isDraft --jq ".[] | select(.tagName == \"v$VERSION\") | .isDraft")
           case "$is_draft" in

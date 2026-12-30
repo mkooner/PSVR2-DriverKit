@@ -15,7 +15,7 @@
 #   PSVR2-DriverKit-<version>-macOS-arm64.zip       the same
 #   macos-release.json                              version, zip, size, SHA-256
 #
-# Needs our own libraries (macos/tools/build-libraries.sh) and after them both builds of the driver (macos/app/build.sh, and the one macos/service.sh describes), and macos/build-pcvr-client.sh. The app is signed "ad hoc":
+# macos/build-release.sh does all of it, from a fresh copy of the project on. This one needs our own libraries (macos/tools/build-libraries.sh) and after them both builds of the driver (macos/app/build.sh, and the one macos/service.sh describes), and macos/build-pcvr-client.sh. The app is signed "ad hoc":
 # without an Apple Developer ID macOS warns about it on a Mac that downloaded it.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -74,7 +74,7 @@ mkdir -p "$contents/MacOS" "$res/macos/app" "$res/macos/tools/displays/build" "$
 cp "$root/launcher-gui/target/release/PSVR2-DriverKit" "$contents/MacOS/"
 
 echo "== The scripts and the driver"
-for f in collect-logs common headset launch settings-list settings status stop; do cp "$here/app/$f.sh" "$res/macos/app/"; done
+for f in collect-logs common headset launch settings-list settings signal status stop; do cp "$here/app/$f.sh" "$res/macos/app/"; done
 cp "$here/app/remove-personal-data.pl" "$res/macos/app/"
 cp "$here/service.sh" "$here/get-hand-models.sh" "$here/pcvr.sh" "$here/pcvr-tools.list" "$res/macos/"
 # For Windows games, which run as Intel programs. The other tools for them are downloaded by the user, in the Driver tab.

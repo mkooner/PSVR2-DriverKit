@@ -1,4 +1,4 @@
-# Builds the ready-made Linux download, the Linux AppImage, the Windows zip and the Windows setup program. Never started by itself:
+# Builds the ready-made Linux download, the Linux AppImage, the Windows zip, the Windows setup program and the Mac app. Never started by itself:
 # nightly.yml and release.yml both call it, so that a release is built the way the nightlies before it were. The files are left as
 # the run's artifacts, for 30 days.
 name: Build
@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       build:
-        description: everything, Linux portable, Linux AppImage or Windows
+        description: everything, Linux portable, Linux AppImage, Windows or macOS
         type: string
         default: everything
       version:
@@ -218,3 +218,68 @@ jobs:
       - name: Space left
         if: ${{ always() }}
         run: Get-PSDrive C, D -ErrorAction SilentlyContinue | Format-Table Name, @{ n = 'Free GB'; e = { [Math]::Round($_.Free / 1GB, 1) } }
+
+  macos:
+    name: macOS app
+    if: ${{ inputs.build == 'everything' || inputs.build == 'macOS' }}
+    runs-on: macos-26 # Apple Silicon. The app itself runs from macOS 15 on: macos/build-release.sh looks
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # a nightly's version comes from the last release's tag, the driver's from its last commit
+          persist-credentials: false
+      - name: Version
+        env:
+          WANTED: ${{ inputs.version }}
+        run: |
+          tag=$(git describe --tags --abbrev=0 --match 'v*')
+          echo "VERSION=${WANTED:-${tag#v}-nightly.$(date -u +%Y%m%d)}" | tee -a "$GITHUB_ENV"
+      - name: Get the build tools
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: 1
+          HOMEBREW_NO_INSTALL_CLEANUP: 1
+        run: |
+          brew install --quiet ceres-solver cmake eigen glslang hidapi jpeg-turbo libusb molten-vk ninja pkgconf sdl2-compat \
+            vulkan-headers vulkan-loader vulkan-tools
+          brew list --versions eigen molten-vk vulkan-headers
+          cargo --version
+      - name: Libraries from an earlier build
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build-macos-deps/downloads
+            build-macos-deps/install
+          key: macos-libraries-${{ hashFiles('macos/tools/get-library-sources.sh', 'macos/tools/build-libraries.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            macos-libraries-${{ hashFiles('macos/tools/get-library-sources.sh', 'macos/tools/build-libraries.sh') }}-
+      - name: Build the app
+        run: |
+          cp build-macos-deps/install/.made-from "$RUNNER_TEMP/before" 2>/dev/null || touch "$RUNNER_TEMP/before"
+          macos/build-release.sh --version "$VERSION" --out "$RUNNER_TEMP/out" --jobs "$(sysctl -n hw.ncpu)"
+      # Also after a failure: what was built needn't be built again.
+      - name: Which libraries are new
+        id: new
+        if: ${{ !cancelled() }}
+        run: |
+          made=build-macos-deps/install/.made-from
+          if [ -f "$made" ] && ! cmp -s "$made" "$RUNNER_TEMP/before"; then echo "new=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Keep the libraries for the next build
+        if: ${{ !cancelled() && steps.new.outputs.new == 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build-macos-deps/downloads
+            build-macos-deps/install
+          key: macos-libraries-${{ hashFiles('macos/tools/get-library-sources.sh', 'macos/tools/build-libraries.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Name, size and checksum
+        run: |
+          cd "$RUNNER_TEMP/out"
+          file=PSVR2-DriverKit-$VERSION-macOS-arm64.zip
+          { echo "### macOS app"; echo "\`$file\`: $(du -h "$file" | cut -f1), SHA-256 \`$(shasum -a 256 "$file" | cut -d' ' -f1)\`"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/out/PSVR2-DriverKit-*-macOS-arm64.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 30

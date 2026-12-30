@@ -4,7 +4,8 @@
 """package_paths.py APP HOME PROJECT: for macos/package-app.sh, as windows/package.ps1 does it.
 
 Compilers write source paths into programs, for messages. The builder's home folder in them is written over in place with
-stars. In any other file such a path is an error, and the user's name anywhere is too."""
+stars. In any other file such a path is an error, and the user's name anywhere is too, but not "runner": that is GitHub's own
+account, nobody's name, and a word in the driver (thread_runner)."""
 import os
 import re
 import sys
@@ -26,7 +27,7 @@ for folder, _, files in os.walk(app):
             with open(path, "r+b") as out:
                 out.write(data)
             print("   %s: %d" % (f, n))
-        m = folders.search(data) or name.search(data)
+        m = folders.search(data) or (user != "runner" and name.search(data))
         if m:
             bad.append("%s: %r" % (os.path.relpath(path, app), data[max(0, m.start() - 20) : m.end() + 40]))
 if bad:
