@@ -69,7 +69,7 @@ pub fn headset(status: &Status) -> Check {
 /// `known`: whether the tool that lists the screens could be asked.
 pub fn screens(known: bool, count: usize) -> Check {
     let says = match (known, count) {
-        (false, _) => "This copy of DriverKit lacks the tool that lists the screens, so the PS VR2's can't be chosen.".into(),
+        (false, _) => "This copy of DriverKit lacks the tool that lists the screens, so the PS VR2's can't be found.".into(),
         (_, 0) => "macOS shows no screen besides its main one. The headset's picture needs one.".into(),
         (_, 1) => "macOS shows 1 screen besides its main one.".into(),
         (_, n) => format!("macOS shows {n} screens besides its main one."),

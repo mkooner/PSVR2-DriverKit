@@ -137,32 +137,21 @@ impl Launcher {
         if !self.mac.real {
             return;
         }
-        self.choose_screen(ui, "Choose...");
         if !running && !self.running_service() {
             theme::note(ui, "Start Monado OpenXR first for hand tracking, controllers that you turn on later, and the sky between apps.");
         }
         match &self.mac.status {
             Some(s) if s.connected => {
-                if self.mac.screens.is_empty() {
-                    theme::note(ui, &checks::screens(self.mac.screens_known, 0).says);
+                if !self.mac.screens_known {
+                    theme::note(ui, &checks::screens(false, 0).says);
+                } else if self.mac.screen.is_none() {
+                    theme::note(ui, "macOS doesn't show the headset's screen.");
                 }
             }
             // More than yes or no, such as plugged in without power
             Some(s) => theme::note(ui, &format!("Headset: {} Nothing can be launched on it until it is connected and on.", s.headset)),
             None => {}
         }
-    }
-
-    pub fn choose_screen(&mut self, ui: &mut egui::Ui, none: &str) {
-        ui.horizontal(|ui| {
-            ui.label("Its screen");
-            let now = self.chosen_screen().map_or(none.into(), Screen::name);
-            egui::ComboBox::from_id_salt("screen").selected_text(now).width(360.0).show_ui(ui, |ui| {
-                for s in &self.mac.screens {
-                    ui.selectable_value(&mut self.mac.screen, Some(s.number), s.name());
-                }
-            });
-        });
     }
 
     pub fn chosen_screen(&self) -> Option<&Screen> {

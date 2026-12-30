@@ -727,16 +727,16 @@ fn the_real_headset_only_when_it_is_there_and_after_a_question() {
     t.click("Launch"); // the question's
     t.finish();
     assert_eq!(calls(), "launch.sh [--headset] [--display-id] [3] [/x] \n");
-    // Another monitor: said in the question
+    // The headset's screen went away: so does the question, and nothing starts, also not on another monitor
     fs::remove_file(d.join("macos/app/run")).unwrap();
     t.status();
-    t.l.mac.screen = Some(4);
     t.click("Launch app");
-    assert!(t.sees("This doesn't look like the headset."));
-    // The screen went away: so does the question, and nothing starts
-    t.l.mac.to.send(News::Screens(Some(vec![]))).unwrap();
+    assert!(t.l.mac.ask_real);
+    t.l.mac.to.send(News::Screens(Some(scripts::read_screens("Display 4 (external), vendor 0x10AC, model 1\n")))).unwrap();
     t.frames(vec![]);
-    assert!(t.l.mac.screen.is_none() && !t.l.mac.ask_real && t.sees("no screen besides its main one"));
+    assert!(t.l.mac.screen.is_none() && !t.l.mac.ask_real && t.sees("macOS doesn't show the headset's screen."));
+    t.click("Launch app");
+    assert!(!t.l.mac.ask_real);
     t.l.launch_app();
     assert_eq!(calls().lines().count(), 1);
     t.l.mac.to.send(News::Screens(None)).unwrap();

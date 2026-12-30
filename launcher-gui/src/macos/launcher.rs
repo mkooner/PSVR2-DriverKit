@@ -554,9 +554,6 @@ impl Launcher {
             let Some(screen) = self.chosen_screen().cloned() else { return };
             ui.label(format!("The picture covers all of this screen. {}.", screen.name()));
             ui.label(self.what_is_set(&screen));
-            if !screen.is_sony() {
-                ui.label(egui::RichText::new("This doesn't look like the headset. If it is a monitor that you work on, cancel.").color(theme::FAULT));
-            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui.add(theme::primary("Launch")).clicked() {
