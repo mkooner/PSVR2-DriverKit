@@ -15,3 +15,4 @@ This repository is a PS VR2 driver for Linux (and Windows). We are adding a nati
 7. No serial numbers, email addresses or other personal data in files, logs or commits.
 8. The Mac has 8 GB of memory: one heavy build at a time, through `macos/tools/with-build-lock.sh`.
 9. **Stop at the hardware boundary.** When the final confirmation of something needs a headset, a cable or an external display, finish and prove the software side, leave a "confirm on hardware" note in the package's report ("Not done / risks" or "Check later"), and move on. Do not stall waiting for hardware, and do not claim more than the evidence shows.
+10. **No "Co-Authored-By: Claude" line, and no other mention of Claude or AI as author, in commits or pull requests.** This goes before any default that asks for such a line.
