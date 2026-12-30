@@ -1,7 +1,7 @@
-# PSVR2 compatibility on Linux and Windows: hardware, GPUs, distributions and features
+# PSVR2 compatibility on Linux, macOS and Windows: hardware, GPUs, distributions and features
 
 What PSVR2-DriverKit supports. "Works" means people use it; "expected" means it should work but hasn't been tried yet.
-Everything here is about Linux, except [Windows 11](#windows-11).
+Everything here is about Linux, except [macOS](#macos) and [Windows 11](#windows-11).
 
 Repository: <https://github.com/mkooner/PSVR2-DriverKit> · Doesn't work on yours?
 [Bug report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml)
@@ -22,23 +22,6 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit> · Doesn't work on your
 | NVIDIA | Works (RTX 4070 and RTX 5080, open kernel module) |
 | AMD (Mesa RADV) | Works (RX 6800 and RX 9070 XT) |
 | Intel Arc (Mesa ANV) | Works with limits (A750 and A770): **no async reprojection**; Room View can crash SteamVR's compositor, so set Headset cameras to `off` |
-
-## Windows 11
-
-Since version 0.6. Used on one PC so far, with an NVIDIA RTX 5080.
-
-| | Status |
-|---|---|
-| NVIDIA | Works |
-| AMD, Intel | Untested; [testers welcome](../windows/testing-amd-intel.md) |
-| SteamVR: headset, both Sense controllers, hand tracking, Room View | Works |
-| OpenXR games on Monado, without SteamVR | Works; one game so far |
-| Camera passthrough and sky on Monado | New, on by default, little tested so far |
-| Calibrate eyes | Not tried with a headset yet |
-| Recolor camera, gamepad for flat games, Xrizer, WayVR, Direct mode in SteamVR | Not available yet |
-
-You need Sony's PlayStation VR2 App from Steam there: it brings the headset's USB driver. See
-[installing it on Windows 11](psvr2-installation.md#windows-11).
 
 ## Desktops
 
@@ -76,5 +59,42 @@ Arch-based system (onnxruntime packages).
 | Colour for the camera picture in mixed reality games (Recolor camera) | ✓ | ✓ | Experimental, off by default |
 | Desktop in VR (WayVR) | ✓ | ✓ | Stable |
 | Async reprojection | GPU-dependent | Monado's own | Not on Intel Arc |
+
+## macOS
+
+A preview build (early access), since version 0.7.
+
+| | Status |
+|---|---|
+| Macs | M4 chip or newer, macOS 15 or newer |
+| Picture | USB-C with DisplayPort 1.4 output; the Mac has to send 4000 × 2040 at 90 Hz. The MacBook Neo can't: it runs the app with the simulated headset |
+| Cameras (hand and controller tracking) | Another port with USB 3 |
+| PC VR games: DirectX 10 and 11, Vulkan | Supported |
+| Games in Alloy | Supported; open Alloy from our app |
+| CrossOver | Opens from our app; if a game doesn't reach the headset, start its `.exe` in our app |
+| SteamVR games through Xrizer | Experimental |
+| DirectX 12, OpenGL, games with anti-cheat | Not in VR yet |
+| Head tracking, Sense controllers, hand and eye tracking, passthrough | Supported, the same driver as on Linux |
+| SteamVR, WayVR, Recolor camera, gamepad for flat games | Not available |
+
+On macOS 15, DirectX games need another version of DXMT than the recommended one. See
+[installing it on macOS](psvr2-installation.md#macos).
+
+## Windows 11
+
+Since version 0.6. Used on one PC so far, with an NVIDIA RTX 5080.
+
+| | Status |
+|---|---|
+| NVIDIA | Works |
+| AMD, Intel | Untested; [testers welcome](../windows/testing-amd-intel.md) |
+| SteamVR: headset, both Sense controllers, hand tracking, Room View | Works |
+| OpenXR games on Monado, without SteamVR | Works; one game so far |
+| Camera passthrough and sky on Monado | New, on by default, little tested so far |
+| Calibrate eyes | Not tried with a headset yet |
+| Recolor camera, gamepad for flat games, Xrizer, WayVR, Direct mode in SteamVR | Not available yet |
+
+You need Sony's PlayStation VR2 App from Steam there: it brings the headset's USB driver. See
+[installing it on Windows 11](psvr2-installation.md#windows-11).
 
 [Troubleshooting](troubleshooting.md) · [FAQ](faq.md)

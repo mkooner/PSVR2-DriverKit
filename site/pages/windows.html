@@ -1,10 +1,11 @@
 <!--
-{"path": "windows/", "title": "PSVR2 on Windows 11: Open-Source Driver for SteamVR and OpenXR", "description": "Use the PlayStation VR2 on Windows 11 with PSVR2-DriverKit: what works, what you need, how to install it, and SteamVR or OpenXR games without SteamVR.", "breadcrumb": "Windows", "link": "PSVR2-DriverKit on Windows", "related": ["controllers/", "hand-tracking/", "compatibility/", "downloads/"]}
+{"path": "windows/", "title": "PSVR2 on Windows 11: Open-Source Driver for SteamVR and OpenXR", "description": "Use the PlayStation VR2 on Windows 11 with PSVR2-DriverKit: what works, what you need, how to install it, and SteamVR or OpenXR games without SteamVR.", "breadcrumb": "Windows", "link": "PSVR2-DriverKit on Windows", "related": ["macos/", "controllers/", "hand-tracking/", "compatibility/", "downloads/"]}
 -->
 <h1>PSVR2-DriverKit on Windows 11</h1>
 <p class="lead">PSVR2-DriverKit began on Linux. Since version 0.6 the same driver also runs on Windows 11, with SteamVR or without
   it, and nothing has to be compiled. It's new there: it has been used on one PC so far, with an NVIDIA RTX 5080.</p>
-<p>On Linux? <a href="{{root}}installation/">Follow the Linux guide</a> instead.</p>
+<p>On Linux? <a href="{{root}}installation/">Follow the Linux guide</a> instead. On a Mac? <a href="{{root}}macos/">Follow the
+  macOS guide</a>.</p>
 
 <h2>What works</h2>
 <div class="table-wrap"><table>
@@ -13,7 +14,7 @@
     <tr><th scope="row">SteamVR games</th><td><span class="status stable">Works</span></td><td>With both Sense controllers and Room View.</td></tr>
     <tr><th scope="row">OpenXR games without SteamVR</th><td><span class="status stable">Works</span></td><td>On our own service, Monado. One game so far. Going back to SteamVR afterwards has worked, but was tried only once.</td></tr>
     <tr><th scope="row"><a href="{{root}}hand-tracking/">Hand tracking</a></th><td><span class="status stable">Works</span></td><td>Best in a clear, well-lit space. A hand can slide off for a moment and jump.</td></tr>
-    <tr><th scope="row"><a href="{{root}}passthrough/">Passthrough without SteamVR</a></th><td><span class="status part">New</span></td><td>Little tested so far. Monado shows a sky while no game runs, and the button under the visor shows your room. On by default.</td></tr>
+    <tr><th scope="row"><a href="{{root}}passthrough/">Passthrough without SteamVR</a></th><td><span class="status part">New</span></td><td>Little tested so far. Monado shows a sky while no game runs, and the button under the visor shows your room. Your controllers and hands show over the sky. On by default.</td></tr>
     <tr><th scope="row"><a href="{{root}}eye-tracking/">Eye tracking</a></th><td><span class="status part">Unconfirmed</span></td><td>It's the same code as on Linux. Tell us if it works for you.</td></tr>
     <tr><th scope="row">Calibrate eyes</th><td><span class="status part">Not tried yet</span></td><td>Included, but not tried with a headset.</td></tr>
     <tr><th scope="row">AMD and Intel cards</th><td><span class="status part">Not tried yet</span></td><td><a href="{{repo}}/blob/main/windows/testing-amd-intel.md">Testers are welcome</a>.</td></tr>

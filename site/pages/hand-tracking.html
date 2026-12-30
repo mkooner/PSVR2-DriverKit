@@ -1,9 +1,9 @@
 <!--
-{"path": "hand-tracking/", "title": "PSVR2 Hand Tracking: Bare Hands in SteamVR on Linux and Windows", "description": "Bare-hand tracking for the PlayStation VR2 on Linux and Windows: every finger in 3D from the headset's cameras, and pinches as clicks in SteamVR.", "breadcrumb": "Hand tracking", "related": ["controllers/", "steamvr/", "windows/", "compatibility/"]}
+{"path": "hand-tracking/", "title": "PSVR2 Hand Tracking: Bare Hands in VR on Linux, macOS and Windows", "description": "Bare-hand tracking for the PlayStation VR2 on Linux, macOS and Windows: every finger in 3D from the headset's cameras, and pinches as clicks in SteamVR.", "breadcrumb": "Hand tracking", "related": ["controllers/", "steamvr/", "windows/", "compatibility/"]}
 -->
 <h1>PSVR2 hand tracking</h1>
 <p class="lead">Put a Sense controller down and the headset's cameras track your bare hand instead. It works on
-  Linux and Windows, and it's on by default in SteamVR.</p>
+  Linux and Windows, where it's on by default in SteamVR, and it's included in the <a href="{{root}}macos/">macOS</a> preview build.</p>
 
 <h2>Use your hands in SteamVR</h2>
 <ol class="steps">
@@ -12,6 +12,15 @@
   <li>Press the button under the visor to open the dashboard, and pinch to click.</li>
 </ol>
 <p>Turn a controller on and it takes over from that hand.</p>
+
+<h2>Better since version 0.7</h2>
+<ul>
+  <li>Palms shake about 19% less and fingertips about 13% less in our recordings.</li>
+  <li>Hands coming closer in front of a bright screen are lost less often.</li>
+  <li>A hand freezes less easily when you reach far out and back.</li>
+  <li>One bad camera picture no longer makes a hand jump.</li>
+  <li>Your hand size is remembered, so hands have the right size from the start.</li>
+</ul>
 
 <h2>Better since version 0.6</h2>
 <ul>
@@ -45,8 +54,8 @@
 <p class="note">A hand can still slide off for a moment and jump. We don't know the cause yet.</p>
 
 <h2>What you need</h2>
-<p>On Linux you need a driver compiled with hand tracking, which is the default. It needs Debian 13, Ubuntu 25.04, Fedora 43 or
-  newer, or an Arch-based system. On older systems the driver is built without it. On Windows it's always included.</p>
+<p>On Linux, the ready-made download has it. A driver you compile has it by default too, but that needs Debian 13, Ubuntu 25.04, Fedora 43 or
+  newer, or an Arch-based system. On older systems the driver is built without it. On macOS and Windows it's always included.</p>
 
 <h2>Make it lighter, or turn it off</h2>
 <p>Hand tracking uses several processor cores while it runs. If your PC struggles, choose 30 fps or 2 cameras in the

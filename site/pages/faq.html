@@ -1,8 +1,8 @@
 <!--
-{"path": "faq/", "title": "Does PSVR2 Work on Linux? Questions on SteamVR, GPUs and Setup", "description": "Does PSVR2 work on Linux? Answers on SteamVR, Proton games, the PC adapter, NVIDIA, AMD and Intel GPUs, Wayland, controllers, eye tracking and passthrough.", "breadcrumb": "FAQ", "link": "Questions and answers", "faq": true, "related": ["installation/", "windows/", "compatibility/", "comparison/", "troubleshooting/"]}
+{"path": "faq/", "title": "Does PSVR2 Work on Linux? Questions on SteamVR, GPUs and Setup", "description": "Does PSVR2 work on Linux? Answers on SteamVR, Proton games, the PC adapter, NVIDIA, AMD and Intel GPUs, Wayland, controllers, eye tracking and passthrough.", "breadcrumb": "FAQ", "link": "Questions and answers", "faq": true, "related": ["installation/", "macos/", "windows/", "compatibility/", "comparison/", "troubleshooting/"]}
 -->
-<h1>PSVR2 on Linux and Windows: questions and answers</h1>
-<p class="lead">Short answers about using the PlayStation VR2 on a PC with PSVR2-DriverKit.</p>
+<h1>PSVR2 on Linux, macOS and Windows: questions and answers</h1>
+<p class="lead">Short answers about using the PlayStation VR2 on a computer with PSVR2-DriverKit.</p>
 
 <h2>Does PSVR2 work on Linux?</h2>
 <p>Yes. PSVR2-DriverKit is a native Linux driver, based on Monado. It runs the headset and both Sense controllers with 6DoF
@@ -11,6 +11,15 @@
 
 <h2>Do I need Sony's PS VR2 PC adapter?</h2>
 <p>Yes. The adapter connects the headset to your PC's DisplayPort and USB, and this driver is made for it.</p>
+
+<h2>Does PSVR2 work on a Mac?</h2>
+<p>Yes, as a preview build (early access) since version 0.7, on Macs with an M4 chip or newer and macOS 15 or newer. Games run on Monado, without SteamVR. See
+  <a href="{{root}}macos/">PSVR2-DriverKit on macOS</a>.</p>
+
+<h2>Can I play PC VR games on a Mac?</h2>
+<p>You can start them from the app. Download its Windows PCVR Tools, press Start Monado OpenXR, then pick the game's
+  <code>.exe</code>. Games in Alloy work too when you open Alloy from our app. DirectX 10, DirectX 11 and Vulkan games are supported. See
+  <a href="{{root}}macos/">the steps</a>.</p>
 
 <h2>Is there a Windows version?</h2>
 <p>Yes, since version 0.6, for Windows 11 with an NVIDIA card. It's new and has been used on one PC so far. AMD and Intel cards
@@ -32,7 +41,7 @@
 
 <h2>Which graphics cards work?</h2>
 <p>On Linux, NVIDIA and AMD cards work. Intel Arc works with limits: SteamVR can't fill in missed frames, and its camera view
-  has to stay off. On Windows, only NVIDIA has been tried. See <a href="{{root}}compatibility/">compatibility</a>.</p>
+  has to stay off. On the Mac you need an M4 chip or newer. On Windows, only NVIDIA has been tried. See <a href="{{root}}compatibility/">compatibility</a>.</p>
 
 <h2>Which Linux distributions work?</h2>
 <p>The app installs its packages on distributions based on Arch, Debian, Ubuntu and Fedora. That includes CachyOS, Manjaro,

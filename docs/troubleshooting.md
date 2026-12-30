@@ -1,6 +1,6 @@
-# PSVR2 troubleshooting on Linux and Windows
+# PSVR2 troubleshooting on Linux, macOS and Windows
 
-Common problems with PSVR2-DriverKit and how to fix them. For Windows 11 see [the end of this page](#windows-11). If yours isn't here, open an issue with your logs:
+Common problems with PSVR2-DriverKit and how to fix them. For [macOS](#macos) and [Windows 11](#windows-11) see the end of this page. If yours isn't here, open an issue with your logs:
 <https://github.com/mkooner/PSVR2-DriverKit/issues/new/choose>
 
 ## Getting logs
@@ -94,6 +94,23 @@ A saved map from version 0.5 or older has to be made again: draw your play area 
 - Use a well-lit area with a plain background, and keep other people and moving things out of view.
 - A hand can slide off for a moment and jump, even then. The cause isn't known yet. If it stays away, hold it in front of the
   headset until it appears again.
+
+## macOS
+
+- **macOS doesn't open the app:** it isn't signed with an Apple Developer ID. Go to System Settings → Privacy & Security and choose
+  **Open Anyway**. Download it only from the [releases page](https://github.com/mkooner/PSVR2-DriverKit/releases).
+- **"macOS doesn't offer 4000x2040":** this Mac, or its cable or adapter, can't give the headset its VR picture. Use a USB-C port with
+  DisplayPort 1.4 output. **Flat screen** in Settings may still show a flat picture, without VR.
+- **No hand or controller tracking:** the headset's cameras need a USB 3 port. Connect the adapter to another port.
+- **Rosetta isn't installed:** paste the line the app shows on the Driver tab into Terminal. PC VR games need it.
+- **Download all stops at DXMT:** the recommended version needs macOS 26. On macOS 15,
+  [pick another one](psvr2-installation.md#play-pc-vr-games).
+- **A PC VR game doesn't start:** press **Start Monado OpenXR** first, and check that DirectX or Vulkan is the one the game uses.
+  DirectX 12, OpenGL and anti-cheat games don't work in VR yet. Another version of Wine or DXMT may help.
+- **A game in Alloy opens on the Mac's screen:** open Alloy from our app, with Monado OpenXR running and the tools downloaded.
+- **Tools can't be changed:** close every Windows program first.
+- **Logs** are in `~/Library/Logs/PSVR2-DriverKit`. **Collect logs for a report** on the Settings tab makes one file to attach. Read it
+  before you send it.
 
 ## Windows 11
 

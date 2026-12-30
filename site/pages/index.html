@@ -1,16 +1,18 @@
 <!--
-{"path": "", "title": "PSVR2 Linux Driver: Native SteamVR and OpenXR | PSVR2-DriverKit", "description": "Play PSVR2 on Linux with a native, open-source driver for SteamVR and OpenXR: 6DoF Sense controllers, hand and eye tracking, passthrough. Also for Windows 11.", "breadcrumb": "Home"}
+{"path": "", "title": "PSVR2 Linux Driver: Native SteamVR and OpenXR | PSVR2-DriverKit", "description": "Play PSVR2 on Linux with a native, open-source driver for SteamVR and OpenXR: 6DoF Sense controllers, hand and eye tracking. Also for macOS and Windows 11.", "breadcrumb": "Home"}
 -->
 <div class="visor">
   <div>
     <h1>Play PSVR2 on Linux, natively</h1>
     <p>PSVR2-DriverKit is a free, open-source PlayStation VR2 driver, based on
       <a href="https://monado.freedesktop.org/">Monado</a>. It runs your headset and Sense controllers in SteamVR games and
-      OpenXR apps, with no Wine or Sony driver underneath. The same driver now runs on Windows 11 too.</p>
+      OpenXR apps, with no Wine or Sony driver underneath. The same driver also runs on macOS, as a
+      preview build, and on Windows 11.</p>
     <div class="buttons">
       <a class="btn" href="{{root}}installation/">Install on Linux</a>
+      <a class="btn" href="{{root}}macos/">Install on macOS</a>
       <a class="btn" href="{{root}}windows/">Install on Windows</a>
-      <a class="btn quiet" href="{{root}}compatibility/">Check your PC</a>
+      <a class="btn quiet" href="{{root}}compatibility/">Check your computer</a>
       <a class="btn quiet" href="{{discord}}">Join our Discord</a>
       <a class="btn quiet" href="{{repo}}">View on GitHub</a>
     </div>
@@ -33,6 +35,7 @@
       <tr><th scope="row">Intel Arc on Linux</th><td><span class="status exp">Works, with limits</span></td><td>No async reprojection, and SteamVR's camera view has to stay off.</td></tr>
       <tr><th scope="row">Linux desktop</th><td><span class="status stable">Works</span></td><td>GNOME, KDE Plasma and niri on Wayland. Other desktops that can lease a display should work too.</td></tr>
       <tr><th scope="row">Linux distribution</th><td><span class="status stable">Works</span></td><td>Packages install by themselves on Arch, Debian, Ubuntu, Fedora and systems based on them.</td></tr>
+      <tr><th scope="row">Mac with an M4 chip or newer</th><td><span class="status part">Preview build</span></td><td>macOS 15 or newer, without SteamVR. The app starts PC VR games. <a href="{{root}}macos/">See how</a>.</td></tr>
       <tr><th scope="row">Windows 11</th><td><span class="status part">New, NVIDIA only</span></td><td>Used on one PC so far, with an RTX 5080. AMD and Intel cards are untested. <a href="{{root}}windows/">See what works on Windows</a>.</td></tr>
     </tbody>
   </table></div>
@@ -43,13 +46,15 @@
   <div>
     <h2>Install the PSVR2 driver on Linux from one app</h2>
     <ol class="steps">
-      <li><strong>Install dependencies.</strong> Adds the build packages and the rules that let you use the headset without root.</li>
-      <li><strong>Compile Driver.</strong> Downloads the latest version and builds it for your PC.</li>
+      <li><strong>Unpack the Linux download</strong> into your home folder and open PSVR2-DriverKit. The driver is in it.</li>
+      <li><strong>Set XR Hardware Rules.</strong> Lets you use the headset without root.</li>
       <li><strong>Register our driver.</strong> From now on Steam starts SteamVR with your PS VR2.</li>
       <li><strong>Turn on PS VR2 features.</strong> Adds Room View and the camera near your play-area walls.</li>
     </ol>
-    <p class="more">It takes about 15 minutes, and most of that is compiling.
+    <p class="more">There's nothing to compile. You can also have the driver built for your own PC, in about 15 minutes.
       <a href="{{root}}installation/">Follow the installation guide</a></p>
+    <p class="more">On a Mac you open one app, and it starts PC VR games too.
+      <a href="{{root}}macos/">Follow the macOS guide</a></p>
     <p class="more">On Windows 11 you run a setup program and press Start SteamVR; nothing has to be compiled.
       <a href="{{root}}windows/">Follow the Windows guide</a></p>
   </div>
@@ -59,7 +64,7 @@
 <section>
   <h2>What works on Linux today</h2>
   <p>The same headset and controller drivers serve SteamVR and OpenXR. The statuses here are for Linux; the
-    <a href="{{root}}features/">feature list</a> has Linux and Windows side by side.</p>
+    <a href="{{root}}features/">feature list</a> has Linux, macOS and Windows side by side.</p>
   <dl class="abilities">
     <div><dt><a href="{{root}}steamvr/">SteamVR games</a> <span class="status stable">Stable</span></dt>
       <dd>Start SteamVR from your Library or from a game, like any other headset. On Linux, Windows VR games run through Proton.</dd></div>
@@ -78,20 +83,24 @@
     <div><dt><a href="{{root}}passthrough/">Colour passthrough</a> <span class="status exp">Experimental</span></dt>
       <dd>An AI model on your graphics card colours the black-and-white cameras in mixed reality games.</dd></div>
   </dl>
-  <p class="more"><a href="{{root}}features/">See every feature on Linux and Windows</a></p>
+  <p class="more"><a href="{{root}}features/">See every feature on Linux, macOS and Windows</a></p>
 </section>
 
 <section>
-  <h2>New in version 0.6</h2>
+  <h2>New in version 0.7</h2>
   <dl class="abilities">
-    <div><dt><a href="{{root}}windows/">Windows 11</a> <span class="status part">New</span></dt>
-      <dd>SteamVR games with both Sense controllers, and OpenXR games without SteamVR, on NVIDIA cards.</dd></div>
-    <div><dt><a href="{{root}}hand-tracking/">Better hand tracking</a></dt>
-      <dd>Every finger is followed in 3D. Hands are lost or mixed up less often, also in a dim room, and there are fewer false clicks.</dd></div>
-    <div><dt>A steadier view</dt>
-      <dd>Positions the headset marks as not tracked are left out, and a slow slide of its position is taken out again.</dd></div>
-    <div><dt><a href="{{root}}controllers/">Controllers that stay in place</a></dt>
-      <dd>They no longer go along when you move your head.</dd></div>
+    <div><dt><a href="{{root}}installation/">Linux without compiling</a> <span class="status part">New</span></dt>
+      <dd>A ready-made download with the driver in it. Unpack it, open the app and register the driver.</dd></div>
+    <div><dt><a href="{{root}}hand-tracking/">Steadier hands</a></dt>
+      <dd>Palms shake about 19% less and fingertips about 13% less in our recordings, and fewer hands get lost.</dd></div>
+    <div><dt>A smoother start</dt>
+      <dd>Tracking starts once you wear the headset, so you can put it on when you're ready, and the floor stays put.</dd></div>
+    <div><dt><a href="{{root}}controllers/">More games with the Sense controllers</a></dt>
+      <dd>Older SteamVR games see a complete Oculus, Index or Vive controller, and more OpenXR games get working buttons.</dd></div>
+    <div><dt><a href="{{root}}macos/">macOS</a> <span class="status part">Preview build</span></dt>
+      <dd>A native app for Apple Silicon Macs, with OpenXR and PC VR games.</dd></div>
+    <div><dt><a href="{{root}}windows/">Windows 11</a></dt>
+      <dd>Your controllers and hands show over the sky while no game runs, and OpenXR has the right floor height.</dd></div>
   </dl>
   <p class="more"><a href="{{repo}}/releases">Read the release notes</a></p>
 </section>
@@ -102,6 +111,7 @@
     <div><h3>Does PSVR2 work on Linux?</h3><p>Yes, with this native driver. You don't need Windows, Wine or Sony's Windows driver to play.</p></div>
     <div><h3>Do I need Sony's PC adapter?</h3><p>Yes. The headset connects to your PC through it.</p></div>
     <div><h3>Can I play Windows VR games on Linux?</h3><p>Yes, through Proton, if the game supports SteamVR or OpenXR.</p></div>
+    <div><h3>Can I play PC VR games on a Mac?</h3><p>Yes, on a Mac with an M4 chip or newer. The app starts them. <a href="{{root}}macos/">See how</a>.</p></div>
     <div><h3>Is it free?</h3><p>Yes. The driver and the app are open source, and there's nothing to buy.</p></div>
   </div>
   <p class="more"><a href="{{root}}faq/">Read all questions and answers</a>, or

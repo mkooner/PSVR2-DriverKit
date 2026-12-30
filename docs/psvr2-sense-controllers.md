@@ -13,7 +13,8 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 
 The SteamVR launcher's pre-flight list shows which controllers are paired and connected.
 
-On Windows 11 it's the same, in Windows' Bluetooth settings: [pairing on Windows](../windows/controller-pairing.md).
+On macOS it's the same, in System Settings → Bluetooth, and on Windows 11 in Windows' Bluetooth settings:
+[pairing on Windows](../windows/controller-pairing.md).
 
 ## Tracking
 

@@ -1,26 +1,36 @@
 <!--
-{"path": "downloads/", "title": "Download the PSVR2 Driver for Linux (AppImage) and Windows 11", "description": "Download PSVR2-DriverKit from GitHub Releases: the AppImage for Linux, or the setup program or zip for Windows 11. Or get the source code.", "breadcrumb": "Download", "related": ["installation/", "windows/", "compatibility/", "features/"]}
+{"path": "downloads/", "title": "Download the PSVR2 Driver for Linux, macOS and Windows 11", "description": "Download PSVR2-DriverKit from GitHub Releases: ready-made or as an AppImage for Linux, the app for macOS, and the setup program or zip for Windows 11.", "breadcrumb": "Download", "related": ["installation/", "macos/", "windows/", "compatibility/", "features/"]}
 -->
-<h1>Download the PSVR2 driver for Linux and Windows</h1>
-<p class="lead">PSVR2-DriverKit is one free app for 64-bit PCs. On Linux it downloads and builds the latest PlayStation VR2 driver for your system. On Windows 11
-  the driver comes with it.</p>
+<h1>Download the PSVR2 driver for Linux, macOS and Windows</h1>
+<p class="lead">PSVR2-DriverKit is one free app with the PlayStation VR2 driver in it. On Linux it can also build the latest driver for your
+  own system.</p>
 
 <div class="buttons"><a class="btn" href="{{repo}}/releases/latest">Get the latest version</a> <a class="btn quiet" href="{{repo}}/releases">See all versions</a></div>
 <p>The button opens GitHub. Which file you need:</p>
 <div class="table-wrap"><table>
-  <thead><tr><th>Your PC</th><th>File</th></tr></thead>
+  <thead><tr><th>Your computer</th><th>File</th></tr></thead>
   <tbody>
-    <tr><th scope="row">Linux</th><td><code>PSVR2-DriverKit-x86_64-&lt;version&gt;.AppImage</code></td></tr>
+    <tr><th scope="row">Linux, nothing to compile</th><td><code>PSVR2-DriverKit-&lt;version&gt;-Linux-Portable-x64.tar.gz</code></td></tr>
+    <tr><th scope="row">Linux, compiles the driver on your PC</th><td><code>PSVR2-DriverKit-x86_64-&lt;version&gt;.AppImage</code></td></tr>
+    <tr><th scope="row">Mac with an M4 chip or newer, macOS 15 or newer</th><td><code>PSVR2-DriverKit-&lt;version&gt;-macOS-arm64.zip</code></td></tr>
     <tr><th scope="row">Windows 11, setup program</th><td><code>PSVR2-DriverKit-&lt;version&gt;-Windows-Setup.exe</code></td></tr>
     <tr><th scope="row">Windows 11, without installing</th><td><code>PSVR2-DriverKit-&lt;version&gt;-Windows-Portable-x64.zip</code></td></tr>
   </tbody>
 </table></div>
 
-<h2>Run the AppImage on Linux</h2>
-<p>Open a terminal in your downloads folder, then make the file executable and run it:</p>
+<h2>Open it on Linux</h2>
+<p><strong>The ready-made download:</strong> unpack all of it into your home folder and open <code>PSVR2-DriverKit</code> in the new
+  folder. In a terminal, from your downloads folder:</p>
+<pre data-copy><code>tar -xzf PSVR2-DriverKit-*-Linux-Portable-x64.tar.gz -C ~</code></pre>
+<p><strong>The AppImage:</strong> make the file executable and run it:</p>
 <pre data-copy><code>chmod +x PSVR2-DriverKit-x86_64-*.AppImage
 ./PSVR2-DriverKit-x86_64-*.AppImage</code></pre>
 <p>Next, <a href="{{root}}installation/">follow the installation guide</a>.</p>
+
+<h2>Open it on macOS</h2>
+<p>Unpack the zip, move <code>PSVR2-DriverKit</code> to Applications and open it. macOS may warn you the first time, because the app isn't
+  signed with an Apple Developer ID. It's a preview build, for early access.</p>
+<p>Next, <a href="{{root}}macos/">follow the macOS guide</a>. It says which Macs work and how to start PC VR games.</p>
 
 <h2>Install it on Windows 11</h2>
 <p>Open the setup program, or unpack the whole zip into one folder and open <code>PSVR2-DriverKit.exe</code> there. Windows will
@@ -28,13 +38,13 @@
 <p>Next, <a href="{{root}}windows/">follow the Windows guide</a>. It also says what you need first.</p>
 
 <h2>Before you download</h2>
-<p>You need a PlayStation VR2, Sony's PS VR2 PC adapter and a graphics card with a free DisplayPort output. See
-  <a href="{{root}}compatibility/">which PCs work</a>.</p>
+<p>You need a PlayStation VR2, Sony's PS VR2 PC adapter and a free DisplayPort output. See
+  <a href="{{root}}compatibility/">which computers work</a>.</p>
 
 <h2>Get the source code</h2>
 <pre data-copy><code>git clone https://github.com/mkooner/PSVR2-DriverKit.git</code></pre>
 <p>It's licensed under the <a href="{{repo}}/blob/main/LICENSE">Boost Software License 1.0</a>, the same license as Monado.</p>
 
 <h2>Updates</h2>
-<p>On Linux you don't need to download a new AppImage each time. Press Compile Driver in the app to update the driver and the
-  app together. On Windows, download the new version and install or unpack it the same way. The <a href="{{repo}}/releases">release notes</a> list what changed.</p>
+<p>On Linux, press Compile Driver in the app to update the driver and the app together, or get the new ready-made download. On
+  macOS, download the new version and replace the old app. On Windows, download the new version and install or unpack it the same way. The <a href="{{repo}}/releases">release notes</a> list what changed.</p>

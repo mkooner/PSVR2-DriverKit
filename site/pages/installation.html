@@ -1,9 +1,10 @@
 <!--
-{"path": "installation/", "title": "Install the PSVR2 Driver on Linux: Step-by-Step Guide", "description": "Install PSVR2-DriverKit on Linux: download the AppImage or build from source, install packages, compile the driver, register it with SteamVR and start playing.", "breadcrumb": "Installation", "related": ["windows/", "steamvr/", "controllers/", "troubleshooting/", "compatibility/"]}
+{"path": "installation/", "title": "Install the PSVR2 Driver on Linux: Step-by-Step Guide", "description": "Install PSVR2-DriverKit on Linux: use the ready-made download or compile the driver with the AppImage, register it with SteamVR and start playing.", "breadcrumb": "Installation", "related": ["macos/", "windows/", "steamvr/", "controllers/", "troubleshooting/", "compatibility/"]}
 -->
 <h1>Install the PSVR2 driver on Linux</h1>
-<p class="lead">The PSVR2-DriverKit app installs everything the PlayStation VR2 needs on Linux. Allow about 15 minutes,
-  most of it compiling. On Windows 11, <a href="{{root}}windows/">follow the Windows guide</a> instead.</p>
+<p class="lead">The PSVR2-DriverKit app installs everything the PlayStation VR2 needs on Linux. Use the ready-made
+  download, or let the app compile the driver in about 15 minutes. There are guides of their own for
+  <a href="{{root}}macos/">macOS</a> and <a href="{{root}}windows/">Windows 11</a>.</p>
 
 <h2>Before you start</h2>
 <ul>
@@ -14,13 +15,20 @@
     output on your graphics card and to a USB port.</li>
   <li><strong>The Sense controllers, paired over Bluetooth.</strong> On the left one, hold PS and Create together until
     the light flashes, then pair it in your Bluetooth settings. Do the same with the right one, holding PS and Options.</li>
-  <li><strong>Recommended: Sony's PlayStation VR2 App</strong>, free on Steam. Install it before you compile, and SteamVR
+  <li><strong>Recommended: Sony's PlayStation VR2 App</strong>, free on Steam. Install it before you go on, and SteamVR
     shows the real Sense controllers. Without it everything still works, with generic controller models.</li>
 </ul>
 
 <h2>Get the PSVR2-DriverKit app</h2>
+<h3>The ready-made download</h3>
+<p>This is the easiest way, because the driver is in it. Download
+  <code>PSVR2-DriverKit-&lt;version&gt;-Linux-Portable-x64.tar.gz</code> from the <a href="{{repo}}/releases/latest">latest
+  release</a> and unpack it into your home folder:</p>
+<pre data-copy><code>tar -xzf PSVR2-DriverKit-*-Linux-Portable-x64.tar.gz -C ~</code></pre>
+<p>Open <code>PSVR2-DriverKit</code> in the new folder. If the driver can't run on your system, the app says so. Then compile it
+  instead. Keep the folder, because SteamVR uses the driver in it.</p>
 <h3>The AppImage</h3>
-<p>This is the easiest way. Download
+<p>This one compiles the driver for your PC. Download
   <code>PSVR2-DriverKit-x86_64-&lt;version&gt;.AppImage</code> from the <a href="{{repo}}/releases/latest">latest
   release</a>, then make it executable and run it:</p>
 <pre data-copy><code>chmod +x PSVR2-DriverKit-x86_64-*.AppImage
@@ -34,8 +42,18 @@ cd launcher-gui
 cargo build --release
 ./target/release/PSVR2-DriverKit</code></pre>
 
-<h2>Compile and register the driver</h2>
+<h2>Register the ready-made driver</h2>
 <p>Open the Compile Driver tab and press these buttons in order.</p>
+<ol class="steps">
+  <li><strong>Set XR Hardware Rules.</strong> Lets you open the headset and controllers without root. It asks for your password, and
+    turns off controllers that are on. Press PS on them afterwards.</li>
+  <li><strong>Register our driver.</strong> Steam now starts SteamVR with the PS VR2.</li>
+  <li><strong>Turn on PS VR2 features.</strong> Do this once, with SteamVR closed, for Room View and the camera near your walls.</li>
+</ol>
+<p>Then <a href="#start-playing">start playing</a>. The next part is only for compiling.</p>
+
+<h2>Or compile and register it</h2>
+<p>With the AppImage or the app from source, open the Compile Driver tab and press these buttons in order.</p>
 <figure>
   <img src="{{root}}assets/driverkit-app.webp" width="1225" height="572" alt="The Compile Driver tab in PSVR2-DriverKit, with the install location and the Compile Driver and Check buttons">
   <figcaption>The Compile Driver tab. The top row shows whether the headset and controllers are connected.</figcaption>
@@ -84,13 +102,14 @@ cargo build --release
 
 <h2>Update the driver</h2>
 <p>Press Compile Driver again. It downloads the latest version and rebuilds everything in the same folder. The Check for Updates button
-  tells you whether a newer version is available.</p>
+  tells you whether a newer version is available. With the ready-made download, get the new one instead, open it and press Register our driver
+  again.</p>
 <p>Coming from version 0.5 or older, draw your play area once more. The driver recognises your room by a saved map, and one from
   an older version has to be made again.</p>
 
 <h2>Uninstall it</h2>
 <ol>
   <li>On the Compile Driver tab, press Unregister. This removes only our driver from SteamVR.</li>
-  <li>Delete <code>~/.local/share/PSVR2-DriverKit</code> and <code>~/.config/PSVR2-DriverKit</code>.</li>
+  <li>Delete the folder you unpacked, or <code>~/.local/share/PSVR2-DriverKit</code> if you compiled the driver, and <code>~/.config/PSVR2-DriverKit</code>.</li>
   <li>If no other VR headset needs them, remove the udev rules: <code>/etc/udev/rules.d/70-xrhardware.rules</code>.</li>
 </ol>

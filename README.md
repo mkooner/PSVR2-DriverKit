@@ -5,11 +5,12 @@ PlayStation VR2 headset and its Sense controllers natively on Linux, in SteamVR 
 controller tracking, hand tracking, eye tracking, passthrough and vibration, on NVIDIA and AMD cards, with no Windows, Wine or
 Sony driver underneath.
 
-One app, also called PSVR2-DriverKit, builds the driver on your PC, sets everything up and starts it.
+One app, also called PSVR2-DriverKit, brings the driver, sets everything up and starts it. The same driver also runs on
+[macOS](#macos) (new, a preview build for Apple Silicon Macs) and on [Windows 11](#windows-11).
 
 **[Download](https://github.com/mkooner/PSVR2-DriverKit/releases/latest)** ·
 **[Install on Linux](#install-on-linux)** ·
-[Nightly build](https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly) ·
+[macOS](#macos) ·
 [Windows 11](#windows-11) ·
 [Website](https://mkooner.github.io/PSVR2-DriverKit/) ·
 [Troubleshooting](docs/troubleshooting.md) ·
@@ -22,17 +23,21 @@ One app, also called PSVR2-DriverKit, builds the driver on your PC, sets everyth
 To play PSVR2 on Linux you need the headset, Sony's **PS VR2 PC adapter**, and a PC with Bluetooth, Steam and an NVIDIA or AMD card
 that has a free DisplayPort output.
 
-1. **Download** the `.AppImage` from the [latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest) and open it.
-2. Press **Install dependencies**, **Compile Driver**, **Register our driver** and **Turn on PS VR2 features**, in that order. It
-   takes about 15 minutes, mostly compiling.
-3. **Start SteamVR** from Steam and play.
+1. **Download** `PSVR2-DriverKit-<version>-Linux-Portable-x64.tar.gz` from the
+   [latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest). The driver is in it, so there's nothing to compile.
+2. **Unpack all of it** into a folder you keep, in your home folder, and open `PSVR2-DriverKit` in it.
+3. On the Compile Driver tab, press **Set XR Hardware Rules**, **Register our driver** and **Turn on PS VR2 features**, in that order.
+4. **Start SteamVR** from Steam and play.
 
-[Install on Linux](#install-on-linux) explains every step, and [Which Linux PCs work](#which-linux-pcs-work) lists the cards,
-desktops and distributions. On Windows 11 there's a [setup program](#windows-11) instead.
+Would you rather have the driver built for your own PC? Take the `.AppImage` from the same page: it takes about 15 minutes, mostly
+compiling. [Install on Linux](#install-on-linux) explains both ways, and [Which Linux PCs work](#which-linux-pcs-work) lists the
+cards, desktops and distributions.
 
-**Want the newest changes before the next release?** Get the [nightly build](https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly):
-a ready-made Linux driver with nothing to compile, the AppImage, and the Windows 11 setup program and zip. A nightly may not have
-been tried with a headset yet.
+On another system: [macOS](#macos), with the steps to start PC VR games on a Mac, or [Windows 11](#windows-11).
+
+**Want the newest changes before the next release?** When there's a nightly build, it's on the
+[releases page](https://github.com/mkooner/PSVR2-DriverKit/releases) with the same files for Linux, macOS and Windows. A nightly may
+not have been tried with a headset yet.
 
 ## PSVR2 features on Linux
 
@@ -91,8 +96,8 @@ gestures. The two bottom cameras do most of it, and the top two join in when a h
 runs on your own PC.
 
 It works best in a clear, well-lit space with a plain background. It uses several processor cores; 30 pictures a second, or two
-cameras, in Settings make it lighter. On Monado it's off by default. It needs Arch Linux, Debian 13,
-Ubuntu 25.04, Fedora 43 or newer; elsewhere the driver is built without it.
+cameras, in Settings make it lighter. On Monado it's off by default. The ready-made Linux download has it. A driver you compile
+yourself needs Arch Linux, Debian 13, Ubuntu 25.04, Fedora 43 or newer for it; elsewhere it's built without it.
 
 ### Passthrough
 
@@ -143,26 +148,30 @@ These are the steps from the quick start in full.
 1. **Prepare.** Connect the headset through Sony's PC adapter. Install Steam and SteamVR, and run SteamVR once. Pair the
    controllers in your Bluetooth settings: hold PS and Create on the left one, PS and Options on the right one, until the light
    flashes. If you want the real controller models in SteamVR, install Sony's PlayStation VR2 App from Steam now.
-2. **Get the app.** Download the AppImage from the
-   [latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest) and run it:
-   ```
-   chmod +x PSVR2-DriverKit-x86_64-*.AppImage
-   ./PSVR2-DriverKit-x86_64-*.AppImage
-   ```
-   Or build it from source:
-   ```
-   git clone https://github.com/mkooner/PSVR2-DriverKit.git
-   cd PSVR2-DriverKit && ./install-deps.sh
-   cd launcher-gui && cargo build --release
-   ./target/release/PSVR2-DriverKit
-   ```
-3. **Install dependencies.** This button, on the Compile Driver tab, installs the packages and the udev rules that let you use
-   the headset without root. It asks for your password.
-4. **Compile Driver.** Downloads the latest version and builds it into `~/.local/share/PSVR2-DriverKit`. Press it again
-   later to update.
-5. **Register our driver.** From now on Steam starts SteamVR with the PS VR2.
-6. **Turn on PS VR2 features,** once, with SteamVR closed. This adds Room View and the camera near your walls.
-7. **Start SteamVR,** hold both controllers in front of you for about 5 seconds, and draw your play area under Playspace in the
+2. **Get the app and the driver,** one of these ways, from the
+   [latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest):
+   - **Ready-made, nothing to compile:** `PSVR2-DriverKit-<version>-Linux-Portable-x64.tar.gz`. Unpack all of it into a folder you
+     keep, in your home folder, and open `PSVR2-DriverKit` in it. If the driver can't run on your system, the app says so: compile
+     it instead. Then press **Set XR Hardware Rules** on the Compile Driver tab. It installs the udev rules that let you use the
+     headset without root, and asks for your password.
+   - **Compiled on your PC:** the AppImage.
+     ```
+     chmod +x PSVR2-DriverKit-x86_64-*.AppImage
+     ./PSVR2-DriverKit-x86_64-*.AppImage
+     ```
+     On the Compile Driver tab, press **Install dependencies**, which installs the packages and the udev rules and asks for your
+     password. Then press **Compile Driver**. It downloads the latest version and builds it into
+     `~/.local/share/PSVR2-DriverKit`. Press it again later to update.
+   - **From source:** build the app yourself, then compile the driver in it as above.
+     ```
+     git clone https://github.com/mkooner/PSVR2-DriverKit.git
+     cd PSVR2-DriverKit && ./install-deps.sh
+     cd launcher-gui && cargo build --release
+     ./target/release/PSVR2-DriverKit
+     ```
+3. **Register our driver.** From now on Steam starts SteamVR with the PS VR2.
+4. **Turn on PS VR2 features,** once, with SteamVR closed. This adds Room View and the camera near your walls.
+5. **Start SteamVR,** hold both controllers in front of you for about 5 seconds, and draw your play area under Playspace in the
    dashboard.
 
 If games show late frames, set **GPU queue** to High Priority on the same tab. It lets SteamVR fill in the frames a game
@@ -180,18 +189,72 @@ The [installation guide](docs/psvr2-installation.md) has the options, updating a
 - **Wayland:** SteamVR's own Desktop panel stays blank
   ([a SteamVR bug](https://github.com/ValveSoftware/SteamVR-for-Linux/issues/693)). Use WayVR instead.
 
-## New in version 0.6
+## New in version 0.7
 
-- **Better hand tracking:** every finger is followed in 3D, hands are lost or mixed up less often, and there are fewer false
-  clicks.
-- **A steadier view:** a slow slide of the headset's position is taken out, and positions the headset marks as not tracked are
-  left out.
-- **Controllers stay in place when you move your head.** They could go along with it by up to 3 cm.
-- **Room recognition** needs less light and leaves your monitor out of the map. **Draw your play area once more after
-  updating:** a map from an older version has to be made again.
-- **Also on Windows 11 now,** with NVIDIA cards.
+- **A ready-made Linux download:** the driver is in it, so you don't have to compile it.
+- **Steadier hands:** palms shake about 19% less and fingertips about 13% less in our recordings. Fewer hands get lost in front of a
+  bright screen, and your hand size is remembered.
+- **A smoother start:** tracking starts once you wear the headset, so the SteamVR dashboard no longer floats away when you start with
+  it on a table. The floor stays put, and unplugging the headset is noticed.
+- **More games work with the Sense controllers:** older SteamVR games see a complete Oculus, Index or Vive controller, and more
+  OpenXR games get working buttons and sticks.
+- **Now on the Mac:** a preview build for [macOS](#macos), with PC VR games.
+- **Windows 11:** your controllers and hands show over the sky while no game runs, and OpenXR has the right floor height.
 
-See the [release notes](https://github.com/mkooner/PSVR2-DriverKit/releases) for everything.
+Coming from version 0.5 or older? Draw your play area once more: a map from those versions has to be made again. See the
+[release notes](https://github.com/mkooner/PSVR2-DriverKit/releases) for everything.
+
+## macOS
+
+The same PSVR2 driver also runs natively on Apple Silicon Macs, since version 0.7. One app has everything in it: the driver, Monado's
+OpenXR, hand tracking and eye calibration. There's no SteamVR on the Mac: games run on Monado, and you can start Windows VR games from
+the app.
+
+**This is a preview build:** early access, so expect changes and rough edges. Macs with an M4 chip or newer are supported.
+
+**What you need:**
+
+- A Mac with an **M4 chip or newer** and macOS 15 or newer.
+- A USB-C port with DisplayPort 1.4 output for the picture, and a USB 3 port for the headset's cameras, which follow the controllers
+  and your hands.
+- Sony's **PS VR2 PC adapter** with its power supply, and a USB-C to DisplayPort cable.
+- For VR, the Mac has to send the headset **4000 × 2040 at 90 Hz**. A Mac that can't, such as the MacBook Neo, can still run the app
+  with the simulated headset.
+
+**Set it up:**
+
+1. Download `PSVR2-DriverKit-<version>-macOS-arm64.zip` from the
+   [latest release](https://github.com/mkooner/PSVR2-DriverKit/releases/latest), unpack it and open `PSVR2-DriverKit`. macOS may warn
+   you the first time, because the app isn't signed with an Apple Developer ID.
+2. Pair both controllers in the Mac's Bluetooth settings, with the same buttons as on Linux.
+3. On the **Launcher** tab, choose **PS VR2** beside Headset and press **Start Monado OpenXR**.
+
+### Play PC VR games on the Mac
+
+1. On the **Driver** tab, under **Windows PCVR Tools**, press **Download all** (about 220 MB). The tools need Rosetta, Apple's add-on
+   for Intel programs; if it's missing, the app shows the line that installs it.
+2. On the **Launcher** tab, press **Start Monado OpenXR**.
+3. Under **Direct Windows Executable**, pick the game's `.exe`, choose **DirectX** or **Vulkan**, and press **Launch Windows app**.
+
+Or use a launcher you already have, under **Native macOS App**:
+
+- **Alloy:** open it from our app, add your game and press Play as usual. Its VR games go to our driver by themselves, and nothing in
+  Alloy or your games is changed.
+- **CrossOver:** open it from our app. If a game doesn't reach the headset, start its `.exe` under
+  Direct Windows Executable.
+
+| PC VR games on the Mac | |
+|---|---|
+| **Supported** | DirectX 10 and 11, Vulkan |
+| **Experimental** | SteamVR games without SteamVR, with **Use Xrizer** |
+| **Not yet** | DirectX 12, OpenGL, games with anti-cheat |
+
+On macOS 15, the recommended DXMT (the tool for DirectX games) doesn't run: it needs macOS 26. The
+[macOS part of the installation guide](docs/psvr2-installation.md#macos) says which one to pick instead, and covers updating and
+uninstalling.
+
+**Something doesn't work?** Press **Collect logs for a report** on the Settings tab and send us the file in a
+[bug report](https://github.com/mkooner/PSVR2-DriverKit/issues/new?template=bug_report.yml), so we can fix it.
 
 ## Windows 11
 
@@ -218,8 +281,6 @@ To set it up:
    - `PSVR2-DriverKit-<version>-Windows-Portable-x64.zip`, to use without installing. Unpack all of it into one folder and open
      `PSVR2-DriverKit.exe`.
 
-   Newer fixes come out first in the [nightly build](https://github.com/mkooner/PSVR2-DriverKit/releases/tag/nightly), as the same two
-   kinds of file.
 3. **Look at the Driver tab.** It says if Windows still lacks something.
 4. **For SteamVR games,** press **Start SteamVR**. With the zip, our driver is used for that session only. Press **Register our
    driver** to keep it.
@@ -263,7 +324,8 @@ Code, test reports and hardware reports are welcome: see [CONTRIBUTING.md](CONTR
 
 The scripts find the build through `~/.config/PSVR2-DriverKit/driver.env`, which Compile Driver writes. For a build
 of your own, set `MONADO_BUILD=$PWD/monado/build`. Logs go to `logs/`.
-Building on Windows is described in [windows/README.md](windows/README.md#building).
+On a Mac, `macos/build-release.sh` builds the app. Building on Windows is described in
+[windows/README.md](windows/README.md#building).
 
 ### Repository layout
 
@@ -274,6 +336,8 @@ Building on Windows is described in [windows/README.md](windows/README.md#buildi
 | `build-driver.sh` | What Compile Driver runs: clone/update, build, bundle the libraries for Steam's runtime, copy Sony's models and icons, install. |
 | `launch-steamvr.sh`, `launch-openxr.sh`, `launch-dev.sh` | Run SteamVR or an OpenXR app with the driver, with logging; `launch-dev.sh` uses a development build without registering it. |
 | `analysis/`, `tools/`, `ctreplay/`, `pose-sim/`, `vio/` | Measurement, replay and test tools used during development. |
+| `portable/` | Builds and starts the ready-made Linux download. |
+| `macos/` | The Mac app's scripts: building, the package, the tools for PC VR games. |
 | `windows/` | The Windows scripts and pages: building, the package, the app there. |
 | `docs/` | User documentation, research notes and the README's images. |
 | `site/` | The project website (static, built by `site/build.py`, deployed to GitHub Pages). |
@@ -297,12 +361,18 @@ Building on Windows is described in [windows/README.md](windows/README.md#buildi
   - the SteamVR camera interfaces behind Room View, and the passthrough cameras' lens model;
   - the PS VR2 properties SteamVR expects;
   - reporting eye tracking to SteamVR.
+- **PC VR games on the Mac** run with tools the app downloads from their authors; they aren't in this repository:
+  [Wine](https://www.winehq.org/) ([macOS builds by Gcenx](https://github.com/Gcenx/macOS_Wine_builds)),
+  [threshold-wine-xr](https://github.com/NikNakk/threshold-wine-xr) (the OpenXR bridge),
+  [DXMT](https://github.com/NikNakk/dxmt), [MoltenVK](https://github.com/KhronosGroup/MoltenVK) and
+  [Xrizer](https://github.com/NikNakk/xrizer).
+- **[MetalVR](https://github.com/metalsharp/MetalVR)** (MIT): the Sense controllers' 3D models on macOS.
 - **Device pictures in PSVR2-DriverKit:** from Wikimedia Commons: the headset by C.Suthorn
   ([CC BY-SA 4.0](https://commons.wikimedia.org/wiki/File:PSVR2_(Non-Stereoscopic).png)), the controllers by
   ArlindoPereira ([CC BY 4.0](https://commons.wikimedia.org/wiki/File:PlayStation_VR2.jpg)).
 
-PlayStation, PS VR2 and Sense are trademarks of Sony Interactive Entertainment; SteamVR is a trademark of Valve.
-This project is independent and not affiliated with or endorsed by either.
+PlayStation, PS VR2 and Sense are trademarks of Sony Interactive Entertainment; SteamVR is a trademark of Valve; Mac
+and macOS are trademarks of Apple. This project is independent and not affiliated with or endorsed by any of them.
 
 ## License
 

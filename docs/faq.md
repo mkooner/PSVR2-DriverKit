@@ -6,6 +6,15 @@ Repository: <https://github.com/mkooner/PSVR2-DriverKit>
 Yes. PSVR2-DriverKit runs the headset and the Sense controllers natively on Linux, with SteamVR and with OpenXR apps
 on Monado. See [what works](compatibility.md).
 
+### Does it run on a Mac?
+Yes, as a preview build (early access) since version 0.7: on Macs with an M4 chip or newer and macOS 15 or newer, with OpenXR and without SteamVR. For VR the Mac has
+to send the headset 4000 × 2040 at 90 Hz. See [installing it on macOS](psvr2-installation.md#macos).
+
+### Can I play PC VR games on a Mac?
+You can start them from the app: download its Windows PCVR Tools, press Start Monado OpenXR, then pick the game's `.exe` under Direct
+Windows Executable. Games in Alloy work too when you open Alloy from our app. DirectX 10, DirectX 11 and Vulkan games are supported;
+DirectX 12, OpenGL and anti-cheat games don't work in VR yet. See [the steps](psvr2-installation.md#play-pc-vr-games).
+
 ### Does it run on Windows?
 Yes, since version 0.6, on Windows 11 with an NVIDIA card: SteamVR games with both Sense controllers, and OpenXR games without
 SteamVR. It's new there and has been used on one PC so far. AMD and Intel cards are untested; testers are welcome. See
@@ -36,7 +45,7 @@ Yes, on desktops with DRM leasing, such as GNOME, KDE Plasma and niri. See [Wayl
 Yes, through Proton and SteamVR, if the game supports OpenVR or OpenXR. UMU-Proton works best for VR.
 
 ### Which GPUs work?
-On Linux, NVIDIA and AMD cards work, and Intel Arc runs, without async reprojection. On Windows, only NVIDIA has been tried. See [compatibility](compatibility.md).
+On Linux, NVIDIA and AMD cards work, and Intel Arc runs, without async reprojection. On the Mac you need an M4 chip or newer. On Windows, only NVIDIA has been tried. See [compatibility](compatibility.md).
 
 ### Is hand tracking supported?
 Yes: bare-hand tracking with the headset's cameras (Meta's UmeTrack, Monado's Mercury tracker and Google's MediaPipe) while

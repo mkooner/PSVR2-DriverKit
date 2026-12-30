@@ -9,7 +9,8 @@ Windows, Wine or Sony's Windows driver. It includes:
 - the **PSVR2-DriverKit app**, which installs the packages, compiles the driver, registers it with Steam and
   launches it.
 
-Since version 0.6 it also runs on Windows 11: see [installing it there](psvr2-installation.md#windows-11). This page is about
+It also runs on [macOS](psvr2-installation.md#macos), as a preview build since version 0.7, and on
+[Windows 11](psvr2-installation.md#windows-11), since version 0.6. This page is about
 Linux.
 
 Repository: <https://github.com/mkooner/PSVR2-DriverKit>
