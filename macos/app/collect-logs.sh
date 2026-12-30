@@ -51,12 +51,23 @@ report() {
 	/bin/bash "$app_dir/status.sh"
 	section "Settings"
 	/bin/bash "$app_dir/settings.sh"
+	section "The headset's picture signal, now"
+	/bin/bash "$app_dir/signal.sh"
+	if [ -f "$log_dir/headset-signal.log" ]; then
+		section "headset-signal.log: the same at the service's starts and stops, its last 600 lines"
+		tail -n 600 "$log_dir/headset-signal.log"
+	fi
 	section "USB-C ports"
 	/bin/bash "$app_dir/headset.sh" --details
 	{ newest 5 launch; newest 1 build; newest 1 headset-day; } | while IFS= read -r f; do
 		section "$f, its last 3000 lines"
 		tail -n 3000 "$log_dir/$f"
 	done
+	# The service's: which headset it found, and what went wrong with it. It keeps one log, for all its starts.
+	if [ -f "$log_dir/monado-service.log" ]; then
+		section "monado-service.log, its last 3000 lines"
+		tail -n 3000 "$log_dir/monado-service.log"
+	fi
 	return 0 # with "pipefail", no logs yet would count as a failure
 }
 

@@ -22,6 +22,7 @@ body:
         | **Monado, started from a terminal** | none: it prints to the terminal | add `2>&1 \| tee ~/monado.log` to the end of the command you start it with, then attach `monado.log` from your home folder |
         | **WayVR** | `~/.local/share/PSVR2-DriverKit/kit/logs/` | the newest `wayvr-*.log`, **and** the SteamVR or Monado logs above |
         | **Compile Driver fails** | `~/.local/share/PSVR2-DriverKit/` | `compile-output.log`, `configure.log`, `compile.log`, `download.log`, `driverkit-build.log`, `bundle.log` (those you have) |
+        | **Anything on a Mac** | `~/Library/Logs/PSVR2-DriverKit/` | in DriverKit, click **Collect logs for a report**, then attach the newest `report-*.txt` (in Finder: Go → Go to Folder) |
         | **DriverKit doesn't start, or Install dependencies fails** | none | start DriverKit from a terminal with `2>&1 \| tee ~/driverkit.log` at the end of the command, or save the message it shows as a text file, and upload that file |
 
         - **SteamVR crashes or our driver doesn't load?** Start SteamVR from DriverKit (Launcher → **Start SteamVR**) and attach those logs: they say the most.

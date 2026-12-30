@@ -226,6 +226,9 @@ struct psvr2_hmd
 
 	/* Device status */
 	uint8_t dprx_status;               //< DisplayPort receiver status
+#ifdef XRT_OS_OSX
+	bool dprx_told; //< Whether the log has its first value
+#endif
 	xrt_atomic_s32_t proximity_sensor; //< Atomic state for whether the proximity sensor is triggered
 	bool function_button;              //< Boolean state for whether the function button is pressed
 

@@ -664,6 +664,13 @@ process_status_report(struct psvr2_hmd *hmd, uint8_t *buf, int bytes_read, timep
 
 	__atomic_store_n(&hmd->checks.status_ended, false, __ATOMIC_RELEASE);
 
+#ifdef XRT_OS_OSX
+	// Whether the headset takes the Mac's picture signal: the one thing only the headset knows.
+	if (!hmd->dprx_told || hmd->dprx_status != hdr->dprx_status) {
+		hmd->dprx_told = true;
+		PSVR2_INFO(hmd, "DisplayPort receiver of the headset: %u (0: not ready)", hdr->dprx_status);
+	}
+#endif
 	hmd->dprx_status = hdr->dprx_status;
 	hmd->proximity_sensor = hdr->prox_sensor_flag;
 	hmd->function_button = hdr->function_button;

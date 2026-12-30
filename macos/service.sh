@@ -99,6 +99,18 @@ screen_back() {
 	fi # else it is gone, and macOS has a mode of its own for it when it comes back
 }
 
+# What the headset's screen was asked for and gets, for a problem report: the one log that says why it shows no VR.
+signal_log="$HOME/Library/Logs/PSVR2-DriverKit/headset-signal.log"
+note_signal() { # <when> [what was said about it]
+	mkdir -p "$(dirname "$signal_log")"
+	{
+		printf '\n== %s, %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1"
+		[ -z "${2:-}" ] || printf '%s\n' "$2"
+		/bin/bash "$root/macos/app/signal.sh"
+	} >>"$signal_log" 2>&1 || true
+	tail -n 2000 "$signal_log" >"$signal_log.new" 2>/dev/null && mv -f "$signal_log.new" "$signal_log" || true
+}
+
 command=${1:-}
 [ $# = 0 ] || shift
 case "$command" in
@@ -128,7 +140,17 @@ start)
 	plist="$home/monado-service.plist"
 	mkdir -p "$home" "$(dirname "$log")"
 	screen_back # left from a service that ended with the login
-	set_screen || exit $?
+	code=0 with_screen=0
+	# Also when its screen isn't there: then that is what has to be known.
+	case " ${settings[*]} " in *" SIMULATED_ENABLE=0 "* | *" XRT_MACOS_DISPLAY_ID="*) with_screen=1 ;; esac
+	set_screen >"$home/screen-says" 2>&1 || code=$?
+	said=$(cat "$home/screen-says")
+	rm -f "$home/screen-says"
+	if [ -n "$said" ]; then if [ "$code" = 0 ]; then printf '%s\n' "$said"; else printf '%s\n' "$said" >&2; fi; fi
+	if [ "$code" != 0 ]; then
+		[ "$with_screen" = 0 ] || note_signal "the service couldn't start" "$said"
+		exit "$code"
+	fi
 	rm -f "$program" # a new file: macOS remembers the signature of the old one
 	cp "$built" "$program"
 	# The controllers and hands over the sky: the service starts this program from beside itself. It needs our runtime and
@@ -185,10 +207,13 @@ start)
 	launchctl kickstart "$domain/$name"
 	sleep 1
 	[ -n "$(pid)" ] || { echo "it stopped again right away; its log:" >&2; tail -20 "$log" >&2; launchctl bootout "$domain/$name" || true; screen_back; exit 1; }
+	[ "$with_screen" = 0 ] || note_signal "the service has started" "$said"
 	echo "started, pid $(pid); log: $log"
 	;;
 stop)
 	[ -n "$(known)" ] || { echo "not started"; screen_back; exit 0; }
+	# While the headset's screen still is as it was used.
+	[ "$(plutil -extract EnvironmentVariables.SIMULATED_ENABLE raw -o - "$home/monado-service.plist" 2>/dev/null)" != 0 ] || note_signal "before the stop"
 	launchctl bootout "$domain/$name" 2>/dev/null || true
 	for _ in $(seq 40); do
 		[ -n "$(known)" ] || { echo "stopped"; screen_back; exit 0; }
