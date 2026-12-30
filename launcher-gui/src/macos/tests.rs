@@ -1049,10 +1049,10 @@ fn windows_tools_from_the_window() {
     // Above all else in the tab, the tested versions shown
     let at = |t: &Try, text: &str| t.lines.iter().find(|l| l.0.contains(text)).unwrap_or_else(|| panic!("{text}")).1.top();
     assert!(at(&t, "Windows PCVR Tools") < at(&t, "PS VR2 driver"));
-    for text in ["11.0_1, tested", "Download (186 MB)", "2026-12-13 (dc4a822), tested, downloaded", "In use", "40%", "Comes with Wine, tested", "Rosetta isn't installed", "Download all (200 MB)"] {
+    for text in ["11.0_1, recommended", "Download (186 MB)", "2026-12-13 (dc4a822), recommended, downloaded", "In use", "40%", "Comes with Wine, recommended", "Rosetta isn't installed", "Download all (200 MB)"] {
         assert!(t.sees(text), "{text}");
     }
-    assert!(!t.sees("Use tested versions"));
+    assert!(!t.sees("Use recommended versions"));
     let last = || calls().lines().last().unwrap_or_default().to_string();
     t.click("Download (186 MB)");
     t.finish();
@@ -1061,20 +1061,20 @@ fn windows_tools_from_the_window() {
     t.finish();
     assert_eq!(last(), "pcvr [get-chosen]");
     // One that is downloaded is used at once
-    t.click("2026-12-13 (dc4a822), tested, downloaded");
+    t.click("2026-12-13 (dc4a822), recommended, downloaded");
     t.click("2026-12-10 (9e55a0d), downloaded");
     t.finish();
     assert_eq!(last(), "pcvr [use] [dxmt] [9e55a0d52f23]");
     // One that can't run here can't be picked
     let n = calls().lines().count();
-    t.click("2026-12-13 (dc4a822), tested, downloaded");
+    t.click("2026-12-13 (dc4a822), recommended, downloaded");
     assert!(t.sees("needs macOS 27"));
     t.click("2026-12-20 (bbe69ae), needs macOS 27");
     t.frames(vec![]);
     assert!(calls().lines().count() == n && t.l.mac.picks.is_empty());
     t.frames(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
     // Another one that isn't here: it can be downloaded, and is only used then
-    t.click("11.0_1, tested");
+    t.click("11.0_1, recommended");
     t.click("11.23-staging");
     t.frames(vec![]);
     assert!(t.sees("Download (229 MB)") && calls().lines().count() == n);
@@ -1083,7 +1083,7 @@ fn windows_tools_from_the_window() {
     assert_eq!(last(), "pcvr [take] [wine] [11.23-staging]");
     // Another version than the tested one: the way back
     tell(&mut t, &TOOLS.replace("dxmt|dc4a8220be45|here|chosen", "dxmt|dc4a8220be45|here|").replace("9e55a0d52f23|here|", "9e55a0d52f23|here|chosen"));
-    t.click("Use tested versions");
+    t.click("Use recommended versions");
     t.finish();
     assert_eq!(last(), "pcvr [use-tested]");
     t.click("Remove");

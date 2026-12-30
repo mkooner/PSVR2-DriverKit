@@ -252,7 +252,7 @@ windows_ready() {
 		mkdir -p "$windows"
 		wine_run wine wineboot --init > /dev/null 2>&1
 		wine_run wineserver -w
-		[ -f "$windows/system.reg" ] || die 1 "Wine couldn't make its Windows drive. Try the tested version of Wine."
+		[ -f "$windows/system.reg" ] || die 1 "Wine couldn't make its Windows drive. Try the recommended version of Wine."
 	fi
 	xr=$(chosen xrizer)
 	here_now xrizer "$xr" || xr=""
@@ -267,7 +267,7 @@ windows_ready() {
 	printf '{"file_format_version":"1.0.0","runtime":{"library_path":"C:\\\\windows\\\\system32\\\\wineopenxr.dll"}}\n' > "$c/openxr/wineopenxr64.json"
 	printf '{"file_format_version":"1.0.0","runtime":{"library_path":"C:\\\\windows\\\\syswow64\\\\wineopenxr.dll"}}\n' > "$c/openxr/wineopenxr32.json"
 	wine_run wine reg add 'HKLM\Software\Khronos\OpenXR\1' /v ActiveRuntime /t REG_SZ /d 'C:\openxr\wineopenxr64.json' /f /reg:64 > /dev/null 2>&1 ||
-		die 1 "Our driver couldn't be registered in Wine. Try the tested version of Wine."
+		die 1 "Our driver couldn't be registered in Wine. Try the recommended version of Wine."
 	wine_run wine reg add 'HKLM\Software\Khronos\OpenXR\1' /v ActiveRuntime /t REG_SZ /d 'C:\openxr\wineopenxr32.json' /f /reg:32 > /dev/null 2>&1
 	if [ -n "$xr" ]; then
 		put "$(dirname "$(dirname "$(part_in "$(folder xrizer "$xr")" bin/vrclient_x64.dll)")")" "$c/openxr/xrizer"
@@ -338,7 +338,7 @@ cancel)
 	;;
 use-tested)
 	rm -f "$base/chosen"
-	echo "The tested versions are chosen again."
+	echo "The recommended versions are chosen again."
 	;;
 remove)
 	known "${2:-}" "${3:-}"

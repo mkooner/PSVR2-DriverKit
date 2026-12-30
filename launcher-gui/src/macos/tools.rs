@@ -91,7 +91,7 @@ impl Version {
     }
 
     fn line(&self) -> String {
-        let more = [(self.tested, "tested".to_string()), (self.here && self.version != WITH_WINE, "downloaded".into()), (!self.fits, format!("needs macOS {}", self.macos))];
+        let more = [(self.tested, "recommended".to_string()), (self.here && self.version != WITH_WINE, "downloaded".into()), (!self.fits, format!("needs macOS {}", self.macos))];
         more.iter().filter(|m| m.0).fold(self.name(), |line, m| format!("{line}, {}", m.1))
     }
 }
@@ -139,7 +139,7 @@ impl Launcher {
                     self.mac.picks.clear();
                     self.pcvr(&["get-chosen"], "Downloading...");
                 }
-                if tools.versions.iter().any(|v| v.chosen && !v.tested) && ui.add_enabled(free, egui::Button::new("Use tested versions")).clicked() {
+                if tools.versions.iter().any(|v| v.chosen && !v.tested) && ui.add_enabled(free, egui::Button::new("Use recommended versions")).clicked() {
                     self.pcvr(&["use-tested"], "Changing the tools...");
                 }
                 if self.mac.job == Some(Job::Tools) {
