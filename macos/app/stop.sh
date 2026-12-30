@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: BSL-1.0
 #
 # Ends the program that launch.sh started, and never any other. First it presses Enter for it (hello_xr ends itself then),
-# then it asks it to end. It is only ended by force with --force. What the program started is ended with it, unless that made
+# then it asks it to end. A Windows program is asked to close instead, and Wine ends with it. It is only ended by force with --force. What the program started is ended with it, unless that made
 # itself independent (a process group of its own). If it isn't certain any more what belongs to it, nothing is ended.
 #
 #   macos/app/stop.sh [--force] [--wait SECONDS]
@@ -64,7 +64,12 @@ fi
 program=$(value program)
 echo "Stopping $program..."
 
-printf '\n' 1<>"$run/stdin"
+if [ "$(value mode)" = service ]; then
+	/bin/bash "$app_dir/../pcvr.sh" close "$program" # a Windows program: as its close button does
+	[ "$patience" -le 4 ] || patience=4
+else
+	printf '\n' 1<>"$run/stdin"
+fi
 if ! ended "$patience"; then
 	send TERM
 	if ! ended "$patience"; then
@@ -74,6 +79,7 @@ if ! ended "$patience"; then
 		echo "It didn't end when asked, so it was ended by force."
 	fi
 fi
+[ "$(value mode)" != service ] || /bin/bash "$app_dir/../pcvr.sh" quit >/dev/null # what it started, and Wine itself
 [ "$state" != unsure ] || die 1 "$(unsure_text)"
 for _ in 1 2 3 4 5 6 7 8 9 10; do
 	[ ! -e "$run/exit" ] || break

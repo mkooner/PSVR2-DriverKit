@@ -11,6 +11,7 @@ pub mod launcher;
 pub mod scripts;
 pub mod store;
 pub mod tabs;
+pub mod tools;
 #[cfg(test)]
 mod tests;
 
@@ -118,10 +119,7 @@ pub fn check_app(p: &Path) -> Result<(), String> {
     if m.is_dir() {
         return if ext == "app" { Ok(()) } else { Err(format!("{name} is a folder. Add the app's program in it.")) };
     }
-    if ext == "exe" {
-        return Err(format!("{name} is a Windows program. This can't start it."));
-    }
-    if m.permissions().mode() & 0o111 == 0 {
+    if !tools::is_windows(p) && m.permissions().mode() & 0o111 == 0 {
         return Err(format!("{name} isn't a program."));
     }
     Ok(())

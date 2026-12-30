@@ -6,7 +6,8 @@ use super::checks::{self, Check};
 use super::day::{Day, Said};
 use super::scripts::{self, Call, Screen, ServiceStatus, Status};
 use super::store;
-use crate::{app_settings, save_config, theme, Config, Launcher, Target};
+use super::tools::{self, Tools};
+use crate::{app_settings, save_config, theme, Config, Launcher, Tab, Target};
 use eframe::egui;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ pub enum Job {
     /// macos/service.sh: monado-service started or stopped.
     ServiceStart,
     ServiceStop,
+    /// macos/pcvr.sh: a tool for Windows games downloaded, chosen or removed.
+    Tools,
 }
 
 pub enum News {
@@ -42,12 +45,15 @@ pub enum News {
     Day(Said),
     /// What macos/service.sh says of monado-service.
     Service(ServiceStatus),
+    Tools(Tools),
 }
 
 /// What the thread that asks for the status needs to know.
 struct Ask {
     call: Option<Call>,
     focused: bool,
+    /// The Driver tab is open: the tools for Windows games are listed too.
+    tools: bool,
 }
 
 pub struct State {
@@ -79,6 +85,10 @@ pub struct State {
     /// What macos/service.sh says of monado-service, and whether it was started asking for the simulated headset.
     pub service: ServiceStatus,
     pub service_simulated: bool,
+    /// None: not listed yet.
+    pub tools: Option<Tools>,
+    /// By tool: a version picked that isn't downloaded yet.
+    pub picks: BTreeMap<String, String>,
     pub day: Day,
     close_asked: bool,
     pub to: Sender<News>,
@@ -112,11 +122,13 @@ impl Default for State {
             metal: None,
             service: Default::default(),
             service_simulated: false,
+            tools: None,
+            picks: BTreeMap::new(),
             day: Day::default(),
             close_asked: false,
             to,
             from,
-            ask: Arc::new(Mutex::new(Ask { call: None, focused: true })),
+            ask: Arc::new(Mutex::new(Ask { call: None, focused: true, tools: false })),
             ask_now: Arc::default(),
             ctx: egui::Context::default(),
         }
@@ -146,9 +158,9 @@ impl Launcher {
         let service = scripts::service_call(root.clone(), &["status"]);
         let mut looked = None;
         thread::spawn(move || loop {
-            let (call, focused) = {
+            let (call, focused, tools) = {
                 let a = ask.lock().unwrap();
-                (a.call.clone(), a.focused)
+                (a.call.clone(), a.focused, a.tools)
             };
             if let Some(call) = call {
                 let (code, text) = call.run();
@@ -163,6 +175,12 @@ impl Launcher {
                 let sent = to.send(News::Status(status))
                     .and_then(|_| to.send(News::Service(scripts::read_service_status(scode, &stext))))
                     .and_then(|_| to.send(News::Screens(scripts::screens(&root))));
+                if tools {
+                    let (code, text) = tools::call(root.clone(), &["list"]).run();
+                    if code == 0 {
+                        let _ = to.send(News::Tools(tools::read(&text)));
+                    }
+                }
                 if sent.is_err() {
                     return;
                 }
@@ -201,6 +219,10 @@ impl Launcher {
         if left {
             self.settle(); // Quit in the Dock and logging out end DriverKit without asking the window
         }
+        let shown = self.tab == Tab::Compile;
+        if std::mem::replace(&mut self.mac.ask.lock().unwrap().tools, shown) != shown && shown {
+            self.mac.ask_now.store(true, Ordering::Relaxed);
+        }
         while let Ok(n) = self.mac.from.try_recv() {
             match n {
                 News::Status(s) => {
@@ -224,6 +246,7 @@ impl Launcher {
                 News::Checked(c) => (self.mac.checking, self.mac.checked) = (false, Some(c)),
                 News::Metal(m) => self.mac.metal = m,
                 News::Service(s) => self.mac.service = s,
+                News::Tools(t) => self.mac.tools = Some(t),
                 News::Day(said) => self.day_says(said),
                 News::Done(job, code, text) => self.done(job, code, &text),
             }
@@ -253,10 +276,14 @@ impl Launcher {
         if (job, code) == (Job::PutBack, 0) {
             self.mode_is_back();
         }
+        if (job, code) == (Job::Tools, 0) {
+            self.mac.picks.clear();
+        }
         self.message = match (job, code) {
             (Job::Stop, 1) if self.mac.stubborn => "It is still running. Wait, or end it by force: what it hasn't saved is lost then.".into(),
             (Job::Launch, 3) => format!("{text} {NO_DRIVER}").trim().into(),
             (Job::Launch, 4) if !said.contains("certain") => format!("{text} Stop it first."),
+            (Job::Tools, 143) => "The download was stopped.".into(),
             _ if text.is_empty() && code != 0 => format!("It ended without saying why (code {code})."),
             _ => text,
         };
@@ -290,6 +317,7 @@ impl Launcher {
             Job::PutBack => "Putting the screen's earlier mode back...",
             Job::ServiceStart => "Starting the service...",
             Job::ServiceStop => "Stopping the service...",
+            Job::Tools => "Working on the tools...",
         }
         .into();
         let (to, ctx) = (self.mac.to.clone(), self.mac.ctx.clone());

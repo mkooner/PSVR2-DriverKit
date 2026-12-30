@@ -169,6 +169,7 @@ read_head() {
 	esac
 }
 head_text() { # after read_head
+	[ "$(value mode)" != service ] || { printf "the one that monado-service has"; return; }
 	case $head in
 	simulated)
 		printf 'the made-up one (simulated)'

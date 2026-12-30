@@ -75,6 +75,9 @@ if [ "$configure_only" = 1 ]; then args+=(--configure-only); fi
 	-DXRT_HAVE_VULKAN=OFF -DXRT_MODULE_MONADO_CLI=OFF \
 	-DXRT_FEATURE_CLIENT_DEBUG_GUI=OFF -DXRT_MODULE_MONADO_GUI=OFF -DBUILD_TESTING=OFF
 
+# Windows Vulkan games need the loader too; macos/pcvr.sh takes both from this folder.
+[ "$configure_only" = 1 ] || "$root/macos/tools/with-build-lock.sh" "$root/macos/tools/build-pcvr-loader.sh" "$build"
+
 manifest="$build/openxr_monado-dev.json"
 if [ -f "$manifest" ]; then
 	echo "runtime manifest: $manifest"

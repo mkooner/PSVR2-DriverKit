@@ -15,6 +15,8 @@
 #   --build-dir    the driver's build folder (default: build-macos-metal in this project, or $DRIVERKIT_BUILD_DIR)
 #
 # PROGRAM is a program or an app (Something.app). What comes after it goes to the program as it is.
+# It can be a Windows program (.exe) too: it runs with the tools that macos/pcvr.sh has, and always through monado-service,
+# which has to run already and has the headset, so --simulated and --headset change nothing for it.
 # Example: macos/app/launch.sh /path/to/hello_xr -g Vulkan2
 #
 # With --headset it waits up to about 15 seconds for the driver to say which headset it uses. Ctrl+C during that time ends
@@ -65,11 +67,13 @@ case $program in
 		die 6 "$program has no program in it."
 	program="$program/Contents/MacOS/$name"
 	;;
-*.exe | *.EXE) die 6 "$program is a Windows program. Those don't run on a Mac." ;;
+*.[eE][xX][eE]) mode=service display="" ;;
 esac
 [ -f "$program" ] || die 6 "Program not found: $program"
-[ -x "$program" ] || die 6 "Not a program that can be started: $program"
-if ! build_ready "$build"; then
+[ "$mode" = service ] || [ -x "$program" ] || die 6 "Not a program that can be started: $program"
+if [ "$mode" = service ]; then
+	case $(/bin/bash "$app_dir/../service.sh" status 2>/dev/null) in running*) ;; *) die 6 "Windows programs need monado-service. Start Monado OpenXR first." ;; esac
+elif ! build_ready "$build"; then
 	if have_source; then die 3 "$problem
 Build it with: macos/app/build.sh"; fi
 	die 3 "$problem
@@ -107,6 +111,12 @@ if find_run; then
 	rm -rf "$run"
 fi
 
+start=("$program" "$@")
+if [ "$mode" = service ]; then
+	/bin/bash "$app_dir/../pcvr.sh" ready || die 6 "Not started: the tools for Windows programs aren't ready."
+	start=(/bin/bash "$app_dir/../pcvr.sh" run "$program" "$@")
+fi
+
 read_settings
 [ -z "$settings_wrong" ] || printf 'These lines of %s are not used:\n%s' "$settings_file" "$settings_wrong"
 export XRT_LOG="${XRT_LOG:-info}" PSVR2_LOG="${PSVR2_LOG:-info}"
@@ -116,7 +126,9 @@ export XRT_COMPOSITOR_SCALE_PERCENTAGE="${XRT_COMPOSITOR_SCALE_PERCENTAGE:-100}"
 export XR_RUNTIME_JSON="$build/openxr_monado-dev.json"
 # In the app: its own MoltenVK, for the driver and for an app that brings none.
 [ ! -f "$build/vulkan/MoltenVK_icd.json" ] || export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$build/vulkan/MoltenVK_icd.json}"
-if [ "$mode" = headset ]; then
+if [ "$mode" = service ]; then
+	cd "$(dirname "$program")" || die 6 "Can't open the program's folder." # where Windows starts it
+elif [ "$mode" = headset ]; then
 	unset OXR_NO_PRINTING OXR_NO_PRINTING_STDERR # the log has to say which headset is used
 	export SIMULATED_ENABLE=0 XRT_MACOS_WINDOWED=0 XRT_MACOS_DISPLAY_ID="$display" XRT_MACOS_FLAT="${XRT_MACOS_FLAT:-0}"
 	# The screen's own mode decides what the headset shows, so it has to be the one the driver draws for.
@@ -189,7 +201,7 @@ set -m
 	set -m # a subshell starts without it
 	trap '' HUP
 	# Opened for reading and writing, the pipe never ends: programs like hello_xr quit when their input does.
-	"$program" "$@" <>"$run/stdin" >>"$log" 2>&1 &
+	"${start[@]}" <>"$run/stdin" >>"$log" 2>&1 &
 	pid=$!
 	echo "$pid" >"$run/pid.new" && mv "$run/pid.new" "$run/pid"
 	echo "$pid" >"$run/pid2" # second: a missing copy doesn't count as a wrong one

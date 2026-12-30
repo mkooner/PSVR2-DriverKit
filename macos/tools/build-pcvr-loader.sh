@@ -1,0 +1,21 @@
+#!/bin/bash
+# Copyright 2026, PSVR2-DriverKit contributors
+# SPDX-License-Identifier: BSL-1.0
+#
+# The Vulkan loader for Intel programs, for Windows Vulkan games under Wine (macos/pcvr.sh). The same source as the arm64 one
+# of build-libraries.sh, which has to be there: build-macos-deps/src/vulkan-loader.
+#
+#   macos/tools/build-pcvr-loader.sh DIR      makes DIR/lib/libvulkan.1.dylib
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+[ $# = 1 ] && [ -n "$1" ] || { echo "It takes the folder of the Intel build, such as build-pcvr-x86_64." >&2; exit 64; }
+source="$root/build-macos-deps/src/vulkan-loader" brew=${HOMEBREW_PREFIX:-/opt/homebrew}
+[ -f "$source/CMakeLists.txt" ] || { echo "The loader's source isn't in $source (build-libraries.sh says where it comes from)." >&2; exit 3; }
+export PATH="$PATH:$brew/bin"
+mkdir -p "$1/lib"
+out=$(cd "$1" && pwd)
+cmake -S "$source" -B "$out/vulkan-loader" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+	-DCMAKE_IGNORE_PREFIX_PATH="$brew;/usr/local" -DBUILD_TESTS=OFF -DVulkanHeaders_DIR="$brew/opt/vulkan-headers/share/cmake/VulkanHeaders" > "$out/vulkan-loader.log"
+ninja -C "$out/vulkan-loader" >> "$out/vulkan-loader.log"
+cp -L "$out/vulkan-loader/loader/libvulkan.1.dylib" "$out/lib/libvulkan.1.dylib"
+echo "Vulkan loader for Intel programs: $out/lib/libvulkan.1.dylib"

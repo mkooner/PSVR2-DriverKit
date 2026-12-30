@@ -630,6 +630,7 @@ fn everything_fits() {
     t.status();
     t.screens();
     (t.l.mac.real, t.l.mac.screen, t.l.mac.metal) = (true, Some(3), Some(false));
+    t.l.mac.tools = Some(super::tools::read(TOOLS));
     t.l.day_says(super::day::Said::Lines(format!("{}\nQUESTION: did you see the cubes in the headset?\n", "/a/long/path".repeat(40))));
     for width in [980.0, 720.0] {
         t.width = width;
@@ -687,6 +688,7 @@ fn pictures() {
     shoot(&mut t, "settings");
     t.click("Driver");
     t.wait_for("Driver on this Mac");
+    t.l.mac.tools = Some(super::tools::read(TOOLS));
     shoot(&mut t, "driver");
     t.click("Headset day");
     shoot(&mut t, "day");
@@ -962,7 +964,9 @@ fn what_can_be_an_app() {
     fs::write(d.join("notes.txt"), "").unwrap();
     fs::copy("/usr/bin/true", d.join("game.exe")).unwrap();
     assert!(super::check_app(Path::new("/usr/bin/true")).is_ok() && super::check_app(&d.join("Game.app")).is_ok());
-    for no in ["notes.txt", "game.exe", "nothing", "."] {
+    fs::write(d.join("Game.EXE"), "").unwrap(); // macos/pcvr.sh runs them; they needn't be executable
+    assert!(super::check_app(&d.join("game.exe")).is_ok() && super::check_app(&d.join("Game.EXE")).is_ok());
+    for no in ["notes.txt", "nothing", "."] {
         assert!(super::check_app(&d.join(no)).is_err(), "{no}");
     }
     fs::remove_dir_all(d).unwrap();
@@ -1014,4 +1018,74 @@ fn controllers_as_macos_lists_them() {
     assert_eq!(super::sense_controllers(&list(&one("L"), &one("L"))), (Some(true), None));
     assert_eq!(super::sense_controllers(&list("\"Magic Mouse\" : {\n}\n", "")), (None, None));
     assert_eq!(super::sense_controllers(""), (None, None));
+}
+
+/// As "macos/pcvr.sh list" says it: Wine isn't here, DXMT is, one version of it can't run on this Mac, Xrizer is being downloaded.
+const TOOLS: &str = "wine|11.0_1|no|chosen|tested||fits|2026-04-16|185303032
+wine|11.23-staging|no||||fits|2026-12-04|228346412
+bridge|70a69b111fee|here|chosen|tested||fits|2026-12-21|8977556
+dxmt|dc4a8220be45|here|chosen|tested|26|fits|2026-12-13|13243284
+dxmt|9e55a0d52f23|here||||fits|2026-12-10|20440580
+dxmt|bbe69aeb1a8d|no|||27|no|2026-12-20|13281852
+xrizer|55e72993ef95|40|chosen|tested||fits|2026-12-21|13734116
+rosetta|no";
+
+#[test]
+fn windows_tools_from_the_window() {
+    let d = folder("tools").canonicalize().unwrap();
+    let calls = stand_ins(&d);
+    program(&d.join("macos/pcvr.sh"), "cd \"$(dirname \"$0\")\"; { printf pcvr; printf ' [%s]' \"$@\"; echo; } >>app/calls; echo Done.; [ \"$1\" != remove ]");
+    let mut t = Try::new(&d, &d);
+    t.l.tab = Tab::Compile;
+    t.frames(vec![]);
+    assert!(t.sees("Windows PCVR Tools") && t.sees("Looking..."));
+    let tell = |t: &mut Try, text: &str| {
+        t.l.mac.to.send(News::Tools(super::tools::read(text))).unwrap();
+        t.frames(vec![]);
+    };
+    tell(&mut t, TOOLS);
+    // Above all else in the tab, the tested versions shown
+    let at = |t: &Try, text: &str| t.lines.iter().find(|l| l.0.contains(text)).unwrap_or_else(|| panic!("{text}")).1.top();
+    assert!(at(&t, "Windows PCVR Tools") < at(&t, "PS VR2 driver"));
+    for text in ["11.0_1, tested", "Download (186 MB)", "2026-12-13 (dc4a822), tested, downloaded", "In use", "40%", "Rosetta isn't installed", "Download all (200 MB)"] {
+        assert!(t.sees(text), "{text}");
+    }
+    assert!(!t.sees("Use tested versions"));
+    let last = || calls().lines().last().unwrap_or_default().to_string();
+    t.click("Download (186 MB)");
+    t.finish();
+    assert_eq!(last(), "pcvr [take] [wine] [11.0_1]");
+    t.click("Download all (200 MB)");
+    t.finish();
+    assert_eq!(last(), "pcvr [get-chosen]");
+    // One that is downloaded is used at once
+    t.click("2026-12-13 (dc4a822), tested, downloaded");
+    t.click("2026-12-10 (9e55a0d), downloaded");
+    t.finish();
+    assert_eq!(last(), "pcvr [use] [dxmt] [9e55a0d52f23]");
+    // One that can't run here can't be picked
+    let n = calls().lines().count();
+    t.click("2026-12-13 (dc4a822), tested, downloaded");
+    assert!(t.sees("needs macOS 27"));
+    t.click("2026-12-20 (bbe69ae), needs macOS 27");
+    t.frames(vec![]);
+    assert!(calls().lines().count() == n && t.l.mac.picks.is_empty());
+    t.frames(vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+    // Another one that isn't here: it can be downloaded, and is only used then
+    t.click("11.0_1, tested");
+    t.click("11.23-staging");
+    t.frames(vec![]);
+    assert!(t.sees("Download (229 MB)") && calls().lines().count() == n);
+    t.click("Download (229 MB)");
+    t.finish();
+    assert_eq!(last(), "pcvr [take] [wine] [11.23-staging]");
+    // Another version than the tested one: the way back
+    tell(&mut t, &TOOLS.replace("dxmt|dc4a8220be45|here|chosen", "dxmt|dc4a8220be45|here|").replace("9e55a0d52f23|here|", "9e55a0d52f23|here|chosen"));
+    t.click("Use tested versions");
+    t.finish();
+    assert_eq!(last(), "pcvr [use-tested]");
+    t.click("Remove");
+    t.finish();
+    assert_eq!(last(), "pcvr [remove] [dxmt] [9e55a0d52f23]");
+    fs::remove_dir_all(d).unwrap();
 }

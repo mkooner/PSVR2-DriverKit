@@ -20,7 +20,23 @@ have_build
 run launch.sh; is_code 64 "no program"
 run launch.sh "$T/not there"; is_code 6 "a program that isn't there"
 : >"$T/plain.txt"; run launch.sh "$T/plain.txt"; is_code 6 "a file that isn't a program"
-: >"$T/game.exe"; chmod +x "$T/game.exe"; run launch.sh "$T/game.exe"; is_code 6 "a Windows program"
+: >"$T/game.exe"; chmod +x "$T/game.exe"; run launch.sh "$T/game.exe"; is_code 6 "a Windows program without monado-service"; says "Start Monado OpenXR first" "a Windows program without monado-service"
+
+# A Windows program goes through monado-service with macos/pcvr.sh, here a stand-in; stop.sh asks it to close, then ends Wine
+cat >"$repo/macos/service.sh" <<'EOF'
+echo "running, pid 5"
+EOF
+cat >"$repo/macos/pcvr.sh" <<'EOF'
+printf '%s' "$1" >>"$HOME/pcvr"; shift; printf ' [%s]' "$@" >>"$HOME/pcvr"; echo " in $PWD" >>"$HOME/pcvr"
+case $(tail -n 1 "$HOME/pcvr") in run*) while [ ! -e "$HOME/closed" ]; do sleep 0.1; done ;; close*) touch "$HOME/closed" ;; esac
+EOF
+chmod -x "$T/game.exe"
+run launch.sh --headset --display-id 3 "$T/game.exe" "two words"; is_code 0 "a Windows program"; says "monado-service has" "a Windows program"
+run status.sh; is_code 0 "a Windows program"; says "game.exe is running" "a Windows program"
+run stop.sh; is_code 0 "stop a Windows program"; says "code 0" "it closed by itself"
+file_has "$home/pcvr" "run [$T/game.exe] [two words] in $T" "started in its own folder, arguments unchanged"
+check "asked to close, then Wine ended" [ "$(cut -d' ' -f1 "$home/pcvr" | tr '\n' ' ')" = "ready run close quit " ]
+rm "$repo/macos/service.sh" "$repo/macos/pcvr.sh" "$home/pcvr"
 
 # Start, arguments unchanged, status, starting twice, stop
 args=(key "two words" "" '$HOME `date` "quoted" '"it's" '*' 'back\slash' --help -- '--build-dir' 'é;&|')

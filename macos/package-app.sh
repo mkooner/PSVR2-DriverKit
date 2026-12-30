@@ -15,7 +15,7 @@
 #   PSVR2-DriverKit-<version>-macOS-arm64.zip       the same
 #   macos-release.json                              version, zip, size, SHA-256
 #
-# Needs our own libraries (macos/tools/build-libraries.sh) and after them both builds of the driver (macos/app/build.sh, and the one macos/service.sh describes). The app is signed "ad hoc":
+# Needs our own libraries (macos/tools/build-libraries.sh) and after them both builds of the driver (macos/app/build.sh, and the one macos/service.sh describes), and macos/build-pcvr-client.sh. The app is signed "ad hoc":
 # without an Apple Developer ID macOS warns about it on a Mac that downloaded it.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -38,11 +38,12 @@ done
 [ -n "$out" ] || { echo "--out takes the folder to make it in." >&2; exit 64; }
 
 # ---- what has to be there ----
-service="$root/build-macos-service" direct="$root/build-macos-metal" targets=src/xrt/targets
+service="$root/build-macos-service" direct="$root/build-macos-metal" intel="$root/build-pcvr-x86_64" targets=src/xrt/targets
 models="$root/monado/src/xrt/targets/steamvr_hand_view/resources/rendermodels"
 needed=("$service/$targets/service/monado-service" "$service/$targets/openxr/libopenxr_monado.dylib"
 	"$service/$targets/steamvr_hand_view/psvr2-xr-models" "$direct/$targets/openxr/libopenxr_monado.dylib"
 	"$service/$targets/steamvr_hand_view/psvr2-eye-calibration" "$deps/install/lib/libonnxruntime.1.dylib"
+	"$here/pcvr.sh" "$here/pcvr-tools.list" "$intel/$targets/openxr/libopenxr_monado.dylib" "$intel/lib/libvulkan.1.dylib"
 	"$here/get-hand-models.sh" "$root/models/umetrack/backbone.onnx" "$root/models/mediapipe/hand_landmarks_detector.onnx"
 	"$models/ATTRIBUTION.md" "$here/tools/displays/build/displays" "$here/service.sh" "$here/tools/port-state.sh"
 	"$brew/lib/libMoltenVK.dylib" "$root/launcher-gui/assets/icon/512.png")
@@ -74,7 +75,11 @@ cp "$root/launcher-gui/target/release/PSVR2-DriverKit" "$contents/MacOS/"
 echo "== The scripts and the driver"
 for f in collect-logs common headset launch settings-list settings status stop; do cp "$here/app/$f.sh" "$res/macos/app/"; done
 cp "$here/app/remove-personal-data.pl" "$res/macos/app/"
-cp "$here/service.sh" "$here/get-hand-models.sh" "$res/macos/"
+cp "$here/service.sh" "$here/get-hand-models.sh" "$here/pcvr.sh" "$here/pcvr-tools.list" "$res/macos/"
+# For Windows games, which run as Intel programs. The other tools for them are downloaded by the user, in the Driver tab.
+mkdir -p "$res/build-pcvr-x86_64/$targets/openxr" "$res/build-pcvr-x86_64/lib"
+cp "$intel/$targets/openxr/libopenxr_monado.dylib" "$res/build-pcvr-x86_64/$targets/openxr/"
+cp "$intel/lib/libvulkan.1.dylib" "$res/build-pcvr-x86_64/lib/"
 # Hand tracking's models, without Mercury's two: they have no stated licence, get-hand-models.sh gets them when first used.
 mkdir "$res/models"
 cp -R "$root/models/umetrack" "$root/models/mediapipe" "$res/models/"

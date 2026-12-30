@@ -19,7 +19,7 @@ const SERVICE_NOT_BUILT: &str = "The service isn't built yet. Build it with: mac
 /// KI-25: a service started with the simulated headset keeps it. Said when the headset's screen turns up after that.
 const SERVICE_SIMULATED: &str = "The service is using the simulated headset. The PS VR2's screen is there now: Stop the service and Start it again to use the headset.";
 
-fn strong(text: &str, color: egui::Color32) -> egui::RichText {
+pub fn strong(text: &str, color: egui::Color32) -> egui::RichText {
     egui::RichText::new(text).font(theme::bold(14.0)).color(color)
 }
 
@@ -340,6 +340,7 @@ impl Launcher {
     /// The Driver tab, as on Windows: the driver comes ready-made.
     pub fn compile_tab(&mut self, ui: &mut egui::Ui, _st: &Status) {
         self.apply_picked();
+        self.windows_tools(ui);
         let status = self.mac.status.clone();
         theme::section(ui, "PS VR2 driver", |ui| {
             theme::note(ui, "Monado's OpenXR runtime with the PS VR2 driver. It is loaded into the app you launch; nothing is set up for the whole Mac.");

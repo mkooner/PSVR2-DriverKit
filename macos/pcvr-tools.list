@@ -1,0 +1,37 @@
+# Copyright 2026, PSVR2-DriverKit contributors
+# SPDX-License-Identifier: BSL-1.0
+#
+# What macos/pcvr.sh can download for Windows VR games. One line for each file; a version can have two.
+#   tool|version|tested, or empty|oldest macOS it works on, if known|date|bytes|SHA-256|address
+# "tested": the one version of each tool that ran with our service and is taken by itself (docs/macos-port/PLAN_PCVR.md, 8c).
+# The SHA-256 are GitHub's own of these files, read 2026-12-29. To add a version, add its lines; nothing else has to change.
+wine|11.0_1|tested||2026-04-16|185303032|b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb82388|https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-macos-x64.tar.xz
+wine|11.23|||2026-12-04|225802776|65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40|https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz
+wine|11.23-staging|||2026-12-04|228346412|a0ed1eb91bdb90e255c62c4ad60521ac4b7b88bbb8759775c61d8921ef5eed63|https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-staging-11.23-macos-x64.tar.xz
+wine|11.21|||2026-10-31|225612636|9909b486657e10ab66c7279371ae1f990345b596b3b1b3a0cf21f28af24fa0ce|https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.21/wine-devel-11.21-macos-x64.tar.xz
+wine|11.18|||2026-09-25|190974384|aa0ea4c82e636ae7bca2076387cb0a5affa26509ad13f119ecd0d62bd7ba6f82|https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.18/wine-devel-11.18-macos-x64.tar.xz
+wine|11.10|||2026-06-04|188035604|6d0637c3526fbe7051a5f8968dbde68fbc3ac417717648b9331c46642b52173b|https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.10/wine-devel-11.10-macos-x64.tar.xz
+bridge|70a69b111fee|tested||2026-12-21|276800|89a6e233d05fe49dfc76ca44d7827c75036f9c219b62bfaf29eca2ce7ccd1624|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-70a69b111fee/threshold-wine-xr-ci-70a69b111fee-macos-x86_64.tar.xz
+bridge|70a69b111fee|tested||2026-12-21|8700756|7cb06968aeb0fd2761541f86d42cedb5a79ebd023a30378046fec03d940c9946|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-70a69b111fee/threshold-wine-xr-ci-70a69b111fee-windows-x86_64.tar.xz
+bridge|bb18df7e5904|||2026-12-20|274116|ccd27904b7344cc521ccb62d405d7050a0f86ee63d60b4ca02fccc2dc501c74b|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-bb18df7e5904/threshold-wine-xr-ci-bb18df7e5904-macos-x86_64.tar.xz
+bridge|bb18df7e5904|||2026-12-20|8702908|3a1eee860858d5c1acd4782dc61e451cb7d1bc05ef216b4c3c6669d363ba4fcf|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-bb18df7e5904/threshold-wine-xr-ci-bb18df7e5904-windows-x86_64.tar.xz
+bridge|afe941e5b5a0|||2026-12-20|272476|c2306651dac09bd020025bb90f08f02192771f2a7962af528c0325f8d92f9246|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-afe941e5b5a0/threshold-wine-xr-ci-afe941e5b5a0-macos-x86_64.tar.xz
+bridge|afe941e5b5a0|||2026-12-20|8702324|1393517b2c5759e5ecfa4eedaa14a8061ec8ced9a1f860bbd76d2d9cce91c3e9|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-afe941e5b5a0/threshold-wine-xr-ci-afe941e5b5a0-windows-x86_64.tar.xz
+bridge|3e1f336a64d0|||2026-12-20|261872|3bca6f7c3f9290281d3866f3f35c8fc955aabab7a2c22d3addf556f8ba5f6d6f|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-3e1f336a64d0/threshold-wine-xr-ci-3e1f336a64d0-macos-x86_64.tar.xz
+bridge|3e1f336a64d0|||2026-12-20|8702140|827154d95c8374a260049a03a22cdf705fcea6c73bd1f3c90f24a6a5bcb58c86|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-3e1f336a64d0/threshold-wine-xr-ci-3e1f336a64d0-windows-x86_64.tar.xz
+bridge|cbc7273a0662|||2026-12-13|258948|83f823961958364cfa02dd08cbda0f622677f4b4fe7b2e6bfdf9d3e291298e4c|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-cbc7273a0662/threshold-wine-xr-ci-cbc7273a0662-macos-x86_64.tar.xz
+bridge|cbc7273a0662|||2026-12-13|7474364|ba965feb112209c6bc8c1c54f7326f0c7e4525f49ca8070540b19d81e6dae86a|https://github.com/NikNakk/threshold-wine-xr/releases/download/threshold-ci-cbc7273a0662/threshold-wine-xr-ci-cbc7273a0662-windows-x86_64.tar.xz
+dxmt|dc4a8220be45|tested|26|2026-12-13|10041372|fa1ba255bb96e79749b463f0f5f47d1381b7594dab1a6d24f7d33c3dc9cf2e0a|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-dc4a8220be45/dxmt-ci-dc4a8220be45-macos-x86_64.tar.xz
+dxmt|dc4a8220be45|tested|26|2026-12-13|3201912|4e49e957e796eb0bffcb1868c969077a2656f61d68d3e2bef2ecb357cced49bb|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-dc4a8220be45/dxmt-ci-dc4a8220be45-windows-x86_64.tar.xz
+dxmt|9e55a0d52f23|||2026-12-10|10041372|fa1ba255bb96e79749b463f0f5f47d1381b7594dab1a6d24f7d33c3dc9cf2e0a|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-9e55a0d52f23/dxmt-ci-9e55a0d52f23-macos-x86_64.tar.xz
+dxmt|9e55a0d52f23|||2026-12-10|10399208|0e9989e388812ba3392fb4aa663ebc9632b30eb48f8bbd421e134ac634cc1321|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-9e55a0d52f23/dxmt-ci-9e55a0d52f23-windows-x86_64.tar.xz
+dxmt|13fb9df750da|||2026-12-09|10037740|74059dfe48e9c03d6494d1dac3d94453495d09b6f8e64cf9291b4f5aa66b3aac|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-13fb9df750da/dxmt-ci-13fb9df750da-macos-x86_64.tar.xz
+dxmt|13fb9df750da|||2026-12-09|10366504|db33ebba9c43b24b45b609d02399f2e7a9c9cc039fed45302e0e930fedcffbf8|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-13fb9df750da/dxmt-ci-13fb9df750da-windows-x86_64.tar.xz
+dxmt|bc7c23d2b4d1|||2026-12-20|10062256|3c96c10315dfe8039eab4a6be511e30e153afc246608cdbba095b45d0bbb6d51|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-bc7c23d2b4d1/dxmt-ci-bc7c23d2b4d1-macos-x86_64.tar.xz
+dxmt|bc7c23d2b4d1|||2026-12-20|3217672|e51f2382a5e73c24d3335f9c1b70de600184aa14de52da5882a15ea7ff433e4b|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-bc7c23d2b4d1/dxmt-ci-bc7c23d2b4d1-windows-x86_64.tar.xz
+dxmt|bbe69aeb1a8d||27|2026-12-20|10060592|c64d4f3f086a462f4c3900cd51ba6c90be9a1d4da224c5345bb11de3e6ac2270|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-bbe69aeb1a8d/dxmt-ci-bbe69aeb1a8d-macos-x86_64.tar.xz
+dxmt|bbe69aeb1a8d||27|2026-12-20|3221260|a2e9e2944f0c2738db528056eb6ad606cd0c6c2e9b1a13a9b35df35c2db31df2|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-bbe69aeb1a8d/dxmt-ci-bbe69aeb1a8d-windows-x86_64.tar.xz
+xrizer|55e72993ef95|tested||2026-12-21|13734116|6d710ebb26fecd3d013c60f15c50c38645e8dca5a43421a6667ae26dd8583c2f|https://github.com/NikNakk/xrizer/releases/download/threshold-ci-55e72993ef95/xrizer-ci-55e72993ef95-windows-x86_64.tar.xz
+xrizer|d6d35f420fb9|||2026-12-20|13726716|0faa686abbaa8aa0ea96144a717976ccfe8d30f1ee84c52176f899d6ed5ce5ce|https://github.com/NikNakk/xrizer/releases/download/threshold-ci-d6d35f420fb9/xrizer-ci-d6d35f420fb9-windows-x86_64.tar.xz
+xrizer|b32991df71f5|||2026-12-17|13637428|2e8098d02a5c89c600e0fc1605f13066f4bfcfb4dede20c2d4f6a2a43c88fa96|https://github.com/NikNakk/xrizer/releases/download/threshold-ci-b32991df71f5/xrizer-ci-b32991df71f5-windows-x86_64.tar.xz
+xrizer|35308e8160bc|||2026-12-13|13616324|a3efcbd6047a9927ee385b9b95508c857d2795b8db34c6fe74ac6b3c35801bb7|https://github.com/NikNakk/xrizer/releases/download/threshold-ci-35308e8160bc/xrizer-ci-35308e8160bc-windows-x86_64.tar.xz
