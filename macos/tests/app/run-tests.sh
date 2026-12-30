@@ -50,12 +50,13 @@ codesign --verify --deep --strict "$app" && ok "signed, and nothing changed sinc
 bad=0 new=0
 while IFS= read -r -d '' f; do
 	file -b "$f" | grep -q Mach-O || continue
-	[ "$(lipo -archs "$f")" = arm64 ] || { echo "$f: $(lipo -archs "$f")"; bad=1; }
+	case $f in */build-pcvr-x86_64/*) arch=x86_64 ;; *) arch=arm64 ;; esac # Windows games run as Intel programs
+	[ "$(lipo -archs "$f")" = "$arch" ] || { echo "$f: $(lipo -archs "$f")"; bad=1; }
 	otool -L "$f" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/|@rpath/|@loader_path/)' && bad=1
 	least=$(otool -l "$f" | awk '$1 == "minos" { print $2; exit }')
 	[ "${least%%.*}" -le 15 ] || { echo "$f: needs macOS $least"; new=1; }
 done < <(find "$app" -type f \( -perm +111 -o -name '*.dylib' \) -print0)
-[ $bad = 0 ] && ok "all for Apple Silicon, no library from outside" || fail "a part needs something that isn't in the app"
+[ $bad = 0 ] && ok "all for Apple Silicon (Intel only for Windows games), no library from outside" || fail "a part needs something that isn't in the app"
 [ $new = 0 ] && ok "all run from macOS 15 on ($(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist"))" || fail "a part needs a newer macOS"
 [ -z "$(find "$app" -name 'libcholmod*' -o -name 'libspqr*' -o -name 'grayscale_*')" ] && ok "nothing that may not be passed on" || fail "has GPL libraries or models without a licence"
 
