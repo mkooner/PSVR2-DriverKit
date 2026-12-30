@@ -21,7 +21,7 @@ set -euo pipefail
 
 wine_app="$HOME/wine-test/Wine Stable.app"
 work="$HOME/pcvr-wine"
-client_dylib="/Users/mehrab/Documents/Code/PSVR2-DriverKit/.claude/worktrees/pcvr-build/build-pcvr-x86_64/src/xrt/targets/openxr/libopenxr_monado.dylib"
+client_dylib="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/build-pcvr-x86_64/src/xrt/targets/openxr/libopenxr_monado.dylib"
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in

@@ -68,3 +68,6 @@ tools/psvr2statuswatch
 tools/vrhandlog
 tools/xrhandtest
 recolor/work/
+
+# macOS Finder
+.DS_Store
