@@ -4,6 +4,7 @@
 # What macos/pcvr.sh can download for Windows VR games. One line for each file; a version can have two.
 #   tool|version|tested, or empty|oldest macOS it works on, if known|date|bytes|SHA-256|address
 # "tested": the one version of each tool that ran with our service and is taken by itself (docs/macos-port/PLAN_PCVR.md, 8c).
+# Without an address: it comes with Wine and is always there.
 # The SHA-256 are GitHub's own of these files, read 2026-12-29. To add a version, add its lines; nothing else has to change.
 wine|11.0_1|tested||2026-04-16|185303032|b50dc50ec7f41d58b115a6b685d4d1315ba3c797bd3aa0f49213f2703cb82388|https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.0_1/wine-stable-11.0_1-macos-x64.tar.xz
 wine|11.23|||2026-12-04|225802776|65b8b5c9a3efce2c9048e3f1210d2e16800266fd641b4ed608a74332fad23a40|https://github.com/Gcenx/macOS_Wine_builds/releases/download/11.23/wine-devel-11.23-macos-x64.tar.xz
@@ -31,6 +32,10 @@ dxmt|bc7c23d2b4d1|||2026-12-20|10062256|3c96c10315dfe8039eab4a6be511e30e153afc24
 dxmt|bc7c23d2b4d1|||2026-12-20|3217672|e51f2382a5e73c24d3335f9c1b70de600184aa14de52da5882a15ea7ff433e4b|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-bc7c23d2b4d1/dxmt-ci-bc7c23d2b4d1-windows-x86_64.tar.xz
 dxmt|bbe69aeb1a8d||27|2026-12-20|10060592|c64d4f3f086a462f4c3900cd51ba6c90be9a1d4da224c5345bb11de3e6ac2270|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-bbe69aeb1a8d/dxmt-ci-bbe69aeb1a8d-macos-x86_64.tar.xz
 dxmt|bbe69aeb1a8d||27|2026-12-20|3221260|a2e9e2944f0c2738db528056eb6ad606cd0c6c2e9b1a13a9b35df35c2db31df2|https://github.com/NikNakk/dxmt/releases/download/threshold-ci-bbe69aeb1a8d/dxmt-ci-bbe69aeb1a8d-windows-x86_64.tar.xz
+vulkan|with-wine|tested||||0||
+vulkan|1.4.2|||2026-07-24|59563008|f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e|https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+vulkan|1.4.1|||2025-11-30|56034304|5ea0c259df7ded9a275444820f09cced54d6e5a7c7a31d262de62a5cdb7e15cf|https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.1/MoltenVK-macos.tar
+vulkan|1.4.0|||2025-08-20|59027456|f4feaf6a4988352de8e6d49874ccc1cd6a45021e3cb476e8531bef7ecc73e93a|https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.0/MoltenVK-macos.tar
 xrizer|55e72993ef95|tested||2026-12-21|13734116|6d710ebb26fecd3d013c60f15c50c38645e8dca5a43421a6667ae26dd8583c2f|https://github.com/NikNakk/xrizer/releases/download/threshold-ci-55e72993ef95/xrizer-ci-55e72993ef95-windows-x86_64.tar.xz
 xrizer|d6d35f420fb9|||2026-12-20|13726716|0faa686abbaa8aa0ea96144a717976ccfe8d30f1ee84c52176f899d6ed5ce5ce|https://github.com/NikNakk/xrizer/releases/download/threshold-ci-d6d35f420fb9/xrizer-ci-d6d35f420fb9-windows-x86_64.tar.xz
 xrizer|b32991df71f5|||2026-12-17|13637428|2e8098d02a5c89c600e0fc1605f13066f4bfcfb4dede20c2d4f6a2a43c88fa96|https://github.com/NikNakk/xrizer/releases/download/threshold-ci-b32991df71f5/xrizer-ci-b32991df71f5-windows-x86_64.tar.xz

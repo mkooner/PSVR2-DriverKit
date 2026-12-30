@@ -76,7 +76,9 @@ pub struct State {
     pub stubborn: bool,
     /// A field has the keyboard: what is in it isn't finished.
     pub typing: bool,
-    unsaved: bool,
+    pub unsaved: bool,
+    /// The file dialog is open for the Windows program.
+    pub pick_windows: bool,
     /// The driver's folder that was last used.
     pub folder: String,
     pub checked: Option<Check>,
@@ -116,6 +118,7 @@ impl Default for State {
             stubborn: false,
             typing: false,
             unsaved: false,
+            pick_windows: false,
             folder: String::new(),
             checked: None,
             checking: false,
@@ -331,6 +334,10 @@ impl Launcher {
     pub fn launch_app(&mut self) {
         self.settle();
         let app = store::path_of(&self.app_path);
+        if super::tools::is_windows(&app) {
+            self.message = format!("That is a Windows program: put it under \"{}\"", super::windows::LABEL);
+            return;
+        }
         if !app.is_absolute() {
             self.message = "Choose the app with its full path: Browse, or drop it on the window.".into();
             return;

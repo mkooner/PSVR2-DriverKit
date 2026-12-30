@@ -44,6 +44,7 @@ W
 	dxmt)
 		file "$s/mac/dxmt/x86_64-unix/winemetal.so" "dxmt $2"
 		for half in d3d11 d3d10core dxgi winemetal; do file "$s/win/dxmt/x86_64-windows/$half.dll" "dxmt $2 $extra"; file "$s/win/dxmt/i386-windows/$half.dll" "dxmt32 $2"; done ;;
+	vulkan) file "$s/all/MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" "molten $2" ;;
 	xrizer) file "$s/win/xrizer/bin/vrclient_x64.dll" "xrizer $2" ;;
 	odd) file "$s/all/readme" "nothing of use" ;;
 	esac
@@ -53,6 +54,8 @@ W
 	done
 }
 for tool in wine bridge dxmt xrizer; do make $tool 1; make $tool 2; done
+echo "vulkan|with-wine|tested||2026-01-01|0||" >> "$T/list"
+make vulkan 5
 make dxmt 3 macosx27.0.0      # says in its files that it needs macOS 27
 make dxmt 4 "" 27             # the list says so
 make odd 9 "" "" bridge       # isn't laid out as a bridge
@@ -101,10 +104,23 @@ run use wine 2; run ready; is 0 "wine swapped"; has "$r/wine/lib/wine/x86_64-uni
 run list; says "wine|2|here|chosen|"; says "wine|1|here||tested"
 run use-tested; is 0 "back to the tested ones"; run ready; has "$c/windows/system32/d3d11.dll" "dxmt 1"; has "$r/wine/lib/wine/x86_64-unix/ntdll.so" "wine 1"
 
+# Vulkan: Wine's own is there without a download; another one takes its place
+run list; says "vulkan|with-wine|here|chosen|tested"; run remove vulkan with-wine; is 1 "a part of Wine can't be removed"
+run take vulkan 5; is 0 "another MoltenVK"; run ready; is 0 "vulkan swapped"; has "$r/wine/lib/libMoltenVK.dylib" "molten 5"; has "$r/wine/lib/wine/x86_64-unix/libMoltenVK.dylib" "vulkan loader"
+run use vulkan with-wine; run ready; has "$r/wine/lib/libMoltenVK.dylib" "moltenvk 1"
+
+# What the game draws with: only that is on, and only that has to be here
+run run --graphics directx game.exe; is 7 "directx"; check "no Vulkan for a DirectX game" [ -z "$(grep ^VK_ "$dir/windows/started")" ]
+run run --graphics vulkan game.exe; is 7 "vulkan"; has "$dir/windows/started" "VK_DRIVER_FILES=$r/vulkan/moltenvk.json"; has "$dir/windows/started" "arg[game.exe]"
+run run --graphics opengl game.exe; is 64 "neither"
+run remove dxmt 1; run ready --graphics directx; is 2 "directx without DXMT"; says "DXMT 1 isn't downloaded yet"
+run ready --graphics vulkan; is 0 "vulkan without DXMT"; has "$c/windows/system32/d3d11.dll" "wine's own"
+run get dxmt 1; run ready --graphics directx; is 0 "DXMT is back"; has "$c/windows/system32/d3d11.dll" "dxmt 1"
+
 # A version whose files need a newer macOS than its line says
 run get dxmt 3; is 0 "macOS 27, only its files say so"; says "can't be used on this Mac"
 run use dxmt 3; is 1 "choosing it"; run list; says "dxmt|3|here|||27|no|"
-DRIVERKIT_PCVR_MACOS=27.0 run use dxmt 3; is 0 "on macOS 27"; run ready; is 2 "back on macOS 26"; says "Choose another version"
+DRIVERKIT_PCVR_MACOS=27.0 run use dxmt 3; is 0 "on macOS 27"; run ready --graphics directx; is 2 "back on macOS 26"; says "Choose another version"
 run use-tested
 
 # Removed: the chosen one is missed, games stay. Without xrizer everything else goes on

@@ -16,6 +16,9 @@ pub struct Typed {
     pub app: String,
     /// Arguments of the apps that aren't in App Settings.
     pub args: BTreeMap<String, String>,
+    /// The Windows program, and whether it draws with Vulkan (else DirectX).
+    pub windows_app: String,
+    pub vulkan: bool,
 }
 
 pub fn home() -> PathBuf {

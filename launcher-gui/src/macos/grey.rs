@@ -26,6 +26,7 @@ use Why::{LinuxOnly, NotBuilt, WaitsForHeadset};
 
 const STEAMVR: Why = NotBuilt("Our SteamVR plugin isn't built for macOS yet.");
 const NOT_YET: Why = NotBuilt("Not built for macOS yet.");
+const XRIZER: Why = LinuxOnly("For Windows games: it is in the Driver tab, Windows PCVR Tools.");
 const LATER: Why = WaitsForHeadset("Not on macOS yet: it comes after the first picture in the headset.");
 const LINUX: Why = LinuxOnly("Not on macOS: it is a part of Linux.");
 const WAYVR: Why = LinuxOnly("Not on macOS: WayVR is a program for Linux.");
@@ -62,8 +63,8 @@ pub const CONTROLS: &[(Place, What, &str, Why)] = &[
     (Place::PlayArea, Button, "Set Default Play Area", STEAMVR),
     (Place::PlayArea, Button, "Set Custom Play Area", STEAMVR),
     (Place::PlayArea, Button, "Set Custom Play Area (legacy)", STEAMVR),
-    (Place::Xrizer, Button, "Detect Xrizer", NOT_YET),
-    (Place::Xrizer, Check, "Use Xrizer", NOT_YET),
+    (Place::Xrizer, Button, "Detect Xrizer", XRIZER),
+    (Place::Xrizer, Check, "Use Xrizer", XRIZER),
     (Place::SteamGames, Button, "Copy the line for Steam games (Proton)", NOT_YET),
     (Place::Window, Check, "Keep running when the window is closed", NotBuilt("Not on macOS: nothing has to stay in the background. An app you launch goes on without the window.")),
     (Place::Folders, Field, "Steam", STEAMVR),

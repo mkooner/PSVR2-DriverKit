@@ -13,14 +13,17 @@
 #   macos/pcvr.sh cancel                    stop a download that is going on
 #   macos/pcvr.sh use-tested                choose the tested version of every tool again
 #   macos/pcvr.sh remove TOOL VERSION       delete the download. Games and saves stay
-#   macos/pcvr.sh ready                     put the chosen ones together, if that isn't done yet
-#   macos/pcvr.sh run PROGRAM [ARGUMENT...] start a Windows program and stay until all Windows programs have ended. launch.sh
+#   macos/pcvr.sh ready [--graphics directx|vulkan]
+#                                           put the chosen ones together, if that isn't done yet
+#   macos/pcvr.sh run [--graphics directx|vulkan] PROGRAM [ARGUMENT...]
+#                                           start a Windows program and stay until all Windows programs have ended. launch.sh
 #                                           does it for the app; for another graphics layer: VK_ADD_LAYER_PATH, VK_INSTANCE_LAYERS
 #   macos/pcvr.sh close PROGRAM             ask it to close, as its window's close button does
 #   macos/pcvr.sh quit                      end every Windows program that was started with these tools
 #
-# TOOL: wine (runs Windows programs), bridge (their OpenXR to ours), dxmt (DirectX 10 and 11), xrizer (SteamVR games).
-# Vulkan needs nothing more: the loader comes with our driver, the rest with Wine.
+# TOOL: wine (runs Windows programs), bridge (their OpenXR to ours), dxmt (DirectX 10 and 11), vulkan (MoltenVK; Wine brings one
+# too, "with-wine"), xrizer (SteamVR games).
+# --graphics: what the game draws with. Only that is asked for and turned on; without it both are, as far as they are here.
 #
 # All of it is in ~/Library/Application Support/PSVR2-DriverKit/pcvr:
 #   tools/TOOL/VERSION   the downloads, unpacked        windows    the Windows drive C: with games and saves; never deleted here
@@ -33,16 +36,18 @@ here=$(cd "$(dirname "$(/usr/bin/readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 list_file=${DRIVERKIT_PCVR_LIST:-$here/pcvr-tools.list} # DRIVERKIT_PCVR_...: tests, and builds that lie elsewhere
 base=${DRIVERKIT_PCVR_DIR:-$HOME/Library/Application Support/PSVR2-DriverKit/pcvr}
 driver=${DRIVERKIT_PCVR_BUILD:-$here/../build-pcvr-x86_64}
-tools="wine bridge dxmt xrizer"
+tools="wine bridge dxmt vulkan xrizer"
+graphics=""
 runtime="$base/runtime" windows="$base/windows"
 die() { echo "$2" >&2; exit "$1"; }
 usage() { awk 'NR < 5 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; }
 
 lines() { grep -v '^#' "$list_file" | awk -F'|' -v t="$1" -v v="${2:-}" '$1 == t && (v == "" || $2 == v)'; } # TOOL [VERSION]
 known() { [ -n "${1:-}" ] && [ -n "${2:-}" ] && [ -n "$(lines "$1" "$2")" ] || die 64 "There is no ${1:-tool} ${2:-} in the list."; }
-name_of() { case $1 in wine) echo Wine ;; bridge) echo "The OpenXR bridge" ;; dxmt) echo DXMT ;; *) echo "$1" ;; esac; }
+name_of() { case $1 in wine) echo Wine ;; bridge) echo "The OpenXR bridge" ;; dxmt) echo DXMT ;; vulkan) echo MoltenVK ;; *) echo "$1" ;; esac; }
 folder() { printf '%s' "$base/tools/$1/$2"; }
-here_now() { [ -f "$(folder "$1" "$2")/.complete" ]; }
+with_wine() { [ -z "$(lines "$1" "$2" | cut -d'|' -f8)" ]; }
+here_now() { [ -f "$(folder "$1" "$2")/.complete" ] || with_wine "$1" "$2"; }
 chosen() { # TOOL: the chosen version if it is still in the list, else the tested one
 	local v
 	v=$(sed -n "s/^$1=//p" "$base/chosen" 2>/dev/null | tail -n 1)
@@ -150,6 +155,7 @@ is_right() { # TOOL FOLDER
 	wine) [ -n "$(wine_in "$2")" ] && [ -n "$(part_in "$2" lib/wine/x86_64-unix/ntdll.so)" ] ;;
 	bridge) for end in x86_64-unix/wineopenxr.so x86_64-windows/wineopenxr.dll lib/libopenxr_loader.dylib; do [ -n "$(part_in "$2" "$end")" ] || return 1; done ;;
 	dxmt) for end in x86_64-unix/winemetal.so x86_64-windows/d3d11.dll x86_64-windows/dxgi.dll x86_64-windows/winemetal.dll; do [ -n "$(part_in "$2" "$end")" ] || return 1; done ;;
+	vulkan) [ -n "$(part_in "$2" macOS/libMoltenVK.dylib)" ] ;;
 	xrizer) [ -n "$(part_in "$2" bin/vrclient_x64.dll)" ] ;;
 	esac
 }
@@ -160,10 +166,22 @@ put() { # FILE... FOLDER: copies, on the same disk without using room
 
 # The chosen versions in one Wine of its own, so that any of them goes with any other.
 put_together() {
-	local stamp new w unix t v from file
-	stamp="3"
-	for t in wine bridge dxmt; do
+	local stamp new w unix t v from file dxmt="" vulkan=with-wine
+	stamp="4"
+	for t in wine bridge dxmt vulkan; do
 		v=$(chosen "$t")
+		# What this game doesn't draw with isn't asked for. If it is here it goes in all the same: nothing to change for the next game.
+		case $t.$graphics in dxmt.directx | vulkan.vulkan | wine.* | bridge.*) ;; *)
+			if ! here_now "$t" "$v" || ! fits "$t" "$v"; then
+				stamp="$stamp $t=none"
+				[ "$t" != dxmt ] || dxmt=""
+				[ "$t" != vulkan ] || vulkan=with-wine
+				continue
+			fi
+			;;
+		esac
+		[ "$t" != dxmt ] || dxmt=$v
+		[ "$t" != vulkan ] || vulkan=$v
 		here_now "$t" "$v" || die 2 "$(name_of "$t") $v isn't downloaded yet: Driver tab, Windows PCVR Tools."
 		fits "$t" "$v" || die 2 "$(name_of "$t") $v needs macOS $(needs "$t" "$v") or newer. Choose another version: Driver tab, Windows PCVR Tools."
 		stamp="$stamp $t=$v"
@@ -184,14 +202,22 @@ put_together() {
 	put "$w/bridge/x86_64-unix/wineopenxr.so" "$unix/"
 	mkdir -p "$w/lib/wine/lib"
 	put "$w/bridge/lib/libopenxr_loader.dylib" "$w/lib/wine/lib/"
-	from=$(folder dxmt "$(chosen dxmt)")
-	put "$(dirname "$(part_in "$from" x86_64-unix/winemetal.so)")"/* "$unix/"
 	mkdir "$new/dlls" "$new/dlls32"
-	put "$(dirname "$(part_in "$from" x86_64-windows/d3d11.dll)")"/*.dll "$new/dlls/"
-	put "$new"/dlls/*.dll "$w/lib/wine/x86_64-windows/"
+	from=$(folder dxmt "$dxmt")
+	if [ -n "$dxmt" ]; then
+		put "$(dirname "$(part_in "$from" x86_64-unix/winemetal.so)")"/* "$unix/"
+		put "$(dirname "$(part_in "$from" x86_64-windows/d3d11.dll)")"/*.dll "$new/dlls/"
+		put "$new"/dlls/*.dll "$w/lib/wine/x86_64-windows/"
+	else
+		for file in d3d11 d3d10core dxgi; do # Wine's own again, where DXMT's may be from before
+			[ ! -f "$w/lib/wine/x86_64-windows/$file.dll" ] || put "$w/lib/wine/x86_64-windows/$file.dll" "$new/dlls/"
+			[ ! -f "$w/lib/wine/i386-windows/$file.dll" ] || put "$w/lib/wine/i386-windows/$file.dll" "$new/dlls32/"
+		done
+	fi
 	put "$w/bridge/x86_64-windows/wineopenxr.dll" "$new/dlls/"
 	[ ! -f "$w/bridge/openxr_loader.dll" ] || put "$w/bridge/openxr_loader.dll" "$new/dlls/"
-	file=$(part_in "$from" i386-windows/d3d11.dll)
+	file=""
+	[ -z "$dxmt" ] || file=$(part_in "$from" i386-windows/d3d11.dll)
 	if [ -n "$file" ] && [ -d "$w/lib/wine/i386-windows" ]; then
 		put "$(dirname "$file")"/*.dll "$new/dlls32/"
 		put "$new"/dlls32/*.dll "$w/lib/wine/i386-windows/"
@@ -200,6 +226,7 @@ put_together() {
 	# Our side: outside the app, where every program may read it.
 	put "$driver/src/xrt/targets/openxr/libopenxr_monado.dylib" "$new/driver/"
 	printf '{\n    "file_format_version": "1.0.0",\n    "runtime": {\n        "name": "Monado",\n        "library_path": "./libopenxr_monado.dylib"\n    }\n}\n' > "$new/driver/openxr_monado.json"
+	[ "$vulkan" = with-wine ] || put "$(part_in "$(folder vulkan "$vulkan")" macOS/libMoltenVK.dylib)" "$w/lib/libMoltenVK.dylib"
 	# Vulkan: Wine loads "libMoltenVK.dylib", first from this folder. The loader takes that place and leads on to Wine's own
 	# MoltenVK, with the bridge's layer in between. A version without either still has DirectX.
 	if [ -f "$w/lib/libMoltenVK.dylib" ] && [ -f "$w/bridge/vulkan-layer/VkLayer_txr_metal_interop.json" ]; then
@@ -258,7 +285,11 @@ windows_ready() {
 ready() {
 	rosetta || die 2 "Windows games need Rosetta, Apple's add-on for Intel programs. Get it in Terminal: softwareupdate --install-rosetta"
 	put_together
+	[ "$graphics" != vulkan ] || [ -f "$runtime/vulkan/moltenvk.json" ] || die 2 "These versions of Wine and the OpenXR bridge don't have what Vulkan games need. Choose others: Driver tab, Windows PCVR Tools."
 	windows_ready
+}
+take_graphics() {
+	case ${1:-} in directx | vulkan) graphics=$1 ;; *) die 64 "--graphics is directx or vulkan." ;; esac
 }
 
 # Stays until the last Windows program has ended, also what this one started (Steam goes on by itself): only then can another
@@ -269,7 +300,7 @@ run_program() { # PROGRAM [ARGUMENT...]
 	export DYLD_FALLBACK_LIBRARY_PATH="$runtime/wine/lib/wine/x86_64-unix:$runtime/wine/lib" MWXR_NATIVE_RUNTIME_JSON="$runtime/driver/openxr_monado.json"
 	# Those are for the Mac's own programs.
 	unset XR_RUNTIME_JSON VK_DRIVER_FILES DYLD_INSERT_LIBRARIES WINEDLLOVERRIDES
-	if [ -f "$runtime/vulkan/moltenvk.json" ]; then
+	if [ "$graphics" != directx ] && [ -f "$runtime/vulkan/moltenvk.json" ]; then
 		export VK_DRIVER_FILES="$runtime/vulkan/moltenvk.json"
 		export VK_ADD_LAYER_PATH="$runtime/wine/bridge/vulkan-layer${VK_ADD_LAYER_PATH:+:$VK_ADD_LAYER_PATH}"
 		export VK_INSTANCE_LAYERS="${VK_INSTANCE_LAYERS:+$VK_INSTANCE_LAYERS:}VK_LAYER_TXR_metal_interop"
@@ -311,14 +342,22 @@ use-tested)
 	;;
 remove)
 	known "${2:-}" "${3:-}"
+	! with_wine "$2" "$3" || die 1 "This one is a part of Wine."
 	not_while_running
 	[ ! -f "$runtime/stamp" ] || ! grep -q " $2=$3 " "$runtime/stamp" || rm -rf "$runtime" # it has a copy in it
 	rm -rf "$(folder "$2" "$3")"
 	echo "Removed $(name_of "$2") $3. Games and saves stay."
 	;;
-ready) ready ;;
+ready)
+	[ "${2:-}" != --graphics ] || take_graphics "${3:-}"
+	ready
+	;;
 run)
 	shift
+	if [ "${1:-}" = --graphics ]; then
+		take_graphics "${2:-}"
+		shift 2
+	fi
 	[ $# -gt 0 ] || die 64 "Which program?"
 	ready
 	run_program "$@"

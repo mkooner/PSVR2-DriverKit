@@ -13,12 +13,16 @@ use std::path::{Path, PathBuf};
 const SCRIPT: &str = "../pcvr.sh";
 const ROSETTA: &str = "softwareupdate --install-rosetta";
 /// The script's names, the window's, and what each is for.
-const NAMES: [(&str, &str, &str); 4] = [
+const NAMES: [(&str, &str, &str); 5] = [
     ("wine", "Wine", "Runs Windows programs."),
     ("bridge", "OpenXR bridge", "Connects Windows VR games to our driver."),
     ("dxmt", "DXMT", "DirectX 10 and 11 games."),
+    ("vulkan", "Vulkan", "MoltenVK, for Vulkan games."),
     ("xrizer", "Xrizer", "SteamVR games."),
 ];
+
+/// The MoltenVK that is a part of Wine: always there, never removed.
+const WITH_WINE: &str = "with-wine";
 
 /// One version of a tool, a line of "pcvr.sh list".
 #[derive(Clone, Debug, PartialEq)]
@@ -77,7 +81,9 @@ fn mb(bytes: u64) -> String {
 impl Version {
     /// Builds without a version number have the day they were made and the start of their name.
     fn name(&self) -> String {
-        if self.version.len() == 12 && self.version.chars().all(|c| c.is_ascii_hexdigit()) {
+        if self.version == WITH_WINE {
+            "Comes with Wine".into()
+        } else if self.version.len() == 12 && self.version.chars().all(|c| c.is_ascii_hexdigit()) {
             format!("{} ({})", self.date, &self.version[..7])
         } else {
             self.version.clone()
@@ -85,7 +91,7 @@ impl Version {
     }
 
     fn line(&self) -> String {
-        let more = [(self.tested, "tested".to_string()), (self.here, "downloaded".into()), (!self.fits, format!("needs macOS {}", self.macos))];
+        let more = [(self.tested, "tested".to_string()), (self.here && self.version != WITH_WINE, "downloaded".into()), (!self.fits, format!("needs macOS {}", self.macos))];
         more.iter().filter(|m| m.0).fold(self.name(), |line, m| format!("{line}, {}", m.1))
     }
 }
@@ -190,7 +196,7 @@ impl Launcher {
                 }
                 None if now.here => {
                     ui.label(tabs::strong("In use", theme::LIT));
-                    if ui.add_enabled(free, egui::Button::new("Remove")).clicked() {
+                    if now.version != WITH_WINE && ui.add_enabled(free, egui::Button::new("Remove")).clicked() {
                         self.pcvr(&["remove", tool, &now.version], "Removing...");
                     }
                 }

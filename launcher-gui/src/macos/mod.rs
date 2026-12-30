@@ -12,6 +12,7 @@ pub mod scripts;
 pub mod store;
 pub mod tabs;
 pub mod tools;
+pub mod windows;
 #[cfg(test)]
 mod tests;
 

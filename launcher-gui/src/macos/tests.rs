@@ -1027,6 +1027,8 @@ bridge|70a69b111fee|here|chosen|tested||fits|2026-12-21|8977556
 dxmt|dc4a8220be45|here|chosen|tested|26|fits|2026-12-13|13243284
 dxmt|9e55a0d52f23|here||||fits|2026-12-10|20440580
 dxmt|bbe69aeb1a8d|no|||27|no|2026-12-20|13281852
+vulkan|with-wine|here|chosen|tested||fits||0
+vulkan|1.4.2|no||||fits|2026-07-24|59563008
 xrizer|55e72993ef95|40|chosen|tested||fits|2026-12-21|13734116
 rosetta|no";
 
@@ -1047,7 +1049,7 @@ fn windows_tools_from_the_window() {
     // Above all else in the tab, the tested versions shown
     let at = |t: &Try, text: &str| t.lines.iter().find(|l| l.0.contains(text)).unwrap_or_else(|| panic!("{text}")).1.top();
     assert!(at(&t, "Windows PCVR Tools") < at(&t, "PS VR2 driver"));
-    for text in ["11.0_1, tested", "Download (186 MB)", "2026-12-13 (dc4a822), tested, downloaded", "In use", "40%", "Rosetta isn't installed", "Download all (200 MB)"] {
+    for text in ["11.0_1, tested", "Download (186 MB)", "2026-12-13 (dc4a822), tested, downloaded", "In use", "40%", "Comes with Wine, tested", "Rosetta isn't installed", "Download all (200 MB)"] {
         assert!(t.sees(text), "{text}");
     }
     assert!(!t.sees("Use tested versions"));
@@ -1087,5 +1089,71 @@ fn windows_tools_from_the_window() {
     t.click("Remove");
     t.finish();
     assert_eq!(last(), "pcvr [remove] [dxmt] [9e55a0d52f23]");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_windows_program_from_the_window() {
+    let d = folder("windows").canonicalize().unwrap();
+    let calls = stand_ins(&d);
+    // As launch.sh and status.sh say it
+    let app = d.join("macos/app");
+    let status = fs::read_to_string(app.join("status.sh")).unwrap().replace("'Program: /x is running (process 5).'", "\"Program: $(cat run) is running (process 5).\"");
+    fs::write(app.join("status.sh"), status).unwrap();
+    let launch = fs::read_to_string(app.join("launch.sh")).unwrap().replace("touch run", "for a; do echo \"$a\" >run; done");
+    fs::write(app.join("launch.sh"), launch).unwrap();
+    let game = d.join("My Game.EXE");
+    fs::write(&game, "").unwrap();
+    let mut t = Try::new(&d, &d);
+    t.status();
+    if let Ok(to) = std::env::var("DRIVERKIT_PICTURES") {
+        (t.width, t.height) = (980.0, 1700.0);
+        t.frames(vec![]);
+        t.picture(&PathBuf::from(to).join("windows-launcher.png"));
+        (t.width, t.height) = (980.0, 5000.0);
+        t.frames(vec![]);
+    }
+    let at = |t: &Try, text: &str| t.lines.iter().find(|l| l.0 == text).unwrap_or_else(|| panic!("{text}")).1.top();
+    assert!(at(&t, "Native macOS App: (Alloy, Crossover, etc.)") < at(&t, "Launch app") && at(&t, "Launch app") < at(&t, "Direct Windows Executable:"));
+    t.click("Launch Windows app"); // nothing chosen: greyed
+    assert!(calls().is_empty());
+    // Dropped, it goes to its own launcher; the other one keeps its app
+    t.write(APP, "/usr/bin/true");
+    t.drop_file(game.clone());
+    t.frames(vec![]);
+    assert_eq!((t.l.cfg.mac.windows_app.as_str(), t.l.app_path.as_str()), (game.to_str().unwrap(), "/usr/bin/true"));
+    t.click("Launch Windows app");
+    t.finish();
+    assert_eq!(calls().lines().last().unwrap(), format!("launch.sh [--graphics] [directx] [{}] ", game.display()));
+    t.status();
+    assert!(t.l.runs_windows());
+    // Only its own Stop ends it
+    let n = calls().lines().count();
+    t.click("Stop app");
+    assert!(t.l.mac.job.is_none() && calls().lines().count() == n);
+    t.click("Stop Windows app");
+    t.finish();
+    assert!(calls().lines().last().unwrap().starts_with("stop.sh") && t.sees("End by force"));
+    t.click("End by force");
+    t.finish();
+    t.status();
+    t.click("Vulkan");
+    t.click("Launch Windows app");
+    t.finish();
+    assert_eq!(calls().lines().last().unwrap(), format!("launch.sh [--graphics] [vulkan] [{}] ", game.display()));
+    // Picked with Browse: only an .exe is taken
+    for (p, taken) in [("/usr/bin/true", false), ("/a/other.exe", true)] {
+        t.l.mac.pick_windows = true;
+        t.l.picker.lock().unwrap().picked = Some((crate::PickFor::App, p.into()));
+        t.frames(vec![]);
+        assert_eq!(t.l.cfg.mac.windows_app == p, taken, "{p}");
+        assert!(t.l.app_path == "/usr/bin/true" && !t.l.mac.pick_windows);
+    }
+    let kept: serde_json::Value = serde_json::from_str(&fs::read_to_string(store::config_path()).unwrap()).unwrap();
+    assert!(kept["mac"]["windows_app"] == "/a/other.exe" && kept["mac"]["vulkan"] == true);
+    // In the other launcher's field it is sent on to its own
+    t.l.app_path = "/a/other.exe".into();
+    t.l.launch_app();
+    assert!(t.l.message.contains("Direct Windows Executable:"));
     fs::remove_dir_all(d).unwrap();
 }

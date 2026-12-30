@@ -16,7 +16,8 @@
 #
 # PROGRAM is a program or an app (Something.app). What comes after it goes to the program as it is.
 # It can be a Windows program (.exe) too: it runs with the tools that macos/pcvr.sh has, and always through monado-service,
-# which has to run already and has the headset, so --simulated and --headset change nothing for it.
+# which has to run already and has the headset, so --simulated and --headset change nothing for it. "--graphics directx" or
+# "--graphics vulkan" says what it draws with; without it both are there.
 # Example: macos/app/launch.sh /path/to/hello_xr -g Vulkan2
 #
 # With --headset it waits up to about 15 seconds for the driver to say which headset it uses. Ctrl+C during that time ends
@@ -37,6 +38,7 @@ given=("$@")
 mode=simulated
 display=""
 build=$(default_build_dir)
+graphics=()
 while [ $# -gt 0 ]; do
 	case $1 in
 	--simulated) mode=simulated ;;
@@ -44,6 +46,10 @@ while [ $# -gt 0 ]; do
 	--display-id | --build-dir)
 		[ $# -ge 2 ] && [ -n "$2" ] || bad_usage "$1 needs a value"
 		if [ "$1" = --build-dir ]; then build=$2; else display=$2; fi
+		shift
+		;;
+	--graphics)
+		case ${2:-} in directx | vulkan) graphics=(--graphics "$2") ;; *) bad_usage "--graphics is directx or vulkan" ;; esac
 		shift
 		;;
 	-h | --help) usage; exit 0 ;;
@@ -113,8 +119,8 @@ fi
 
 start=("$program" "$@")
 if [ "$mode" = service ]; then
-	/bin/bash "$app_dir/../pcvr.sh" ready || die 6 "Not started: the tools for Windows programs aren't ready."
-	start=(/bin/bash "$app_dir/../pcvr.sh" run "$program" "$@")
+	/bin/bash "$app_dir/../pcvr.sh" ready ${graphics[@]+"${graphics[@]}"} || die 6 "Not started: the tools for Windows programs aren't ready."
+	start=(/bin/bash "$app_dir/../pcvr.sh" run ${graphics[@]+"${graphics[@]}"} "$program" "$@")
 fi
 
 read_settings

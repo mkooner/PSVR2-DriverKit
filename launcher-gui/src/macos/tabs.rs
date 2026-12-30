@@ -27,6 +27,7 @@ impl Launcher {
     pub fn launcher_tab(&mut self, ui: &mut egui::Ui, _st: &Status) {
         self.remember_arguments();
         let before = self.app_path.clone();
+        self.take_windows_program();
         self.apply_picked();
         self.take_dropped_app();
         // Not while a path is being typed: half of one is no app.
@@ -38,11 +39,13 @@ impl Launcher {
         grey::section(ui, "SteamVR with our driver", &[Place::SteamVr]);
         grey::section(ui, "Play area", &[Place::PlayArea]);
         let (running, free) = (self.running(), self.free());
+        let ours = running && !self.runs_windows();
         theme::section(ui, "OpenXR with Monado", |ui| {
             theme::note(ui, "Starts an OpenXR app with the PS VR2 driver in it. It goes on when this window is closed.");
             self.service_controls(ui);
             grey::controls(ui, Place::Xrizer);
             ui.add_space(6.0);
+            ui.label(strong("Native macOS App: (Alloy, Crossover, etc.)", theme::GRAPHITE));
             ui.horizontal(|ui| {
                 ui.label("App");
                 let w = (ui.available_width() - 110.0).max(200.0);
@@ -80,10 +83,10 @@ impl Launcher {
                         self.launch_app();
                     }
                 }
-                if ui.add_enabled(free && running, egui::Button::new("Stop app")).clicked() {
+                if ui.add_enabled(free && ours, egui::Button::new("Stop app")).clicked() {
                     self.stop_launched(false);
                 }
-                if self.mac.stubborn && ui.add_enabled(free, egui::Button::new(egui::RichText::new("End by force").color(theme::FAULT))).on_hover_text("What it hasn't saved is lost.").clicked() {
+                if ours && self.mac.stubborn && ui.add_enabled(free, egui::Button::new(egui::RichText::new("End by force").color(theme::FAULT))).on_hover_text("What it hasn't saved is lost.").clicked() {
                     self.stop_launched(true);
                 }
                 if ui.button("App Settings").on_hover_text("A render size and arguments of its own for an app.").clicked() {
@@ -93,7 +96,7 @@ impl Launcher {
                 }
                 match &self.mac.status {
                     None => ui.label(strong(if self.mac.root.is_some() { "Looking..." } else { "Can't start anything" }, theme::SLATE)),
-                    Some(_) if running => ui.label(strong("Running", theme::LIT)),
+                    Some(_) if ours => ui.label(strong("Running", theme::LIT)),
                     Some(_) => ui.label(strong("Stopped", theme::SLATE)),
                 };
                 if self.mac.job.is_some() {
@@ -104,7 +107,10 @@ impl Launcher {
                 theme::note(ui, "A headset day run is going on. Apps can be launched when it has ended.");
             }
             self.metal_note(ui);
-            self.state_lines(ui, running);
+            if !running || ours {
+                self.state_lines(ui, running);
+            }
+            self.windows_launcher(ui);
             ui.add_space(6.0);
             if self.running_service() {
                 theme::note(ui, "Apps you launch go through monado-service, which keeps the headset between them. OpenXR apps started elsewhere: put this in front of the app's name in a terminal.");
@@ -232,7 +238,7 @@ impl Launcher {
         }
     }
 
-    fn state_lines(&mut self, ui: &mut egui::Ui, running: bool) {
+    pub fn state_lines(&mut self, ui: &mut egui::Ui, running: bool) {
         let Some(s) = self.mac.status.clone() else { return };
         let mut text = s.program;
         if let Some(first) = text.get_mut(..1) {
