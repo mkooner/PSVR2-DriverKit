@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: BSL-1.0
 /*!
  * @file
- * @brief TEST ONLY: a Vulkan layer for the Windows program openxr-vulkan-example under Wine.
+ * @brief A Vulkan layer for Windows Vulkan games (pcvr.sh puts it in for each of them).
  *
- * That program stops with "Required feature is not supported: shaderStorageImageMultisample", which
- * MoltenVK doesn't have, although none of its shaders uses it. This layer reports the feature as
- * there and takes it out again when the device is made. A program that really uses the feature
- * would draw wrongly with it, so it must never ship.
+ * Some programs stop with "Required feature is not supported" because they ask for the feature
+ * shaderStorageImageMultisample, which MoltenVK doesn't have, although none of their shaders uses it. This layer
+ * reports the feature as there and takes it out again when the device is made. The price, accepted by the owner on
+ * 2026-12-29: a game that really uses the feature starts and draws wrongly, instead of refusing to start.
  */
+#include <pthread.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
@@ -18,7 +20,50 @@
 
 static PFN_vkGetInstanceProcAddr next_gipa;
 static PFN_vkGetDeviceProcAddr next_gdpa;
-static VkInstance the_instance;
+
+/*
+ * A program may have more than one instance, one after the other or at once. An instance and its physical devices start
+ * with the same pointer, the loader's table.
+ */
+#define MAX_INSTANCES 64
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static VkInstance instances[MAX_INSTANCES];
+
+static void *
+key_of(const void *handle)
+{
+	return *(void *const *)handle;
+}
+
+static VkInstance
+instance_of(VkPhysicalDevice dev)
+{
+	VkInstance found = VK_NULL_HANDLE;
+	pthread_mutex_lock(&lock);
+	for (size_t i = 0; i < MAX_INSTANCES && !found; i++) {
+		if (instances[i] && key_of(instances[i]) == key_of(dev)) {
+			found = instances[i];
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	return found;
+}
+
+//! Puts @p now where @p before is.
+static bool
+swap_instance(VkInstance before, VkInstance now)
+{
+	bool done = false;
+	pthread_mutex_lock(&lock);
+	for (size_t i = 0; i < MAX_INSTANCES && !done; i++) {
+		if (instances[i] == before) {
+			instances[i] = now;
+			done = true;
+		}
+	}
+	pthread_mutex_unlock(&lock);
+	return done;
+}
 
 static VKAPI_ATTR VkResult VKAPI_CALL
 create_instance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *alloc, VkInstance *out)
@@ -35,25 +80,41 @@ create_instance(const VkInstanceCreateInfo *info, const VkAllocationCallbacks *a
 	VkResult r = ((PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance"))(info, alloc, out);
 	if (r == VK_SUCCESS) {
 		next_gipa = gipa;
-		the_instance = *out;
+		if (!swap_instance(VK_NULL_HANDLE, *out)) {
+			((PFN_vkDestroyInstance)gipa(*out, "vkDestroyInstance"))(*out, alloc);
+			*out = VK_NULL_HANDLE;
+			return VK_ERROR_OUT_OF_HOST_MEMORY;
+		}
 	}
 	return r;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
+destroy_instance(VkInstance inst, const VkAllocationCallbacks *alloc)
+{
+	if (!inst) {
+		return;
+	}
+	PFN_vkDestroyInstance next = (PFN_vkDestroyInstance)next_gipa(inst, "vkDestroyInstance");
+	swap_instance(inst, VK_NULL_HANDLE);
+	next(inst, alloc);
+}
+
+static VKAPI_ATTR void VKAPI_CALL
 get_features(VkPhysicalDevice dev, VkPhysicalDeviceFeatures *f)
 {
-	((PFN_vkGetPhysicalDeviceFeatures)next_gipa(the_instance, "vkGetPhysicalDeviceFeatures"))(dev, f);
+	((PFN_vkGetPhysicalDeviceFeatures)next_gipa(instance_of(dev), "vkGetPhysicalDeviceFeatures"))(dev, f);
 	f->shaderStorageImageMultisample = VK_TRUE;
 }
 
 static VKAPI_ATTR void VKAPI_CALL
 get_features2(VkPhysicalDevice dev, VkPhysicalDeviceFeatures2 *f)
 {
+	VkInstance inst = instance_of(dev);
 	PFN_vkGetPhysicalDeviceFeatures2 next =
-	    (PFN_vkGetPhysicalDeviceFeatures2)next_gipa(the_instance, "vkGetPhysicalDeviceFeatures2");
+	    (PFN_vkGetPhysicalDeviceFeatures2)next_gipa(inst, "vkGetPhysicalDeviceFeatures2");
 	if (!next) {
-		next = (PFN_vkGetPhysicalDeviceFeatures2)next_gipa(the_instance, "vkGetPhysicalDeviceFeatures2KHR");
+		next = (PFN_vkGetPhysicalDeviceFeatures2)next_gipa(inst, "vkGetPhysicalDeviceFeatures2KHR");
 	}
 	next(dev, f);
 	f->features.shaderStorageImageMultisample = VK_TRUE;
@@ -86,10 +147,15 @@ create_device(VkPhysicalDevice dev, const VkDeviceCreateInfo *info, const VkAllo
 		f.shaderStorageImageMultisample = VK_FALSE;
 		ci.pEnabledFeatures = &f;
 	}
-	if (f2) {
+	VkBool32 asked = VK_FALSE;
+	if (f2) { // the program's own list: as it was afterwards
+		asked = f2->features.shaderStorageImageMultisample;
 		f2->features.shaderStorageImageMultisample = VK_FALSE;
 	}
-	VkResult r = ((PFN_vkCreateDevice)gipa(the_instance, "vkCreateDevice"))(dev, &ci, alloc, out);
+	VkResult r = ((PFN_vkCreateDevice)gipa(instance_of(dev), "vkCreateDevice"))(dev, &ci, alloc, out);
+	if (f2) {
+		f2->features.shaderStorageImageMultisample = asked;
+	}
 	if (r == VK_SUCCESS) {
 		next_gdpa = gdpa;
 	}
@@ -116,6 +182,7 @@ layer_gipa(VkInstance inst, const char *name)
 	    {"vkGetInstanceProcAddr", (PFN_vkVoidFunction)layer_gipa},
 	    {"vkGetDeviceProcAddr", (PFN_vkVoidFunction)layer_gdpa},
 	    {"vkCreateInstance", (PFN_vkVoidFunction)create_instance},
+	    {"vkDestroyInstance", (PFN_vkVoidFunction)destroy_instance},
 	    {"vkCreateDevice", (PFN_vkVoidFunction)create_device},
 	    {"vkGetPhysicalDeviceFeatures", (PFN_vkVoidFunction)get_features},
 	    {"vkGetPhysicalDeviceFeatures2", (PFN_vkVoidFunction)get_features2},

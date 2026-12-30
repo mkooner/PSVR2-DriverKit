@@ -96,7 +96,9 @@ impl Launcher {
             return;
         }
         let graphics = if self.cfg.mac.vulkan { "vulkan" } else { "directx" };
-        let Some(mut call) = self.call("launch.sh", &["--graphics", graphics]) else { return };
+        let mut how = vec!["--graphics", graphics];
+        how.extend(self.xrizer_option());
+        let Some(mut call) = self.call("launch.sh", &how) else { return };
         call.args.push(app.display().to_string());
         self.mac.stubborn = false;
         self.run_script(Job::Launch, Some(call));

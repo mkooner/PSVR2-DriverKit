@@ -139,7 +139,7 @@ fi
 
 if [[ " $parts " == *" life "* ]] && start life PSVR2_LOG=info; then
 	echo "== the life of the service"
-	pid() { bash "$service" status | sed -n 's/running, pid //p'; }
+	pid() { bash "$service" status | sed -n 's/^running, pid \([0-9]*\).*/\1/p'; }
 	first=$(pid)
 	one() { (sleep "$1"; echo q) | app "$hello" -g "$2" > "$box/life/app-$3.log" 2>&1; }
 	one 3 Vulkan2 1 && one 3 Metal 2 && [ "$(pid)" = "$first" ] && ok "two apps one after another, same service" || fail "two apps one after another"
@@ -404,7 +404,7 @@ EOF
 	if start "$name" XRT_MACOS_TEST_HANDS=controllers; then
 		sleep 3
 		model && had=1 || had=0
-		first=$(bash "$service" status | sed -n 's/running, pid //p')
+		first=$(bash "$service" status | sed -n 's/^running, pid \([0-9]*\).*/\1/p')
 		kill -9 "$first"
 		sleep 3
 		[ $had = 1 ] && ! model && ok "the program ends with it" || fail "$name: the program before: $had, and it's still there or never was"

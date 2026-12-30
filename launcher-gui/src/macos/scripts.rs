@@ -43,13 +43,17 @@ pub fn service_built(root: &Path) -> bool {
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct ServiceStatus {
     pub running: bool,
-    /// Its own words: "running, pid 5", "not started", "not running; it starts when an app needs it".
+    /// Which headset it was started for, while it runs.
+    pub simulated: Option<bool>,
+    /// Its own words: "running, pid 5, with the PS VR2", "not started", "not running; it starts when an app needs it".
     pub says: String,
 }
 
 pub fn read_service_status(code: i32, text: &str) -> ServiceStatus {
     let first = text.lines().next().unwrap_or("").trim().to_string();
-    ServiceStatus { running: code == 0 && first.starts_with("running"), says: first }
+    let running = code == 0 && first.starts_with("running");
+    let simulated = if first.ends_with("with the simulated headset") { Some(true) } else { first.ends_with("with the PS VR2").then_some(false) };
+    ServiceStatus { running, simulated: simulated.filter(|_| running), says: first }
 }
 
 /// A call to macos/service.sh: start, stop, status or log. Its arguments go as they are; nothing is put in a shell string.
@@ -345,7 +349,7 @@ mod tests {
     #[test]
     fn the_service_script_says_these_words() {
         let service = include_str!("../../../macos/service.sh");
-        for w in ["running, pid ", "not started", "not running; it starts when an app needs it", "started, pid ", "stopped", "SIMULATED_ENABLE=",
+        for w in ["running, pid ", ", with the simulated headset\"", ", with the PS VR2\"", "not started", "not running; it starts when an app needs it", "started, pid ", "stopped", "SIMULATED_ENABLE=",
             "-DXRT_MODULE_IPC=ON -DXRT_FEATURE_SERVICE=ON", "-DXRT_MACOS_METAL_HANDLES=ON"] {
             assert!(service.contains(w), "{w}");
         }
@@ -355,8 +359,10 @@ mod tests {
 
     #[test]
     fn the_service_status_is_read() {
-        assert_eq!(read_service_status(0, "running, pid 5\n"), ServiceStatus { running: true, says: "running, pid 5".into() });
-        assert_eq!(read_service_status(1, "not started\n"), ServiceStatus { running: false, says: "not started".into() });
+        assert_eq!(read_service_status(0, "running, pid 5\n"), ServiceStatus { running: true, simulated: None, says: "running, pid 5".into() });
+        assert_eq!(read_service_status(0, "running, pid 5, with the simulated headset\n").simulated, Some(true));
+        assert_eq!(read_service_status(0, "running, pid 5, with the PS VR2\n").simulated, Some(false));
+        assert_eq!(read_service_status(1, "not started\n"), ServiceStatus { running: false, simulated: None, says: "not started".into() });
         let idle = read_service_status(1, "not running; it starts when an app needs it");
         assert!(!idle.running && idle.says == "not running; it starts when an app needs it");
         assert!(!read_service_status(127, "bash: no such file").running);

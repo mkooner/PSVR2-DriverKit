@@ -3,7 +3,7 @@
 //! Windows PCVR Tools, at the top of the Driver tab: what Windows VR games need, several versions of each. macos/pcvr.sh does
 //! the work.
 
-use super::launcher::{Job, State};
+use super::launcher::{Job, News, State};
 use super::scripts::Call;
 use super::{store, tabs};
 use crate::{copy_row, theme, Launcher};
@@ -195,7 +195,7 @@ impl Launcher {
                     ui.label(tabs::strong(&format!("{n}%"), theme::SLATE));
                 }
                 None if now.here => {
-                    ui.label(tabs::strong("In use", theme::LIT));
+                    ui.label(tabs::strong(if tool == "xrizer" { "Selected" } else { "In use" }, theme::LIT));
                     if now.version != WITH_WINE && ui.add_enabled(free, egui::Button::new("Remove")).clicked() {
                         self.pcvr(&["remove", tool, &now.version], "Removing...");
                     }
@@ -207,6 +207,74 @@ impl Launcher {
                 }
             }
         });
+    }
+}
+
+/*
+ * Xrizer in the Launcher tab, as on Linux: found first, then used if it is checked. For both launchers.
+ */
+impl Launcher {
+    pub fn xrizer_controls(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Detect Xrizer").on_hover_text("Looks for the Xrizer that is selected in the Driver tab. Xrizer runs SteamVR games on our driver.").clicked() {
+                self.look_for_xrizer();
+            }
+            let found = !self.cfg.xrizer_path.is_empty();
+            let mut on = found && self.cfg.use_xrizer;
+            let check = ui.add_enabled(found, egui::Checkbox::new(&mut on, "Use Xrizer"));
+            if check.on_disabled_hover_text("Detect Xrizer first: it has to be downloaded in the Driver tab.").changed() {
+                self.cfg.use_xrizer = on;
+                self.mac.unsaved = true;
+            }
+            if found {
+                ui.label(egui::RichText::new(store::short(&self.cfg.xrizer_path)).color(theme::SLATE));
+            }
+        });
+    }
+
+    fn look_for_xrizer(&mut self) {
+        let Some(c) = self.mac.root.clone().map(|r| call(r, &["xrizer"])) else { return };
+        let (to, ctx) = (self.mac.to.clone(), self.mac.ctx.clone());
+        std::thread::spawn(move || {
+            let (code, text) = c.run();
+            let _ = to.send(News::Xrizer(if code == 0 { Ok(text) } else { Err(text) }));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn xrizer_found(&mut self, found: Result<String, String>) {
+        self.message = match found {
+            Ok(path) => {
+                self.cfg.xrizer_path = path;
+                format!("Xrizer found: {}", store::short(&self.cfg.xrizer_path))
+            }
+            Err(why) => {
+                self.cfg.xrizer_path.clear();
+                self.cfg.use_xrizer = false;
+                store::short(&why)
+            }
+        };
+        self.mac.unsaved = true;
+    }
+
+    /// Another version was selected, or it was removed: what was found isn't it any more. What is checked stays checked for a new one.
+    pub fn forget_xrizer(&mut self, now: &Tools) {
+        let there = now.versions.iter().any(|v| v.tool == "xrizer" && v.chosen && v.here && self.cfg.xrizer_path.contains(&format!("/xrizer/{}", v.version)));
+        if there || self.cfg.xrizer_path.is_empty() {
+            return;
+        }
+        if now.versions.iter().any(|v| v.tool == "xrizer" && v.chosen && v.here) {
+            self.look_for_xrizer();
+        } else {
+            self.cfg.xrizer_path.clear();
+            self.cfg.use_xrizer = false;
+            self.mac.unsaved = true;
+        }
+    }
+
+    /// For launch.sh.
+    pub fn xrizer_option(&self) -> Option<&'static str> {
+        (self.cfg.use_xrizer && !self.cfg.xrizer_path.is_empty()).then_some("--xrizer")
     }
 }
 

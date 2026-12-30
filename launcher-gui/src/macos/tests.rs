@@ -51,6 +51,8 @@ impl Try {
         crate::theme::install(&ctx);
         let mut l = Launcher::new(crate::background::Wake::default());
         l.mac.root = Some(root.into());
+        assert!(l.mac.real, "the PS VR2 is the default");
+        l.mac.real = false; // most tests are about the simulated one
         l.first_look(&ctx);
         let mut t = Try { ctx, l, texts: vec![], width: 980.0, lines: vec![], height: 5000.0, shapes: vec![], textures: BTreeMap::new() };
         t.frames(vec![]);
@@ -347,7 +349,7 @@ fn service_start_stop_from_the_window() {
     service_build_stand_in(&d);
     t.frames(vec![]);
     assert!(!t.sees("The service isn't built yet"));
-    // Start without a headset's screen: a window on this Mac with the simulated headset, as the tab's default is.
+    // Start without a headset's screen: a window on this Mac with the simulated headset, as chosen.
     t.click("Start Monado OpenXR");
     t.finish();
     t.service_status();
@@ -360,6 +362,10 @@ fn service_start_stop_from_the_window() {
     t.finish();
     let last = calls().lines().last().unwrap().to_string();
     assert!(last.starts_with("launch.sh ") && last.contains(&format!("{}/build-macos-service", d.display())), "{last}");
+    t.click("Stop app"); // the headset can't be changed while an app runs
+    t.finish();
+    t.click("End by force");
+    t.finish();
     // Stop, and the state goes with it.
     t.click("Stop Monado OpenXR");
     t.finish();
@@ -377,10 +383,38 @@ fn service_start_stop_from_the_window() {
     t.click("Stop Monado OpenXR");
     t.finish();
     t.service_status();
+    // The choice counts, not what is plugged in: Simulated stays simulated with the headset's screen there
+    t.click("Simulated");
+    t.click("Start Monado OpenXR");
+    t.finish();
+    assert!(calls().lines().last().unwrap().starts_with("service.sh [start] [XRT_MACOS_WINDOWED=1] [SIMULATED_ENABLE=1]"));
+    t.service_status();
+    t.click("PS VR2"); // greyed while the service runs
+    assert!(!t.l.mac.real);
+    t.click("Stop Monado OpenXR");
+    t.finish();
+    t.service_status();
+    t.click("PS VR2");
     t.click("Start Monado OpenXR");
     t.finish();
     assert_eq!(calls().lines().last().unwrap(), "service.sh [start] [XRT_MACOS_DISPLAY_ID=3] [PSVR2_REFRESH_HZ=89.91] [XRT_COMPOSITOR_SCALE_PERCENTAGE=100] [XRT_MACOS_FLAT=0] [XRT_MACOS_METAL_CPU_WAIT=1] [XRT_LOG=info] [PSVR2_LOG=info] [PSVR2_PASSTHROUGH=1] [PSVR2_SKYBOX=lake] [PSVR2_CONTROLLER_MODELS=1] [PSVR2_HAND_TRACKING=0] [PSVR2_HAND_RATE=60] [PSVR2_HAND_CAMERAS=4] [T_CONSTELLATION_HEAD_CALIB_RECALIBRATE=0] ");
     assert!(!t.l.mac.service_simulated);
+    // The PS VR2 without its screen: never the simulated one in its place
+    t.service_status();
+    t.click("Stop Monado OpenXR");
+    t.finish();
+    t.service_status();
+    t.l.mac.to.send(News::Screens(Some(vec![]))).unwrap();
+    t.frames(vec![]);
+    t.click("Start Monado OpenXR");
+    t.finish();
+    let last = calls().lines().last().unwrap().to_string();
+    assert!(last.starts_with("service.sh [start] [XRT_MACOS_WINDOWED=1] ") && !last.contains("SIMULATED_ENABLE"), "{last}");
+    // A DriverKit that is opened while the service runs shows the service's headset
+    t.l.mac.real = false;
+    t.l.mac.to.send(News::Service(scripts::read_service_status(0, "running, pid 42, with the PS VR2"))).unwrap();
+    t.frames(vec![]);
+    assert!(t.l.mac.real && !t.l.mac.service_simulated);
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -472,6 +506,7 @@ fn each_refresh_rate_reaches_the_screen_and_the_driver() {
             let _ = fs::remove_file(d.join(f));
         }
         let mut t = Try::new(&d, &d);
+        t.l.mac.real = true;
         t.l.app_path = app.display().to_string();
         t.status();
         t.screens();
@@ -707,10 +742,12 @@ fn the_real_headset_only_when_it_is_there_and_after_a_question() {
     t.l.mac.to.send(News::Screens(None)).unwrap();
     t.frames(vec![]);
     assert!(t.sees("lacks the tool that lists the screens"));
-    // The next DriverKit chooses by what is connected: nothing, then the headset, and what the user picks stays.
+    // What is chosen stays, whatever is plugged in
     let mut t = Try::new(&d, &d);
     t.status();
     assert!(!t.l.mac.real);
+    t.click("PS VR2");
+    assert!(t.l.mac.real && t.l.mac.screen.is_none());
     t.l.mac.to.send(News::Screens(Some(scripts::read_screens("Display 3 (external), vendor 0x4DD9, model 1\n")))).unwrap();
     t.frames(vec![]);
     assert!(t.l.mac.real && t.l.mac.screen == Some(3));
@@ -1028,6 +1065,30 @@ fn a_windows_program_from_the_window() {
     t.click("Launch Windows app");
     t.finish();
     assert_eq!(calls().lines().last().unwrap(), format!("launch.sh [--graphics] [vulkan] [{}] ", game.display()));
+    t.click("Stop Windows app");
+    t.finish();
+    t.click("End by force");
+    t.finish();
+    t.status();
+    // Xrizer: greyed until it is found, then one check for both launchers
+    program(&d.join("macos/pcvr.sh"), "[ \"$1\" = xrizer ] && echo /tools/xrizer/1/xrizer");
+    t.click("Use Xrizer");
+    assert!(!t.l.cfg.use_xrizer);
+    t.click("Detect Xrizer");
+    t.wait_for("Xrizer found: /tools/xrizer/1/xrizer");
+    assert!(!t.l.cfg.use_xrizer);
+    t.click("Use Xrizer");
+    t.click("Launch Windows app");
+    t.finish();
+    assert_eq!(calls().lines().last().unwrap(), format!("launch.sh [--graphics] [vulkan] [--xrizer] [{}] ", game.display()));
+    t.click("Stop Windows app");
+    t.finish();
+    t.click("End by force");
+    t.finish();
+    t.status();
+    t.click("Launch app");
+    t.finish();
+    assert!(calls().lines().last().unwrap().contains("[--xrizer] [/usr/bin/true]"));
     // Picked with Browse: only an .exe is taken
     for (p, taken) in [("/usr/bin/true", false), ("/a/other.exe", true)] {
         t.l.mac.pick_windows = true;

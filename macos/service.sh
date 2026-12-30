@@ -199,7 +199,11 @@ stop)
 	;;
 status)
 	if [ -n "$(pid)" ]; then
-		echo "running, pid $(pid)"
+		case $(plutil -extract EnvironmentVariables.SIMULATED_ENABLE raw -o - "$home/monado-service.plist" 2>/dev/null) in
+		1) echo "running, pid $(pid), with the simulated headset" ;;
+		0) echo "running, pid $(pid), with the PS VR2" ;;
+		*) echo "running, pid $(pid)" ;;
+		esac
 	elif [ -n "$(known)" ]; then
 		echo "not running; it starts when an app needs it"
 		exit 1

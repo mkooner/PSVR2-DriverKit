@@ -5,7 +5,8 @@
 # The Vulkan loader for Intel programs, for Windows Vulkan games under Wine (macos/pcvr.sh). The same source as the arm64 one
 # of build-libraries.sh, which has to be there: build-macos-deps/src/vulkan-loader.
 #
-#   macos/tools/build-pcvr-loader.sh DIR      makes DIR/lib/libvulkan.1.dylib
+#   macos/tools/build-pcvr-loader.sh DIR      makes DIR/lib/libvulkan.1.dylib, the layer of macos/pcvr-vulkan-features.c
+#                                             and the library of macos/pcvr-launcher-hook.c
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 [ $# = 1 ] && [ -n "$1" ] || { echo "It takes the folder of the Intel build, such as build-pcvr-x86_64." >&2; exit 64; }
@@ -18,4 +19,8 @@ cmake -S "$source" -B "$out/vulkan-loader" -G Ninja -DCMAKE_BUILD_TYPE=Release -
 	-DCMAKE_IGNORE_PREFIX_PATH="$brew;/usr/local" -DBUILD_TESTS=OFF -DVulkanHeaders_DIR="$brew/opt/vulkan-headers/share/cmake/VulkanHeaders" > "$out/vulkan-loader.log"
 ninja -C "$out/vulkan-loader" >> "$out/vulkan-loader.log"
 cp -L "$out/vulkan-loader/loader/libvulkan.1.dylib" "$out/lib/libvulkan.1.dylib"
+clang -arch x86_64 -mmacosx-version-min=15.0 -O2 -Wall -Wextra -Werror -fvisibility=hidden -dynamiclib -install_name @rpath/libpcvr_vulkan_features.dylib \
+	-I"$brew/opt/vulkan-headers/include" -o "$out/lib/libpcvr_vulkan_features.dylib" "$root/macos/pcvr-vulkan-features.c"
+clang -arch x86_64 -mmacosx-version-min=15.0 -O2 -Wall -Wextra -Werror -fvisibility=hidden -dynamiclib -install_name @rpath/libpcvr_launcher_hook.dylib \
+	-o "$out/lib/libpcvr_launcher_hook.dylib" "$root/macos/pcvr-launcher-hook.c"
 echo "Vulkan loader for Intel programs: $out/lib/libvulkan.1.dylib"

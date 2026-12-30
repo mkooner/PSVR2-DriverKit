@@ -18,6 +18,9 @@
 # It can be a Windows program (.exe) too: it runs with the tools that macos/pcvr.sh has, and always through monado-service,
 # which has to run already and has the headset, so --simulated and --headset change nothing for it. "--graphics directx" or
 # "--graphics vulkan" says what it draws with; without it both are there.
+# "--xrizer", for both kinds: SteamVR games go to our driver through Xrizer (macos/pcvr.sh). Without it Xrizer isn't used.
+# Alloy: the VR games it opens go to our driver too, through monado-service (macos/pcvr-launcher-hook.c). Only settings are
+# passed to it; nothing of Alloy or its games is changed.
 # Example: macos/app/launch.sh /path/to/hello_xr -g Vulkan2
 #
 # With --headset it waits up to about 15 seconds for the driver to say which headset it uses. Ctrl+C during that time ends
@@ -38,7 +41,7 @@ given=("$@")
 mode=simulated
 display=""
 build=$(default_build_dir)
-graphics=()
+graphics=() xrizer=0 opens_games=0
 while [ $# -gt 0 ]; do
 	case $1 in
 	--simulated) mode=simulated ;;
@@ -52,6 +55,7 @@ while [ $# -gt 0 ]; do
 		case ${2:-} in directx | vulkan) graphics=(--graphics "$2") ;; *) bad_usage "--graphics is directx or vulkan" ;; esac
 		shift
 		;;
+	--xrizer) xrizer=1 ;;
 	-h | --help) usage; exit 0 ;;
 	--) shift; break ;;
 	-*) bad_usage "Unknown option: $1" ;;
@@ -71,6 +75,7 @@ case $program in
 	program=${program%/}
 	name=$(plutil -extract CFBundleExecutable raw -o - "$program/Contents/Info.plist" 2>/dev/null) ||
 		die 6 "$program has no program in it."
+	[ "$(plutil -extract CFBundleIdentifier raw -o - "$program/Contents/Info.plist" 2>/dev/null)" != in.co.flake.Alloy ] || opens_games=1
 	program="$program/Contents/MacOS/$name"
 	;;
 *.[eE][xX][eE]) mode=service display="" ;;
@@ -119,8 +124,14 @@ fi
 
 start=("$program" "$@")
 if [ "$mode" = service ]; then
+	[ "$xrizer" = 0 ] || graphics+=(--xrizer)
 	/bin/bash "$app_dir/../pcvr.sh" ready ${graphics[@]+"${graphics[@]}"} || die 6 "Not started: the tools for Windows programs aren't ready."
 	start=(/bin/bash "$app_dir/../pcvr.sh" run ${graphics[@]+"${graphics[@]}"} "$program" "$@")
+elif [ "$xrizer" = 1 ]; then
+	# For the Windows games that this program opens, if it passes its settings on to its Wine. There "Z:" is this Mac's disk.
+	folder=$(/bin/bash "$app_dir/../pcvr.sh" xrizer-for-launchers) || die 6 "Not started: Use Xrizer is on, but Xrizer isn't ready."
+	VR_OVERRIDE="Z:$(printf '%s' "$folder" | tr / '\\')"
+	export VR_OVERRIDE WINEPATH="$VR_OVERRIDE${WINEPATH:+;$WINEPATH}"
 fi
 
 read_settings
@@ -130,6 +141,15 @@ export XRT_COMPOSITOR_LOG="${XRT_COMPOSITOR_LOG:-$XRT_LOG}" # the part that make
 # As the DriverKit window has it for a new user on every system; the driver alone would take 140.
 export XRT_COMPOSITOR_SCALE_PERCENTAGE="${XRT_COMPOSITOR_SCALE_PERCENTAGE:-100}"
 export XR_RUNTIME_JSON="$build/openxr_monado-dev.json"
+if [ "$opens_games" = 1 ]; then
+	if folder=$(/bin/bash "$app_dir/../pcvr.sh" for-launchers); then
+		XR_RUNTIME_JSON="Z:$(printf '%s' "$folder/wineopenxr64.json" | tr / '\\')" # its games read this, not the launcher
+		export CX_APPLEGPTK_LIBD3DSHARED_PATH="$folder/libpcvr_launcher_hook.dylib" PSVR2_LAUNCHER_PARTS="$folder"
+		export MWXR_NATIVE_RUNTIME_JSON="$folder/driver/openxr_monado.json"
+	else
+		echo "Its VR games don't reach the headset until these tools are there."
+	fi
+fi
 # In the app: its own MoltenVK, for the driver and for an app that brings none.
 [ ! -f "$build/vulkan/MoltenVK_icd.json" ] || export VK_DRIVER_FILES="${VK_DRIVER_FILES:-$build/vulkan/MoltenVK_icd.json}"
 if [ "$mode" = service ]; then

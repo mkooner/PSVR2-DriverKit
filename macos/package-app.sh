@@ -43,7 +43,8 @@ models="$root/monado/src/xrt/targets/steamvr_hand_view/resources/rendermodels"
 needed=("$service/$targets/service/monado-service" "$service/$targets/openxr/libopenxr_monado.dylib"
 	"$service/$targets/steamvr_hand_view/psvr2-xr-models" "$direct/$targets/openxr/libopenxr_monado.dylib"
 	"$service/$targets/steamvr_hand_view/psvr2-eye-calibration" "$deps/install/lib/libonnxruntime.1.dylib"
-	"$here/pcvr.sh" "$here/pcvr-tools.list" "$intel/$targets/openxr/libopenxr_monado.dylib" "$intel/lib/libvulkan.1.dylib"
+	"$here/pcvr.sh" "$here/pcvr-tools.list" "$intel/$targets/openxr/libopenxr_monado.dylib" "$intel/lib/libvulkan.1.dylib" "$intel/lib/libpcvr_vulkan_features.dylib"
+	"$intel/lib/libpcvr_launcher_hook.dylib"
 	"$here/get-hand-models.sh" "$root/models/umetrack/backbone.onnx" "$root/models/mediapipe/hand_landmarks_detector.onnx"
 	"$models/ATTRIBUTION.md" "$here/tools/displays/build/displays" "$here/service.sh" "$here/tools/port-state.sh"
 	"$brew/lib/libMoltenVK.dylib" "$root/launcher-gui/assets/icon/512.png")
@@ -79,7 +80,7 @@ cp "$here/service.sh" "$here/get-hand-models.sh" "$here/pcvr.sh" "$here/pcvr-too
 # For Windows games, which run as Intel programs. The other tools for them are downloaded by the user, in the Driver tab.
 mkdir -p "$res/build-pcvr-x86_64/$targets/openxr" "$res/build-pcvr-x86_64/lib"
 cp "$intel/$targets/openxr/libopenxr_monado.dylib" "$res/build-pcvr-x86_64/$targets/openxr/"
-cp "$intel/lib/libvulkan.1.dylib" "$res/build-pcvr-x86_64/lib/"
+cp "$intel/lib/libvulkan.1.dylib" "$intel/lib/libpcvr_vulkan_features.dylib" "$intel/lib/libpcvr_launcher_hook.dylib" "$res/build-pcvr-x86_64/lib/"
 # Hand tracking's models, without Mercury's two: they have no stated licence, get-hand-models.sh gets them when first used.
 mkdir "$res/models"
 cp -R "$root/models/umetrack" "$root/models/mediapipe" "$res/models/"

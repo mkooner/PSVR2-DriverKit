@@ -43,7 +43,7 @@ impl Launcher {
         theme::section(ui, "OpenXR with Monado", |ui| {
             theme::note(ui, "Starts an OpenXR app with the PS VR2 driver in it. It goes on when this window is closed.");
             self.service_controls(ui);
-            grey::controls(ui, Place::Xrizer);
+            self.xrizer_controls(ui);
             ui.add_space(6.0);
             ui.label(strong("Native macOS App: (Alloy, Crossover, etc.)", theme::GRAPHITE));
             ui.horizontal(|ui| {
@@ -128,9 +128,10 @@ impl Launcher {
     fn which_headset(&mut self, ui: &mut egui::Ui, running: bool) {
         ui.horizontal(|ui| {
             ui.label("Headset");
-            ui.add_enabled_ui(!running, |ui| {
-                self.mac.picked |= ui.radio_value(&mut self.mac.real, false, "Simulated").clicked();
-                self.mac.picked |= ui.radio_value(&mut self.mac.real, true, "PS VR2").on_hover_text("VR hasn't been tried with a headset on a Mac yet.").clicked();
+            // The service keeps the headset it was started with.
+            ui.add_enabled_ui(!running && !self.running_service(), |ui| {
+                ui.radio_value(&mut self.mac.real, false, "Simulated");
+                ui.radio_value(&mut self.mac.real, true, "PS VR2").on_hover_text("VR hasn't been tried with a headset on a Mac yet.");
             });
         });
         if !self.mac.real {

@@ -36,6 +36,29 @@ run status.sh; is_code 0 "a Windows program"; says "game.exe is running" "a Wind
 run stop.sh; is_code 0 "stop a Windows program"; says "code 0" "it closed by itself"
 file_has "$home/pcvr" "run [$T/game.exe] [two words] in $T" "started in its own folder, arguments unchanged"
 check "asked to close, then Wine ended" [ "$(cut -d' ' -f1 "$home/pcvr" | tr '\n' ' ')" = "ready run close quit " ]
+rm "$home/pcvr" "$home/closed"
+run launch.sh --graphics vulkan --xrizer "$T/game.exe"; is_code 0 "a Windows program with Xrizer"; run stop.sh
+file_has "$home/pcvr" "run [--graphics] [vulkan] [--xrizer] [$T/game.exe] in $T" "Xrizer is passed on"
+# A Mac program, which may open Windows games: it gets the settings for Xrizer, only with --xrizer
+printf '#!/bin/bash\necho "override=${VR_OVERRIDE:-none} path=${WINEPATH:-none}"\n' >"$T/opens games"; chmod +x "$T/opens games"
+printf '#!/bin/bash\n[ "$1" = xrizer-for-launchers ] && [ ! -e "$HOME/no-xrizer" ] || exit 2\necho "/a folder/xrizer"\n' >"$repo/macos/pcvr.sh"
+run launch.sh --xrizer "$T/opens games"; is_code 0 "a Mac program with Xrizer"
+file_has "$(ls -t "$home"/Library/Logs/PSVR2-DriverKit/launch-* | head -n 1)" 'override=Z:\a folder\xrizer path=Z:\a folder\xrizer' "Xrizer for a Mac program"
+sleep 1; run launch.sh "$T/opens games"; is_code 0 "a Mac program without Xrizer"
+file_has "$(ls -t "$home"/Library/Logs/PSVR2-DriverKit/launch-* | head -n 1)" 'override=none path=none' "no Xrizer unless asked"
+touch "$home/no-xrizer"; run launch.sh --xrizer "$T/opens games"; is_code 6 "Xrizer isn't there"; says "Xrizer isn't ready" "Xrizer isn't there"
+# Alloy: its VR games get the settings that lead to our driver; any other Mac program doesn't
+alloy="$T/Alloy.app"; mkdir -p "$alloy/Contents/MacOS"
+printf '#!/bin/bash\necho "hook=${CX_APPLEGPTK_LIBD3DSHARED_PATH:-none} parts=${PSVR2_LAUNCHER_PARTS:-none} runtime=$XR_RUNTIME_JSON native=${MWXR_NATIVE_RUNTIME_JSON:-none}"\n' >"$alloy/Contents/MacOS/Alloy"; chmod +x "$alloy/Contents/MacOS/Alloy"
+printf '#!/bin/bash\n[ "$1" = for-launchers ] && [ ! -e "$HOME/no-tools" ] || { echo "DXMT is not here" >&2; exit 2; }\necho "/a folder/for"\n' >"$repo/macos/pcvr.sh"
+bundle() { plutil -create xml1 "$alloy/Contents/Info.plist"; plutil -insert CFBundleExecutable -string Alloy "$alloy/Contents/Info.plist"; plutil -insert CFBundleIdentifier -string "$1" "$alloy/Contents/Info.plist"; }
+newest_log() { ls -t "$home"/Library/Logs/PSVR2-DriverKit/launch-* | head -n 1; }
+sleep 1; bundle in.co.flake.Alloy; run launch.sh "$alloy"; is_code 0 "Alloy"
+file_has "$(newest_log)" 'hook=/a folder/for/libpcvr_launcher_hook.dylib parts=/a folder/for runtime=Z:\a folder\for\wineopenxr64.json native=/a folder/for/driver/openxr_monado.json' "the settings for Alloy's games"
+touch "$home/no-tools"; sleep 1; run launch.sh "$alloy"; is_code 0 "Alloy opens without the tools too"; says "don't reach the headset" "Alloy without the tools"
+file_has "$(newest_log)" "hook=none parts=none runtime=$build/openxr_monado-dev.json native=none" "Alloy without the tools"
+rm "$home/no-tools"; sleep 1; bundle org.example.other; run launch.sh "$alloy"; is_code 0 "another Mac app"
+file_has "$(newest_log)" "hook=none parts=none runtime=$build/openxr_monado-dev.json native=none" "another Mac app gets no hook"
 rm "$repo/macos/service.sh" "$repo/macos/pcvr.sh" "$home/pcvr"
 
 # Start, arguments unchanged, status, starting twice, stop
@@ -353,6 +376,7 @@ has() { check "$2: $1" [ "$(plutil -extract "EnvironmentVariables.${1%%=*}" raw 
 serve() { run ../service.sh start XRT_MACOS_DISPLAY_ID=5 "$@"; }
 serve; is_code 0 "service"; says "4000x2040@89.91. Its earlier mode, 1920x1080@50, comes back at stop" "service"; screen "service" 4000x2040@89.91 "5 4000x2040@89.91;"
 has SIMULATED_ENABLE=0 service; has PSVR2_REFRESH_HZ=89.91 service; has PSVR2_MACOS_PANEL_SIZE=4000x2040 service; has XRT_MACOS_DISPLAY_ID=5 service
+run ../service.sh status; is_code 0 "service, which headset"; says "with the PS VR2" "service, which headset"
 run ../service.sh stop; is_code 0 "service, stopped"; says "back in its earlier mode, 1920x1080@50" "service, stopped"; screen "service, stopped" 1920x1080@50 "5 1920x1080@50;"
 serve PSVR2_REFRESH_HZ=119.88 XRT_MACOS_FLAT=0; screen "service, 120" 4000x2040@119.88 "5 4000x2040@119.88;"; has PSVR2_REFRESH_HZ=119.88 "service, 120"; run ../service.sh stop; : >"$T/calls"
 serve PSVR2_MACOS_PANEL_SIZE=3200x1632; screen "service, 3200" 3200x1632@90 "5 3200x1632@90;"; has PSVR2_REFRESH_HZ=90 "service, 3200"; run ../service.sh stop; : >"$T/calls"
@@ -368,7 +392,8 @@ echo 7 >"$T/refuse"; serve; is_code 0 "service, refused"; says "It didn't take 4
 : >"$home/launchd-dies"; serve; is_code 1 "service, ends at once"; screen "service, ends at once" 1920x1080@50 "5 4000x2040@89.91;5 1920x1080@50;"; rm "$home/launchd-dies"
 run ../service.sh start XRT_MACOS_DISPLAY_ID=6; is_code 7 "service, the main screen"; run ../service.sh start XRT_MACOS_DISPLAY_ID=9; is_code 7 "service, no such screen"
 serve; rm "$home/launchd"; : >"$T/calls"; run ../service.sh stop; screen "service, gone with the login" 1920x1080@50 "5 1920x1080@50;"
-run ../service.sh start SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1; is_code 0 "service, simulated"; screen "service, simulated" 1920x1080@50 ""; run ../service.sh stop
+run ../service.sh start SIMULATED_ENABLE=1 XRT_MACOS_WINDOWED=1; is_code 0 "service, simulated"; screen "service, simulated" 1920x1080@50 ""; run ../service.sh status; says "with the simulated headset" "service, simulated"; run ../service.sh stop
+run ../service.sh start XRT_MACOS_WINDOWED=1; has SIMULATED_ENABLE=0 "service, the PS VR2 without its screen"; has XRT_MACOS_WINDOWED=1 "service, the PS VR2 without its screen"; run ../service.sh stop
 # Unplugged while it runs
 run "${hs[@]}" term; : >"$T/unplugged"; run stop.sh --wait 1; is_code 0 "unplugged"; says "isn't there any more" "unplugged"
 run status.sh; says "Screen: The headset's screen isn't there" "unplugged"; rm "$T/unplugged"; echo 1920x1080@50 >"$T/mode"

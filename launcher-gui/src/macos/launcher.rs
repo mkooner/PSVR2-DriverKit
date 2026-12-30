@@ -42,6 +42,8 @@ pub enum News {
     /// What macos/service.sh says of monado-service.
     Service(ServiceStatus),
     Tools(Tools),
+    /// Where Xrizer is, or why it can't be used.
+    Xrizer(Result<String, String>),
 }
 
 /// What the thread that asks for the status needs to know.
@@ -59,10 +61,8 @@ pub struct State {
     /// macos.conf as it was last read, and the settings the window showed for it. None: read it.
     conf: Option<BTreeMap<String, String>>,
     shown: Vec<(String, String)>,
-    /// The real headset, on this screen; else the simulated one. Chosen by itself: the real one while it is connected, until `picked`.
+    /// The PS VR2, on this screen; the simulated one only when the user chooses it (owner, 2026-12-29).
     pub real: bool,
-    /// The user chose between the two.
-    pub picked: bool,
     pub screen: Option<u32>,
     pub screens: Vec<Screen>,
     pub screens_known: bool,
@@ -103,8 +103,7 @@ impl Default for State {
             status: None,
             conf: None,
             shown: vec![],
-            real: false,
-            picked: false,
+            real: true,
             screen: None,
             screens: vec![],
             screens_known: true,
@@ -242,8 +241,18 @@ impl Launcher {
                 }
                 News::Checked(c) => (self.mac.checking, self.mac.checked) = (false, Some(c)),
                 News::Metal(m) => self.mac.metal = m,
-                News::Service(s) => self.mac.service = s,
-                News::Tools(t) => self.mac.tools = Some(t),
+                News::Service(s) => {
+                    // Its headset is every app's until it is stopped, so the choice shows that one.
+                    if let Some(simulated) = s.simulated {
+                        (self.mac.service_simulated, self.mac.real) = (simulated, !simulated);
+                    }
+                    self.mac.service = s;
+                }
+                News::Tools(t) => {
+                    self.forget_xrizer(&t);
+                    self.mac.tools = Some(t);
+                }
+                News::Xrizer(found) => self.xrizer_found(found),
                 News::Done(job, code, text) => self.done(job, code, &text),
             }
         }
@@ -253,9 +262,6 @@ impl Launcher {
             store::show(&mut self.cfg, &conf);
             self.saved_scale = self.cfg.render_scale;
             (self.mac.shown, self.mac.conf) = (store::shown(&self.cfg), Some(conf));
-        }
-        if !self.mac.picked && !self.running() && !self.mac.ask_real {
-            self.mac.real = self.mac.status.as_ref().is_some_and(|s| s.connected) && self.mac.screens.iter().any(|s| s.is_sony());
         }
         if self.mac.real && self.mac.screen.is_none() {
             self.mac.screen = self.mac.screens.iter().find(|s| s.is_sony()).map(|s| s.number);
@@ -334,7 +340,7 @@ impl Launcher {
             return;
         }
         let screen = self.mac.screen.map(|n| n.to_string());
-        let how = match (self.mac.real, &screen) {
+        let mut how = match (self.mac.real, &screen) {
             (false, _) => vec!["--simulated"],
             (true, Some(n)) => vec!["--headset", "--display-id", n],
             (true, None) => {
@@ -342,6 +348,7 @@ impl Launcher {
                 return;
             }
         };
+        how.extend(self.xrizer_option());
         let Some(mut call) = self.call("launch.sh", &how) else { return };
         // Through the service, when it runs: the app is a client of it, so the runtime is the service's build.
         if self.running_service() {
@@ -373,14 +380,15 @@ impl Launcher {
         self.mac.root.as_ref().is_some_and(|r| scripts::service_built(r))
     }
 
-    /// The settings a start gets: the headset's screen when it is there, so the service draws on it and waits for the
-    /// headset's USB; else a window on this Mac with the simulated headset, as the Launcher tab's default is.
+    /// The settings a start gets, by the headset chosen in the Launcher tab. Simulated: a window on this Mac. PS VR2: its screen,
+    /// and the service waits for its USB; while no such screen is there, a window on this Mac with the real headset's tracking.
     /// And the sky's and the controller models' (WP-27, WP-29): both are monado-service's, and it reads these when it starts.
     fn service_settings(&self) -> Vec<String> {
-        let mut v = self
-            .chosen_screen()
-            .or_else(|| self.mac.screens.iter().find(|s| s.is_sony()))
-            .map_or_else(|| vec!["XRT_MACOS_WINDOWED=1".to_string(), "SIMULATED_ENABLE=1".to_string()], |s| vec![format!("XRT_MACOS_DISPLAY_ID={}", s.number)]);
+        let mut v = match self.chosen_screen().or_else(|| self.mac.screens.iter().find(|s| s.is_sony())) {
+            _ if !self.mac.real => vec!["XRT_MACOS_WINDOWED=1".to_string(), "SIMULATED_ENABLE=1".to_string()],
+            Some(s) => vec![format!("XRT_MACOS_DISPLAY_ID={}", s.number)],
+            None => vec!["XRT_MACOS_WINDOWED=1".to_string()],
+        };
         // The Headset Modes and the OpenXR settings, as launch.sh reads them for an app of its own.
         v.extend(super::store::shown(&self.cfg).into_iter().map(|(k, v)| format!("{k}={v}")));
         v.extend(
