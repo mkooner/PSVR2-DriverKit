@@ -72,7 +72,8 @@ public:
 		}
 		vr::CVRPropertyHelpers *props = vr::VRProperties();
 		props->SetStringProperty(m_container, vr::Prop_DriverProvidedChaperoneJson_String, chaperone.c_str());
-		props->SetBoolProperty(m_container, vr::Prop_DriverProvidedChaperoneVisibility_Bool, true);
+		// Not Prop_DriverProvidedChaperoneVisibility_Bool: true means "show the bounds now". SteamVR then skips its own
+		// distance check, all walls and the room edge camera stay on wherever the user stands.
 		return true;
 	}
 
