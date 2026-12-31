@@ -269,11 +269,11 @@ impl Launcher {
             theme::note(ui, &store::short(&format!("The driver's folder is in the Driver tab. Settings: {} and {}", store::conf_file().display(), config_path().display())));
         });
         theme::section(ui, "SteamVR driver settings", |ui| {
-            settings_rows(ui, "SteamVR driver settings", &mut self.cfg.settings, Target::SteamVR, (true, false));
+            settings_rows(ui, "SteamVR driver settings", &mut self.cfg.settings, Target::SteamVR, true);
         });
         theme::section(ui, "OpenXR settings", |ui| {
             theme::note(ui, "Used by the apps you launch from here, from their next start. Saved at once.");
-            settings_rows(ui, "OpenXR settings", &mut self.cfg.settings, Target::Monado, (true, false));
+            settings_rows(ui, "OpenXR settings", &mut self.cfg.settings, Target::Monado, true);
             self.metal_note(ui);
             ui.add_space(4.0);
             theme::note(ui, "Environment these settings and the Headset Modes give:");

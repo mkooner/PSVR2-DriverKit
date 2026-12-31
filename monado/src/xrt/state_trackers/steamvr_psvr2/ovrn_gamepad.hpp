@@ -161,11 +161,8 @@ static_assert(map(grips(true, false, 0.0f, 1.0f), none).lb && map(grips(true, fa
 constexpr const char *kHideHalvesFlag = "/dev/shm/psvr2-sense-gamepad";
 
 inline bool
-hide_half_gamepads(bool hide)
+hide_half_gamepads()
 {
-	if (!hide) {
-		return unlink(kHideHalvesFlag) == 0 || errno == ENOENT;
-	}
 	const int fd = open(kHideHalvesFlag, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
 	if (fd >= 0) {
 		close(fd);

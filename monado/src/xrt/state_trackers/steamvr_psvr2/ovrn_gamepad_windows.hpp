@@ -16,9 +16,8 @@ constexpr const char *kHideHalvesFlag = "";
 
 //! Nothing to hide: that is for Linux's udev rules.
 inline bool
-hide_half_gamepads(bool hide)
+hide_half_gamepads()
 {
-	(void)hide;
 	return true;
 }
 

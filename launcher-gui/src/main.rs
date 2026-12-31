@@ -190,7 +190,7 @@ fn dropdown(ui: &mut egui::Ui, key: &str, value: &mut String, list: &[(&str, &st
 
 #[cfg(unix)]
 /// One runtime's settings, a row each. `rules`: whether the gamepad's system rules are there, and whether they're old ones.
-fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], target: Target, (rules, rules_old): (bool, bool)) {
+fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], target: Target, rules: bool) {
     egui::Grid::new(title).num_columns(3).striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
         let passthrough = settings.iter().any(|s| s.key == "PSVR2_PASSTHROUGH" && s.enabled);
         let (mut modes, rows): (Vec<_>, Vec<_>) =
@@ -236,7 +236,7 @@ fn settings_rows(ui: &mut egui::Ui, title: &str, settings: &mut [Setting], targe
                 }
             }
             ui.vertical(|ui| {
-                if s.key == "OVRN_THEATER_GAMEPAD" && !rules && (s.enabled || rules_old) {
+                if s.key == "OVRN_THEATER_GAMEPAD" && !rules {
                     ui.add(egui::Label::new(egui::RichText::new("One-time setup: press Set XR Hardware Rules (Compile Driver tab).").strong().size(12.0)).wrap());
                 }
                 ui.add(egui::Label::new(egui::RichText::new(&s.help).color(theme::SLATE).size(12.0)).wrap());
@@ -683,11 +683,7 @@ fn save_config(cfg: &Config) -> Result<(), String> {
     #[cfg(any(windows, target_os = "macos"))]
     return Ok(());
     #[cfg(target_os = "linux")]
-    if cfg!(test) { Ok(()) } else { set_gamepad_flag(Path::new(GAMEPAD_FLAG), wants_gamepad(cfg)).map_err(|e| format!("{GAMEPAD_FLAG}: {e}")) }
-}
-
-fn wants_gamepad(cfg: &Config) -> bool {
-    cfg.settings.iter().any(|s| s.key == "OVRN_THEATER_GAMEPAD" && s.enabled)
+    if cfg!(test) { Ok(()) } else { hide_half_gamepads(Path::new(GAMEPAD_FLAG)).map_err(|e| format!("{GAMEPAD_FLAG}: {e}")) }
 }
 
 /// The settings the SteamVR driver reads itself at start (<config>/PSVR2-DriverKit/settings.conf, KEY=VALUE), so they
@@ -1848,7 +1844,7 @@ mod compile_tests {
                 };
                 #[allow(deprecated)]
                 let out = ctx.run(input, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| settings_rows(ui, "page", &mut cfg.settings, target, (true, false)));
+                    egui::CentralPanel::default().show(ctx, |ui| settings_rows(ui, "page", &mut cfg.settings, target, true));
                 });
                 fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
                     match s {
@@ -2188,9 +2184,9 @@ mod tests {
         assert!(gamepad_rules_installed(&dir) && !gamepad_rules_old(&dir));
         fs::write(dir.join("71-psvr2-sense-gamepad.rules"), "").unwrap();
         assert!(gamepad_rules_old(&dir));
-        for on in [true, true, false, false, true] {
-            set_gamepad_flag(&flag, on).unwrap();
-            assert_eq!(flag.exists(), on);
+        for _ in 0..2 {
+            hide_half_gamepads(&flag).unwrap();
+            assert!(flag.exists());
         }
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -2326,13 +2322,9 @@ struct Launcher {
     check: Arc<Mutex<CheckState>>,
     /// The Compile tab's Install dependencies (install-deps.sh through pkexec).
     deps: Arc<Mutex<DepsState>>,
-    /// The installed rules know the gamepad setting's file (gamepad_rules_installed), looked at once a second on the Settings tab.
+    /// The installed rules hide Linux's gamepads of the controllers (gamepad_rules_installed), looked at once a second on the Settings tab.
     gamepad_rules: bool,
-    /// A rule of 2026-12-20/21 is installed that hides them whatever the setting is (gamepad_rules_old).
-    gamepad_rules_old: bool,
     gamepad_rules_at: Option<Instant>,
-    /// The gamepad setting as last saved.
-    gamepad_saved: bool,
     /// The Compile tab's Version list: the releases on GitHub.
     releases: Arc<Mutex<ReleasesState>>,
     /// A file/folder dialog open on its own thread (rfd's dialogs wait until they close; on the UI thread the window
@@ -2519,9 +2511,8 @@ impl Launcher {
             cfg.use_xrizer = false;
         }
         // Gone with the last shutdown: back before a controller connects.
-        let gamepad_saved = wants_gamepad(&cfg);
         #[cfg(target_os = "linux")]
-        let _ = set_gamepad_flag(Path::new(GAMEPAD_FLAG), gamepad_saved);
+        let _ = hide_half_gamepads(Path::new(GAMEPAD_FLAG));
         Launcher {
             cfg,
             tab: Tab::Launcher,
@@ -2545,9 +2536,7 @@ impl Launcher {
             check: Arc::new(Mutex::new(CheckState::default())),
             deps: Arc::new(Mutex::new(DepsState::default())),
             gamepad_rules: false,
-            gamepad_rules_old: false,
             gamepad_rules_at: None,
-            gamepad_saved,
             releases: Arc::new(Mutex::new(ReleasesState::default())),
             picker: Arc::new(Mutex::new(PickerState::default())),
             compositor: None,
@@ -5056,7 +5045,6 @@ impl Launcher {
         if self.gamepad_rules_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             let dir = Path::new("/etc/udev/rules.d");
             self.gamepad_rules = gamepad_rules_installed(dir) && !gamepad_rules_old(dir);
-            self.gamepad_rules_old = gamepad_rules_old(dir);
             self.gamepad_rules_at = Some(Instant::now());
         }
         theme::section(ui, "Window", |ui| {
@@ -5090,7 +5078,7 @@ impl Launcher {
         for (target, title, what) in sections {
             theme::section(ui, title, |ui| {
                 theme::note(ui, what);
-                settings_rows(ui, title, &mut self.cfg.settings, target, (self.gamepad_rules, self.gamepad_rules_old));
+                settings_rows(ui, title, &mut self.cfg.settings, target, self.gamepad_rules);
                 ui.add_space(4.0);
                 theme::note(ui, "Environment these settings give:");
                 let env: Vec<String> = self.cfg.env(target).iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -5103,14 +5091,6 @@ impl Launcher {
                     Ok(()) => {
                         self.saved_at = Some(Instant::now());
                         self.message = format!("Saved {}", config_path().display());
-                        // The rule is looked at when a controller connects: off with them, unless SteamVR is using them.
-                        let on = wants_gamepad(&self.cfg);
-                        if on != self.gamepad_saved {
-                            self.gamepad_saved = on;
-                            if !st.steamvr && bt_adapter(Path::new("/sys/class/bluetooth")) {
-                                thread::spawn(|| turn_controllers_off(&bluetoothctl, Duration::from_secs(5)));
-                            }
-                        }
                     }
                     Err(e) => self.message = format!("Couldn't save: {e}"),
                 }
@@ -5308,20 +5288,14 @@ const DEPS_SCRIPT: &str = include_str!("../../install-deps.sh");
 const RECOLOR_SCRIPT: &str = include_str!("../../install-recolor.sh");
 /// Our copy of Monado's xr-hardware udev rules (udev/70-xrhardware.rules), installed by install-deps.sh.
 const UDEV_RULES: &str = include_str!("../../udev/70-xrhardware.rules");
-/// Our rules hide the two gamepads Linux makes of the Sense controllers while this file is there, so they needn't change
-/// with the setting. In memory only: made again when DriverKit or the SteamVR driver starts.
+/// Our rules hide the two gamepads Linux makes of the Sense controllers while this file is there. Always, whatever the gamepad
+/// setting is (that is only our own one): in Starfield they kept the VR mod from the controllers (2026-12-31). In memory only:
+/// made again when DriverKit or the SteamVR driver starts.
 const GAMEPAD_FLAG: &str = "/dev/shm/psvr2-sense-gamepad";
 
-/// Makes or removes it. No password: anyone may write there.
-fn set_gamepad_flag(flag: &Path, on: bool) -> std::io::Result<()> {
-    if on {
-        fs::write(flag, "")
-    } else {
-        match fs::remove_file(flag) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    }
+/// Makes it. No password: anyone may write there.
+fn hide_half_gamepads(flag: &Path) -> std::io::Result<()> {
+    fs::write(flag, "")
 }
 
 /// The versions of 2026-12-20 and 21 hid them without looking at that file, in either of these.

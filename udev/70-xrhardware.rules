@@ -169,11 +169,12 @@ KERNELS=="0005:054C:0E45.*", TAG+="uaccess", ENV{ID_xrhardware}="1"
 ATTRS{idVendor}=="054c", ATTRS{idProduct}=="0e46", TAG+="uaccess", ENV{ID_xrhardware}="1"
 KERNELS=="0005:054C:0E46.*", TAG+="uaccess", ENV{ID_xrhardware}="1"
 
-# PSVR2-DriverKit: Linux also gives each Sense controller a gamepad of its own, and Steam took the two as two gamepads with a
-# guessed layout (half the buttons for a game). While /dev/shm/psvr2-sense-gamepad is there ("Sense controllers as a gamepad
-# for flat games" is on: DriverKit and the SteamVR driver make and remove it, no password) they're hidden from programs, and
-# the driver, which reads the controllers through hidraw, gives flat games one gamepad with both. Without that file the
-# controllers are as they always were. Looked at when a controller connects. After the lines above: it takes their access.
+# PSVR2-DriverKit: Linux also gives each Sense controller a gamepad of its own. Steam took the two as two gamepads with a guessed
+# layout (half the buttons for a game), and a game that wants just one gamepad may take none (Starfield). While
+# /dev/shm/psvr2-sense-gamepad is there (DriverKit and the SteamVR driver make it when they start, no password) they're hidden
+# from programs; the driver reads the controllers through hidraw. "Sense controllers as a gamepad for flat games" changes
+# nothing here: it's one gamepad of the driver's own. Looked at when a controller connects. After the lines above: it takes
+# their access.
 SUBSYSTEM=="input", KERNEL=="event*|js*", KERNELS=="0005:054C:0E45.*|0005:054C:0E46.*", TEST=="/dev/shm/psvr2-sense-gamepad", ENV{ID_INPUT_JOYSTICK}="", TAG-="uaccess", OWNER="root", GROUP="root", MODE="0600"
 
 

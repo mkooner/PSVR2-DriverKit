@@ -107,8 +107,10 @@ public:
 			mode_order_setup(m_backend->directMode() == nullptr, m_backend->display().refresh_hz);
 			room_view_capture_setup();
 			m_padWanted = theater_gamepad_wanted();
-			if (!hide_half_gamepads(m_padWanted)) {
-				log("ovrn: theater gamepad: %s: %s\n", kHideHalvesFlag, strerror(errno));
+			// Whatever the gamepad setting is: they count as gamepads in every game. Starfield picks none when there
+			// is more than one, and its VR mod reads the controllers only when the game reads its gamepad (2026-12-31).
+			if (!hide_half_gamepads()) {
+				log("ovrn: Linux's own gamepads of the Sense controllers aren't hidden: %s: %s\n", kHideHalvesFlag, strerror(errno));
 			}
 			theater_feed_setup(theater_full_rate_wanted(), m_padWanted);
 #ifdef _WIN32
