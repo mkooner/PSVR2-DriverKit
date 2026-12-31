@@ -326,6 +326,27 @@ public:
 		return false;
 	}
 
+	//! The floor as measured from the headset's pictures, in SteamVR's raw tracking space; false: not measured (yet).
+	virtual bool
+	measuredFloor(double *out_y)
+	{
+		(void)out_y;
+		return false;
+	}
+	//! SteamVR's room setup is open (RunFrame thread, every frame): it gets the measured floor.
+	virtual void
+	floorToSteamVR(int64_t now)
+	{
+		(void)now;
+	}
+	//! SteamVR's Adjust Floor Height opened (RunFrame thread): it starts at the floor Room Setup starts at. @p head_y: the
+	//! headset's height in SteamVR's tracking space.
+	virtual void
+	adjustHeightFromFloor(double head_y)
+	{
+		(void)head_y;
+	}
+
 	//! The room: the same transform for every device, and SteamVR's universe it belongs to (2: the saved room).
 	virtual WorldTransform
 	worldFromDriver() = 0;

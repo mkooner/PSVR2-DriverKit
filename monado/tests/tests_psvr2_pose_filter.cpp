@@ -228,6 +228,66 @@ TEST_CASE("psvr2_slam_watch: the headset's state, a stuck position and gaps")
 	CHECK_FALSE(psvr2_slam_watch_stuck(&w));
 }
 
+TEST_CASE("psvr2_slam_latch: a session that began on a leftover position starts once the headset's world stands still")
+{
+	const int64_t ms = 1000000;
+	psvr2_slam_latch l = {};
+	psvr2_slam_state s = {};
+	s.restarts = 188;
+	float out[3] = {0, 0, 0}; // where the head is, as passed on
+	const auto put = [&](double at_ms, uint8_t state, float height) {
+		s.state[0] = state;
+		float p[3] = {0, height, 0};
+		const bool taken = psvr2_slam_latch_push(&l, 1000 * ms + (int64_t)(at_ms * ms), &s, false, out, p);
+		if (taken) {
+			memcpy(out, p, sizeof(out));
+		}
+		return taken;
+	};
+	// 2026-12-30 21:17:23: left over from the session before; 0 is where that one was (the middle of the new session).
+	CHECK(put(0, 1, 0.0f));
+	CHECK_FALSE(put(13, 0, 0.0f));
+	// Tracking from 35 ms on, its world still on the way down: 1.17 m in 0.4 s. Never passed on.
+	double t = 35;
+	const auto world = [](double at) { return at < 80 ? -0.3f : at < 200 ? -0.6f : at < 400 ? -0.95f : -1.17f; };
+	double began = 0;
+	for (; t < 3000; t += 16.7) {
+		const float head = t < 1500 ? 0.0f : (float)(0.3 * std::min(1.0, (t - 1500) / 1000)); // then it goes up 0.3 m
+		const bool taken = put(t, 3, world(t) + head);
+		if (taken && began == 0) {
+			began = t;
+		}
+		CHECK(taken == (began != 0));
+		CHECK(std::fabs(out[1] - head) < 0.001f);
+	}
+	CHECK(began > 900);
+	CHECK(began < 1000);
+	CHECK(l.latches == 1);
+	CHECK(l.offset[1] == Catch::Approx(1.17f));
+
+	// A start that's tracked from the first position on goes on as it always did.
+	l = {};
+	out[1] = 0;
+	for (t = 0; t < 1000; t += 16.7) {
+		CHECK(put(t, 3, (float)t * 1e-4f));
+		CHECK(out[1] == (float)t * 1e-4f);
+	}
+	CHECK(l.latches == 0);
+
+	// On a table it tracks about 1 in 16: not a start. Every second one, as worn at times, is.
+	for (const int every : {16, 2}) {
+		l = {};
+		out[1] = 0;
+		int taken = 0;
+		CHECK(put(0, 1, 0.0f));
+		for (int i = 1; i < 120; i++) {
+			taken += put(i * 16.7, i % every == 0 ? 3 : 1, -1.0f) ? 1 : 0;
+		}
+		CHECK((taken > 0) == (every == 2));
+		CHECK(out[1] == 0.0f);
+	}
+}
+
 TEST_CASE("psvr2_pose_filter: the room correction is passed on")
 {
 	psvr2_pose_filter_params params;

@@ -155,6 +155,9 @@ public:
 	void
 	updateInputs(int64_t now)
 	{
+		if (m_roomSetupOpen) {
+			m_backend->floorToSteamVR(now);
+		}
 		updateBackground();
 		updateEyeTracking();
 		if (m_camera) {
@@ -292,6 +295,11 @@ public:
 			m_roomSetupStep = step;
 			log("ovrn: SteamVR's room setup step %u (%s)\n", step,
 			    open ? "room setup open" : step == 6 ? "its automatic floor detection" : "closed");
+		}
+		if (step == 2) {
+			// SteamVR has just set its frame, before it sent the step.
+			const vr::DriverPose_t pose = GetPose();
+			m_backend->adjustHeightFromFloor(pose.vecPosition[1] + pose.vecWorldFromDriverTranslation[1]);
 		}
 		if (open == m_roomSetupOpen) {
 			return;

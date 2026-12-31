@@ -7,6 +7,7 @@
  */
 
 #include "ovrn_reloc.hpp"
+#include "ovrn_floor.hpp"
 #include "ovrn_room_log.hpp"
 #include "os/os_rename.h"
 
@@ -345,8 +346,9 @@ struct Located
 class Impl final : public RoomRecognition
 {
 public:
-	Impl(std::string path, HeadAt head, Recognised done)
-	    : m_path(std::move(path)), m_head(std::move(head)), m_done(std::move(done))
+	Impl(std::string path, HeadAt head, Recognised done, Restarts restarts, Floor floor)
+	    : m_path(std::move(path)), m_head(std::move(head)), m_done(std::move(done)), m_restarts(std::move(restarts)),
+	      m_floor(std::move(floor))
 	{
 		/*
 		 * OpenCV single-threaded in the SteamVR server. Its parallel loops (TBB here) spread each picture's SIFT over a
@@ -417,6 +419,22 @@ public:
 				     step, dt * 1000);
 			}
 		}
+		/*
+		 * The headset's world moved and the head pose went on from where the head was: the same new frame, whatever the
+		 * step and however long the tracking was away. Told by the step alone, one of 0.9 m after 0.52 s went unseen
+		 * (2026-12-30 22:15:00) and so did those under 25 cm: the pose link mixed them (26 cm off), the room wasn't
+		 * recognised all session and its map not saved.
+		 */
+		if (m_restarts) {
+			const uint32_t n = m_restarts();
+			if (m_push_have_restarts && n != m_push_restarts) {
+				std::lock_guard<std::mutex> lock(m_pairs_mutex);
+				m_pairs.clear();
+				m_frame.fetch_add(1);
+			}
+			m_push_have_restarts = true;
+			m_push_restarts = n;
+		}
 		m_push_have_prev = true;
 		m_push_prev_B = p.B;
 		m_push_prev_ns = host_ns;
@@ -467,6 +485,12 @@ private:
 	std::string m_path;
 	HeadAt m_head;
 	Recognised m_done;
+	Restarts m_restarts;
+	Floor m_floor;
+	// The floor (worker thread).
+	FloorMeasure m_measure;
+	int64_t m_measure_ns = 0, m_measure_answer_ns = 0, m_measure_log_ns = 0;
+	double m_floor_told = NAN;
 	cv::Ptr<cv::SIFT> m_sift;
 
 	std::mutex m_mutex;
@@ -486,6 +510,8 @@ private:
 	bool m_push_have_prev = false;
 	M4 m_push_prev_B;
 	int64_t m_push_prev_ns = 0;
+	bool m_push_have_restarts = false;
+	uint32_t m_push_restarts = 0;
 
 	// Worker thread only.
 	bool m_have_prev = false;
@@ -496,6 +522,12 @@ private:
 	std::vector<View> m_views; //!< worker thread; this pose B frame's
 	std::vector<cv::Point3f> m_points; //!< this session's map, B frame
 	cv::Mat m_point_desc;              //!< CV_32F, one row a point
+	/*!
+	 * This session's points from the pose B frames before this one, in SteamVR's tracking frame, which goes on over the
+	 * headset's restarts: a restart doesn't cost the map.
+	 */
+	std::vector<cv::Point3f> m_placed;
+	cv::Mat m_placed_desc;
 	bool m_S_ok = false;
 	bool m_S_last_ok = false; //!< the latest fit's verdict (m_S_ok stays once it was good)
 	uint32_t m_worker_frame = 0;
@@ -509,6 +541,7 @@ private:
 	M4 m_S;
 	size_t m_pairs_at_fit = 0;
 	bool m_map_loaded = false, m_recognised = false;
+	bool m_old_map_there = false; //!< the file is still the loaded one, not this session's
 	std::vector<cv::Point3f> m_map;
 	cv::Mat m_map_desc;
 	std::unique_ptr<cv::FlannBasedMatcher> m_map_matcher;
@@ -582,12 +615,62 @@ private:
 		}
 	}
 
+	/*!
+	 * The floor under the headset, from this picture and earlier ones (ovrn_floor.hpp), in pose B's frame; the link to
+	 * SteamVR's tracking frame (fit_S) only turns and shifts it. A few times a second, about 3 ms each.
+	 */
+	void
+	measure_floor(const Packet &p, const M4 &C_B)
+	{
+		if (!m_floor || p.host_ns - m_measure_ns < (std::isnan(m_floor_told) ? 40 : 400) * 1000000LL) {
+			return;
+		}
+		m_measure_ns = p.host_ns;
+		FloorMeasure::Picture f;
+		f.cam = p.cam;
+		f.data = p.img.data();
+		f.width = f.height = f.stride = kSide;
+		f.fx = p.K(0, 0), f.fy = p.K(1, 1), f.cx = p.K(0, 2), f.cy = p.K(1, 2);
+		for (int r = 0; r < 3; r++) {
+			for (int c = 0; c < 3; c++) {
+				f.R[r * 3 + c] = C_B(r, c);
+			}
+			f.p[r] = C_B(r, 3);
+		}
+		m_measure.add(f);
+		if (!m_S_last_ok || p.host_ns - m_measure_answer_ns < 1000000000LL) {
+			return;
+		}
+		m_measure_answer_ns = p.host_ns;
+		FloorMeasure::Answer a;
+		if (!m_measure.answer(a)) {
+			if (std::isnan(m_floor_told) && p.host_ns - m_measure_log_ns > 10000000000LL) {
+				m_measure_log_ns = p.host_ns;
+				RLOG("Floor: not measured yet: %zu points from %d pairs of pictures (needs %d on one level surface, "
+				     "and to see the floor from different places)\n",
+				     m_measure.votes(), m_measure.pairs(), FloorMeasure::kVotes);
+			}
+			return;
+		}
+		const double y = m_S(1, 3) + a.y;
+		if (std::abs(y - m_floor_told) < 0.01) {
+			return;
+		}
+		m_floor_told = y;
+		char text[160];
+		snprintf(text, sizeof(text), "%d points on %d spots, middle half within %.1f cm, tilt %.1f deg, camera %.2f m above",
+		         a.votes, a.spots, a.spread * 100, a.tilt_deg, C_B(1, 3) - a.y);
+		m_floor(y, text);
+	}
+
 	void
 	handle(const Packet &p)
 	{
 		if (p.frame != m_worker_frame) {
 			// A new pose B frame (see kFrameResetM): what this session built in the old one doesn't fit the new one.
 			m_worker_frame = p.frame;
+			m_measure.restart();
+			keep_points();
 			m_points.clear();
 			m_point_desc.release();
 			m_recent.clear();
@@ -613,11 +696,12 @@ private:
 			return;
 		}
 		const M4 C_B = p.B * mount(p.cam);
+		measure_floor(p, C_B);
 		View &view = view_of(C_B);
 		const bool querying = m_map_loaded && m_located.size() < kMaxLocated &&
 		                      (view.failed < kFailsPerView || p.host_ns - view.failed_ns >= kRetryNs) &&
 		                      (!m_have_answer || view.located < kLocatedPerView);
-		const bool mapping = m_points.size() < kMaxPoints && view.mapped < kMapPerView;
+		const bool mapping = m_points.size() + m_placed.size() < kMaxPoints && view.mapped < kMapPerView;
 		if (!querying && (!mapping || (p.host_ns - m_last_map_ns) < (int64_t)(1e9 / kMapRate))) {
 			return; // nothing new to see from here, or mapping only: a background job, a few times a second
 		}
@@ -664,6 +748,24 @@ private:
 		m_recent.push_back(std::move(k));
 		while ((int)m_recent.size() > kRecent) {
 			m_recent.pop_front();
+		}
+	}
+
+	//! Before a new pose B frame: the points of this one, where its pose link (if good) puts them in the tracking frame.
+	void
+	keep_points()
+	{
+		if (!m_S_last_ok || m_points.empty() || m_placed.size() >= kMaxPoints) {
+			return;
+		}
+		for (const cv::Point3f &p : m_points) {
+			const V3 X = apply(m_S, V3(p.x, p.y, p.z));
+			m_placed.emplace_back((float)X[0], (float)X[1], (float)X[2]);
+		}
+		if (m_placed_desc.empty()) {
+			m_placed_desc = m_point_desc.clone();
+		} else {
+			cv::vconcat(m_placed_desc, m_point_desc, m_placed_desc);
 		}
 	}
 
@@ -1169,6 +1271,7 @@ private:
 		m_map_matcher->add(std::vector<cv::Mat>{m_map_desc});
 		m_map_matcher->train();
 		m_map_loaded = true;
+		m_old_map_there = true;
 		RLOG("Room recognition: saved room map loaded (%u points): looking for the room\n", n);
 	}
 
@@ -1183,7 +1286,8 @@ private:
 		 * The latest fit, not whether it was ever good: the points are placed with S, and a link gone bad since (46 cm
 		 * at the 2026-12-04 00:57 save) leaves them where they weren't.
 		 */
-		if (!m_S_last_ok || m_points.empty()) {
+		const bool linked = m_S_last_ok && !m_points.empty();
+		if (!linked && m_placed.empty()) {
 			RLOG("Room recognition: room map NOT saved (%s)\n",
 			         !m_S_last_ok ? "the headset pose link isn't good" : "no map points yet: look around the room");
 			/*
@@ -1192,7 +1296,8 @@ private:
 			 * points after a tracking reset, 2026-12-06 23:32:56) is no reason to lose it; moving it aside then left
 			 * the next session (23:43) without a map.
 			 */
-			if (new_playspace && m_map_loaded) {
+			if (new_playspace && m_old_map_there) {
+				m_old_map_there = false;
 				const std::string stale = m_path + ".stale";
 				const bool moved = XRT_RENAME(m_path.c_str(), stale.c_str()) == 0;
 				RLOG("Room recognition: the old room map %s (it doesn't belong to the new playspace) %s\n",
@@ -1204,24 +1309,34 @@ private:
 		const float a = 2.0f * std::atan2(raw_from_saved.rotation.y, raw_from_saved.rotation.w);
 		const M4 R = make(yaw_mat(a), V3(raw_from_saved.translation.x, raw_from_saved.translation.y,
 		                                   raw_from_saved.translation.z));
-		const M4 to_saved = inv(R) * m_S;
+		const M4 saved_from_tracking = inv(R), to_saved = saved_from_tracking * m_S;
 		std::vector<cv::Point3f> out;
 		cv::Mat desc;
 		if (merge && !m_map.empty()) {
 			// The oldest saved points go first when the map is full.
-			const size_t keep = std::min(m_map.size(), kMaxMapPoints > m_points.size() ? kMaxMapPoints - m_points.size() : 0);
+			const size_t added = m_points.size() + m_placed.size();
+			const size_t keep = std::min(m_map.size(), kMaxMapPoints > added ? kMaxMapPoints - added : 0);
 			const size_t from = m_map.size() - keep;
 			out.assign(m_map.begin() + (long)from, m_map.end());
 			desc = m_map_desc.rowRange((int)from, (int)m_map.size()).clone();
 		}
-		for (size_t i = 0; i < m_points.size(); i++) {
-			const V3 X = apply(to_saved, V3(m_points[i].x, m_points[i].y, m_points[i].z));
-			out.emplace_back((float)X[0], (float)X[1], (float)X[2]);
-		}
-		if (desc.empty()) {
-			desc = m_point_desc;
-		} else {
-			cv::vconcat(desc, m_point_desc, desc);
+		auto add = [&](const std::vector<cv::Point3f> &points, const cv::Mat &descriptors, const M4 &T) {
+			if (points.empty()) {
+				return;
+			}
+			for (const cv::Point3f &p : points) {
+				const V3 X = apply(T, V3(p.x, p.y, p.z));
+				out.emplace_back((float)X[0], (float)X[1], (float)X[2]);
+			}
+			if (desc.empty()) {
+				desc = descriptors;
+			} else {
+				cv::vconcat(desc, descriptors, desc);
+			}
+		};
+		add(m_placed, m_placed_desc, saved_from_tracking);
+		if (linked) {
+			add(m_points, m_point_desc, to_saved);
 		}
 		cv::Mat d8;
 		desc.convertTo(d8, CV_8U);
@@ -1235,6 +1350,9 @@ private:
 			ok = (fclose(f) == 0) && ok;
 		}
 		ok = ok && XRT_RENAME(tmp.c_str(), m_path.c_str()) == 0;
+		if (ok && !merge) {
+			m_old_map_there = false;
+		}
 		RLOG("Room recognition: room map %s (%u points%s) %s\n", ok ? "saved" : "saving FAILED", n,
 		     merge ? ", this session's added to the saved ones" : "", m_path.c_str());
 	}
@@ -1243,9 +1361,10 @@ private:
 } // namespace
 
 std::unique_ptr<RoomRecognition>
-RoomRecognition::create(const std::string &map_path, HeadAt head, Recognised done)
+RoomRecognition::create(
+    const std::string &map_path, HeadAt head, Recognised done, Restarts restarts, Floor floor)
 {
-	return std::make_unique<Impl>(map_path, std::move(head), std::move(done));
+	return std::make_unique<Impl>(map_path, std::move(head), std::move(done), std::move(restarts), std::move(floor));
 }
 
 } // namespace ovrn

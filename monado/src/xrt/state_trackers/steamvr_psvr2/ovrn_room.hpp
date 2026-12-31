@@ -353,15 +353,26 @@ ovrd_room_universe_placed(const std::string &universe_json, const struct ovrd_ro
 std::string
 ovrd_room_square_universe(const char *id, float size);
 
+//! From the middle of the default playspace to each of its walls, m.
+constexpr float OVRD_ROOM_DEFAULT_WALLS_M = 10.0f;
+
 /*!
- * The same square play area without walls (no collision_bounds, as SteamVR stores one): the default playspace until the saved one is
- * recognised. SteamVR shows its camera when the user is outside the walls it has (camera/enableCameraForCollisionBounds),
- * however Room View is set; the default square's walls, at the tracking origin wherever the user stands, kept SteamVR's
- * camera up in place of its sky until a room was recognised (2026-12-04 01:44:11, head 1.76 m from the square's
- * centre, no room found). Games still get the play area's size.
+ * The default playspace until the saved one is recognised: the same square play area, its walls OVRD_ROOM_DEFAULT_WALLS_M
+ * away on every side. SteamVR shows its camera when the user is outside the walls it has
+ * (camera/enableCameraForCollisionBounds), however Room View is set, and the middle is wherever the headset began: walls
+ * around the play area kept its camera up in place of its sky (2026-12-04 01:44:11, head 1.76 m from the middle). None at
+ * all, and SteamVR can't save a floor height: "Unable to parse perimeter" (2026-12-30 21:18:02). Games get the play area.
  */
 std::string
-ovrd_room_square_universe_open(const char *id, float size);
+ovrd_room_default_universe(const char *id, float size);
+
+//! Whether these are the default playspace's walls, by their size: no room of a headset on a cable is that large.
+bool
+ovrd_room_is_default(const std::string &universe_json);
+
+//! Universe @p universe_json with its floor at height @p floor_y of the tracking frame, all its origins moved by the same.
+std::string
+ovrd_room_universe_at_floor(const std::string &universe_json, float floor_y);
 
 /*!
  * Whether two universes are the same playspace: the same keys and numbers within @p tolerance (walls, play area,

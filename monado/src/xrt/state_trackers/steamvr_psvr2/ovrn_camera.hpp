@@ -335,6 +335,10 @@ public:
 					    out[1].y, out[1].z);
 				}
 				return true;
+			}, [this](bool *measured) {
+				double y = 0;
+				*measured = m_backend->measuredFloor(&y);
+				return *measured ? y : (double)m_backend->worldFromDriver().translation.y;
 			});
 		} else {
 			m_queue = nullptr;
@@ -1151,6 +1155,7 @@ public:
 	setRoomSetup(bool on, int64_t now)
 	{
 		m_roomSetupUntilNs = on ? now + kRoomSetupNs : 0;
+		m_roomMesh.setRoomSetup(on);
 		m_quietFromNs = now + kQuietNs;
 		updateRate(on ? "room setup" : "room setup done");
 	}

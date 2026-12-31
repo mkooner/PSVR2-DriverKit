@@ -494,19 +494,21 @@ private:
 	}
 
 	/*!
-	 * Playspace mode: hand SteamVR the playspace (the saved one placed by m_raw_from_saved, else the default square's
-	 * play area without walls, ovrd_room_square_universe_open) as a new chaperone document.
+	 * Playspace mode: hand SteamVR the playspace (the saved one placed by m_raw_from_saved, else the default
+	 * play area, its walls far away, ovrd_room_default_universe, on the floor the user set) as a new chaperone document.
 	 */
 	void
 	publish_playspace(const char *why)
 	{
 		const std::string id = std::to_string(m_room_universe);
-		const std::string u = m_have_playspace
-		                          ? ovrd_room_universe_placed(m_saved_universe, m_raw_from_saved, id.c_str())
-		                          : ovrd_room_square_universe_open(id.c_str(), m_session_size); // no walls until recognised
+		std::string u = m_have_playspace ? ovrd_room_universe_placed(m_saved_universe, m_raw_from_saved, id.c_str())
+		                                 : ovrd_room_default_universe(id.c_str(), m_session_size);
+		if (!m_have_playspace && m_floor_set) {
+			u = ovrd_room_universe_at_floor(u, m_floor_y);
+		}
 		const bool handed = hand_over(u);
 		log_playspace(why, u,
-		              handed ? (m_have_playspace ? "the saved playspace, handed to SteamVR" : "the default play area (no walls until the room is recognised), handed to SteamVR")
+		              handed ? (m_have_playspace ? "the saved playspace, handed to SteamVR" : "the default play area (until the room is recognised), handed to SteamVR")
 		                     : "NOT handed to SteamVR (too many changes, see above)");
 	}
 
@@ -555,6 +557,22 @@ private:
 		return true;
 	}
 
+	/*!
+	 * SteamVR has @p u already (a commit of its own): the document it has from us becomes the same, under the same universe
+	 * id. SteamVR reads that document again when the user recentres (its zero pose): with the one from before the commit it
+	 * dropped the room just drawn, and the next floor height found no walls to save (2026-12-30 21:29:41 and 21:31:42).
+	 */
+	void
+	keep_as_committed(const std::string &u)
+	{
+		const std::string id = std::to_string(m_published_universe);
+		const std::string relabelled = ovrd_room_universe_placed(u, ovrd_room_transform_identity(), id.c_str());
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_published_playspace = relabelled;
+		m_chaperone_json = ovrd_room_chaperone_document(relabelled);
+		m_chaperone_version++;
+	}
+
 	void
 	clear_handover_limit()
 	{
@@ -592,6 +610,10 @@ public:
 		ovrd_room_universe_info after;
 		if (centred.empty() || !ovrd_room_check_universe(centred, &after)) {
 			ovrd_log("Room: playspace from %s couldn't be re-centred: NOT saved, SteamVR keeps its own\n", source);
+			return;
+		}
+		if (ovrd_room_is_default(centred)) {
+			floor_from_steamvr(centred, source);
 			return;
 		}
 		// The play area: the largest rectangle inside the walls, the standing origin at its centre (see
@@ -650,15 +672,11 @@ public:
 		if (recentred) {
 			handed = hand_over(u);
 		} else {
-			// Nothing to correct: SteamVR holds exactly this. Kept as what SteamVR has (for comparing, and for the
-			// JSON if the headset is activated again), not handed over (a reload for nothing).
-			std::lock_guard<std::mutex> lock(m_mutex);
-			m_published_playspace = u;
-			m_chaperone_json = ovrd_room_chaperone_document(u);
+			keep_as_committed(u);
 		}
 		const std::string what = std::string(ok ? "saved" : "saving it FAILED") +
 		                         (recentred ? (handed ? ", re-centred and handed back" : ", NOT handed back (too many changes)")
-		                                    : ", already centred, not handed back");
+		                                    : ", already centred, kept under the same universe");
 		log_playspace(("new playspace from SteamVR, " + what).c_str(), u, source);
 	}
 
@@ -689,6 +707,35 @@ public:
 	}
 
 private:
+	/*!
+	 * A floor height set in SteamVR while it has the default playspace (@p u, a commit): no room was drawn, so it's not saved
+	 * as one (it would replace the user's). The floor holds for this session, and the saved room gets it once recognised.
+	 */
+	void
+	floor_from_steamvr(const std::string &u, const char *source)
+	{
+		std::string published;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			published = m_published_playspace;
+		}
+		ovrd_room_universe_info info, before;
+		if (!ovrd_room_check_universe(u, &info) || ovrd_room_universes_match(u, published)) {
+			ovrd_log("Room: playspace from %s: the default one we handed SteamVR, nothing new\n", source);
+			return;
+		}
+		if (m_have_playspace || !ovrd_room_check_universe(published, &before)) {
+			ovrd_log("Room: playspace from %s is the default one, but SteamVR has the user's: left out\n", source);
+			return;
+		}
+		const float floor_y = -info.standing.position.y;
+		if (fabsf(floor_y + before.standing.position.y) > 1e-3f) {
+			m_floor_set = true;
+			m_floor_y = floor_y;
+		}
+		keep_as_committed(u);
+		log_playspace("floor height from SteamVR for the default play area, not saved as a room", u, source);
+	}
 
 	void
 	apply_recognition()
@@ -715,6 +762,21 @@ private:
 		m_raw_from_saved = T;
 		m_have_playspace = true;
 		ovrd_log("Room: the room was recognised: %s\n", summary.c_str());
+		if (m_floor_set) {
+			// The user set the floor this session, before the room was found: newer than the saved room's.
+			m_floor_set = false;
+			const std::string id = std::to_string(m_room_universe);
+			const std::string placed =
+			    ovrd_room_universe_at_floor(ovrd_room_universe_placed(m_saved_universe, T, id.c_str()), m_floor_y);
+			const std::string saved = ovrd_room_universe_placed(placed, ovrd_room_invert(T), id.c_str());
+			if (!saved.empty()) {
+				m_saved_universe = saved;
+				const bool ok = ovrd_room_save_playspace(
+				    m_playspace_path, saved, "the saved frame (the room map saved with it places it in later sessions)");
+				ovrd_log("Room: the floor set this session (at %.3f) goes to the saved room, %s\n", m_floor_y,
+				         ok ? "saved" : "saving it FAILED");
+			}
+		}
 		publish_playspace(first ? "the room was recognised: the saved playspace placed"
 		                        : "the room recognition refined: the saved playspace moved");
 	}
@@ -897,6 +959,7 @@ private:
 				unlink(m_playspace_path.c_str());
 				m_have_playspace = false;
 				m_saved_universe.clear();
+				m_floor_set = false;
 				m_raw_from_saved = ovrd_room_transform_identity();
 				clear_handover_limit();
 				publish_playspace("forget command");
@@ -950,6 +1013,8 @@ private:
 	bool m_playspace = false;
 	std::string m_playspace_path;
 	bool m_have_playspace = false;
+	bool m_floor_set = false; //!< the user set the floor while SteamVR had the default playspace
+	float m_floor_y = 0;      //!< its height in this session's tracking frame
 	// Room recognition (m_mutex): an answer to apply, a map to save with a new playspace.
 	bool m_recognised_due = false, m_drawn_this_session = false, m_map_save_due = false;
 	ovrd_room_transform m_recognised_rfs = ovrd_room_transform_identity();

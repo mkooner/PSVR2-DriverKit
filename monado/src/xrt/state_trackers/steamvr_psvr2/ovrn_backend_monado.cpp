@@ -1179,6 +1179,131 @@ public:
 		return w;
 	}
 
+	bool
+	measuredFloor(double *out_y) override
+	{
+		const double y = m_floorMeasured.load();
+		if (std::isnan(y)) {
+			return false;
+		}
+		// The room only turns and shifts the tracking space.
+		*out_y = y + m_room.transform().translation.y;
+		return true;
+	}
+
+	/*!
+	 * The measured floor to SteamVR's own floor detection (steamvr::kCompositorMailbox), four times a second while its
+	 * room setup is open: the setup's frame is set as it opens, and SteamVR takes the newest until the user moves the
+	 * floor by hand.
+	 */
+	void
+	floorToSteamVR(int64_t now) override
+	{
+		double y = 0;
+		if (now - m_floorSentNs < U_TIME_1S_IN_NS / 4 || !measuredFloor(&y)) {
+			return;
+		}
+		m_floorSentNs = now;
+#ifdef _WIN32
+		if (!steamvr_internal_usable()) {
+			return;
+		}
+#endif
+		vr::EVRInitError e = vr::VRInitError_None;
+		if (m_paths == nullptr) {
+			m_paths = static_cast<steamvr::Paths *>(
+			    vr::VRDriverContext()->GetGenericInterface(steamvr::kPathsVersion, &e));
+		}
+		if (m_mailbox == nullptr && !m_mailboxTried) {
+			m_mailboxTried = true;
+			m_mailbox = static_cast<steamvr::Mailbox *>(
+			    vr::VRDriverContext()->GetGenericInterface(steamvr::kMailboxVersion, &e));
+			char name[128] = {};
+			const int32_t r = m_mailbox == nullptr
+			                      ? -1
+			                      : m_mailbox->Register("psvr2_driverkit_floor", &m_mailboxHandle, name, sizeof(name));
+			if (r != 0) {
+				m_mailbox = nullptr;
+				ovrd_log("Floor: SteamVR has no way to take it (%d): set it by hand\n", (int)r);
+			}
+		}
+		vr::HmdMatrix34_t frame = {};
+		if (m_mailbox == nullptr || !roomSetupFrame(&frame)) {
+			return;
+		}
+		const int mm = (int)std::lround((y + frame.m[1][3]) * 1000);
+		char json[96];
+		snprintf(json, sizeof(json), "{\"type\":\"floor_detection_result\",\"pos\":%s%d.%03d}", mm < 0 ? "-" : "",
+		         std::abs(mm) / 1000, std::abs(mm) % 1000); // not %f: a comma in some languages
+		const int32_t r = m_mailbox->Send(m_mailboxHandle, steamvr::kCompositorMailbox, json);
+		if (r != m_mailboxResult || mm != m_floorSentMm) {
+			m_mailboxResult = r;
+			m_floorSentMm = mm;
+			ovrd_log("Floor: to SteamVR's room setup: %.3f m in its frame (result %d)\n", mm / 1000.0, (int)r);
+		}
+	}
+
+	/*!
+	 * Adjust Floor Height starts at 0 in SteamVR's setup frame, which SteamVR puts 1.6 m under our floor (see
+	 * steamvr::kRoomSetupTransform): the frame's height is set to the floor Room Setup starts at, so it starts there: the
+	 * measured one, else the current playspace's (vrcompositor 0x406470: Room Setup's default is height 0 of
+	 * /chaperone/standing) while the head is 0.5-2 m above it, as Room Setup asks (0x23fdd4), else the driver's own. SteamVR shows, moves and saves the height through this same frame, so the user's own adjustment stays exact.
+	 */
+	void
+	adjustHeightFromFloor(double head_y) override
+	{
+#ifdef _WIN32
+		if (!steamvr_internal_usable()) {
+			return;
+		}
+#endif
+		if (m_paths == nullptr) {
+			vr::EVRInitError e = vr::VRInitError_None;
+			m_paths = static_cast<steamvr::Paths *>(
+			    vr::VRDriverContext()->GetGenericInterface(steamvr::kPathsVersion, &e));
+		}
+		vr::HmdMatrix34_t before = {}, after = {};
+		if (!roomSetupFrame(&before)) {
+			ovrd_log("Floor: Adjust Floor Height: SteamVR's setup frame can't be read, its own start is kept\n");
+			return;
+		}
+		double y = 0;
+		const char *which = "the measured floor";
+		if (!measuredFloor(&y)) {
+			float st[12] = {};
+			vr::PropertyTypeTag_t tag = 0;
+			uint32_t need = 0;
+			const bool have = steamvr::read_path(m_paths, steamvr::kChaperonePathContainer,
+			                                     "/chaperone/standing/transform", st, sizeof(st), &tag,
+			                                     &need) == vr::TrackedProp_Success &&
+			                  tag == vr::k_unHmdMatrix34PropertyTag;
+			y = -(double)st[7]; // the matrix takes tracking to the playspace, whose floor is 0
+			which = "the playspace's floor";
+			if (!have || !(head_y - y >= 0.5 && head_y - y <= 2.0)) {
+				y = m_room.transform().translation.y;
+				which = "the driver's floor";
+			}
+		}
+		vr::HmdMatrix34_t m = before;
+		m.m[1][3] = (float)-y;
+		steamvr::set_path(m_paths, steamvr::kChaperonePathContainer, steamvr::kRoomSetupTransform, m);
+		const bool read = roomSetupFrame(&after);
+		ovrd_log("Floor: Adjust Floor Height starts at %.3f m (%s), SteamVR's own start was %.3f m%s\n", y,
+		         which, -(double)before.m[1][3],
+		         read && std::fabs(after.m[1][3] - m.m[1][3]) < 0.0005f ? "" : ": NOT taken by SteamVR");
+	}
+
+	//! SteamVR's room setup frame now (steamvr::kRoomSetupTransform).
+	bool
+	roomSetupFrame(vr::HmdMatrix34_t *out)
+	{
+		vr::PropertyTypeTag_t tag = 0;
+		uint32_t need = 0;
+		return steamvr::read_path(m_paths, steamvr::kChaperonePathContainer, steamvr::kRoomSetupTransform, out,
+		                          sizeof(*out), &tag, &need) == vr::TrackedProp_Success &&
+		       tag == vr::k_unHmdMatrix34PropertyTag;
+	}
+
 	uint64_t
 	universe() override
 	{
@@ -1682,7 +1807,13 @@ public:
 		};
 		{
 			std::lock_guard<std::mutex> lock(m_recogMutex);
-			m_recog = RoomRecognition::create(path, head, done);
+			m_recog = RoomRecognition::create(
+			    path, head, done, [this] { return psvr2_get_slam_reset_count(m_head); },
+			    [this](double y, const std::string &summary) {
+				    y += psvr2_get_room_correction(m_head).y; // as `done`
+				    m_floorMeasured.store(y);
+				    ovrd_log("Floor: measured at %.3f m in tracking space (%s)\n", y, summary.c_str());
+			    });
 		}
 		psvr2_set_reloc_callback(m_head, &MonadoBackend::relocPacket, this);
 #endif
@@ -1991,6 +2122,13 @@ private:
 	uint32_t m_headPresses = 0; //!< headset button presses (in the 30 s device line)
 	int64_t m_lastDeviceLogNs = 0;
 	steamvr::Paths *m_paths = nullptr; //!< SteamVR's internal path properties (the playspace paths), RunFrame thread
+	std::atomic<double> m_floorMeasured{NAN}; //!< in tracking space (floorToSteamVR)
+	steamvr::Mailbox *m_mailbox = nullptr;    //!< (RunFrame thread, as the rest)
+	bool m_mailboxTried = false;
+	uint64_t m_mailboxHandle = 0;
+	int32_t m_mailboxResult = -1;
+	int m_floorSentMm = 0;
+	int64_t m_floorSentNs = 0;
 	int64_t m_traceNs = 0, m_traceOriginsNs = 0; //!< OVRN_PLAYSPACE_TRACE, RunFrame thread
 
 	/*!

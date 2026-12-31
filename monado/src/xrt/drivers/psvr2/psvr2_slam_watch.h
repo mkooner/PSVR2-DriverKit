@@ -130,8 +130,18 @@ psvr2_slam_watch_stuck(const struct psvr2_slam_watch *w)
 #define PSVR2_SLAM_TOGETHER_NS (80 * U_TIME_1MS_IN_NS)
 
 /*!
- * Takes the headset's positions only while it tracks. When the tracking was away or restarted, the headset's world may be
- * somewhere else: the position goes on from where the head is, and the difference stays.
+ * A session that began on a position the headset didn't track (one left from the session before) starts anew once it does
+ * and its world stands still: for PSVR2_SLAM_SETTLED_NS no tracked position further from the last one than a head goes.
+ * 2026-12-30 21:17: a first position 1.17 m up, tracking 35 ms later, and its world still moved 0.4, 0.85 and 0.25 m in
+ * the next three tenths of a second, all marked as tracked. The floor stayed 1.1 m wrong for the session.
+ */
+#define PSVR2_SLAM_SETTLED_NS (500 * U_TIME_1MS_IN_NS)
+#define PSVR2_SLAM_HEAD_M_S 2.0f
+
+/*!
+ * Takes the headset's positions only while it tracks. When the tracking was away or restarted, or the session began before
+ * it tracked, the headset's world may be somewhere else: the position goes on from where the head is, and the difference
+ * stays.
  */
 struct psvr2_slam_latch
 {
@@ -141,7 +151,26 @@ struct psvr2_slam_latch
 	timepoint_ns last_ts; //!< of the last position taken
 	float offset[3];      //!< headset's world to ours
 	uint32_t latches;     //!< how often it changed
+
+	bool settling;            //!< began on a position that wasn't tracked: none is taken until the headset's world stands still
+	timepoint_ns still_since; //!< settling: since when it does, 0 = not yet
+	float still_at[3];        //!< settling: the last tracked position, as the headset has it
 };
+
+//! While settling, one tracked record: whether the headset's world has stood still for long enough.
+static inline bool
+psvr2_slam_latch_settled(struct psvr2_slam_latch *l, timepoint_ns ts, time_duration_ns since_last, bool together, const float position[3])
+{
+	const float d[3] = {position[0] - l->still_at[0], position[1] - l->still_at[1], position[2] - l->still_at[2]};
+	const float moved = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+	const bool still = together && moved <= PSVR2_SLAM_HEAD_M_S * (float)time_ns_to_s(since_last);
+	memcpy(l->still_at, position, sizeof(l->still_at));
+	if (!still || l->still_since == 0) {
+		l->still_since = ts;
+		return false;
+	}
+	return ts - l->still_since >= PSVR2_SLAM_SETTLED_NS;
+}
 
 /*!
  * One record: @p position as the headset has it, in our space, @p ours where the head is without it. Changes @p position to
@@ -156,18 +185,24 @@ psvr2_slam_latch_push(struct psvr2_slam_latch *l,
                       float position[3])
 {
 	const bool tracked = !stuck && psvr2_slam_tracked(s);
-	const bool together = l->seen_ts != 0 && ts - l->seen_ts <= PSVR2_SLAM_TOGETHER_NS;
+	const time_duration_ns since_last = ts - l->seen_ts;
+	const bool together = l->seen_ts != 0 && since_last <= PSVR2_SLAM_TOGETHER_NS;
 	if (tracked) {
 		l->seen_ts = ts;
 	}
-	if (l->have && !(tracked && together)) {
+	if (!l->have) {
+		l->settling = !tracked;
+	} else if (l->settling && !(tracked && psvr2_slam_latch_settled(l, ts, since_last, together, position))) {
+		return false;
+	} else if (!(tracked && together)) {
 		return false;
 	}
-	if (l->have && (s->restarts != l->restarts || ts - l->last_ts > PSVR2_SLAM_AWAY_NS)) {
+	if (l->have && (l->settling || s->restarts != l->restarts || ts - l->last_ts > PSVR2_SLAM_AWAY_NS)) {
 		for (int i = 0; i < 3; i++) {
 			l->offset[i] = ours[i] - position[i];
 		}
 		l->latches++;
+		l->settling = false;
 	}
 	l->have = true;
 	l->restarts = s->restarts;

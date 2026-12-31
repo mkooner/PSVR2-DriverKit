@@ -1287,14 +1287,15 @@ ovrd_room_square_universe(const char *id, float size)
 }
 
 std::string
-ovrd_room_square_universe_open(const char *id, float size)
+ovrd_room_default_universe(const char *id, float size)
 {
-	Json u = plain_universe(id, size);
-	if (!u) {
+	Json u = plain_universe(id, 2.0f * OVRD_ROOM_DEFAULT_WALLS_M);
+	cJSON *area = cJSON_GetObjectItemCaseSensitive(u.get(), "play_area");
+	if (!u || cJSON_GetArraySize(area) != 2) {
 		return {};
 	}
-	// No collision_bounds key at all, as SteamVR itself stores a play area without walls (its chaperone file, 2026-12-02).
-	cJSON_DeleteItemFromObjectCaseSensitive(u.get(), "collision_bounds");
+	cJSON_SetNumberValue(cJSON_GetArrayItem(area, 0), size);
+	cJSON_SetNumberValue(cJSON_GetArrayItem(area, 1), size);
 	char *printed = cJSON_PrintUnformatted(u.get());
 	if (printed == nullptr) {
 		return {};
@@ -1302,6 +1303,34 @@ ovrd_room_square_universe_open(const char *id, float size)
 	std::string out(printed);
 	cJSON_free(printed);
 	return out;
+}
+
+bool
+ovrd_room_is_default(const std::string &universe_json)
+{
+	const ovrd_room_walls walls = ovrd_room_read_walls(universe_json);
+	if (!walls.known || walls.ends.empty()) {
+		return false;
+	}
+	xrt_vec2 low = walls.ends[0], high = walls.ends[0];
+	for (const xrt_vec2 &p : walls.ends) {
+		low = {fminf(low.x, p.x), fminf(low.y, p.y)};
+		high = {fmaxf(high.x, p.x), fmaxf(high.y, p.y)};
+	}
+	const float least = 2.0f * OVRD_ROOM_DEFAULT_WALLS_M - 0.5f;
+	return high.x - low.x > least && high.y - low.y > least;
+}
+
+std::string
+ovrd_room_universe_at_floor(const std::string &universe_json, float floor_y)
+{
+	ovrd_room_universe_info info;
+	if (!ovrd_room_check_universe(universe_json, &info)) {
+		return {};
+	}
+	// The JSON translation is minus the origin's position.
+	const float up = floor_y + info.standing.position.y;
+	return ovrd_room_universe_placed(universe_json, {ovrd_room_quat_from_yaw(0.0f), {0.0f, up, 0.0f}}, nullptr);
 }
 
 std::string

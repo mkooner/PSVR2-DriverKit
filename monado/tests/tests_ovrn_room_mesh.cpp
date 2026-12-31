@@ -734,3 +734,141 @@ TEST_CASE("room mesh: the room cone stays where it was placed, placed again afte
 	CHECK(r.left[0] == Catch::Approx(1.6).margin(1e-4)); // the apex under camera 0's new place
 	mesh.stop();
 }
+
+TEST_CASE("room mesh: room setup draws the floor where it is")
+{
+	const int w = RoomMesh::kW, h = RoomMesh::kH;
+	const ovrn::Vec3 c{0.3, 1.52, -0.4};
+	const double floor_y = 0.0;
+	std::vector<float> g(w * h * 3);
+	ovrn::room_mesh_setup_floor(c, floor_y, w, h, g.data());
+	auto at = [&](int i) { return ovrn::Vec3{g[3 * i], g[3 * i + 1], g[3 * i + 2]}; };
+	auto sub = [](ovrn::Vec3 a, ovrn::Vec3 b) { return ovrn::Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; };
+	auto cross = [](ovrn::Vec3 a, ovrn::Vec3 b) {
+		return ovrn::Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+	};
+	auto dot = [](ovrn::Vec3 a, ovrn::Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+	std::vector<std::array<ovrn::Vec3, 3>> tris;
+	for (const auto &t : drawn_triangles(w, h)) {
+		const std::array<ovrn::Vec3, 3> v = {at(t[0]), at(t[1]), at(t[2])};
+		const ovrn::Vec3 n = cross(sub(v[1], v[0]), sub(v[2], v[0]));
+		if (std::sqrt(dot(n, n)) < 1e-6) {
+			continue;
+		}
+		CHECK(dot(n, sub(c, v[0])) < 0); // the facing SteamVR's culling keeps
+		tris.push_back(v);
+	}
+	CHECK(tris.size() == (size_t)(4 * (w - 2))); // three walls and the floor, each wedge once
+	// What a camera at @p c sees along a direction: the last triangle drawn there (no depth test).
+	auto seen = [&](double elevation, double heading, ovrn::Vec3 *out) {
+		const double e = elevation * M_PI / 180.0, a = heading * M_PI / 180.0;
+		const ovrn::Vec3 d{std::cos(e) * std::sin(a), std::sin(e), -std::cos(e) * std::cos(a)};
+		int hits = 0;
+		for (const auto &v : tris) {
+			const ovrn::Vec3 e1 = sub(v[1], v[0]), e2 = sub(v[2], v[0]), p = cross(d, e2), s = sub(c, v[0]);
+			const double det = dot(e1, p), u = dot(s, p) / det;
+			const ovrn::Vec3 q = cross(s, e1);
+			const double k = dot(d, q) / det, t = dot(e2, q) / det;
+			if (u < 0 || k < 0 || u + k > 1 || t <= 0) {
+				continue;
+			}
+			*out = ovrn::Vec3{c.x + d.x * t, c.y + d.y * t, c.z + d.z * t};
+			hits++;
+		}
+		return hits;
+	};
+	for (double heading = 1.0; heading < 360.0; heading += 7.3) {
+		for (double elevation = -89.0; elevation <= 60.0; elevation += 1.0) {
+			ovrn::Vec3 p;
+			CAPTURE(heading, elevation);
+			const int hits = seen(elevation, heading, &p);
+			REQUIRE(hits > 0); // no hole
+			CHECK(hits <= 4);
+			if (elevation <= -18.0) {
+				CHECK(p.y == Catch::Approx(floor_y).margin(1e-4)); // the floor, at its height
+			}
+		}
+	}
+	// The mistake this is for: on the room cone a floor point 1 m ahead is drawn nearly a metre under the floor.
+	const double k = ovrn::room_cone_scale(), down = std::atan2(c.y, 1.0);
+	const double t = 30.0 * k * 30.0 / (82.0 * std::cos(down) + 30.0 * std::sin(down));
+	CHECK(c.y - t * std::sin(down) < -0.8);
+
+	CHECK(ovrn::room_mesh_floor_plausible(1.52, 0.0));
+	CHECK(ovrn::room_mesh_floor_plausible(1.15, 0.0));       // sitting
+	CHECK_FALSE(ovrn::room_mesh_floor_plausible(0.47, 0.0)); // 2026-12-30 21:18, a start on a leftover position
+}
+
+TEST_CASE("room mesh: the flat floor only while room setup is open, and kept when the user bends down")
+{
+	unsetenv("OVRN_ROOM_MESH"); // the default
+	FakeSteamVR fake;
+	std::mutex m;
+	ovrn::Vec3 at[2] = {{0.0, 1.5, 0.0}, {0.08, 1.5, 0.0}};
+	double floor_y = 0.02;
+	bool measured = false;
+	uint64_t last = 0;
+	FakeSteamVR::Read r;
+	RoomMesh mesh;
+	REQUIRE(mesh.start(
+	    &fake, &fake, testInfo(),
+	    [&](ovrn::Vec3 out[2]) {
+		    std::lock_guard<std::mutex> l(m);
+		    out[0] = at[0];
+		    out[1] = at[1];
+		    return true;
+	    },
+	    [&](bool *out_measured) {
+		    std::lock_guard<std::mutex> l(m);
+		    *out_measured = measured;
+		    return floor_y;
+	    }));
+	auto wait_mesh = [&]() {
+		for (int i = 0; i < 40; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+			if (fake.read(&last, &r)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	const float cone_tip = (float)(1.5 - 30.0 * ovrn::room_cone_scale());
+	mesh.setVisible(true);
+	fake.setProcessing(1);
+	REQUIRE(wait_mesh());
+	CHECK(r.left[1] == Catch::Approx(cone_tip).margin(1e-4));
+	mesh.setRoomSetup(true);
+	REQUIRE(wait_mesh());
+	CHECK(r.left[1] == Catch::Approx(0.02).margin(1e-4));
+	CHECK(r.right[1] == Catch::Approx(0.02).margin(1e-4));
+	{ // down to touch the floor, a step to the side: placed again, still at the floor
+		std::lock_guard<std::mutex> l(m);
+		at[0] = {0.5, 0.5, 0.0};
+		at[1] = {0.58, 0.5, 0.0};
+	}
+	REQUIRE(wait_mesh());
+	CHECK(r.left[0] == Catch::Approx(0.5).margin(1e-4));
+	CHECK(r.left[1] == Catch::Approx(0.02).margin(1e-4));
+	mesh.setRoomSetup(false);
+	REQUIRE(wait_mesh());
+	CHECK(r.left[1] < -5.0f);
+	// Opened with the driver's floor nowhere a head can be over: as before.
+	mesh.setRoomSetup(true);
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	CHECK_FALSE(fake.read(&last, &r));
+	// Measured meanwhile, for a user who sits: it's drawn there at once, and moves with a better answer.
+	{
+		std::lock_guard<std::mutex> l(m);
+		measured = true;
+		floor_y = -0.31;
+	}
+	REQUIRE(wait_mesh());
+	CHECK(r.left[1] == Catch::Approx(-0.31).margin(1e-4));
+	{
+		std::lock_guard<std::mutex> l(m);
+		floor_y = -0.28;
+	}
+	REQUIRE(wait_mesh());
+	CHECK(r.left[1] == Catch::Approx(-0.28).margin(1e-4));
+	mesh.stop();
+}

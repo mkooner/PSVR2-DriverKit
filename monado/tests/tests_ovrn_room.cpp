@@ -1092,16 +1092,28 @@ TEST_CASE("ovrd_room playspace: a real commit handed back is drawn where SteamVR
 	CHECK(ovrd_room_universe_boxed(b) == b);
 }
 
-TEST_CASE("room: the default play area without walls until the room is recognised (SteamVR's sky, not its bounds camera)")
+TEST_CASE("room: the default playspace's walls are far away (SteamVR's sky, not its bounds camera; a floor height can be saved)")
 {
-	const std::string open = ovrd_room_square_universe_open("5022", 2.0f);
-	REQUIRE_FALSE(open.empty());
+	const std::string u = ovrd_room_default_universe("5022", 2.0f);
 	ovrd_room_universe_info info;
-	REQUIRE(ovrd_room_check_universe(open, &info));
-	CHECK(open.find("\"play_area\":[2,2]") != std::string::npos); // games still get the size
-	CHECK(open.find("collision_bounds") == std::string::npos);            // no walls, as SteamVR stores it
-	CHECK(open.find("\"standing\"") != std::string::npos);
-	CHECK(ovrd_room_square_universe("5022", 2.0f).find("collision_bounds") != std::string::npos); // the walled one stays
+	REQUIRE(ovrd_room_check_universe(u, &info));
+	CHECK(info.play_width == Approx(2)); // games get the play area's size
+	CHECK(info.play_depth == Approx(2));
+	CHECK(info.walls == 4);
+	const ovrd_room_walls walls = ovrd_room_read_walls(u);
+	CHECK_FALSE(ovrd_room_at_walls(walls, {5.0f, 0.0f, -5.0f}, 2.0f)); // wherever in a room the headset began
+	CHECK(ovrd_room_at_walls(walls, {9.0f, 0.0f, 0.0f}, 2.0f));
+	CHECK(ovrd_room_is_default(u));
+	CHECK_FALSE(ovrd_room_is_default(ovrd_room_square_universe("5022", 2.0f)));
+	CHECK_FALSE(ovrd_room_is_default(ovrd_room_square_universe("5022", 8.0f)));
+	CHECK_FALSE(ovrd_room_is_default("nothing"));
+	// Turned and moved it's still the default one, and its floor goes where it's put.
+	const std::string moved = ovrd_room_universe_at_floor(
+	    ovrd_room_universe_placed(u, {ovrd_room_quat_from_yaw(0.7f), {1.0f, 0.4f, -2.0f}}, nullptr), -1.1f);
+	CHECK(ovrd_room_is_default(moved));
+	REQUIRE(ovrd_room_check_universe(moved, &info));
+	CHECK(info.standing.position.y == Approx(1.1f)); // minus its place
+	CHECK(info.standing.position.x == Approx(-1.0f));
 }
 
 TEST_CASE("monado-service: the stage from the saved playspace")

@@ -133,6 +133,40 @@ public:
 
 inline constexpr const char *kPathsVersion = "IVRPaths_001";
 
+/*!
+ * SteamVR's messages between its parts (version "IVRMailbox_002"): JSON text to a mailbox by name. Function order and
+ * arguments from vrserver 2.19 (CVRMailboxServer, and its own caller, which passes a name buffer of 0x55 bytes).
+ */
+class Mailbox
+{
+public:
+	//! 0 is success. @p out_name gets the mailbox's full name.
+	virtual int32_t
+	Register(const char *name, uint64_t *out_mailbox, char *out_name, uint32_t out_name_bytes) = 0;
+	virtual int32_t
+	Unregister(uint64_t mailbox) = 0;
+	virtual int32_t
+	Send(uint64_t mailbox, const char *to, const char *json) = 0;
+	virtual void
+	unused_get_next_message() = 0;
+};
+
+inline constexpr const char *kMailboxVersion = "IVRMailbox_002";
+/*!
+ * vrcompositor's mailbox. It takes {"type": "floor_detection_result", "pos": height}: the floor in the room setup's
+ * frame (tracking through kRoomSetupTransform; taken as it is, 0x25e4f0, and committed through the same transform). While room setup is open and the user hasn't moved the
+ * floor, SteamVR puts its floor there; without one it takes a default height (vrcompositor 2.19, 0x23f6a0, 0x25e4f0).
+ */
+inline constexpr const char *kCompositorMailbox = "vrcompositor_systemlayer";
+
+/*!
+ * The frame of SteamVR's room setup, from tracking: its floor heights are in it, and a commit takes them back through it.
+ * As its room setup or Adjust Floor Height opens, SteamVR sets it to a fixed 1.6 m up (vrclient 2.19, 0x364f70): right for
+ * a headset whose tracking starts at the eyes, while ours has its floor at 0. Room Setup makes up for it with a default
+ * height, Adjust Floor Height starts at 0 in it: 1.6 m under the floor (saved as -1.600 m twice, 2026-12-30).
+ */
+inline constexpr const char *kRoomSetupTransform = "/chaperone/room_setup/transform";
+
 namespace detail {
 inline vr::PropertyTypeTag_t
 tag_of(uint64_t)
@@ -153,6 +187,11 @@ inline vr::PropertyTypeTag_t
 tag_of(bool)
 {
 	return vr::k_unBoolPropertyTag;
+}
+inline vr::PropertyTypeTag_t
+tag_of(const vr::HmdMatrix34_t &)
+{
+	return vr::k_unHmdMatrix34PropertyTag;
 }
 } // namespace detail
 

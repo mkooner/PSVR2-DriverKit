@@ -68,6 +68,7 @@ enum class RoomMeshShape
 	Cone,       //!< a closed cone around each camera, the one shape SteamVR 2.19.6 draws whole (see room_mesh_cone)
 	Empty,      //!< every vertex at one point: no triangle covers a pixel (SteamVR not running Room View 3D)
 	RoomCone,   //!< the cone at room size (2.5 m), fixed in the room once placed (room_cone_scale)
+	SetupFloor, //!< room setup: the floor flat at the driver's floor height, walls around it (room_mesh_setup_floor)
 };
 
 inline const char *
@@ -76,6 +77,7 @@ room_mesh_shape_name(RoomMeshShape s)
 	switch (s) {
 	case RoomMeshShape::Empty: return "empty (Room View off)";
 	case RoomMeshShape::RoomCone: return "room-size cone around each camera (2.5 m, fixed in the room)";
+	case RoomMeshShape::SetupFloor: return "flat floor with walls around it (room setup)";
 	case RoomMeshShape::Sphere: return "sphere";
 	case RoomMeshShape::SphereFlip: return "sphere, other winding";
 	case RoomMeshShape::OpenVR: return "grid in front, OpenVR camera axes (-Z forward, +Y up)";
@@ -244,6 +246,51 @@ room_cone_scale()
 }
 
 /*!
+ * During SteamVR's room setup: the floor flat where it is, for the user to line SteamVR's floor up with. On the room cone a
+ * floor point 1 m ahead was drawn 0.9 m under the real floor and one at 0.5 m 2 m under it (cameras 1.52 m up), and the
+ * floor was set there: 0.44, 2.05, 1.37, 1.60 and 0.82 m too low (2026-12-30 22:15).
+ *
+ * Every triangle SteamVR draws has vertex 0 in it (room_mesh_cone), so vertex 0 is the floor point under the camera
+ * (@p floor_y) and each layer a fan from it, the later over the earlier (no depth test): the walls as cones, the steepest
+ * first (it alone reaches 60 degrees up, but passes close to the camera), then the floor to kSetupFloorMetres. A row at
+ * vertex 0 between two layers: the triangles from one row to the next have no area.
+ */
+inline constexpr double kSetupFloorMetres = 5.0;
+//! The walls' cones: metres out per metre up. From 1.5 m up: 0.75, 1.5 and 2.4 m away at the camera's height.
+inline constexpr double kSetupWalls[3] = {0.5, 1.0, 1.6};
+
+inline void
+room_mesh_setup_floor(const Vec3 &c, double floor_y, int w, int h, float *out)
+{
+	const double pi = 3.14159265358979323846;
+	const double up = 20.0; // the cones' height: with it the steepest reaches 61 degrees up from 1.5 m
+	for (int r = 0; r < h; r++) {
+		const int layer = r % 2 == 0 ? r / 2 : -1;
+		for (int col = 0; col < w; col++) {
+			float *v = out + 3 * (size_t)(r * w + col);
+			double radius = 0, y = floor_y;
+			if (col > 0 && layer >= 0 && layer < 3) {
+				radius = kSetupWalls[layer] * up;
+				y += up;
+			} else if (col > 0 && layer == 3) {
+				radius = kSetupFloorMetres;
+			}
+			const double lon = pi - 2.0 * pi * (double)(col - 1) / (double)(w - 2); // the ring order of room_mesh_cone
+			v[0] = (float)(c.x + radius * std::sin(lon));
+			v[1] = (float)y;
+			v[2] = (float)(c.z - radius * std::cos(lon));
+		}
+	}
+}
+
+//! Whether the cameras are where a head is over that floor, sitting or standing: else the floor isn't there.
+inline bool
+room_mesh_floor_plausible(double camera_y, double floor_y)
+{
+	return camera_y - floor_y > 0.9 && camera_y - floor_y < 2.2;
+}
+
+/*!
  * The rawMesh queue and the thread that fills it while SteamVR asks for it (processingMode 1). Created with the
  * camera's SteamVR queue (Camera::setProperties), stopped with it.
  */
@@ -252,6 +299,8 @@ class RoomMesh
 public:
 	//! Each camera's position in SteamVR's raw tracking space now; false while the head isn't tracked.
 	using Placement = std::function<bool(Vec3 out[2])>;
+	//! The floor's height there: measured from the pictures, or (not @p measured) only where the driver assumes it.
+	using FloorHeight = std::function<double(bool *measured)>;
 
 	static constexpr int kW = 64;
 	static constexpr int kH = 48;
@@ -266,10 +315,15 @@ public:
 
 	//! Creates the queue on @p queue / @p paths (SteamVR's internal interfaces) and starts the thread.
 	bool
-	start(steamvr::FrameQueue *queue, steamvr::Paths *paths, const CameraInfo &info, Placement placement = nullptr)
+	start(steamvr::FrameQueue *queue,
+	      steamvr::Paths *paths,
+	      const CameraInfo &info,
+	      Placement placement = nullptr,
+	      FloorHeight floor = nullptr)
 	{
 		m_info = info;
 		m_placement = std::move(placement);
+		m_floor = std::move(floor);
 		const char *mode = getenv("OVRN_ROOM_MESH");
 		m_mode = mode != nullptr && mode[0] != '\0' ? mode : "room";
 		if (m_mode == "off") {
@@ -330,6 +384,13 @@ public:
 		m_visible = on;
 	}
 
+	//! SteamVR's room setup is open (any thread): the floor is drawn flat meanwhile (room_mesh_setup_floor).
+	void
+	setRoomSetup(bool on)
+	{
+		m_setup = on;
+	}
+
 	//! Whether the shape is offered (setVisible), for tests.
 	bool
 	visible() const
@@ -378,6 +439,8 @@ public:
 	static constexpr double kConeStepMetres = 0.05;
 	//! Room cone: placed again once a camera is this far from where it was placed (one jump instead of one per 5 cm).
 	static constexpr double kRoomReplaceMetres = 1.5;
+	//! Room setup's floor: sooner, its walls are nearer. The floor itself stays where it is.
+	static constexpr double kSetupReplaceMetres = 0.4;
 	//! Tests: how many follow meshes were sent.
 	uint64_t
 	followSent() const
@@ -440,6 +503,9 @@ private:
 		} else if (draw == RoomMeshShape::RoomCone) {
 			room_mesh_cone(m_at[0], kW, kH, f, room_cone_scale());
 			room_mesh_cone(m_at[1], kW, kH, f + per, room_cone_scale());
+		} else if (draw == RoomMeshShape::SetupFloor) {
+			room_mesh_setup_floor(m_at[0], m_floorY, kW, kH, f);
+			room_mesh_setup_floor(m_at[1], m_floorY, kW, kH, f + per);
 		} else if (draw == RoomMeshShape::Follow) {
 			for (int c = 0; c < 2; c++) {
 				float *g = f + (size_t)c * per;
@@ -482,6 +548,7 @@ private:
 		bool on = false;
 		std::chrono::steady_clock::time_point started;
 		int shown = -1;
+		int setup_floor = -1; // this room setup: -1 not decided yet, 0 no plausible floor, 1 drawn flat
 		for (;;) {
 			{
 				std::unique_lock<std::mutex> l(m_mutex);
@@ -528,6 +595,28 @@ private:
 				if (!m_placement || !m_placement(at)) {
 					continue; // not tracked: the last mesh stays
 				}
+				if (!m_setup.load() || !m_floor) {
+					setup_floor = -1;
+				} else if (shape == RoomMeshShape::RoomCone) {
+					// Decided once each time it opens: the user may bend down to touch the floor.
+					// A measured one takes its place as soon as it's there, and follows a better answer.
+					bool measured = false;
+					const double y = m_floor(&measured);
+					if (setup_floor < 0 || (measured && std::abs(y - m_floorY) > 0.01)) {
+						m_floorY = y;
+						setup_floor = measured || room_mesh_floor_plausible(at[0].y, m_floorY) ? 1 : 0;
+						if (setup_floor == 1) {
+							shown = -1; // the same shape at another height
+						}
+						log("ovrn: room mesh: room setup: the driver's %s floor is at %.2f m, %.2f m under the cameras: %s\n",
+						    measured ? "measured" : "assumed", m_floorY, at[0].y - m_floorY,
+						    setup_floor == 1 ? "the picture's floor is drawn there"
+						                     : "no height for a head, the picture stays on the cone");
+					}
+					if (setup_floor == 1) {
+						shape = RoomMeshShape::SetupFloor;
+					}
+				}
 				double moved = 0;
 				for (int c = 0; c < 2; c++) {
 					moved = std::max(moved, std::sqrt((at[c].x - m_at[c].x) * (at[c].x - m_at[c].x) +
@@ -538,9 +627,10 @@ private:
 				// The room cone stays where it was placed (in the room: head movement is then corrected against it; a
 				// cone that followed the head jumped the picture at each move), until a camera is kRoomReplaceMetres
 				// away. The far cone and the test sphere follow.
-				const double step = shape == RoomMeshShape::RoomCone ? kRoomReplaceMetres
-				                    : shape == RoomMeshShape::Cone   ? kConeStepMetres
-				                                                     : kFollowStepMetres;
+				const double step = shape == RoomMeshShape::RoomCone     ? kRoomReplaceMetres
+				                    : shape == RoomMeshShape::SetupFloor ? kSetupReplaceMetres
+				                    : shape == RoomMeshShape::Cone       ? kConeStepMetres
+				                                                         : kFollowStepMetres;
 				if ((int)shape == shown && moved < step) {
 					continue;
 				}
@@ -588,6 +678,9 @@ private:
 	std::string m_mode;
 	CameraInfo m_info;
 	Placement m_placement;
+	FloorHeight m_floor;
+	double m_floorY = 0;              //!< (the thread) of the room setup open now
+	std::atomic<bool> m_setup{false}; //!< setRoomSetup
 	Vec3 m_at[2] = {};
 	std::atomic<uint64_t> m_followSent{0};
 	std::chrono::steady_clock::time_point m_rateSince{};

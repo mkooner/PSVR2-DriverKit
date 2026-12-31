@@ -127,7 +127,8 @@ service_room_start(struct xrt_device *head, struct xrt_space_overseer *xso)
 	}
 	g_room.head = head;
 	g_room.xso = xso;
-	std::unique_ptr<ovrn::RoomRecognition> r = ovrn::RoomRecognition::create(map, headAt, recognised);
+	std::unique_ptr<ovrn::RoomRecognition> r = ovrn::RoomRecognition::create(
+	    map, headAt, recognised, [] { return psvr2_get_slam_reset_count(g_room.head); });
 	if (!r || !r->has_map()) {
 		U_LOG_I("Room Setup: saved, but without a map of the room: the floor's height is a guess");
 		return;
