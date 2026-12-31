@@ -18,15 +18,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The settings the pop-up edits (default_settings in main.rs, Target::Both); the driver reads them at its start.
 const KEY_CALIBRATION: &str = "PSSENSE_STICK_CALIBRATION";
-const KEY_CENTER_X: &str = "PSSENSE_STICK_CENTER_X";
-const KEY_CENTER_Y: &str = "PSSENSE_STICK_CENTER_Y";
+/// Each stick's own manual centre (left, right), x and y. Empty: that stick has none and learns, in manual mode too.
+const KEY_CENTERS: [[&str; 2]; 2] = [
+    ["PSSENSE_STICK_CENTER_LEFT_X", "PSSENSE_STICK_CENTER_LEFT_Y"],
+    ["PSSENSE_STICK_CENTER_RIGHT_X", "PSSENSE_STICK_CENTER_RIGHT_Y"],
+];
+/// What the pop-up has around the part that scrolls: its title, a note of up to two lines, the buttons, and the
+/// space to the window's edge.
+const AROUND: f32 = 170.0;
 const KEY_DEADZONE: &str = "PSSENSE_STICK_DEADZONE";
 
 /// The state file counts as stale from this old: the driver writes it about every 100 ms while its controller is
 /// connected, so anything older means the controller is off or SteamVR / monado-service stopped.
 const STALE_MS: i64 = 5_000;
-/// A stick within this of its centre counts as still: still for a second means the rest centre was learned from it
-/// (measured resting offsets are 0.023 to 0.047, above this; a pressed stick is far above it).
+/// A stick within this of its centre counts as still: once a centre is learned and the stick was still for a second, it
+/// is calibrated (measured resting offsets are 0.023 to 0.047, above this; a pressed stick is far above it).
 const STILL: f64 = 0.02;
 /// How often the state files are read while the pop-up is open (the driver writes them about every 100 ms).
 const POLL: Duration = Duration::from_millis(100);
@@ -111,12 +117,13 @@ fn set(settings: &mut [Setting], key: &str, value: &str) -> bool {
     }
 }
 
-/// The defaults: mode auto (learned), deadzone 0, the manual centre cleared.
+/// The defaults: mode auto (learned), deadzone 0, the manual centres cleared.
 fn reset_to_defaults(settings: &mut [Setting]) {
     let _ = set(settings, KEY_CALIBRATION, "auto");
     let _ = set(settings, KEY_DEADZONE, "0");
-    let _ = set(settings, KEY_CENTER_X, "0");
-    let _ = set(settings, KEY_CENTER_Y, "0");
+    for key in KEY_CENTERS.iter().flatten() {
+        let _ = set(settings, key, "");
+    }
 }
 
 fn now_ms() -> i64 {
@@ -151,6 +158,13 @@ pub struct Dialog {
     pub note: Option<(String, bool)>,
 }
 
+impl State {
+    /// Whether the driver has learned this stick's centre from its rest: only in auto, and only after the first rest.
+    fn has_learned(&self) -> bool {
+        self.mode == "auto" && self.learned
+    }
+}
+
 impl Dialog {
     pub fn new(settings: &[Setting]) -> Self {
         Dialog {
@@ -183,37 +197,42 @@ impl Dialog {
             .show(ctx, |ui| {
                 ui.set_width((screen.width() - 2.0 * MARGIN - 48.0).min(720.0));
                 ui.label(egui::RichText::new("Calibration Joystick").font(theme::bold(17.0)).color(theme::GRAPHITE));
-                theme::note(ui, "Every stick rests a little off zero; the driver learns that rest point and reads 0 from it. The pads show what the driver sees while a controller is connected. The settings apply when SteamVR or monado-service starts: Save, then restart the one that runs.");
-                ui.add_space(4.0);
-                theme::note(ui, "To calibrate: hold the controller naturally. Do not touch the stick for a few seconds — the centre is learned from rest.");
-                ui.add_space(6.0);
-                for (i, side) in ['L', 'R'].into_iter().enumerate() {
-                    self.pad(ui, i, side, settings, st);
-                    ui.add_space(8.0);
-                }
-                self.mode(ui, settings);
-                self.deadzone(ui, settings);
-                ui.add_space(4.0);
+                // What doesn't fit scrolls; the note and the buttons under it are always in the window.
+                let room = (screen.height() - 2.0 * MARGIN - AROUND).max(120.0);
+                egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                    // Clear of the scroll bar.
+                    ui.set_max_width(ui.available_width() - 12.0);
+                    theme::note(ui, "Every stick rests a little off zero; the driver learns that rest point and reads 0 from it. The pads show what the driver sees while a controller is connected. The settings apply when SteamVR or monado-service starts: Save, then restart the one that runs.");
+                    ui.add_space(4.0);
+                    theme::note(ui, "To calibrate: hold the controller naturally. Do not touch the stick for a few seconds — the centre is learned from rest.");
+                    ui.add_space(6.0);
+                    for (i, side) in ['L', 'R'].into_iter().enumerate() {
+                        self.pad(ui, i, side, settings, st);
+                        ui.add_space(8.0);
+                    }
+                    self.mode(ui, settings);
+                    self.deadzone(ui, settings);
+                });
                 ui.separator();
+                if let Some((text, wrong)) = &self.note {
+                    let color = if *wrong { theme::FAULT } else { theme::SLATE };
+                    ui.add(egui::Label::new(egui::RichText::new(text).color(color).size(13.0)).wrap());
+                }
                 ui.horizontal(|ui| {
                     if ui
                         .button("Reset to default")
-                        .on_hover_text("Centre calibration auto (learned by itself), deadzone 0, the manual centre cleared.")
+                        .on_hover_text("Centre calibration auto (learned by itself), deadzone 0, the manual centres cleared.")
                         .clicked()
                     {
                         reset_to_defaults(settings);
                         self.dz = 0.0;
-                        self.note = Some(("Reset to the defaults: mode auto, deadzone 0, centre cleared. Save to keep; the next start of SteamVR or monado-service uses them.".into(), false));
+                        self.note = Some(("Reset to the defaults: mode auto, deadzone 0, manual centres cleared. Save to keep; the next start of SteamVR or monado-service uses them.".into(), false));
                     }
                     if ui.add(theme::primary("Save")).clicked() {
                         action = Action::Save;
                     }
                     if ui.button("Close").clicked() {
                         action = Action::Close;
-                    }
-                    if let Some((text, wrong)) = &self.note {
-                        let color = if *wrong { theme::FAULT } else { theme::SLATE };
-                        ui.add(egui::Label::new(egui::RichText::new(text).color(color).size(13.0)).wrap());
                     }
                 });
                 // The state files come about every 100 ms: redraw as often, so the pads keep up with the stick.
@@ -234,7 +253,7 @@ impl Dialog {
             let data = read_state(side);
             // Fresh: written within the last STALE_MS (and not by a clock ahead of ours).
             let fresh = data.as_ref().is_some_and(|s| (0..=STALE_MS).contains(&(now - s.updated_ms)));
-            let still = fresh && data.as_ref().is_some_and(|s| s.stick_x.abs() < STILL && s.stick_y.abs() < STILL);
+            let still = fresh && data.as_ref().is_some_and(|s| s.has_learned() && s.stick_x.abs() < STILL && s.stick_y.abs() < STILL);
             if still {
                 self.still[i].get_or_insert_with(Instant::now);
             } else {
@@ -279,8 +298,11 @@ impl Dialog {
                 ui.horizontal(|ui| {
                     draw_pad(ui, data.as_ref(), self.dz);
                     ui.vertical(|ui| {
+                        // A fixed centre, or none, has nothing to learn again.
+                        let fixed = fresh && data.as_ref().is_some_and(|s| s.mode != "auto");
                         if ui
-                            .button("Recalibrate")
+                            .add_enabled(!fixed, egui::Button::new("Recalibrate"))
+                            .on_disabled_hover_text("The running driver doesn't learn this stick's centre: set Centre calibration to Auto, Save, and restart SteamVR or monado-service.")
                             .on_hover_text("Asks the driver to forget this stick's centre and learn it again: hold the controller naturally and do not touch the stick for a few seconds.")
                             .clicked()
                         {
@@ -291,15 +313,15 @@ impl Dialog {
                             };
                         }
                         let manual = ui
-                            .add_enabled(fresh, egui::Button::new("Use learned centre as manual"))
-                            .on_hover_text("Copies this stick's learned centre into PSSENSE_STICK_CENTER_X/Y (one centre for both sticks) and sets the mode to manual, for a fixed centre instead of learning. Save to keep.")
-                            .on_disabled_hover_text("No fresh controller data to copy.");
+                            .add_enabled(fresh && data.as_ref().is_some_and(State::has_learned), egui::Button::new("Use learned centre as manual"))
+                            .on_hover_text("Makes this stick's learned centre its fixed one and sets the mode to manual. The other stick keeps its own: a fixed one if it has one, else it goes on learning. Save to keep.")
+                            .on_disabled_hover_text("No learned centre to copy yet: turn the controller on and leave the stick alone for a second.");
                         if manual.clicked() {
                             if let Some(s) = &data {
-                                let _ = set(settings, KEY_CENTER_X, &format!("{:.4}", s.center_x));
-                                let _ = set(settings, KEY_CENTER_Y, &format!("{:.4}", s.center_y));
+                                let _ = set(settings, KEY_CENTERS[i][0], &format!("{:.4}", s.center_x));
+                                let _ = set(settings, KEY_CENTERS[i][1], &format!("{:.4}", s.center_y));
                                 let _ = set(settings, KEY_CALIBRATION, "manual");
-                                self.note = Some((format!("The {name}'s learned centre is now the manual centre (mode manual). Save to keep; it applies at the next start."), false));
+                                self.note = Some((format!("The {name}'s learned centre is now its manual centre (mode manual). Save to keep; it applies at the next start."), false));
                             }
                         }
                     });
@@ -317,7 +339,7 @@ impl Dialog {
                     .color(theme::GRAPHITE),
             )
             .on_hover_text(
-                "Auto (the default): the driver learns each stick's rest point while it isn't touched and reads 0 from there. Manual: the centre in the settings is used as it is. Off: the stick is read as the controller sends it (the drift comes back).",
+                "Auto (the default): the driver learns each stick's rest point while it isn't touched and reads 0 from there. Manual: each stick's fixed centre is used; a stick without one learns. Off: the stick is read as the controller sends it (the drift comes back).",
             );
             if let Some(list) = crate::choices(KEY_CALIBRATION) {
                 if let Some(Kind::Value { value }) =
@@ -327,6 +349,13 @@ impl Dialog {
                 }
             }
         });
+        if get(settings, KEY_CALIBRATION) == "manual" {
+            let centre = |i: usize| match KEY_CENTERS[i].map(|k| get(settings, k).parse::<f64>()) {
+                [Ok(x), Ok(y)] => format!("{x:+.3}, {y:+.3}"),
+                _ => "none, it learns".to_string(),
+            };
+            theme::note(ui, &format!("Fixed centres: left {} · right {}.", centre(0), centre(1)));
+        }
     }
 
     /// The deadzone slider: one setting for both sticks, as in the driver; the pad squares follow it live.
@@ -401,18 +430,120 @@ mod tests {
     fn the_settings_are_edited() {
         let mut settings = vec![
             crate::value(KEY_CALIBRATION, "", "", "manual", true),
-            crate::value(KEY_CENTER_X, "", "", "0", true),
-            crate::value(KEY_CENTER_Y, "", "", "0", true),
             crate::value(KEY_DEADZONE, "", "", "0.1", true),
         ];
+        settings.extend(KEY_CENTERS.iter().flatten().map(|k| crate::value(k, "", "", "0.02", true)));
         assert_eq!(get(&settings, KEY_CALIBRATION), "manual");
         set(&mut settings, KEY_CALIBRATION, "auto");
         assert_eq!(get(&settings, KEY_CALIBRATION), "auto");
         assert!(!set(&mut settings, "NOT_THERE", "x"));
         reset_to_defaults(&mut settings);
-        let all = |settings: &[Setting]| {
-            (get(settings, KEY_CALIBRATION), get(settings, KEY_DEADZONE), get(settings, KEY_CENTER_X), get(settings, KEY_CENTER_Y))
-        };
-        assert_eq!(all(&settings), ("auto".to_string(), "0".to_string(), "0".to_string(), "0".to_string()));
+        assert_eq!((get(&settings, KEY_CALIBRATION).as_str(), get(&settings, KEY_DEADZONE).as_str()), ("auto", "0"));
+        assert!(KEY_CENTERS.iter().flatten().all(|k| get(&settings, k).is_empty()), "no fixed centre: a 0 would be one");
+    }
+
+    fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((t.galley.text().to_string(), egui::Rect::from_min_size(t.pos, t.galley.size()))),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+
+    /// The pop-up as it's drawn and clicked, without a screen or files: the state is put in instead of read.
+    struct Try {
+        ctx: egui::Context,
+        size: egui::Vec2,
+        t: f64,
+        d: Dialog,
+        settings: Vec<Setting>,
+    }
+
+    impl Try {
+        fn new(w: f32, h: f32, left: State, right: State) -> Self {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let settings = crate::default_settings();
+            let mut d = Dialog::new(&settings);
+            d.pads = [Pad { data: Some(left) }, Pad { data: Some(right) }];
+            Try { ctx, size: egui::vec2(w, h), t: 0.0, d, settings }
+        }
+        fn frame(&mut self, events: Vec<egui::Event>) -> (Action, Vec<(String, egui::Rect)>) {
+            self.t += 0.1;
+            self.d.poll_at = Some(Instant::now() + Duration::from_secs(60)); // no files
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size)), time: Some(self.t), events, ..Default::default() };
+            let mut action = Action::None;
+            #[allow(deprecated)]
+            let out = self.ctx.run(input, |ctx| action = self.d.ui(ctx, &mut self.settings, &Status::default()));
+            let mut all = Vec::new();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+            (action, all)
+        }
+        fn click(&mut self, text: &str, nth: usize) -> Action {
+            for _ in 0..3 {
+                self.frame(vec![]);
+            }
+            let at = self.frame(vec![]).1.iter().filter(|(t, _)| t == text).nth(nth).unwrap_or_else(|| panic!("no {text}")).1.center();
+            let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let mut done = Action::None;
+            for events in [vec![egui::Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![]] {
+                let (a, _) = self.frame(events);
+                if a != Action::None {
+                    done = a;
+                }
+            }
+            done
+        }
+        fn get(&self, key: &str) -> String {
+            get(&self.settings, key)
+        }
+    }
+
+    fn state(mode: &str, learned: bool, x: f64, y: f64) -> State {
+        State { updated_ms: now_ms(), mode: mode.into(), learned, center_x: x, center_y: y, deadzone: 0.0, raw_x: x, raw_y: y, stick_x: 0.0, stick_y: 0.0, touch: false }
+    }
+
+    /// In every window size the app allows, with the longest note: title and buttons are in the window and clear of each other.
+    #[test]
+    fn the_buttons_are_in_the_window() {
+        for (w, h) in [(720.0, 520.0), (980.0, 520.0), (980.0, 640.0), (980.0, 760.0), (1600.0, 1200.0)] {
+            let mut t = Try::new(w, h, state("auto", true, 0.02, 0.04), state("auto", true, 0.01, 0.04));
+            assert_eq!(t.click("Reset to default", 0), Action::None); // its note is the longest
+            assert!(t.d.note.is_some(), "{w}x{h}");
+            let (_, page) = t.frame(vec![]);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, t.size);
+            for name in ["Calibration Joystick", "Reset to default", "Save", "Close"] {
+                let r = page.iter().find(|(x, _)| x == name).unwrap_or_else(|| panic!("{w}x{h}: no {name}")).1;
+                assert!(screen.shrink(8.0).contains_rect(r), "{w}x{h}: {name} at {r}");
+            }
+            let note = page.iter().find(|(x, _)| x.starts_with("Reset to the defaults")).unwrap().1;
+            let save = page.iter().find(|(x, _)| x == "Save").unwrap().1;
+            assert!(note.bottom() <= save.top() && screen.contains_rect(note), "{w}x{h}: note {note}, Save {save}");
+            assert_eq!(t.click("Save", 0), Action::Save, "{w}x{h}");
+            assert_eq!(t.click("Close", 0), Action::Close, "{w}x{h}");
+        }
+    }
+
+    /// Each stick's centre goes to that stick alone, and there is nothing to copy before one is learned.
+    #[test]
+    fn a_learned_centre_becomes_the_sticks_own() {
+        const COPY: &str = "Use learned centre as manual";
+        let mut t = Try::new(980.0, 1400.0, state("auto", false, 0.0, 0.0), state("auto", true, 0.0078, 0.0391));
+        t.click(COPY, 0);
+        assert_eq!((t.get(KEY_CALIBRATION).as_str(), t.get(KEY_CENTERS[0][0]).as_str()), ("auto", ""), "not learned yet");
+        t.click(COPY, 1);
+        assert_eq!(t.get(KEY_CALIBRATION), "manual");
+        assert_eq!(KEY_CENTERS.map(|k| k.map(|k| t.get(k))), [["", ""], ["0.0078", "0.0391"]]);
+        t.d.pads[0].data = Some(state("auto", true, 0.0234, 0.0391));
+        t.click(COPY, 0);
+        assert_eq!(KEY_CENTERS.map(|k| k.map(|k| t.get(k))), [["0.0234", "0.0391"], ["0.0078", "0.0391"]]);
+    }
+
+    /// "Calibrated" is only said of a centre the driver has learned.
+    #[test]
+    fn learned_only_in_auto() {
+        assert!(state("auto", true, 0.0, 0.0).has_learned());
+        assert!(!state("auto", false, 0.0, 0.0).has_learned());
+        assert!(!state("off", false, 0.0, 0.0).has_learned() && !state("manual", false, 0.0, 0.0).has_learned());
     }
 }

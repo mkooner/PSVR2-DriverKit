@@ -21,7 +21,11 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
 
 namespace {
 
@@ -336,16 +340,79 @@ TEST_CASE("stick_calib_output_clamped")
 {
 	struct pssense_stick_calib c;
 	pssense_stick_calib_init(&c, PSSENSE_STICK_CALIB_MODE_MANUAL, {0.05f, 0.05f}, 0.0f);
-	struct xrt_vec2 v = {-1.0f, 0.992f};
+	struct xrt_vec2 v = {-1.2f, 1.2f};
 	pssense_stick_calib_apply(&c, &v);
-	CHECK(v.x == Catch::Approx(-1.0f)); // -1.05 clamped: SteamVR only ever sees normalized values
-	CHECK(v.y == Catch::Approx(0.942f).margin(0.0001));
+	CHECK(v.x == -1.0f); // SteamVR only ever sees normalized values
+	CHECK(v.y == 1.0f);
+}
+
+//! Every byte the stick can send, around every believable rest: rest 0, both ends +-1, and always further out for a further push.
+TEST_CASE("stick_calib_full_range_kept")
+{
+	for (float deadzone : {0.0f, 0.1f}) {
+		for (int rest = 116; rest <= 140; rest++) {
+			struct pssense_stick_calib c;
+			pssense_stick_calib_init(&c, PSSENSE_STICK_CALIB_MODE_AUTO, {0, 0}, deadzone);
+			int64_t ts = 0;
+			const float rx = (rest - 128) / 128.0f, ry = (rest - 128) / -128.0f;
+			REQUIRE(feed(c, ts, rx, ry, false, false, 400));
+			struct xrt_vec2 last = {-2.0f, 2.0f};
+			for (int b = 0; b < 256; b++) {
+				struct xrt_vec2 v = {(b - 128) / 128.0f, (b - 128) / -128.0f};
+				pssense_stick_calib_apply(&c, &v);
+				if (b == rest) {
+					CHECK(fabsf(v.x) < 0.0001f);
+					CHECK(fabsf(v.y) < 0.0001f);
+				}
+				CHECK((deadzone > 0.0f ? v.x >= last.x : v.x > last.x));
+				CHECK((deadzone > 0.0f ? v.y <= last.y : v.y < last.y));
+				if (b == 0) {
+					CHECK(v.x == Catch::Approx(-1.0f).margin(0.0001));
+					CHECK(v.y == Catch::Approx(1.0f).margin(0.0001));
+				}
+				last = v;
+			}
+			CHECK(last.x == Catch::Approx(1.0f).margin(0.0001));
+			CHECK(last.y == Catch::Approx(-1.0f).margin(0.0001));
+		}
+	}
+}
+
+//! Manual with no centre for this stick: it learns, rather than being centred on 0. One that is far out is bounded.
+TEST_CASE("stick_calib_manual_without_a_centre_learns")
+{
+	for (struct xrt_vec2 none : {xrt_vec2{NAN, NAN}, xrt_vec2{0.02f, NAN}, xrt_vec2{INFINITY, 0.0f}}) {
+		struct pssense_stick_calib c;
+		pssense_stick_calib_init(&c, PSSENSE_STICK_CALIB_MODE_MANUAL, none, 0.0f);
+		CHECK(c.mode == PSSENSE_STICK_CALIB_MODE_AUTO);
+		int64_t ts = 0;
+		CHECK(feed(c, ts, REST_X, REST_Y, false, false, 400));
+		CHECK(c.center.x == Catch::Approx(REST_X));
+		CHECK(c.center.y == Catch::Approx(REST_Y));
+	}
+	struct pssense_stick_calib far_out;
+	pssense_stick_calib_init(&far_out, PSSENSE_STICK_CALIB_MODE_MANUAL, {0.9f, -0.9f}, 0.0f);
+	CHECK(far_out.center.x == PSSENSE_STICK_CALIB_MAX_CENTER);
+	CHECK(far_out.center.y == -PSSENSE_STICK_CALIB_MAX_CENTER);
 }
 
 // ---------------------------------------------------------------- the device end to end
 
 TEST_CASE("stick_calib_device_rest_reads_zero")
 {
+	// The device writes its state file and takes the recalibrate marker in DriverKit's folder: one of the test's own.
+	const std::filesystem::path root = std::filesystem::temp_directory_path() / ("stick-calib-" + std::to_string(os_monotonic_get_ns()));
+	const std::filesystem::path folder = root / "PSVR2-DriverKit";
+	const std::filesystem::path marker = folder / "stick-calibration-recalibrate-L";
+	std::filesystem::create_directories(folder);
+#ifdef _WIN32
+	_putenv_s("LOCALAPPDATA", root.string().c_str());
+#else
+	setenv("XDG_CONFIG_HOME", root.string().c_str(), 1);
+	// A marker that can't be deleted (a folder with something in it): the centre must be learned all the same.
+	std::filesystem::create_directories(marker / "x");
+#endif
+
 	g_gone = false;
 	g_opened = g_closed = 0;
 	g_stick_x = 130;
@@ -377,19 +444,18 @@ TEST_CASE("stick_calib_device_rest_reads_zero")
 		return in->active && fabs(in->value.vec2.x) < 0.001f && fabs(in->value.vec2.y) < 0.001f;
 	}));
 
-	// Full deflection still goes out (the range is preserved). Y decodes inverted: raw 255 ->
-	// -0.992, minus the centre, clamped to -1; raw 0 -> 1.0 - 0.031 = 0.969. A pushed stick is a
+	// Full deflection still reads the whole range on both sides of the centre. A pushed stick is a
 	// touched stick, so the touch bit goes with it.
 	g_touch = true;
 	g_stick_y = 255;
 	CHECK(wait_for([&] {
 		update();
-		return in->value.vec2.y < -0.99f;
+		return in->value.vec2.y < -0.999f;
 	}));
 	g_stick_y = 0;
 	CHECK(wait_for([&] {
 		update();
-		return in->value.vec2.y > 0.9f;
+		return in->value.vec2.y > 0.999f;
 	}));
 	g_touch = false;
 	g_stick_y = 124;
@@ -420,6 +486,21 @@ TEST_CASE("stick_calib_device_rest_reads_zero")
 		return fabs(in->value.vec2.x) < 0.001f && fabs(in->value.vec2.y) < 0.001f;
 	}));
 
+	// Recalibrate: the marker is taken once and deleted, and the rest the stick has now is learned at once (without it,
+	// the centre would only creep there).
+	std::filesystem::remove_all(marker);
+	os_nanosleep(300 * ms); // the driver sees that it's gone
+	g_stick_x = 136;
+	std::ofstream(marker).close();
+	CHECK(wait_for([&] { return !std::filesystem::exists(marker); }));
+	CHECK(wait_for([&] {
+		update();
+		return fabs(in->value.vec2.x) < 0.001f;
+	}));
+	g_stick_x = 130;
+	std::ofstream(marker).close();
+	CHECK(wait_for([&] { return !std::filesystem::exists(marker); }));
+
 	// The centre survives a reconnect (it is a property of the stick, not of the connection).
 	g_gone = true;
 	CHECK(wait_for([&] { return pssense_is_disconnected(x); }));
@@ -437,4 +518,5 @@ TEST_CASE("stick_calib_device_rest_reads_zero")
 	xrt_device_destroy(&x);
 	xrt_frame_context_destroy_nodes(&xfctx);
 	CHECK(g_opened == g_closed);
+	std::filesystem::remove_all(root);
 }

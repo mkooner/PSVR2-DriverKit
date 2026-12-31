@@ -122,8 +122,9 @@ DEBUG_GET_ONCE_BOOL_OPTION(pssense_imu_rest, "PSSENSE_IMU_REST", true)
 /*!
  * Thumbstick rest-centre calibration (pssense_stick_calib.h): "auto" learns each stick's rest point
  * from samples taken while it is untouched and subtracts it (the measured rest offset of up to 0.047
- * is what Half-Life: Alyx's narrow deadzone reads as drift), "manual" uses PSSENSE_STICK_CENTER_X/Y
- * as-is, "off" disables the centre correction.
+ * is what Half-Life: Alyx's narrow deadzone reads as drift), "manual" uses the stick's own
+ * PSSENSE_STICK_CENTER_LEFT_X/Y or _RIGHT_X/Y (a stick without one learns, as in auto), "off"
+ * disables the centre correction.
  */
 DEBUG_GET_ONCE_OPTION(pssense_stick_calibration, "PSSENSE_STICK_CALIBRATION", "auto")
 /*!
@@ -132,11 +133,13 @@ DEBUG_GET_ONCE_OPTION(pssense_stick_calibration, "PSSENSE_STICK_CALIBRATION", "a
  */
 DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_deadzone, "PSSENSE_STICK_DEADZONE", 0.0f)
 /*!
- * The stick centre used in manual mode (decoded units), e.g. measured by DriverKit's Calibration
- * Joystick UI.
+ * The stick centre used in manual mode (decoded units), each stick's own, e.g. measured by
+ * DriverKit's Calibration Joystick UI. Not set: that stick has none.
  */
-DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_center_x, "PSSENSE_STICK_CENTER_X", 0.0f)
-DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_center_y, "PSSENSE_STICK_CENTER_Y", 0.0f)
+DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_center_left_x, "PSSENSE_STICK_CENTER_LEFT_X", NAN)
+DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_center_left_y, "PSSENSE_STICK_CENTER_LEFT_Y", NAN)
+DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_center_right_x, "PSSENSE_STICK_CENTER_RIGHT_X", NAN)
+DEBUG_GET_ONCE_FLOAT_OPTION(pssense_stick_center_right_y, "PSSENSE_STICK_CENTER_RIGHT_Y", NAN)
 /*!
  * Keep the 3DoF fusion's tilt in line with the optical poses while the controller is tracked (pssense_optical_tilt.h):
  * the fusion otherwise corrects its tilt only while the controller is still, and in play it drifted 13-47 deg and the
@@ -538,6 +541,8 @@ struct pssense_device
 	//! Thumbstick rest centre and deadzone, see pssense_stick_calib.h. Written by the controller
 	//! thread in pssense_handle_packet; the debug view reads it like @ref state.
 	struct pssense_stick_calib stick_calib;
+	//! The recalibrate marker was acted on but couldn't be deleted: not again for the same one.
+	bool stick_calib_marker_done;
 	//! Pending output state to send to device
 	struct
 	{
@@ -1666,9 +1671,18 @@ pssense_stick_calib_ui(struct pssense_device *pssense)
 	FILE *f = fopen(marker, "r");
 	if (f != NULL) {
 		fclose(f);
-		pssense_stick_calib_reset(&pssense->stick_calib);
-		remove(marker);
-		PSSENSE_INFO(pssense, "Thumbstick centre reset (the Calibration Joystick UI asked for it)");
+		if (!pssense->stick_calib_marker_done) {
+			pssense_stick_calib_reset(&pssense->stick_calib);
+			PSSENSE_INFO(pssense, "Thumbstick centre reset (the Calibration Joystick UI asked for it)");
+		}
+		// One that stays would reset the centre at every check, and it would never be learned.
+		const bool stays = remove(marker) != 0;
+		if (stays && !pssense->stick_calib_marker_done) {
+			PSSENSE_WARN(pssense, "Can't delete %s: a new recalibration is only seen once it's gone", marker);
+		}
+		pssense->stick_calib_marker_done = stays;
+	} else {
+		pssense->stick_calib_marker_done = false;
 	}
 
 	char path[1152];
@@ -3691,16 +3705,20 @@ pssense_create_device(struct xrt_prober *xp,
 		             stick_calib_mode_name != NULL ? stick_calib_mode_name : "(null)");
 	}
 	struct xrt_vec2 stick_manual_center = {
-	    .x = debug_get_float_option_pssense_stick_center_x(),
-	    .y = debug_get_float_option_pssense_stick_center_y(),
+	    .x = pssense->hand == XRT_HAND_LEFT ? debug_get_float_option_pssense_stick_center_left_x()
+	                                        : debug_get_float_option_pssense_stick_center_right_x(),
+	    .y = pssense->hand == XRT_HAND_LEFT ? debug_get_float_option_pssense_stick_center_left_y()
+	                                        : debug_get_float_option_pssense_stick_center_right_y(),
 	};
 	pssense_stick_calib_init(&pssense->stick_calib, stick_calib_mode, stick_manual_center,
 	                         debug_get_float_option_pssense_stick_deadzone());
-	PSSENSE_INFO(pssense, "Thumbstick calibration %s, deadzone %.3f",
-	             stick_calib_mode == PSSENSE_STICK_CALIB_MODE_MANUAL ? "manual"
-	             : stick_calib_mode == PSSENSE_STICK_CALIB_MODE_OFF  ? "off"
-	                                                                : "auto (centre learned from rest)",
-	             pssense->stick_calib.deadzone);
+	const bool stick_manual = pssense->stick_calib.mode == PSSENSE_STICK_CALIB_MODE_MANUAL;
+	PSSENSE_INFO(pssense, "Thumbstick calibration %s, centre %.4f %.4f, deadzone %.3f",
+	             stick_manual                                          ? "manual"
+	             : stick_calib_mode == PSSENSE_STICK_CALIB_MODE_OFF    ? "off"
+	             : stick_calib_mode == PSSENSE_STICK_CALIB_MODE_MANUAL ? "manual without a centre for this stick: learned from rest"
+	                                                                   : "auto (centre learned from rest)",
+	             pssense->stick_calib.center.x, pssense->stick_calib.center.y, pssense->stick_calib.deadzone);
 
 	const char *record = debug_get_option_pssense_record_file();
 	if (record != NULL) {

@@ -166,7 +166,7 @@ fn choices(key: &str) -> Option<&'static [(&'static str, &'static str)]> {
         ]),
         "PSVR2_HAND_RATE" => Some(&[("60", "60 fps tracking"), ("30", "30 fps tracking")]),
         "PSVR2_HAND_CAMERAS" => Some(&[("4", "4 cameras"), ("2", "2 cameras")]),
-        "PSSENSE_STICK_CALIBRATION" => Some(&[("auto", "Auto — learned from rest"), ("manual", "Manual — the centre below"), ("off", "Off — as the controller sends it")]),
+        "PSSENSE_STICK_CALIBRATION" => Some(&[("auto", "Auto — learned from rest"), ("manual", "Manual — fixed centres"), ("off", "Off — as the controller sends it")]),
         #[cfg(target_os = "macos")]
         "XRT_LOG" | "PSVR2_LOG" => Some(macos::store::LEVELS),
         #[cfg(target_os = "macos")]
@@ -306,11 +306,17 @@ fn default_settings() -> Vec<Setting> {
     // Target::Both — one value both runtimes read. They render in no settings section on purpose (the rows match a
     // setting's own target); the Calibration Joystick pop-up — the section at this tab's top — is their only editor.
     v.push(value("PSSENSE_STICK_CALIBRATION", "Stick centre calibration",
-                 "Fixes the joystick's rest point: every stick rests a little off zero (measured: up to about 0.05), and in some games that reads as drift. auto (the default): the driver learns each stick's rest while it isn't touched and reads 0 from there. manual: the centre below is used as it is (the Calibration Joystick pop-up can copy a learned centre there). off: the stick is read as the controller sends it. Applies the next time SteamVR or the OpenXR service starts.", "auto", true));
-    v.push(value("PSSENSE_STICK_CENTER_X", "Stick centre X (manual)",
-                 "The manual centre's X, in decoded units (rest offsets are within about ±0.05). Used only when Stick centre calibration is manual; the Calibration Joystick pop-up can copy a stick's learned centre here. Applies the next time SteamVR or the OpenXR service starts.", "0", true));
-    v.push(value("PSSENSE_STICK_CENTER_Y", "Stick centre Y (manual)",
-                 "The manual centre's Y, in decoded units (rest offsets are within about ±0.05). Used only when Stick centre calibration is manual; the Calibration Joystick pop-up can copy a stick's learned centre here. Applies the next time SteamVR or the OpenXR service starts.", "0", true));
+                 "Fixes the joystick's rest point: every stick rests a little off zero (measured: up to about 0.05), and in some games that reads as drift. auto (the default): the driver learns each stick's rest while it isn't touched and reads 0 from there. manual: each stick's own fixed centre is used (the Calibration Joystick pop-up can copy the learned one there). off: the stick is read as the controller sends it. Applies the next time SteamVR or the OpenXR service starts.", "auto", true));
+    // Each stick its own, as each rests elsewhere. Empty: that stick has none and learns, in manual mode too.
+    for (key, label) in [
+        ("PSSENSE_STICK_CENTER_LEFT_X", "Left stick centre X (manual)"),
+        ("PSSENSE_STICK_CENTER_LEFT_Y", "Left stick centre Y (manual)"),
+        ("PSSENSE_STICK_CENTER_RIGHT_X", "Right stick centre X (manual)"),
+        ("PSSENSE_STICK_CENTER_RIGHT_Y", "Right stick centre Y (manual)"),
+    ] {
+        v.push(value(key, label,
+                     "This stick's manual centre, in decoded units (rest offsets are within about ±0.05). Used only when Stick centre calibration is manual; empty: the stick learns its centre. The Calibration Joystick pop-up can copy the learned centre here. Applies the next time SteamVR or the OpenXR service starts.", "", true));
+    }
     v.push(value("PSSENSE_STICK_DEADZONE", "Stick deadzone",
                  "Optional, 0 (the default) is off: how far around the centre the stick is ignored, so a resting stick reads exactly 0. Larger values make small, careful movements harder; the driver allows up to 0.5. The Calibration Joystick pop-up shows it on the sticks' pads. Applies the next time SteamVR or the OpenXR service starts.", "0", true));
     #[cfg(windows)]
@@ -702,7 +708,7 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
             .unwrap_or_default()
     };
     let text = format!(
-        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nTHEATER_GAMEPAD={}\nPSVR2_HAND_RATE={}\nPSVR2_HAND_CAMERAS={}\nPSSENSE_STICK_CALIBRATION={}\nPSSENSE_STICK_CENTER_X={}\nPSSENSE_STICK_CENTER_Y={}\nPSSENSE_STICK_DEADZONE={}\n",
+        "# Written by PSVR2-DriverKit (Settings tab); the SteamVR driver reads it when SteamVR starts.\nHAND_TRACKING={}\nLEGACY_CONTROLLER={}\nCAMERA_HALF={}\nCAMERA={}\nDIRECT_MODE={}\nCAMERA_RECALIBRATE={}\nRECOLOR={}\nTHEATER_GAMEPAD={}\nPSVR2_HAND_RATE={}\nPSVR2_HAND_CAMERAS={}\nPSSENSE_STICK_CALIBRATION={}\nPSSENSE_STICK_CENTER_LEFT_X={}\nPSSENSE_STICK_CENTER_LEFT_Y={}\nPSSENSE_STICK_CENTER_RIGHT_X={}\nPSSENSE_STICK_CENTER_RIGHT_Y={}\nPSSENSE_STICK_DEADZONE={}\n",
         if on("PSVR2_HAND_TRACKING") { 1 } else { 0 },
         value_of("OVRN_LEGACY_CONTROLLER"),
         if on("OVRN_CAMERA_HALF") { 1 } else { 0 },
@@ -716,8 +722,10 @@ fn write_driver_settings(cfg: &Config) -> Result<(), String> {
         // The stick calibration, under the names ovrn_settings.hpp's apply_stick_calibration reads (the driver's env
         // names): a start from Steam alone then has what the pop-up set.
         value_of("PSSENSE_STICK_CALIBRATION"),
-        value_of("PSSENSE_STICK_CENTER_X"),
-        value_of("PSSENSE_STICK_CENTER_Y"),
+        value_of("PSSENSE_STICK_CENTER_LEFT_X"),
+        value_of("PSSENSE_STICK_CENTER_LEFT_Y"),
+        value_of("PSSENSE_STICK_CENTER_RIGHT_X"),
+        value_of("PSSENSE_STICK_CENTER_RIGHT_Y"),
         value_of("PSSENSE_STICK_DEADZONE")
     );
     let path = config_dir().join("settings.conf");

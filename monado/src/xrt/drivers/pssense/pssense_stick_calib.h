@@ -21,13 +21,17 @@
  * can never move the centre). The first qualifying window sets the centre, later ones move it by
  * PSSENSE_STICK_CALIB_GAIN, following the slow table/in-hand and temperature shifts.
  *
+ * Taking the centre out shifts both ends of the travel, so each side of an axis is scaled by its own
+ * remaining travel: rest reads 0 and a full push still reads +-1 on every side.
+ *
  * The deadzone is a separate user-settable setting (PSSENSE_STICK_DEADZONE, default 0 = off),
  * applied after the centre subtraction with the remaining range rescaled, so full deflection still
  * reaches +-1. It is not a mask for the offset: at its default of 0 the calibration alone is the
  * whole fix.
  *
  * PSSENSE_STICK_CALIBRATION selects the mode: auto (default: learn), manual (use
- * PSSENSE_STICK_CENTER_X/Y as-is, e.g. a centre measured by DriverKit's Calibration Joystick UI),
+ * the stick's own PSSENSE_STICK_CENTER_LEFT_X/Y or _RIGHT_X/Y, e.g. a centre measured by DriverKit's
+ * Calibration Joystick UI; a stick without one learns, as in auto),
  * or off (no centre correction; the deadzone still applies).
  *
  * @ingroup drv_pssense
@@ -52,6 +56,8 @@
 #define PSSENSE_STICK_CALIB_MAX_CENTER 0.10f
 //! How far each rest window after the first moves the centre (follows slow drift; the IMU rest bias gain is 0.3).
 #define PSSENSE_STICK_CALIB_GAIN 0.25f
+//! The ends of the decoder's travel: a byte b reads (b - 128) / 128 on X and its negative on Y, so one end of each axis is 127/128.
+#define PSSENSE_STICK_CALIB_SHORT_END (127.0f / 128.0f)
 //! Deadzone cap: at 0.5 the stick barely moves at all.
 #define PSSENSE_STICK_CALIB_MAX_DEADZONE 0.5f
 
@@ -110,12 +116,29 @@ pssense_stick_calib_window_reset(struct pssense_stick_calib *c, int64_t ts_ns)
 	c->sum_x = c->sum_x2 = c->sum_y = c->sum_y2 = 0.0;
 }
 
+//! A manual centre no further out than a rest can be.
+static inline float
+pssense_stick_calib_bound_center(float v)
+{
+	return fminf(fmaxf(v, -PSSENSE_STICK_CALIB_MAX_CENTER), PSSENSE_STICK_CALIB_MAX_CENTER);
+}
+
+/*!
+ * @p manual_center is this stick's own; not a number on either axis means it has none, and in manual
+ * mode the stick then learns its centre as in auto (a centre of 0 would bring its drift back).
+ */
 static inline void
 pssense_stick_calib_init(struct pssense_stick_calib *c,
                          enum pssense_stick_calib_mode mode,
                          struct xrt_vec2 manual_center,
                          float deadzone)
 {
+	const bool has_center = isfinite(manual_center.x) && isfinite(manual_center.y);
+	if (mode == PSSENSE_STICK_CALIB_MODE_MANUAL && !has_center) {
+		mode = PSSENSE_STICK_CALIB_MODE_AUTO;
+	}
+	manual_center.x = has_center ? pssense_stick_calib_bound_center(manual_center.x) : 0.0f;
+	manual_center.y = has_center ? pssense_stick_calib_bound_center(manual_center.y) : 0.0f;
 	c->mode = mode;
 	c->manual_center = manual_center;
 	// A deadzone outside 0..cap is a mistake, not a setting; fminf/fmaxf also turn a NaN into the bound.
@@ -222,18 +245,29 @@ pssense_stick_calib_shape(float v, float deadzone)
 	return a <= deadzone ? 0.0f : copysignf((a - deadzone) / (1.0f - deadzone), v);
 }
 
+//! One axis around its centre, each side scaled by the travel it has left: @p lo reads -1, @p center 0, @p hi +1.
+static inline float
+pssense_stick_calib_axis(float v, float center, float lo, float hi)
+{
+	return v > center ? (v - center) / (hi - center) : (v - center) / (center - lo);
+}
+
 /*!
- * Centre the stick and apply the deadzone, in place.
+ * Centre the stick and apply the deadzone, in place. In off mode the stick stays as the controller
+ * sends it (but for the deadzone).
  *
- * The centre subtraction moves the ends of the range by at most PSSENSE_STICK_CALIB_MAX_CENTER
- * (the measured rest offsets are <= 0.047); the result is clamped to [-1, 1], so SteamVR always
- * sees normalized values. No filtering, no smoothing: the value goes out as it arrives.
+ * The result is clamped to [-1, 1], so SteamVR always sees normalized values. No filtering, no
+ * smoothing: the value goes out as it arrives.
  */
 static inline void
 pssense_stick_calib_apply(struct pssense_stick_calib *c, struct xrt_vec2 *v)
 {
-	float x = v->x - c->center.x;
-	float y = v->y - c->center.y;
+	float x = v->x;
+	float y = v->y;
+	if (c->mode != PSSENSE_STICK_CALIB_MODE_OFF) {
+		x = pssense_stick_calib_axis(x, c->center.x, -1.0f, PSSENSE_STICK_CALIB_SHORT_END);
+		y = pssense_stick_calib_axis(y, c->center.y, -PSSENSE_STICK_CALIB_SHORT_END, 1.0f);
+	}
 	if (c->deadzone > 0.0f) {
 		x = pssense_stick_calib_shape(x, c->deadzone);
 		y = pssense_stick_calib_shape(y, c->deadzone);

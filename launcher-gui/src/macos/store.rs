@@ -66,9 +66,9 @@ const RECALIBRATE: &str = "T_CONSTELLATION_HEAD_CALIB_RECALIBRATE";
 
 /// WP-27: working settings that are not in macos.conf and so not in NORMAL. The sky is monado-service's: it reads these
 /// from the environment the window's Start gives it, not from the file the launch scripts read (an app started in-process
-/// has no sky). They are kept in settings.json like the rest. The stick calibration's four (2026-12-30) come the same
+/// has no sky). They are kept in settings.json like the rest. The stick calibration's six (2026-12-30) come the same
 /// way: the pssense driver reads them from the service's environment.
-pub const SERVICE_ONLY: &[&str] = &["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_CONTROLLER_MODELS", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", RECALIBRATE, "PSSENSE_STICK_CALIBRATION", "PSSENSE_STICK_CENTER_X", "PSSENSE_STICK_CENTER_Y", "PSSENSE_STICK_DEADZONE"];
+pub const SERVICE_ONLY: &[&str] = &["PSVR2_PASSTHROUGH", "PSVR2_SKYBOX", "PSVR2_CONTROLLER_MODELS", "PSVR2_HAND_TRACKING", "PSVR2_HAND_RATE", "PSVR2_HAND_CAMERAS", RECALIBRATE, "PSSENSE_STICK_CALIBRATION", "PSSENSE_STICK_CENTER_LEFT_X", "PSSENSE_STICK_CENTER_LEFT_Y", "PSSENSE_STICK_CENTER_RIGHT_X", "PSSENSE_STICK_CENTER_RIGHT_Y", "PSSENSE_STICK_DEADZONE"];
 
 /// The settings on a Mac: those that its driver reads, Linux's the service reads (SERVICE_ONLY), and Linux's which are
 /// greyed out (grey.rs has each with its reason). The render size, the picture's size and the refresh rate are in
@@ -94,7 +94,7 @@ pub fn settings(linux: Vec<Setting>) -> Vec<Setting> {
             "PSVR2_HAND_TRACKING" => "Off by default. Use your bare hands in OpenXR apps while the controllers are off: point, pinch to click, make a fist to grab. Needs the headset's cameras (a USB 3 port). The first start of the service with this on downloads two small model files (11 MB). Works best in even light with a plain background. Counts from the service's next start.".into(),
             RECALIBRATE => "For better controller tracking. The driver measures the headset's cameras once by itself while you play and keeps the result. Turn this on only to measure again, for example after the headset was dropped: play about 10 minutes with the controllers in view, then turn it off. Needs the headset's cameras (a USB 3 port). Counts from the service's next start.".into(),
             // No SteamVR on a Mac: say what applies here.
-            "PSSENSE_STICK_CALIBRATION" | "PSSENSE_STICK_CENTER_X" | "PSSENSE_STICK_CENTER_Y" | "PSSENSE_STICK_DEADZONE" => s.help.replace("SteamVR or the OpenXR service", "the OpenXR service"),
+            k if k.starts_with("PSSENSE_STICK_") => s.help.replace("SteamVR or the OpenXR service", "the OpenXR service"),
             _ => s.help,
         };
         s

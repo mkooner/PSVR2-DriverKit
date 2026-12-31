@@ -180,8 +180,9 @@ apply_hand_modes()
 
 /*!
  * Thumbstick calibration, from the settings file (DriverKit's "Calibration Joystick" and the drift fix's settings):
- * PSSENSE_STICK_CALIBRATION auto/manual/off, PSSENSE_STICK_CENTER_X/Y the manual centre, PSSENSE_STICK_DEADZONE
- * 0..0.5. Into this process's environment as the switches above, and before the kept settings for the same reason.
+ * PSSENSE_STICK_CALIBRATION auto/manual/off, PSSENSE_STICK_CENTER_LEFT_X/Y and _RIGHT_X/Y the manual centres,
+ * PSSENSE_STICK_DEADZONE 0..0.5. Into this process's environment as the switches above, and before the kept
+ * settings for the same reason.
  * A value the driver would not understand is left out (the driver clamps the centre and deadzone again). Returns
  * what was applied.
  */
@@ -209,7 +210,8 @@ apply_stick_calibration()
 		}
 		return digit;
 	};
-	for (const char *key : {"PSSENSE_STICK_CENTER_X", "PSSENSE_STICK_CENTER_Y", "PSSENSE_STICK_DEADZONE"}) {
+	for (const char *key : {"PSSENSE_STICK_CENTER_LEFT_X", "PSSENSE_STICK_CENTER_LEFT_Y", "PSSENSE_STICK_CENTER_RIGHT_X",
+	                        "PSSENSE_STICK_CENTER_RIGHT_Y", "PSSENSE_STICK_DEADZONE"}) {
 		const std::string v = driverkit_setting(key);
 		if (v.empty() || !numeric(v) || getenv(key) != NULL || setenv(key, v.c_str(), 0) != 0) {
 			continue;
