@@ -1,0 +1,368 @@
+{
+   "bindings": {
+      "/actions/defaultopenxr": {
+         "chords": [],
+         "eyetracking": [],
+         "haptics": [
+            {
+               "output": "/actions/defaultopenxr/out/haptic",
+               "path": "/user/hand/left/output/haptic"
+            },
+            {
+               "output": "/actions/defaultopenxr/out/haptic",
+               "path": "/user/hand/right/output/haptic"
+            }
+         ],
+         "poses": [
+            {
+               "output": "/actions/defaultopenxr/in/pose",
+               "path": "/user/hand/left/pose/openxr_aim"
+            },
+            {
+               "output": "/actions/defaultopenxr/in/pose",
+               "path": "/user/hand/right/pose/openxr_aim"
+            },
+            {
+               "output": "/actions/defaultopenxr/in/grippose",
+               "path": "/user/hand/left/pose/openxr_grip"
+            },
+            {
+               "output": "/actions/defaultopenxr/in/grippose",
+               "path": "/user/hand/right/pose/openxr_grip"
+            }
+         ],
+         "sources": [
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/trigger"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/trigger"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/trigger"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/trigger"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/grip"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/grip"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/grip"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/grip"
+            },
+            {
+               "inputs": {
+                  "position": {
+                     "output": "/actions/defaultopenxr/in/joystick"
+                  }
+               },
+               "mode": "joystick",
+               "path": "/user/hand/left/input/joystick"
+            },
+            {
+               "inputs": {
+                  "position": {
+                     "output": "/actions/defaultopenxr/in/joystick"
+                  }
+               },
+               "mode": "joystick",
+               "path": "/user/hand/right/input/joystick"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/joystickclick"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "force_input": "click",
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/joystick"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/joystickclick"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "force_input": "click",
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/joystick"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/abuttonright"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "force_input": "click",
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/a"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/bbuttonright"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "force_input": "click",
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/b"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/abuttonleft"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "force_input": "click",
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/x"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/bbuttonleft"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "force_input": "click",
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/y"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/abuttontouchleft"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/x"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/bbuttontouchleft"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/y"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/abuttontouchright"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/a"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/bbuttontouchright"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/b"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/thumbresttouchleft"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/thumbrest"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/thumbresttouchright"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/thumbrest"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/systembutton"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "force_input": "click",
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/system"
+            },
+            {
+               "inputs": {
+                  "click": {
+                     "output": "/actions/defaultopenxr/in/systembutton"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "force_input": "click",
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/menu"
+            },
+            {
+               "inputs": {
+                  "pull": {
+                     "output": "/actions/defaultopenxr/in/triggerval"
+                  }
+               },
+               "mode": "trigger",
+               "path": "/user/hand/left/input/trigger"
+            },
+            {
+               "inputs": {
+                  "pull": {
+                     "output": "/actions/defaultopenxr/in/triggerval"
+                  }
+               },
+               "mode": "trigger",
+               "path": "/user/hand/right/input/trigger"
+            },
+            {
+               "inputs": {
+                  "pull": {
+                     "output": "/actions/defaultopenxr/in/gripval"
+                  }
+               },
+               "mode": "trigger",
+               "path": "/user/hand/left/input/grip"
+            },
+            {
+               "inputs": {
+                  "pull": {
+                     "output": "/actions/defaultopenxr/in/gripval"
+                  }
+               },
+               "mode": "trigger",
+               "path": "/user/hand/right/input/grip"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/triggertouch"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/trigger"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/triggertouch"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/trigger"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/thumbsticktouch"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/left/input/joystick"
+            },
+            {
+               "inputs": {
+                  "touch": {
+                     "output": "/actions/defaultopenxr/in/thumbsticktouch"
+                  }
+               },
+               "mode": "button",
+               "parameters": {
+                  "haptic_amplitude": 0
+               },
+               "path": "/user/hand/right/input/joystick"
+            }
+         ]
+      }
+   },
+   "category": "openxr",
+   "controller_type": "playstation_vr2_sense",
+   "interaction_profile": "/interaction_profiles/oculus/touch_controller",
+   "name": "Starfield HSFVR (OpenXR) on PSVR2 Sense: touch-profile sources resolve on the standard-name aliases"
+}
