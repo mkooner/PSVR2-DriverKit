@@ -12,6 +12,7 @@
 #include "xrt/xrt_config_drivers.h"
 #include "ovrn_backend.hpp"
 #include "ovrn_brightness.hpp"
+#include "ovrn_sense_inputs.h"
 #include "ovrn_settings.hpp"
 #ifdef _WIN32
 #include "ovrn_steamvr_check_windows.hpp"
@@ -217,58 +218,6 @@ logLibusb()
 	ovrd_log("ovrn: libusb %u.%u.%u from %s\n", v->major, v->minor, v->micro, info.dli_fname);
 }
 #endif
-
-//! One SteamVR input component of a controller and the Monado input it reads.
-struct InputMap
-{
-	const char *path;
-	enum xrt_input_name name;
-	int component;       //!< 0: the value itself, 1: x of a 2D input, 2: y
-	bool bool_as_scalar; //!< a Monado button given to SteamVR as a 0/1 value
-};
-
-/*!
- * PS VR2 Sense with Sony's input names (playstation_vr2_sense_controller_profile.json, as Sony's driver): L2/R2 the
- * trigger, L1/R1 the grip button (a click on the Sense, given as a 0/1 value as Sony's profile declares it), the
- * _sensor inputs the finger proximity, the face buttons, create/options and PS per hand.
- */
-const InputMap kSenseLeft[] = {
-    {"/input/l2/value", XRT_INPUT_PSSENSE_TRIGGER_VALUE, 0, false},
-    {"/input/l2/touch", XRT_INPUT_PSSENSE_TRIGGER_TOUCH, 0, false},
-    {"/input/l2_sensor/value", XRT_INPUT_PSSENSE_TRIGGER_PROXIMITY_FLOAT, 0, false},
-    {"/input/l1/value", XRT_INPUT_PSSENSE_SQUEEZE_CLICK, 0, true},
-    {"/input/l1/touch", XRT_INPUT_PSSENSE_SQUEEZE_TOUCH, 0, false},
-    {"/input/l1_sensor/value", XRT_INPUT_PSSENSE_SQUEEZE_PROXIMITY_FLOAT, 0, false},
-    {"/input/left_stick/x", XRT_INPUT_PSSENSE_THUMBSTICK, 1, false},
-    {"/input/left_stick/y", XRT_INPUT_PSSENSE_THUMBSTICK, 2, false},
-    {"/input/left_stick/click", XRT_INPUT_PSSENSE_THUMBSTICK_CLICK, 0, false},
-    {"/input/left_stick/touch", XRT_INPUT_PSSENSE_THUMBSTICK_TOUCH, 0, false},
-    {"/input/square/click", XRT_INPUT_PSSENSE_SQUARE_CLICK, 0, false},
-    {"/input/square/touch", XRT_INPUT_PSSENSE_SQUARE_TOUCH, 0, false},
-    {"/input/triangle/click", XRT_INPUT_PSSENSE_TRIANGLE_CLICK, 0, false},
-    {"/input/triangle/touch", XRT_INPUT_PSSENSE_TRIANGLE_TOUCH, 0, false},
-    {"/input/create/click", XRT_INPUT_PSSENSE_SHARE_CLICK, 0, false},
-    {"/input/left_ps/click", XRT_INPUT_PSSENSE_PS_CLICK, 0, false},
-};
-const InputMap kSenseRight[] = {
-    {"/input/r2/value", XRT_INPUT_PSSENSE_TRIGGER_VALUE, 0, false},
-    {"/input/r2/touch", XRT_INPUT_PSSENSE_TRIGGER_TOUCH, 0, false},
-    {"/input/r2_sensor/value", XRT_INPUT_PSSENSE_TRIGGER_PROXIMITY_FLOAT, 0, false},
-    {"/input/r1/value", XRT_INPUT_PSSENSE_SQUEEZE_CLICK, 0, true},
-    {"/input/r1/touch", XRT_INPUT_PSSENSE_SQUEEZE_TOUCH, 0, false},
-    {"/input/r1_sensor/value", XRT_INPUT_PSSENSE_SQUEEZE_PROXIMITY_FLOAT, 0, false},
-    {"/input/right_stick/x", XRT_INPUT_PSSENSE_THUMBSTICK, 1, false},
-    {"/input/right_stick/y", XRT_INPUT_PSSENSE_THUMBSTICK, 2, false},
-    {"/input/right_stick/click", XRT_INPUT_PSSENSE_THUMBSTICK_CLICK, 0, false},
-    {"/input/right_stick/touch", XRT_INPUT_PSSENSE_THUMBSTICK_TOUCH, 0, false},
-    {"/input/cross/click", XRT_INPUT_PSSENSE_CROSS_CLICK, 0, false},
-    {"/input/cross/touch", XRT_INPUT_PSSENSE_CROSS_TOUCH, 0, false},
-    {"/input/circle/click", XRT_INPUT_PSSENSE_CIRCLE_CLICK, 0, false},
-    {"/input/circle/touch", XRT_INPUT_PSSENSE_CIRCLE_TOUCH, 0, false},
-    {"/input/options/click", XRT_INPUT_PSSENSE_OPTIONS_CLICK, 0, false},
-    {"/input/right_ps/click", XRT_INPUT_PSSENSE_PS_CLICK, 0, false},
-};
-constexpr size_t kSenseInputs = sizeof(kSenseLeft) / sizeof(kSenseLeft[0]);
 
 class MonadoBackend : public Backend
 {

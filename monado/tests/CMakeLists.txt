@@ -96,6 +96,7 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	list(APPEND tests tests_ovrn_hand_aim)
 	list(APPEND tests tests_hand_view tests_ovrn_battery tests_ovrn_settings tests_ovrn_driver_log tests_xr_models)
 	list(APPEND tests tests_ovrn_brightness)
+	list(APPEND tests tests_ovrn_sense_inputs)
 	if(NOT WIN32)
 		list(APPEND tests tests_ovrn_room_state)
 	endif()
@@ -494,6 +495,10 @@ if(XRT_FEATURE_STEAMVR_PLUGIN)
 	target_include_directories(tests_ovrn_brightness PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
 	target_include_directories(tests_ovrn_settings PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
 	target_include_directories(tests_ovrn_driver_log PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2)
+	# ovrn_sense_inputs.h and the xrt input enums it uses (xrt/xrt_defines.h).
+	target_include_directories(tests_ovrn_sense_inputs PRIVATE
+		${PROJECT_SOURCE_DIR}/src/xrt/state_trackers/steamvr_psvr2
+		${PROJECT_SOURCE_DIR}/src/xrt/include)
 	if(TARGET tests_x11_headset)
 		# The layer as SteamVR's compositor has it, its C as C.
 		target_sources(
