@@ -125,6 +125,7 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	endif()
 	list(APPEND tests tests_psvr2_start_watch)
 	list(APPEND tests tests_psvr2_checks)
+	list(APPEND tests tests_psvr2_eye_gaze)
 	list(APPEND tests tests_psvr2_camera_recorder)
 	list(APPEND tests tests_psvr2_passthrough)
 	list(APPEND tests tests_psvr2_passthrough_source)
@@ -320,6 +321,17 @@ if(XRT_BUILD_DRIVER_PSVR2)
 	target_sources(tests_psvr2_pose_filter PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_pose_filter.c)
 	target_include_directories(tests_psvr2_pose_filter PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	target_link_libraries(tests_psvr2_pose_filter PRIVATE aux_math xrt-interfaces)
+	# The per-eye gaze accessors, with psvr2_eye.c's own source: its USB-side helpers (psvr2.c's) are
+	# stood in for by the test, so this stays off the whole device.
+	target_sources(tests_psvr2_eye_gaze PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_eye.c)
+	target_include_directories(
+		tests_psvr2_eye_gaze
+		PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers ${LIBUSB1_INCLUDE_DIRS}
+		)
+	target_link_libraries(
+		tests_psvr2_eye_gaze
+		PRIVATE aux_math aux_os aux_util xrt-interfaces ${LIBUSB1_LIBRARIES}
+		)
 	target_sources(tests_psvr2_room_hold PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2/psvr2_room_hold.cpp)
 	target_include_directories(tests_psvr2_room_hold PRIVATE ${PROJECT_SOURCE_DIR}/src/xrt/drivers/psvr2)
 	target_link_libraries(tests_psvr2_room_hold PRIVATE xrt-interfaces)

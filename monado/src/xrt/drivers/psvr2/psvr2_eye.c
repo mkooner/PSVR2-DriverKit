@@ -19,6 +19,7 @@
 #include "util/u_linux.h"
 
 #include "psvr2.h"
+#include "psvr2_eye.h"
 
 #include <sys/stat.h>
 
@@ -370,6 +371,88 @@ psvr2_get_combined_gaze(struct xrt_device *xdev,
 	*out_valid = valid;
 	*out_sample_host_ns = sample_ns;
 	*out_packet_host_ns = packet_ns;
+	return true;
+}
+
+bool
+psvr2_get_eye_gaze(struct xrt_device *xdev,
+                   int eye_idx,
+                   struct xrt_vec3 *out_dir,
+                   bool *out_valid,
+                   int64_t *out_sample_host_ns,
+                   int64_t *out_packet_host_ns)
+{
+	if (eye_idx < 0 || eye_idx > 1) {
+		return false;
+	}
+
+	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
+
+	// The same locked read as psvr2_get_combined_gaze: copy what's needed, then decide outside the lock.
+	os_mutex_lock(&hmd->et_data.data_mutex);
+	const struct xrt_vec3 dir = hmd->et_data.eyes[eye_idx].filtered_gaze_direction;
+	const bool valid = hmd->et_data.eyes[eye_idx].gaze_direction_valid;
+	const timepoint_ns packet_ns = hmd->et_data.last_packet_host_ns;
+	const timepoint_ns sample_ns = hmd->et_data.last_remote_report_sample_time_ns + hmd->hw2mono_vts;
+	os_mutex_unlock(&hmd->et_data.data_mutex);
+
+	if (packet_ns == 0) {
+		return false; // before the first gaze packet, as psvr2_get_combined_gaze
+	}
+
+	const int64_t age_ns = os_monotonic_get_ns() - packet_ns;
+	if (age_ns > PSVR2_ET_GAZE_STALE_NS) {
+		// Stale: the direction is meaningless without its bit, and the timestamps say how stale.
+		*out_dir = (struct xrt_vec3){0};
+		*out_valid = false;
+	} else {
+		*out_dir = dir;
+		*out_valid = valid;
+	}
+	*out_sample_host_ns = sample_ns;
+	*out_packet_host_ns = packet_ns;
+	return true;
+}
+
+bool
+psvr2_get_eye_blink_pupil(struct xrt_device *xdev,
+                          int eye_idx,
+                          float *out_blink,
+                          bool *out_blink_valid,
+                          float *out_pupil_meters,
+                          bool *out_pupil_valid)
+{
+	if (eye_idx < 0 || eye_idx > 1) {
+		return false;
+	}
+
+	struct psvr2_hmd *hmd = psvr2_hmd(xdev);
+
+	os_mutex_lock(&hmd->et_data.data_mutex);
+	const float blink = hmd->et_data.eyes[eye_idx].blink_interp;
+	const bool blink_valid = hmd->et_data.eyes[eye_idx].blink_valid;
+	const float pupil = hmd->et_data.eyes[eye_idx].pupil_diameter;
+	const bool pupil_valid = hmd->et_data.eyes[eye_idx].pupil_diameter_valid;
+	const timepoint_ns packet_ns = hmd->et_data.last_packet_host_ns;
+	os_mutex_unlock(&hmd->et_data.data_mutex);
+
+	if (packet_ns == 0) {
+		return false; // before the first gaze packet
+	}
+
+	const int64_t age_ns = os_monotonic_get_ns() - packet_ns;
+	if (age_ns > PSVR2_ET_GAZE_STALE_NS) {
+		*out_blink = 0.0f;
+		*out_blink_valid = false;
+		*out_pupil_meters = NAN;
+		*out_pupil_valid = false;
+	} else {
+		// A value is only meaningful with its bit: 0.0 (eyes open) and NaN (unknown) otherwise.
+		*out_blink = blink_valid ? blink : 0.0f;
+		*out_blink_valid = blink_valid;
+		*out_pupil_meters = pupil_valid ? pupil : NAN;
+		*out_pupil_valid = pupil_valid;
+	}
 	return true;
 }
 
